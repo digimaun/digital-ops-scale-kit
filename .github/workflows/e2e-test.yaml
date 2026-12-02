@@ -88,6 +88,10 @@ on:
         description: "Subset of integration test files to run, comma-separated. Each value maps to one tests/integration/test_<value>_manifest.py file and narrows which manifest gets deployed onto the cluster. Empty = run all. Valid values: aio-install, enable-secretsync, sync-secrets, opc-ua-solution, dataflow-sample, aio-resources, resource-set-samples, aio-upgrade. Useful for demos and focused debugging when paired with keep-cluster-alive-minutes."
         type: string
         default: ""
+      probe-installed-state:
+        description: "Source AIO scenario only: after the install phase passes, probe the installed state reads as the E2E_READER_CLIENT_ID and E2E_DEPLOY_CLIENT_ID identities, record as the deploy identity ARM's error for a template that calls fail() and writes nothing, repeat the deploy identity probe with the oldest supported Azure CLI, and upload public reports. A failed probe never fails the run."
+        type: boolean
+        default: false
       published-release:
         description: "Published release tag to exercise through verified engine installation and project pin. Empty keeps the checkout-source E2E path."
         type: string
@@ -339,6 +343,7 @@ jobs:
           INPUT_PUBLISHED_JOURNEY: "${{ inputs.published-journey }}"
           INPUT_SKIP_TEARDOWN: "${{ inputs.skip-teardown }}"
           INPUT_KEEP_ALIVE: "${{ inputs.keep-cluster-alive-minutes }}"
+          INPUT_PROBE_INSTALLED_STATE: "${{ inputs.probe-installed-state }}"
           RUN_ID: "${{ github.run_id }}"
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -466,6 +471,10 @@ jobs:
               )
           if upgrade_first_hop and not upgrade_to:
               sys.exit("upgrade-first-hop requires upgrade-to.")
+          # A probe run publishes a bounded summary of the install tests in
+          # place of their JUnit, which has no upgrade phase counterpart.
+          if os.environ.get("INPUT_PROBE_INSTALLED_STATE") == "true" and upgrade_to:
+              sys.exit("probe-installed-state runs without an upgrade phase. Leave upgrade-to empty.")
           if upgrade_first_hop and (
               upgrade_first_hop == upgrade_to
               or not (releases_dir / f"{upgrade_first_hop}.yaml").is_file()
@@ -698,8 +707,10 @@ jobs:
     # Ephemeral runs remove their resource group. Persistent runs remove only
     # resources created during the run. A candidate Site case removes its owned
     # group and confirms absence. The timeout leaves room for the `always()`
-    # teardown step, since cancellation can skip cleanup.
-    timeout-minutes: ${{ (inputs.keep-cluster-alive-minutes > 0 || inputs.upgrade-to != '') && 360 || (needs.prep.outputs.candidate-mode == 'true' && 240 || 180) }}
+    # teardown step, since cancellation can skip cleanup. A state probe run
+    # gets 240 minutes, so its three legs and the teardown reserve fit after
+    # the install tests. The probe's plan step repeats this expression.
+    timeout-minutes: ${{ (inputs.keep-cluster-alive-minutes > 0 || inputs.upgrade-to != '') && 360 || ((inputs.probe-installed-state || needs.prep.outputs.candidate-mode == 'true') && 240 || 180) }}
     concurrency:
       # Persistent: matrix cells share rg_key and omit the release suffix, so
       # they serialize (same RG can only host one AIO deploy at a time).
@@ -1847,14 +1858,404 @@ jobs:
           # ~/.kube/config after each deploy step exits. The k3s admin
           # file is created with mode 0644 by create-k3s-cluster.
           SITEOPS_TEST_KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+          PROBE_INSTALLED_STATE: ${{ inputs.probe-installed-state }}
         # AIO_RELEASE is routed through env (not ${{ }} interpolated into the
         # shell line) so a workflow_dispatch input containing shell metachars
         # cannot break out of the command. PYTEST_PATHS comes from prep, which
-        # validated it against a known test-phase allowlist.
+        # validated it against a known test-phase allowlist. A probe run keeps
+        # the pytest output and JUnit on the runner, because assertion text can
+        # hold resource and principal IDs, and the probe summary publishes the
+        # counts and failed test names.
         run: |
           set -euo pipefail
-          pytest $PYTEST_PATHS -v -m integration --tb=long \
-            --junitxml="e2e-results-${AIO_RELEASE}-secretsync-${SECRET_SYNC_MODE}-opcua-${E2E_OPCUA_MODE}.xml"
+          junit="e2e-results-${AIO_RELEASE}-secretsync-${SECRET_SYNC_MODE}-opcua-${E2E_OPCUA_MODE}.xml"
+          if [[ "$PROBE_INSTALLED_STATE" == "true" ]]; then
+            umask 077
+            mkdir -p "$RUNNER_TEMP/installed-state-probe-private"
+            if ! pytest $PYTEST_PATHS -v -m integration --tb=long --junitxml="$junit" \
+              > "$RUNNER_TEMP/installed-state-probe-private/pytest.log" 2>&1; then
+              echo "::error::The E2E integration tests failed. The probe summary names the failed tests."
+              exit 1
+            fi
+          else
+            pytest $PYTEST_PATHS -v -m integration --tb=long --junitxml="$junit"
+          fi
+
+      # Optional evidence for guided detection of the installed AIO release.
+      # Each probe identity signs in to its own Azure CLI folder, so the main
+      # session and its refresh loop stay as they are. The probe reads, and as
+      # the deploy identity it also records ARM's error for a template that
+      # calls fail() and writes nothing, then deletes its deployment records.
+      # Reports, logs and the summary carry only codes, states, versions,
+      # counts and booleans, and Azure CLI output stays on the runner. A
+      # failed probe never fails the run.
+      - name: Select the installed AIO instance for the state probe
+        id: probe-target
+        if: inputs.probe-installed-state && inputs.scenario == 'aio' && needs.prep.outputs.published-mode != 'true' && env.CANDIDATE_MODE != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/installed-state-probe-private"
+          names=$(kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get instance.iotoperations.azure.com \
+            --all-namespaces -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' \
+            2> "$RUNNER_TEMP/installed-state-probe-private/kubectl.err")
+          count=$(printf '%s' "$names" | grep -c . || true)
+          if [[ "$count" != "1" ]]; then
+            echo "::warning::The state probe needs one AIO instance on the cluster and found $count."
+            exit 1
+          fi
+          if [[ ! "$names" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]]; then
+            echo "::warning::The AIO instance name is not a DNS label, so the state probe does not run."
+            exit 1
+          fi
+          echo "::add-mask::$names"
+          echo "instance-name=$names" >> "$GITHUB_OUTPUT"
+
+      # The legs run in this order, each within a budget that covers its steps,
+      # and only while the job keeps its teardown reserve, so the Azure CLI
+      # floor leg is the first to go when time is short. JOB_BUDGET_MIN repeats
+      # the job's timeout-minutes expression. The capture ID binds each fail()
+      # deployment name to this run, attempt and matrix cell.
+      - name: Plan the state probe legs within the job budget
+        id: probe-budget
+        if: steps.probe-target.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        env:
+          JOB_START_EPOCH: ${{ steps.names.outputs.job_start_epoch }}
+          JOB_BUDGET_MIN: "${{ (inputs.keep-cluster-alive-minutes > 0 || inputs.upgrade-to != '') && 360 || ((inputs.probe-installed-state || needs.prep.outputs.candidate-mode == 'true') && 240 || 180) }}"
+          RESERVE_MIN: "40"
+          READER_MIN: "10"
+          DEPLOY_MIN: "19"
+          FLOOR_MIN: "33"
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          CELL: ${{ matrix.aio-release }}-${{ matrix.secret-sync-mode }}-${{ matrix.opcua-mode }}
+        run: |
+          set -euo pipefail
+          left=$(( (JOB_START_EPOCH + (JOB_BUDGET_MIN - RESERVE_MIN) * 60 - $(date +%s)) / 60 ))
+          need=0
+          for leg in reader deploy floor; do
+            case "$leg" in
+              reader) need=$(( need + READER_MIN )) ;;
+              deploy) need=$(( need + DEPLOY_MIN )) ;;
+              floor) need=$(( need + FLOOR_MIN )) ;;
+            esac
+            if (( left >= need )); then
+              echo "$leg=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$leg=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::The state probe skips its $leg leg. It needs $need minutes before the teardown reserve, and $left remain."
+            fi
+          done
+          cell=$(printf '%s' "$CELL" | tr -c 'A-Za-z0-9.' '-')
+          echo "capture-id=$RUN_ID-$RUN_ATTEMPT-$cell" >> "$GITHUB_OUTPUT"
+
+      - name: Sign in as the reader identity for the state probe
+        id: probe-reader-login
+        if: steps.probe-budget.outputs.reader == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/probe-azure-reader
+        with:
+          client-id: ${{ secrets.E2E_READER_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Probe installed state as the reader identity
+        id: probe-reader
+        if: steps.probe-reader-login.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/probe-azure-reader
+          PROBE_IDENTITY: reader
+          MAX_SECONDS: "420"
+          RG: ${{ steps.names.outputs.rg }}
+          INSTANCE_NAME: ${{ steps.probe-target.outputs.instance-name }}
+          AIO_RELEASE: ${{ matrix.aio-release }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/installed-state-probe"
+          python -I tests/e2e/installed_state_probe.py \
+            --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$RG" \
+            --instance-id "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$RG/providers/Microsoft.IoTOperations/instances/$INSTANCE_NAME" \
+            --identity-label "$PROBE_IDENTITY" --transport az --public-report --max-seconds "$MAX_SECONDS" \
+            --output "$RUNNER_TEMP/installed-state-probe/$AIO_RELEASE-$PROBE_IDENTITY.json"
+
+      - name: Sign in as the deploy identity for the state probe
+        id: probe-deploy-login
+        if: steps.probe-budget.outputs.deploy == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/probe-azure-deploy
+        with:
+          client-id: ${{ secrets.E2E_DEPLOY_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Probe installed state as the deploy identity
+        id: probe-deploy
+        if: steps.probe-deploy-login.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 17
+        shell: bash
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/probe-azure-deploy
+          PROBE_IDENTITY: deploy
+          MAX_SECONDS: "960"
+          CAPTURE_ID: ${{ steps.probe-budget.outputs.capture-id }}-deploy
+          RG: ${{ steps.names.outputs.rg }}
+          INSTANCE_NAME: ${{ steps.probe-target.outputs.instance-name }}
+          AIO_RELEASE: ${{ matrix.aio-release }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/installed-state-probe"
+          python -I tests/e2e/installed_state_probe.py \
+            --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$RG" \
+            --instance-id "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$RG/providers/Microsoft.IoTOperations/instances/$INSTANCE_NAME" \
+            --identity-label "$PROBE_IDENTITY" --transport az --public-report --max-seconds "$MAX_SECONDS" \
+            --capture-fail --fail-capture-id "$CAPTURE_ID" \
+            --fail-ledger "$RUNNER_TEMP/installed-state-probe-private/deploy-ledger.jsonl" \
+            --output "$RUNNER_TEMP/installed-state-probe/$AIO_RELEASE-$PROBE_IDENTITY.json"
+
+      # The deploy identity probes again with the oldest Azure CLI that Site Ops
+      # supports, installed from PyPI into its own virtual environment and
+      # signed in with a GitHub OIDC token in its own Azure CLI folder.
+      - name: Set up Python for the Azure CLI floor of the state probe
+        id: probe-floor-python
+        if: steps.probe-budget.outputs.floor == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          update-environment: false
+
+      - name: Install the Azure CLI floor for the state probe
+        id: probe-floor-cli
+        if: steps.probe-floor-python.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        env:
+          AZURE_CLI_FLOOR: "2.70.0"
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/probe-azure-floor
+          PYTHON: ${{ steps.probe-floor-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          umask 077
+          private="$RUNNER_TEMP/installed-state-probe-private"
+          mkdir -p "$private"
+          venv="$RUNNER_TEMP/azure-cli-floor"
+          if ! { "$PYTHON" -m venv "$venv" &&
+            "$venv/bin/python" -m pip install --disable-pip-version-check --no-input --quiet "azure-cli==$AZURE_CLI_FLOOR"; } \
+            > "$private/floor-install.log" 2>&1; then
+            echo "::warning::Azure CLI $AZURE_CLI_FLOOR could not be installed. Its output stays on the runner."
+            exit 1
+          fi
+          version=$("$venv/bin/az" version --query '"azure-cli"' --output tsv --only-show-errors \
+            2> "$private/floor-version.err" || true)
+          if [[ "$version" != "$AZURE_CLI_FLOOR" ]]; then
+            echo "::warning::The installed Azure CLI does not report version $AZURE_CLI_FLOOR."
+            exit 1
+          fi
+          echo "az=$venv/bin/az" >> "$GITHUB_OUTPUT"
+
+      - name: Sign in with the Azure CLI floor as the deploy identity
+        id: probe-floor-login
+        if: steps.probe-floor-cli.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        env:
+          AZ: ${{ steps.probe-floor-cli.outputs.az }}
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/probe-azure-floor
+          CLIENT_ID: ${{ secrets.E2E_DEPLOY_CLIENT_ID }}
+          TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          private="$RUNNER_TEMP/installed-state-probe-private"
+          mkdir -p "$private"
+          token=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange" 2> "$private/oidc.err" \
+            | jq -r '.value // empty' 2>> "$private/oidc.err" || true)
+          if [[ -n "$token" ]]; then
+            echo "::add-mask::$token"
+          else
+            echo "::warning::The GitHub OIDC token for the Azure CLI floor leg could not be obtained."
+            exit 1
+          fi
+          # Azure CLI reads an argument of @- from stdin, so the token stays off every command line.
+          if ! printf '%s' "$token" | "$AZ" login --service-principal --username "$CLIENT_ID" --tenant "$TENANT_ID" \
+            --federated-token @- --output none --only-show-errors > "$private/floor-login.log" 2>&1; then
+            echo "::warning::The Azure CLI floor leg could not sign in. Its output stays on the runner."
+            exit 1
+          fi
+          if ! "$AZ" account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors \
+            >> "$private/floor-login.log" 2>&1; then
+            echo "::warning::The Azure CLI floor leg could not select the subscription. Its output stays on the runner."
+            exit 1
+          fi
+
+      - name: Probe installed state with the Azure CLI floor as the deploy identity
+        id: probe-floor
+        if: steps.probe-floor-login.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 17
+        shell: bash
+        env:
+          AZ: ${{ steps.probe-floor-cli.outputs.az }}
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/probe-azure-floor
+          PROBE_IDENTITY: deploy-azure-cli-floor
+          MAX_SECONDS: "960"
+          CAPTURE_ID: ${{ steps.probe-budget.outputs.capture-id }}-floor
+          RG: ${{ steps.names.outputs.rg }}
+          INSTANCE_NAME: ${{ steps.probe-target.outputs.instance-name }}
+          AIO_RELEASE: ${{ matrix.aio-release }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/installed-state-probe"
+          python -I tests/e2e/installed_state_probe.py --az "$AZ" \
+            --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$RG" \
+            --instance-id "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$RG/providers/Microsoft.IoTOperations/instances/$INSTANCE_NAME" \
+            --identity-label "$PROBE_IDENTITY" --transport az --public-report --max-seconds "$MAX_SECONDS" \
+            --capture-fail --fail-capture-id "$CAPTURE_ID" \
+            --fail-ledger "$RUNNER_TEMP/installed-state-probe-private/floor-ledger.jsonl" \
+            --output "$RUNNER_TEMP/installed-state-probe/$AIO_RELEASE-$PROBE_IDENTITY.json"
+
+      - name: Retain the installed state probe reports
+        if: always() && steps.probe-target.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installed-state-probe-${{ matrix.aio-release }}-secretsync-${{ matrix.secret-sync-mode }}-opcua-${{ matrix.opcua-mode }}
+          path: ${{ runner.temp }}/installed-state-probe/
+          if-no-files-found: warn
+          retention-days: 30
+
+      # The probe identities used their own folders. Signing in again keeps the
+      # main session explicit before the remaining phases and teardown. The
+      # reader leg runs first, so no leg ran when the plan skipped it.
+      - name: Sign in again as the main E2E identity after the state probe
+        if: always() && steps.probe-budget.outputs.reader == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Each probe deletes the deployment records of its fail() templates and
+      # reports whether that worked. As the main E2E identity, this handles
+      # only the names that a probe in this attempt recorded before it
+      # submitted them and did not confirm gone. ARM can still create a record
+      # after an ambiguous submission, so it checks each name up to
+      # RETRY_ROUNDS times and deletes the record once it exists.
+      - name: Remove deployment records left by the state probe
+        if: always() && steps.probe-budget.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        env:
+          RG: ${{ steps.names.outputs.rg }}
+          CAPTURE_ID: ${{ steps.probe-budget.outputs.capture-id }}
+          RETRY_ROUNDS: "3"
+          RETRY_SECONDS: "60"
+        run: |
+          set -euo pipefail
+          umask 077
+          private="$RUNNER_TEMP/installed-state-probe-private"
+          mkdir -p "$private"
+          python3 -I - "$private" "isp-$CAPTURE_ID-" > "$private/remaining-records.txt" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          root, prefix = Path(sys.argv[1]), sys.argv[2]
+          allowed = re.compile(re.escape(prefix) + r"(?:deploy|floor)-(?:parameters|existing)")
+          submitted, absent = set(), set()
+          for ledger in sorted(root.glob("*-ledger.jsonl")):
+              for line in ledger.read_text(encoding="utf-8").splitlines():
+                  try:
+                      entry = json.loads(line)
+                  except ValueError:
+                      continue
+                  name = entry.get("name") if isinstance(entry, dict) else None
+                  if not isinstance(name, str) or not allowed.fullmatch(name):
+                      continue
+                  if entry.get("state") == "submitted":
+                      submitted.add(name)
+                  elif entry.get("state") == "absent":
+                      absent.add(name)
+          for name in sorted(submitted - absent):
+              print(name)
+          PY
+          pending=()
+          while IFS= read -r name; do
+            name=${name%$'\r'}
+            pending+=("$name")
+          done < "$private/remaining-records.txt"
+          deleted=0 call=0
+          for ((round = 1; round <= RETRY_ROUNDS; round++)); do
+            (( ${#pending[@]} > 0 )) || break
+            waiting=()
+            for name in "${pending[@]}"; do
+              call=$((call + 1))
+              if az deployment group show --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$RG" \
+                --name "$name" --output none --only-show-errors > "$private/show-$call.out" 2> "$private/show-$call.err" &&
+                az deployment group delete --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$RG" \
+                --name "$name" --only-show-errors > "$private/delete-$call.out" 2> "$private/delete-$call.err"; then
+                deleted=$((deleted + 1))
+              else
+                waiting+=("$name")
+              fi
+            done
+            pending=("${waiting[@]}")
+            if (( ${#pending[@]} > 0 && round < RETRY_ROUNDS )); then
+              sleep "$RETRY_SECONDS"
+            fi
+          done
+          echo "Deleted $deleted recorded state probe deployment record(s). ${#pending[@]} recorded name(s) remain unconfirmed."
+
+      # Each probe cell reports every leg, run or not, and the install test
+      # counts, with no IDs, names or provider text.
+      - name: Summarize the installed state probe
+        if: always() && inputs.probe-installed-state && inputs.scenario == 'aio' && needs.prep.outputs.published-mode != 'true' && env.CANDIDATE_MODE != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        env:
+          AIO_RELEASE: ${{ matrix.aio-release }}
+          SECRET_SYNC_MODE: ${{ matrix.secret-sync-mode }}
+          READER_OUTCOME: ${{ steps.probe-reader.outcome }}
+          DEPLOY_OUTCOME: ${{ steps.probe-deploy.outcome }}
+          FLOOR_OUTCOME: ${{ steps.probe-floor.outcome }}
+          READER_PLANNED: ${{ steps.probe-budget.outputs.reader }}
+          DEPLOY_PLANNED: ${{ steps.probe-budget.outputs.deploy }}
+          FLOOR_PLANNED: ${{ steps.probe-budget.outputs.floor }}
+        run: |
+          set -euo pipefail
+          python3 -I tests/e2e/installed_state_probe.py summarize --release "$AIO_RELEASE" \
+            --reports "$RUNNER_TEMP/installed-state-probe" \
+            --junit "e2e-results-${AIO_RELEASE}-secretsync-${SECRET_SYNC_MODE}-opcua-${E2E_OPCUA_MODE}.xml" \
+            --leg reader "$READER_OUTCOME" "$READER_PLANNED" \
+            --leg deploy "$DEPLOY_OUTCOME" "$DEPLOY_PLANNED" \
+            --leg deploy-azure-cli-floor "$FLOOR_OUTCOME" "$FLOOR_PLANNED" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy AIO through the published engine and package
         id: deploy
@@ -2373,7 +2774,7 @@ jobs:
           PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && needs.prep.outputs.published-mode != 'true'
+        if: always() && needs.prep.outputs.published-mode != 'true' && !inputs.probe-installed-state
         with:
           name: e2e-results-${{ matrix.aio-release }}-secretsync-${{ matrix.secret-sync-mode }}-opcua-${{ matrix.opcua-mode }}
           path: e2e-results-${{ matrix.aio-release }}-secretsync-${{ matrix.secret-sync-mode }}-opcua-${{ matrix.opcua-mode }}.xml
@@ -2465,7 +2866,7 @@ jobs:
             --junitxml="e2e-results-${AIO_RELEASE_FROM}-to-${AIO_RELEASE_TO}-secretsync-${SECRET_SYNC_MODE}-opcua-${E2E_OPCUA_MODE}.xml"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && needs.prep.outputs.upgrade-to != '' && needs.prep.outputs.upgrade-to != matrix.aio-release
+        if: always() && needs.prep.outputs.upgrade-to != '' && needs.prep.outputs.upgrade-to != matrix.aio-release && !inputs.probe-installed-state
         with:
           name: e2e-results-${{ matrix.aio-release }}-to-${{ needs.prep.outputs.upgrade-to }}-secretsync-${{ matrix.secret-sync-mode }}-opcua-${{ matrix.opcua-mode }}
           path: e2e-results-${{ matrix.aio-release }}-to-${{ needs.prep.outputs.upgrade-to }}-secretsync-${{ matrix.secret-sync-mode }}-opcua-${{ matrix.opcua-mode }}.xml

@@ -39,7 +39,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Requires native
 def _functions(*names):
     source = SCRIPT.read_text(encoding="utf-8")
     bodies = []
-    for name in dict.fromkeys(("Read-NodeAcl", *names)):
+    for name in dict.fromkeys(("Read-NodeAcl", "Clear-ToolEnvironment", "Restore-ToolEnvironment", *names)):
         found = re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", source)
         assert found, f"The production {name} helper is missing."
         bodies.append(found.group())
@@ -210,6 +210,98 @@ def test_native_uv_invocation_isolates_policy_and_restores_caller_settings(
     assert (result.returncode == 0) is accepted, result.stdout + result.stderr
     assert marker.exists() is accepted
     assert value not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("fault", [None, "version", "enrollment"])
+def test_native_siteops_calls_run_without_the_callers_python_settings(tmp_path, fault):
+    source = SCRIPT.read_text(encoding="utf-8")
+    start, end = "    $siteops = Native 'siteops.exe'\n", "    if ($assets -eq $download) {\n"
+    assert source.count(start) == 1 and source.count(end) == 1
+    block = start + source.split(start, 1)[1].split(end, 1)[0]
+    log = tmp_path / "siteops.log"
+    tool = tmp_path / "siteops.cmd"
+    # Records every Python, virtual environment and Conda setting that reaches the command.
+    tool.write_text(
+        "@echo off\n"
+        'set PYTHON>>"%TEST_LOG%" 2>nul\n'
+        'set VIRTUAL_ENV>>"%TEST_LOG%" 2>nul\n'
+        'set CONDA_PREFIX>>"%TEST_LOG%" 2>nul\n'
+        'echo call %*>>"%TEST_LOG%"\n'
+        'if "%~1"=="--version" (echo siteops %TEST_REPORTED%& exit /b 0)\n'
+        "exit /b %TEST_ENROLL_EXIT%\n",
+        encoding="ascii",
+    )
+    caller = {
+        "PYTHONPATH": str(tmp_path / "caller-path"),
+        "PYTHONHOME": str(tmp_path / "caller-home"),
+        "PYTHONSTARTUP": str(tmp_path / "caller-startup.py"),
+        "PythonSafePath": "1",
+        "VIRTUAL_ENV": str(tmp_path / "caller-venv"),
+        "CONDA_PREFIX": str(tmp_path / "caller-conda"),
+    }
+    wrapper = tmp_path / "siteops-calls.ps1"
+    wrapper.write_text(
+        _functions()
+        + r"""
+function Native([string]$Name) {
+    if ($Name -ceq 'siteops.exe') { return $env:TEST_SITEOPS }
+    throw 'Unexpected native tool selection.'
+}
+function Stage([string]$Message) { Write-Host $Message }
+function Save-CommandDirectory { throw 'The saved PATH must stay unchanged.' }
+function Write-PathSteps { }
+function Find-EarlierSiteOps { $null }
+$expectedCommand = $env:TEST_SITEOPS
+$commandDirectory = Split-Path -Parent $env:TEST_SITEOPS
+$version = '1.2.3'
+$NoModifyPath = $true
+$uv = 'unused'
+$EnrollSource = 'demo'
+$Repository = 'example/publisher'
+try {
+"""
+        + block
+        + r"""
+    Write-Host 'BLOCK_COMPLETED'
+} catch {
+    Write-Host "BLOCK_FAILED: $_"
+}
+foreach ($name in $env:TEST_NAMES.Split(',')) {
+    Write-Host "AFTER $name=$([Environment]::GetEnvironmentVariable($name))"
+}
+""",
+        encoding="utf-8",
+    )
+    environment = {
+        key: item for key, item in os.environ.items()
+        if not key.upper().startswith(("PYTHON", "UV_")) and key.upper() not in {"VIRTUAL_ENV", "CONDA_PREFIX"}
+    }
+    environment.update(caller)
+    environment.update({
+        "TEST_SITEOPS": str(tool),
+        "TEST_LOG": str(log),
+        "TEST_REPORTED": "9.9.9" if fault == "version" else "1.2.3",
+        "TEST_ENROLL_EXIT": "3" if fault == "enrollment" else "0",
+        "TEST_NAMES": ",".join(caller),
+    })
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper)],
+        env=environment, cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = log.read_text(encoding="ascii").splitlines()
+    enroll = "call source enroll demo --source github:example/publisher"
+    assert calls == (["call --version"] if fault == "version" else ["call --version", enroll])
+    expected = {
+        None: "BLOCK_COMPLETED",
+        "version": "BLOCK_FAILED: The exposed siteops command does not match the selected build.",
+        "enrollment": "BLOCK_FAILED: The approved source could not be enrolled.",
+    }[fault]
+    assert expected in result.stdout, result.stdout + result.stderr
+    # The caller's own session keeps every setting, including after a failure.
+    assert [line for line in result.stdout.splitlines() if line.startswith("AFTER ")] == [
+        f"AFTER {name}={value}" for name, value in caller.items()
+    ]
 
 
 def test_windows_install_uses_the_authenticated_helper_and_native_uv():

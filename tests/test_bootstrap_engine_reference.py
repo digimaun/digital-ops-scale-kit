@@ -315,7 +315,10 @@ function Test-Verify {
 @pytest.mark.skipif(sys.platform != "win32", reason="Native PowerShell source enrollment.")
 def test_windows_enrollment_delegates_to_siteops_and_refuses_other_builds(tmp_path):
     source = (BOOTSTRAP / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
-    assert '    if ($EnrollSource) {\n        & $siteops source enroll $EnrollSource --source "github:$Repository"\n' in source
+    assert (
+        '    if ($EnrollSource) {\n        $callerEnvironment = Clear-ToolEnvironment\n        try {\n'
+        '            & $siteops source enroll $EnrollSource --source "github:$Repository"\n'
+    ) in source
     assert "--trust-policy" not in source and "trusted-root" not in source
     result = subprocess.run([
         shutil.which("powershell.exe"), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",

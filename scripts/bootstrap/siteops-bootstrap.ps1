@@ -494,6 +494,31 @@ function Get-RuntimeFailure([string[]]$Report, [string]$Version) {
     }
     return "CPython $Version could not be provisioned through uv. $remedy"
 }
+# The caller's Python settings, and with -Uv its uv settings outside -Keep, would change a tool this
+# script starts. This removes them and returns what it removed for Restore-ToolEnvironment.
+function Clear-ToolEnvironment([switch]$Uv, [string[]]$Keep) {
+    $saved = @{}
+    foreach ($item in Get-ChildItem Env:) {
+        if (($Uv -and $item.Name -like 'UV_*') -or $item.Name -like 'PYTHON*' -or
+            $item.Name -in @('VIRTUAL_ENV', 'CONDA_PREFIX')) {
+            $saved[$item.Name] = $item.Value
+        }
+    }
+    try {
+        foreach ($name in $saved.Keys) {
+            if ($name -notin $Keep) { [Environment]::SetEnvironmentVariable($name, $null) }
+        }
+    } catch {
+        Restore-ToolEnvironment $saved
+        throw
+    }
+    return $saved
+}
+function Restore-ToolEnvironment([hashtable]$Saved) {
+    foreach ($name in $Saved.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $Saved[$name])
+    }
+}
 # -Runtime names the CPython version that a python install provisions, so its failure names a cause.
 function Invoke-Uv([string]$Executable, [string[]]$Arguments, [string]$Runtime) {
     if ($env:UV_INSECURE_HOST -or $env:UV_PYTHON_DOWNLOADS_JSON_URL -or
@@ -508,21 +533,11 @@ function Invoke-Uv([string]$Executable, [string[]]$Arguments, [string]$Runtime) 
             Fail 'Select an approved HTTPS Python runtime mirror.'
         }
     }
-    $retained = @(
+    $saved = Clear-ToolEnvironment -Uv -Keep @(
         'UV_TOOL_DIR', 'UV_TOOL_BIN_DIR', 'UV_PYTHON_INSTALL_DIR', 'UV_PYTHON_INSTALL_MIRROR'
     )
-    $saved = @{}
-    foreach ($item in Get-ChildItem Env:) {
-        if ($item.Name -like 'UV_*' -or $item.Name -like 'PYTHON*' -or
-            $item.Name -in @('VIRTUAL_ENV', 'CONDA_PREFIX')) {
-            $saved[$item.Name] = $item.Value
-        }
-    }
     $previousPreference = $ErrorActionPreference
     try {
-        foreach ($name in $saved.Keys) {
-            if ($name -notin $retained) { [Environment]::SetEnvironmentVariable($name, $null) }
-        }
         if ($script:UvCacheDir) { $env:UV_CACHE_DIR = $script:UvCacheDir }
         $ErrorActionPreference = 'Continue'
         $global:LASTEXITCODE = 1
@@ -545,9 +560,7 @@ function Invoke-Uv([string]$Executable, [string[]]$Arguments, [string]$Runtime) 
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previousPreference
-        foreach ($name in $saved.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $saved[$name])
-        }
+        Restore-ToolEnvironment $saved
         if (-not $saved.ContainsKey('UV_CACHE_DIR')) {
             [Environment]::SetEnvironmentVariable('UV_CACHE_DIR', $null)
         }
@@ -1379,11 +1392,15 @@ try {
         Fail 'The exposed siteops command does not match the selected build.'
     }
     $previousPreference = $ErrorActionPreference
+    $callerEnvironment = Clear-ToolEnvironment
     try {
         $ErrorActionPreference = 'Continue'
         $observed = & $siteops --version 2>$null
         $versionExit = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $previousPreference }
+    } finally {
+        $ErrorActionPreference = $previousPreference
+        Restore-ToolEnvironment $callerEnvironment
+    }
     if ($versionExit -ne 0 -or $observed -cne "siteops $version") {
         Fail 'The exposed siteops command does not match the selected build.'
     }
@@ -1421,8 +1438,12 @@ try {
     }
     Stage 'For native removal, run uv tool uninstall siteops.'
     if ($EnrollSource) {
-        & $siteops source enroll $EnrollSource --source "github:$Repository"
-        if ($LASTEXITCODE -ne 0) { Fail 'The approved source could not be enrolled.' }
+        $callerEnvironment = Clear-ToolEnvironment
+        try {
+            & $siteops source enroll $EnrollSource --source "github:$Repository"
+            $enrollExit = $LASTEXITCODE
+        } finally { Restore-ToolEnvironment $callerEnvironment }
+        if ($enrollExit -ne 0) { Fail 'The approved source could not be enrolled.' }
     }
     if ($assets -eq $download) {
         if (Test-Path -LiteralPath $cache) {

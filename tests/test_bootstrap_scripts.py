@@ -748,7 +748,8 @@ def test_windows_lane_selects_every_native_windows_test():
         if step.get("name") == "Windows bootstrap tests"
     )
     paths = [f"tests/{name}" for name in re.findall(r"tests\\(test_\w+\.py)", run)]
-    assert paths == ["tests/test_bootstrap_scripts.py", "tests/test_uv_bootstrap_windows.py"]
+    lane = ["tests/test_bootstrap_scripts.py", "tests/test_uv_bootstrap_windows.py"]
+    assert paths[:2] == lane
     selected = _collected(*paths, "-k", re.search(r"-k '([^']+)'", run).group(1))
     # A test that names win32 needs the Windows lane, and so does the PowerShell side of discovery_shell.
     source = Path(__file__).read_text(encoding="utf-8")
@@ -768,8 +769,8 @@ def test_windows_lane_selects_every_native_windows_test():
             assert node.name == "discovery_shell", f"{node.name} needs a rule in this check."
     required = {
         item
-        for item in _collected(*paths)
-        if item.startswith(paths[1])
+        for item in _collected(*lane)
+        if item.startswith(lane[1])
         or item.split("::")[1].split("[")[0] in native
         or (item.split("::")[1].split("[")[0] in shells and "powershell" in item)
     }

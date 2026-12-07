@@ -3,6 +3,12 @@
 import signal
 import subprocess
 
+import pytest
+
+from siteops import process_supervision
+
+_POPEN = subprocess.Popen
+
 
 class StubbornProcess:
     """A process that never finishes on its own and exits only on the stop requests it honors.
@@ -39,3 +45,45 @@ class StubbornProcess:
             self.unbounded_waits += timeout is None
             raise subprocess.TimeoutExpired("stubborn process", timeout)
         return self.returncode
+
+
+class _SupervisedDoubles:
+    """Supervise a real process as production does, and a process double by its own kill and wait.
+
+    A double has no operating system handle to place in a job or session, so
+    stopping its tree ends the double alone, which is all a double can record.
+    """
+
+    def __init__(self, tree):
+        self._tree = tree
+
+    def popen_options(self):
+        return self._tree.popen_options()
+
+    def assign_and_resume(self, process):
+        if isinstance(process, _POPEN):
+            self._tree.assign_and_resume(process)
+
+    def is_done(self, process):
+        return self._tree.is_done(process) if isinstance(process, _POPEN) else process.poll() is not None
+
+    def stop(self, process):
+        if isinstance(process, _POPEN):
+            self._tree.stop(process)
+            return
+        if process.poll() is None:
+            process.kill()
+        try:
+            process.wait(timeout=process_supervision.STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise process_supervision.ProcessSupervisionError("The process double did not stop.") from None
+
+    def close(self):
+        self._tree.close()
+
+
+@pytest.fixture(autouse=True)
+def supervised_process_doubles(monkeypatch):
+    """Let a process double stand in wherever production supervises a process tree."""
+    create = process_supervision.process_tree
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: _SupervisedDoubles(create()))

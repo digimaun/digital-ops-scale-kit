@@ -182,22 +182,23 @@ hold resolved parameter values.
 ## warning.arc-proxy-stop-forced
 
 A kubectl step's Arc proxy did not stop on request as the step ended, so Site
-Ops tried to end the `az connectedk8s proxy` process it started, then observed
-that this process exited. The message on stderr says what Site Ops observed:
-whether its request to stop reached the proxy, and whether Site Ops ended the
-process or the process exited after Site Ops could not end it. Site Ops
-observes only that process. A process the proxy started, such as the one that
-holds the connection, can still be running, holding a local port and a
-connection to the cluster. When no Site Ops command is running, look for one
-and stop it. The step's outcome is unchanged. A local run names the cluster on
-stderr. Redacted output names no cluster.
+Ops tried to end the `az connectedk8s proxy` process it started, with every
+process that one started, then observed that this process exited. The
+message on stderr says what Site Ops observed: whether its request to stop
+reached the proxy, and whether Site Ops ended the proxy and every process it
+started or the proxy exited after Site Ops could not end it. In that second
+case a process the proxy started, such as the one that holds the connection,
+can still be running, holding a local port and a connection to the cluster.
+When no Site Ops command is running, look for one and stop it. The step's
+outcome is unchanged. A local run names the cluster on stderr. Redacted
+output names no cluster.
 
 ## warning.arc-proxy-exit-unconfirmed
 
 Site Ops could not confirm that a kubectl step's Arc proxy exited. Either the
-`az connectedk8s proxy` process it started outlived the forced stop, or the
-request to stop it failed.
-That process may still be running, holding a local port and a connection to
+`az connectedk8s proxy` process it started, or a process that one started,
+outlived the forced stop, or the request to stop it failed.
+Such a process may still be running, holding a local port and a connection to
 the cluster. When no Site Ops command is running, find it and stop it, with any
 process it started. A local run names the cluster on stderr. The step's
 outcome is unchanged.

@@ -31,6 +31,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, TextIO
 
+from siteops import process_supervision
 from siteops.diagnostics import (
     ARC_PROXY_EXIT_UNCONFIRMED,
     ARC_PROXY_STOP_FORCED,
@@ -875,16 +876,16 @@ def _arc_proxy_timeout_message(port: int, *, bound: bool, wait: int) -> str:
     )
 
 
-# A stop that needed a kill, or whose end Site Ops cannot confirm, is an
+# A stop that needed force, or whose end Site Ops cannot confirm, is an
 # operator-visible warning. The text names the cluster only when output is
 # not redacted, and never a kubeconfig path. It states only what Site Ops
-# observed of the `az connectedk8s proxy` process it started, and nothing
-# about the processes that one started.
+# observed: whether its request reached the proxy, and whether it confirmed
+# that the forced stop ended the proxy and every process the proxy started.
 def _warn_arc_proxy_stop_forced(cluster_name: str, *, asked: bool, ended: bool) -> None:
     """Report a launcher that exited only after Site Ops tried to end it.
 
     `asked` is whether the stop request reached it, and `ended` whether Site
-    Ops's own kill succeeded before the exit was observed.
+    Ops confirmed that it ended the launcher and every process it started.
     """
     redacted = is_redaction_enabled()
     proxy = "an Arc proxy" if redacted else f"the Arc proxy for cluster '{cluster_name}'"
@@ -893,18 +894,23 @@ def _warn_arc_proxy_stop_forced(cluster_name: str, *, asked: bool, ended: bool) 
     def sentence(text: str) -> str:
         return text[:1].upper() + text[1:]
 
+    remaining = "A process that the proxy started can still be running."
     if asked and ended:
-        observed = f"{sentence(proxy)} did not stop when asked, so Site Ops ended {launcher}."
+        message = (
+            f"{sentence(proxy)} did not stop when asked, so Site Ops ended it and every process it started."
+        )
     elif asked:
-        observed = (
+        message = (
             f"{sentence(proxy)} did not stop when asked, and Site Ops could not end it. "
-            f"{sentence(launcher)} has since exited."
+            f"{sentence(launcher)} has since exited. {remaining}"
         )
     elif ended:
-        observed = f"Site Ops could not ask {proxy} to stop, so it ended {launcher}."
+        message = f"Site Ops could not ask {proxy} to stop, so it ended it and every process it started."
     else:
-        observed = f"Site Ops could not ask {proxy} to stop or end it. {sentence(launcher)} has since exited."
-    message = f"{observed} A process that the proxy started can still be running."
+        message = (
+            f"Site Ops could not ask {proxy} to stop or end it. {sentence(launcher)} has since exited. "
+            f"{remaining}"
+        )
     warn(logger, ARC_PROXY_STOP_FORCED, message if redacted else scrub_for_output(message))
 
 
@@ -927,49 +933,55 @@ def _launcher_exited(process: subprocess.Popen) -> bool:
         return False
 
 
-def _stop_arc_proxy(process: subprocess.Popen, cluster_name: str) -> None:
-    """Ask the proxy's process group to stop, then end the launcher if it does not.
+def _stop_arc_proxy(
+    process: subprocess.Popen, cluster_name: str, tree: process_supervision.ProcessTree,
+) -> None:
+    """Ask a running proxy to stop, then end it and every process it started.
 
-    Ordinary failures of the stop request, the kill and the wait are handled
+    The request goes to the proxy's process group: CTRL+BREAK on Windows and
+    SIGTERM elsewhere. Whatever the launcher does, its supervised tree is then
+    stopped, so no process the proxy started keeps the local port or the
+    cluster connection. A launcher that did not exit when asked is reported
+    with what Site Ops observed, and a tree whose end Site Ops cannot confirm
+    is reported as unconfirmed. Ordinary failures of these steps are handled
     here, so the caller's cleanup and the step's outcome survive them. An
-    interrupt still propagates. A launcher that exits only after Site Ops
-    tried to end it is reported with what Site Ops observed, and one whose
-    exit is not observed is reported as unconfirmed. Both observe the launcher
-    only: `Popen.kill` and `Popen.wait` cover the process Site Ops started,
-    not the processes it started in turn.
+    interrupt still propagates.
     """
     logger.debug("Terminating Arc proxy...")
     asked = True
+    exited = _launcher_exited(process)
+    if not exited:
+        try:
+            if os.name == "nt":
+                # CTRL+BREAK reaches every process in the proxy's console group.
+                process.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                # SIGTERM reaches every process in the proxy's session group.
+                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+            process.wait(timeout=5)
+            exited = True
+        except subprocess.TimeoutExpired:
+            pass
+        except Exception as error:
+            logger.debug("Arc proxy stop request failed." if is_redaction_enabled()
+                         else f"Arc proxy stop request failed: {error}")
+            exited = _launcher_exited(process)
+            if not exited:
+                asked = False
     try:
-        if os.name == "nt":
-            # CTRL+BREAK reaches every process in the proxy's console group.
-            process.send_signal(signal.CTRL_BREAK_EVENT)
-        else:
-            # SIGTERM reaches every process in the proxy's session group.
-            os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-        process.wait(timeout=5)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    except Exception as error:
-        logger.debug("Arc proxy stop request failed." if is_redaction_enabled()
-                     else f"Arc proxy stop request failed: {error}")
-        if _launcher_exited(process):
-            return
-        asked = False
-    try:
-        process.kill()
+        tree.stop(process)
     except Exception as error:
         ended = False
         logger.debug("Arc proxy termination failed." if is_redaction_enabled()
-                     else f"Failed to kill proxy process: {error}")
+                     else f"Failed to end the Arc proxy: {error}")
     else:
         ended = True
-        try:
-            process.wait(timeout=5)
-        except Exception as error:
-            logger.debug("Arc proxy exit not observed." if is_redaction_enabled()
-                         else f"Arc proxy exit not observed: {error}")
+    if exited:
+        # A launcher that stopped on request needs a report only when a
+        # process it started may remain.
+        if not ended:
+            _warn_arc_proxy_exit_unconfirmed(cluster_name)
+        return
     if not _launcher_exited(process):
         _warn_arc_proxy_exit_unconfirmed(cluster_name)
         return
@@ -1100,16 +1112,8 @@ def _run_local_az(
 ) -> subprocess.CompletedProcess[str] | None:
     """Run one local `az` query with empty stdin, or return None if it cannot finish."""
     try:
-        return subprocess.run(
-            prepare_process_args([str(az_path), *args]),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=timeout,
-            env=azure_cli_environment(),
+        return process_supervision.run_text(
+            [str(az_path), *args], timeout=timeout, env=azure_cli_environment(), tool="Azure CLI",
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -1370,22 +1374,14 @@ class AzCliExecutor:
         logger.debug(f"Executing: {cmd_display}")
 
         try:
-            # Decode as UTF-8 rather than the locale encoding. `az` emits UTF-8,
-            # and a byte the locale cannot represent otherwise raises inside
-            # subprocess's reader thread, which surfaces as `stdout=None` rather
-            # than as an error. Empty stdin makes an `az` question fail at once
-            # rather than wait for an answer nobody can see. A Windows password
+            # The whole Azure CLI process tree stops at the timeout, an output
+            # limit or an interrupt before this returns. Output is UTF-8, and a
+            # byte the locale cannot represent becomes U+FFFD rather than an
+            # error. Empty stdin makes an `az` question fail at once rather
+            # than wait for an answer nobody can see. A Windows password
             # prompt reads the console directly and is the exception.
-            result = subprocess.run(
-                prepare_process_args(cmd),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=timeout,
-                env=azure_cli_environment(),
+            result = process_supervision.run_text(
+                cmd, timeout=timeout, env=azure_cli_environment(), tool="Azure CLI",
             )
             stdout, stderr = result.stdout or "", result.stderr or ""
             return ToolCallResult(result.returncode == 0, stdout, stderr,
@@ -1393,6 +1389,9 @@ class AzCliExecutor:
         except subprocess.TimeoutExpired:
             return ToolCallResult(False, stderr=ENGINE_TIMEOUT_SENTINEL.format(timeout=timeout),
                                   diagnostic=ProviderFailure("timeout"))
+        except (process_supervision.OutputLimitError, process_supervision.ProcessSupervisionError) as e:
+            # Azure CLI may have sent its request, so the outcome is unknown.
+            return ToolCallResult(False, stderr=str(e), diagnostic=OTHER_FAILURE)
         except OSError as e:
             return ToolCallResult(False, stderr=f"Failed to execute az command: {e}",
                                   diagnostic=ProviderFailure("tool-unavailable"))
@@ -1518,6 +1517,7 @@ class AzCliExecutor:
             return
 
         proxy_process: subprocess.Popen | None = None
+        proxy_tree: process_supervision.ProcessTree | None = None
         drainer: _ProxyOutputDrainer | None = None
         allocated_port: int | None = None
         # A slot stays held until the attempt sequence ends, so a retry cannot
@@ -1578,17 +1578,15 @@ class AzCliExecutor:
 
                 # Empty stdin: without it, a missing connectedk8s extension
                 # makes az ask to install it and wait for an answer that never
-                # comes, until the readiness deadline expires. The proxy gets
-                # its own process group so it can be stopped as one: a new
-                # group on Windows for CTRL_BREAK_EVENT, and a new session on
-                # other platforms. `start_new_session` runs setsid in the child
-                # without the Python callback that `preexec_fn` runs between
-                # fork and exec, which is unsafe while Sites run on threads.
-                process_group = (
-                    {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-                    if os.name == "nt"
-                    else {"start_new_session": True}
-                )
+                # comes, until the readiness deadline expires. The proxy and
+                # every process it starts form one supervised tree, so cleanup
+                # can ask the tree to stop and then end all of it: a job in a
+                # new process group on Windows, which can receive
+                # CTRL_BREAK_EVENT, and a new session on other platforms.
+                # `start_new_session` runs setsid in the child without the
+                # Python callback that `preexec_fn` runs between fork and exec,
+                # which is unsafe while Sites run on threads.
+                proxy_tree = process_supervision.process_tree()
                 proxy_process = subprocess.Popen(
                     prepare_process_args(cmd),
                     stdin=subprocess.DEVNULL,
@@ -1598,8 +1596,15 @@ class AzCliExecutor:
                     encoding="utf-8",
                     errors="replace",
                     env=azure_cli_environment(),
-                    **process_group,
+                    **proxy_tree.popen_options(),
                 )
+                try:
+                    proxy_tree.assign_and_resume(proxy_process)
+                except process_supervision.ProcessSupervisionError:
+                    # The launcher never ran, so ending it is its whole stop.
+                    proxy_tree.stop(proxy_process)
+                    proxy_process = None
+                    raise
 
                 # Drain from the moment the process exists, so it can never
                 # block on a full pipe.
@@ -1665,8 +1670,17 @@ class AzCliExecutor:
                         f"in use, retrying with next slot "
                         f"(attempt {attempt + 1}/{attempts})"
                     )
+                    # The launcher has exited. Anything it started ends with its tree.
+                    try:
+                        proxy_tree.stop(proxy_process)
+                    except Exception as error:
+                        logger.debug("Arc proxy cleanup before a retry failed." if is_redaction_enabled()
+                                     else f"Arc proxy cleanup before a retry failed: {error}")
+                    finally:
+                        proxy_tree.close()
                     allocated_port = None
                     proxy_process = None
+                    proxy_tree = None
                     drainer = None
                     continue
 
@@ -1703,17 +1717,22 @@ class AzCliExecutor:
 
         finally:
             try:
-                if proxy_process is not None and not _launcher_exited(proxy_process):
-                    _stop_arc_proxy(proxy_process, cluster_name)
+                try:
+                    if proxy_process is not None:
+                        _stop_arc_proxy(proxy_process, cluster_name, proxy_tree)
+                finally:
+                    if proxy_tree is not None:
+                        proxy_tree.close()
             finally:
                 # Each cleanup stage runs even when an earlier one raises,
                 # including an interrupt, which still propagates afterwards.
                 try:
-                    # Join briefly to retire the readers. The proxy being down
-                    # does not guarantee end of stream, since a descendant it
-                    # started can still hold the write end, so this is best
-                    # effort. They are daemons bounded by their buffers, so one
-                    # that survives cannot block exit or grow without limit.
+                    # Join briefly to retire the readers. Once the tree has
+                    # stopped the pipes reach end of stream, but a descendant
+                    # that a failed stop left running can still hold a write
+                    # end, so this is best effort. They are daemons bounded by
+                    # their buffers, so one that survives cannot block exit or
+                    # grow without limit.
                     if drainer is not None:
                         drainer.join(timeout=2)
                 finally:

@@ -1717,6 +1717,8 @@ gh() { echo 'Unexpected authentication operation.' >&2; return 98; }
             "--repository", REPO, "--source-ref", "refs/heads/main", "--caller", "release.yaml",
         ]
     download_args = downloads.read_text().splitlines()
+    # A curl configuration file must not change the download.
+    assert download_args[0] == "-q"
     assert download_args[-1] == downloads_url("v1.0.0b8").removesuffix(ARCHIVE) + "siteops-bootstrap.sh"
     for option, value in (("--proto", "=https"), ("--proto-redir", "=https"),
                           ("--max-redirs", "3"), ("--max-time", "120")):
@@ -1778,6 +1780,7 @@ if ($env:CASE -eq 'acl-failed') {
     assert downloads.exists() is (case != "acl-failed")
     if downloads.exists():
         download_args = json.loads(downloads.read_text(encoding="utf-8-sig"))
+        assert download_args[0] == "-q"
         assert download_args[-1] == downloads_url("v1.0.0b8").removesuffix(ARCHIVE) + "siteops-bootstrap.ps1"
         for option, value in (("--proto", "=https"), ("--proto-redir", "=https"),
                               ("--max-redirs", "3"), ("--max-time", "120")):
@@ -1885,6 +1888,7 @@ def _requested_assets(case, filename):
 
 def _assert_bounded_downloads(calls):
     for call in calls:
+        assert call[0] == "-q"
         for option, value in (("--proto", "=https"), ("--proto-redir", "=https"),
                               ("--max-redirs", "3"), ("--max-time", "120")):
             assert call[call.index(option) + 1] == value

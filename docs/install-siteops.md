@@ -26,8 +26,12 @@ path.
 
 The bootstrap scripts support Windows x64 and x64 Linux distributions based
 on glibc, such as Ubuntu 24.04, Ubuntu 26.04 and Azure Cloud Shell. Install
-`curl` and GitHub CLI 2.95 or newer first. The scripts never use
-administrator rights or install OS packages. Select an
+`curl` and GitHub CLI 2.95 or newer first. The scripts need no
+administrator rights and install no OS packages. Run them as your own
+user: the Linux script refuses to run through `sudo`, and the Windows
+script reports an elevated terminal. Run the PowerShell script with
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File`, as the examples
+do, so its changes stay in that process. Select an
 exact approved release. Its release notes provide complete commands with the
 tag, source commit, publisher and script digest already filled in.
 Do not use a floating branch or `latest` as installation
@@ -71,14 +75,14 @@ Run the commands from your home directory or another directory that only you can
 Replace `<release>` with an approved release that includes an engine:
 
 ```bash
-curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
   --tlsv1.2 --output siteops-bootstrap.sh \
   "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.sh" &&
 bash siteops-bootstrap.sh --release "<release>"
 ```
 
 ```powershell
-curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+curl.exe -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
   --tlsv1.2 --output siteops-bootstrap.ps1 `
   "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"
 if ($LASTEXITCODE -eq 0) {
@@ -91,6 +95,10 @@ tag in the script's release argument.
 
 If a release's bootstrap requires a source commit, use its explicit release
 notes command instead.
+
+Every `curl` command starts with `-q`, which keeps a personal curl
+configuration file such as `.curlrc` from changing the download. Proxy and
+certificate settings from the environment and the system still apply.
 
 The short command downloads the script over HTTPS and runs it before anything
 is authenticated. It trusts the official HTTPS endpoint and the complete
@@ -185,8 +193,8 @@ bash ./siteops-bootstrap.sh --content-release "<content-release-tag>" \
 ```
 
 ```powershell
-.\siteops-bootstrap.ps1 -ContentRelease "<content-release-tag>" `
-  -SourceCommit "<content-source-commit>"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\siteops-bootstrap.ps1 `
+  -ContentRelease "<content-release-tag>" -SourceCommit "<content-source-commit>"
 ```
 
 Obtain and approve the bootstrap itself through one of the routes above.
@@ -241,9 +249,9 @@ Linux:
   download="$(mktemp -d)"; chmod 700 "$download"
   script="$download/siteops-bootstrap.sh"
   url="https://github.com/Azure/digital-ops-scale-kit/releases/download/${tag//\//%2F}/"
-  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+  curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --tlsv1.2 --max-redirs 3 --max-time 120 --output "$script" "${url}siteops-bootstrap.sh"
-  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+  curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --tlsv1.2 --max-redirs 3 --max-time 120 --output "$script.attestation.jsonl" \
     "${url}siteops-bootstrap.sh.attestation.jsonl"
   repository="Azure/digital-ops-scale-kit"
@@ -276,7 +284,7 @@ Windows PowerShell:
   $script = Join-Path $download "siteops-bootstrap.ps1"
   $url = "https://github.com/Azure/digital-ops-scale-kit/releases/download/$([uri]::EscapeDataString($tag))/"
   foreach ($name in @("siteops-bootstrap.ps1", "siteops-bootstrap.ps1.attestation.jsonl")) {
-    & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+    & curl.exe -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
       --tlsv1.2 --max-redirs 3 --max-time 120 --output (Join-Path $download $name) ($url + $name)
     if ($LASTEXITCODE -ne 0) { throw "A bootstrap asset could not be downloaded." }
   }
@@ -488,7 +496,10 @@ explicitly selected. Do not assume a fixed command directory.
 ## Before you start
 
 Run as your ordinary user rather than as an administrator or with `sudo`, and
-keep downloaded files in a private directory. After consent, the bootstrap
+keep downloaded files in a private directory. The Linux bootstrap refuses to
+run through `sudo`. A root shell without `sudo`, as in a container, installs
+for root. On Windows an elevated terminal works, and the bootstrap says that
+it is elevated. After consent, the bootstrap
 provisions only uv and managed Python. Install `curl` and GitHub CLI first,
 through your organization's approved channels when software installation is
 centrally managed.

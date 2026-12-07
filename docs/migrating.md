@@ -218,6 +218,12 @@ exit codes do not change. If your automation fails on any diagnostic, check
 
 These need action only in uncommon cases.
 
+- `Run the installer as your own user, without sudo.`: the Linux bootstrap
+  now refuses to run through `sudo`, which would install Site Ops for root
+  with your settings. Run it as your own user. A root shell without `sudo`,
+  as in a container, still installs for root. On Windows an elevated
+  terminal still works, and the bootstrap says that it is elevated. See
+  [before you start](install-siteops.md#before-you-start).
 - `Warning: new terminals run`: the PowerShell bootstrap now adds uv's
   command directory to your user PATH, and warns when another `siteops`
   would run first. Add `-NoModifyPath` to keep your saved PATH. See

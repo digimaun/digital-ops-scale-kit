@@ -21,7 +21,7 @@ from tests.yaml_documents import cached_safe_load
 GUIDE = Path(__file__).resolve().parent.parent / "docs" / "install-siteops.md"
 INSTALL_HEADING = "### 1. Install Site Ops and approve the official source\n"
 CURL_FLAGS = [
-    "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
+    "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
     "--tlsv1.2",
 ]
 
@@ -134,7 +134,7 @@ def test_readme_bash_download_failure_never_executes_partial_script(tmp_path, do
     section = readme.split(INSTALL_HEADING, 1)[1].split("\n### 2.", 1)[0]
     (tmp_path / "bin").mkdir()
     write_executable(tmp_path / "bin" / "curl", """#!/usr/bin/env bash
-[[ "$*" == "--fail --silent --show-error --location --proto =https --proto-redir =https --tlsv1.2 --output siteops-bootstrap.sh https://github.com/Azure/digital-ops-scale-kit/releases/download/v1.2.3/siteops-bootstrap.sh" ]] || exit 99
+[[ "$*" == "-q --fail --silent --show-error --location --proto =https --proto-redir =https --tlsv1.2 --output siteops-bootstrap.sh https://github.com/Azure/digital-ops-scale-kit/releases/download/v1.2.3/siteops-bootstrap.sh" ]] || exit 99
 printf 'echo BOOTSTRAP_RAN\\n' > siteops-bootstrap.sh
 exit "$TEST_DOWNLOAD_EXIT"
 """)
@@ -197,7 +197,7 @@ if($errors.Count){throw 'The bootstrap does not parse.'}
     parsed = json.loads(result.stdout)
     assert [item["name"] for item in parsed["commands"]] == ["curl.exe", "powershell.exe"]
     assert parsed["commands"][0]["arguments"] == [
-        "--fail", "--silent", "--show-error", "--location", "--proto", "'=https'", "--proto-redir", "'=https'",
+        "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "'=https'", "--proto-redir", "'=https'",
         "--tlsv1.2", "--output", "siteops-bootstrap.ps1",
         '"https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"',
     ]
@@ -241,7 +241,7 @@ def test_hosted_bootstrap_guidance_matches_host_behavior():
         encoding="utf-8",
     )
     for phrase in (
-        "Azure Cloud Shell", "Ubuntu 26.04", "administrator rights or install OS packages",
+        "Azure Cloud Shell", "Ubuntu 26.04", "administrator rights and install no OS packages",
         "user private group", "Python managed by uv", "UV_PYTHON_INSTALL_MIRROR", "Codespace", "k3d",
         "connected to Azure Arc",
     ):
@@ -359,12 +359,30 @@ def test_short_guide_downloads_enforce_the_same_https_policy_as_release_notes():
         "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.sh",
     ]
     windows = _block(section, "powershell")
-    assert "curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https'" in windows
+    assert "curl.exe -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https'" in windows
     assert "--tlsv1.2 --output siteops-bootstrap.ps1" in windows
     content = _section("### Install the engine selected by a content release")
     assert "If you authenticated the script independently, keep the source commit" in " ".join(content.split())
     assert "locally staged reference" not in content
     assert "With an explicit commit, repeat installation" in " ".join(content.split())
+
+
+def test_every_windows_example_runs_the_bootstrap_in_its_own_process():
+    # A bootstrap run in the reader's session could change that session, so each example starts a new process.
+    surfaces = [GUIDE, GUIDE.parent.parent / "README.md",
+                GUIDE.parent.parent / "plugins" / "siteops" / "skills" / "install-siteops" / "SKILL.md"]
+    invocations = []
+    for surface in surfaces:
+        for block in re.findall(r"```powershell\n(.*?)\n```", surface.read_text(encoding="utf-8"), re.DOTALL):
+            invocations += [line for line in block.splitlines() if ".\\siteops-bootstrap.ps1" in line]
+    assert len(invocations) >= 4
+    for line in invocations:
+        assert "powershell.exe -NoProfile -ExecutionPolicy Bypass -File " in line, line
+    # A personal curl configuration file must not change any documented download.
+    for surface in surfaces:
+        for line in surface.read_text(encoding="utf-8").splitlines():
+            if re.search(r"\bcurl(\.exe)? --", line):
+                assert re.search(r"\bcurl(\.exe)? -q --", line), line
 
 
 def test_aio_migration_distinguishes_the_b6_pin_from_the_optional_2608_release():

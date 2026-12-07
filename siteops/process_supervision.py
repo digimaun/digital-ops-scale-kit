@@ -11,7 +11,9 @@ has stopped every process in the tree, whether the tool completed, reached its
 deadline, exceeded an output limit or was interrupted. When Site Ops cannot
 confirm that, the call raises `ProcessSupervisionError`, unless an interrupt
 is already propagating. The new tree also keeps a terminal's Ctrl+C from
-reaching the tool, so the caller decides when it stops.
+reaching the tool, so the caller decides when it stops. For the same reason a
+signal sent to Site Ops' process group does not reach the tool either, so a
+termination handler calls `stop_every_tree` to end every tree, on any thread.
 """
 
 from __future__ import annotations
@@ -65,6 +67,13 @@ class OutputLimitError(subprocess.SubprocessError):
         )
 
 
+def _owned_group(process: subprocess.Popen[Any]) -> int | None:
+    # A process Site Ops starts leads its own group, so its ID is never 0 or 1.
+    # Any other value would signal processes this call does not own.
+    group = process.pid
+    return group if type(group) is int and group > 1 else None
+
+
 class PosixProcessGroup:
     """Supervise a process that leads a new session, with every process in its group."""
 
@@ -73,16 +82,27 @@ class PosixProcessGroup:
         return {"start_new_session": True}
 
     def assign_and_resume(self, process: subprocess.Popen[Any]) -> None:
-        pass
+        _TREES.enter(self, process)
 
     def is_done(self, process: subprocess.Popen[Any]) -> bool:
         return process.poll() is not None
 
+    def kill(self, process: subprocess.Popen[Any]) -> bool:
+        """Send the group SIGKILL without waiting. Returns whether the group got it or was gone."""
+        group = _owned_group(process)
+        if group is None:
+            return False
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            return False
+        return True
+
     def stop(self, process: subprocess.Popen[Any]) -> None:
-        group = process.pid
-        # A process Site Ops starts leads its own group, so its ID is never 0
-        # or 1. Any other value would signal processes this call does not own.
-        if type(group) is not int or group <= 1:
+        group = _owned_group(process)
+        if group is None:
             raise ProcessSupervisionError(_unconfirmed("the process"))
         try:
             os.killpg(group, signal.SIGKILL)
@@ -96,7 +116,7 @@ class PosixProcessGroup:
             raise ProcessSupervisionError(_unconfirmed("the process")) from None
 
     def close(self) -> None:
-        pass
+        _TREES.leave(self)
 
 
 class JobAccounting(ctypes.Structure):
@@ -251,6 +271,7 @@ class WindowsJob:
                 raise ProcessSupervisionError(_unsupervised("the process"))
         finally:
             kernel.CloseHandle(snapshot)
+        _TREES.enter(self, process)
 
     def is_done(self, process: subprocess.Popen[Any]) -> bool:
         # A job handle does not signal when its processes exit normally.
@@ -260,6 +281,10 @@ class WindowsJob:
         ):
             raise ProcessSupervisionError(_unconfirmed("the process"))
         return accounting.active_processes == 0
+
+    def kill(self, process: subprocess.Popen[Any]) -> bool:
+        """End every process in the job without waiting. Returns whether Windows accepted that."""
+        return bool(self._handle and self._assigned and self._kernel.TerminateJobObject(self._handle, 1))
 
     def stop(self, process: subprocess.Popen[Any]) -> None:
         if not self._assigned:
@@ -299,6 +324,8 @@ class WindowsJob:
             time.sleep(min(_POLL_SECONDS, remaining))
 
     def close(self) -> None:
+        # Leave first, so a termination never ends this job through a closing handle.
+        _TREES.leave(self)
         if self._handle:
             self._kernel.CloseHandle(self._handle)
             self._handle = None
@@ -307,9 +334,109 @@ class WindowsJob:
 ProcessTree = WindowsJob | PosixProcessGroup
 
 
+@dataclass
+class _Entry:
+    tree: ProcessTree
+    thread: int
+    process: subprocess.Popen[Any] | None = None
+
+
+class _Trees:
+    """Every tree of this process that is starting or running, so a termination can end them all.
+
+    `process_tree` admits a tree before its process starts, the tree enters
+    once its process runs in it and leaves when it closes. A termination
+    therefore waits for starts already under way instead of missing them,
+    and no tree starts after it.
+    """
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._entries: dict[int, _Entry] = {}
+        self.stopping = False
+
+    def admit(self, tree: ProcessTree) -> None:
+        with self._changed:
+            if self.stopping:
+                raise ProcessSupervisionError("Site Ops is stopping, so it starts no new process.")
+            self._entries[id(tree)] = _Entry(tree, threading.get_ident())
+
+    def enter(self, tree: ProcessTree, process: subprocess.Popen[Any]) -> None:
+        with self._changed:
+            entry = self._entries.get(id(tree))
+            if entry is not None:
+                entry.process = process
+                self._changed.notify_all()
+
+    def leave(self, tree: ProcessTree) -> None:
+        with self._changed:
+            if self._entries.pop(id(tree), None) is not None:
+                self._changed.notify_all()
+
+    def starting_on_this_thread(self) -> bool:
+        thread = threading.get_ident()
+        with self._changed:
+            return any(entry.thread == thread and entry.process is None for entry in self._entries.values())
+
+    def stop_every_tree(self, wait: float) -> bool:
+        deadline = time.monotonic() + wait
+        with self._changed:
+            self.stopping = True
+            self._changed.wait_for(
+                lambda: all(entry.process is not None for entry in self._entries.values()),
+                timeout=wait,
+            )
+            ended = not any(entry.process is None for entry in self._entries.values())
+            running = [entry for entry in self._entries.values() if entry.process is not None]
+            # Under the lock, so no tree closes while it is being ended.
+            for entry in running:
+                try:
+                    ended = entry.tree.kill(entry.process) and ended
+                except Exception:
+                    ended = False
+        # A delivered kill cannot be ignored, so this only gives the launchers
+        # time to exit before Site Ops does. The thread that runs a call may be
+        # reaping its launcher, so one seen running here is not an error.
+        while not all(entry.process.poll() is not None for entry in running):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(_POLL_SECONDS, remaining))
+        return ended
+
+
+_TREES = _Trees()
+
+
 def process_tree() -> ProcessTree:
-    """Return a supervisor for one new process tree on this platform."""
-    return WindowsJob() if os.name == "nt" else PosixProcessGroup()
+    """Return a supervisor for one new process tree on this platform.
+
+    Raises `ProcessSupervisionError` once `stop_every_tree` has run.
+    """
+    tree = WindowsJob() if os.name == "nt" else PosixProcessGroup()
+    try:
+        _TREES.admit(tree)
+    except ProcessSupervisionError:
+        tree.close()
+        raise
+    return tree
+
+
+def stop_every_tree(wait: float) -> bool:
+    """End every supervised tree, and refuse to start another one.
+
+    For a termination signal: a tree whose process is still starting on
+    another thread gets up to `wait` seconds to start, then every running
+    tree is ended without waiting for its caller, and its launcher gets the
+    rest of `wait` to exit. Returns whether every start finished and the
+    operating system accepted every end.
+    """
+    return _TREES.stop_every_tree(wait)
+
+
+def starting_on_this_thread() -> bool:
+    """Whether this thread is between admitting a tree and starting its process."""
+    return _TREES.starting_on_this_thread()
 
 
 @dataclass(frozen=True)
@@ -338,16 +465,19 @@ def run(
     `OutputLimitError`. Arguments that cannot be prepared raise what
     `prepare_process_args` raises, and a process the operating system does not
     start raises `ProcessStartError`. `ProcessSupervisionError` means the tree
-    could not be supervised or its end could not be confirmed, and it replaces
-    any other outcome except an interrupt, which propagates once the tree has
-    been stopped or its stop has failed. `tool` names the program in messages.
+    could not be supervised, its end could not be confirmed or Site Ops is
+    stopping, and it replaces any other outcome except an interrupt, which
+    propagates once the tree has been stopped or its stop has failed. `tool`
+    names the program in messages.
     """
     deadline = time.monotonic() + timeout
     prepared = prepare_process_args(argv)
     try:
         tree = process_tree()
     except ProcessSupervisionError:
-        raise ProcessSupervisionError(_unsupervised(tool)) from None
+        raise ProcessSupervisionError(
+            f"Site Ops is stopping, so it did not start {tool}." if _TREES.stopping else _unsupervised(tool)
+        ) from None
     try:
         try:
             process = subprocess.Popen(
@@ -425,6 +555,9 @@ def _supervise(
     finally:
         if not _stop(process, tree, readers) and not interrupted:
             raise ProcessSupervisionError(_unconfirmed(tool))
+    if _TREES.stopping:
+        # A termination ended this tree, so its exit status says nothing about the tool.
+        raise ProcessSupervisionError(f"Site Ops is stopping, so it ended {tool}.")
     if timed_out:
         raise subprocess.TimeoutExpired(
             command, timeout, output=bytes(stdout.content), stderr=bytes(stderr.content),

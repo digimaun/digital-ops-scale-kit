@@ -1,6 +1,8 @@
 """Every Azure CLI call stops its whole process tree at its deadline, limit or interrupt."""
 
 import os
+import signal
+import site
 import subprocess
 import sys
 import threading
@@ -430,7 +432,15 @@ def test_a_posix_tree_stop_signals_the_session_and_confirms_the_launcher(monkeyp
         stranger.pid = pid
         with pytest.raises(process_supervision.ProcessSupervisionError):
             group.stop(stranger)
+        assert group.kill(stranger) is False
     assert signals == []
+
+    # A termination ends the group without waiting for it.
+    assert group.kill(_Launcher()) is True
+    assert signals == [(_Launcher.pid, 9)]
+    namespace.killpg = refused
+    assert group.kill(_Launcher()) is False
+    group.close()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
@@ -441,3 +451,189 @@ def test_a_windows_job_starts_suspended_in_its_own_process_group():
         assert job.popen_options() == {"creationflags": 0x00000004 | subprocess.CREATE_NEW_PROCESS_GROUP}
     finally:
         job.close()
+
+
+class _Started:
+    """A launcher that ends when its tree is ended."""
+
+    def __init__(self):
+        self.returncode, self.kills = None, 0
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.kills += 1
+        self.returncode = -9
+
+
+class _EndableTree:
+    def kill(self, process):
+        process.kill()
+        return True
+
+
+class _RefusingTree:
+    """A tree that the operating system refuses to end."""
+
+    @staticmethod
+    def kill(_process):
+        return False
+
+
+@pytest.fixture
+def trees(monkeypatch):
+    """A registry of its own, so a termination test cannot stop the rest of the session."""
+    registry = process_supervision._Trees()
+    monkeypatch.setattr(process_supervision, "_TREES", registry)
+    return registry
+
+
+def _start_on_a_site_thread(trees, tree, process, *, entered=None):
+    """Admit `tree` on another thread, and enter it with `process` once `entered` is set."""
+    admitted = threading.Event()
+
+    def start():
+        trees.admit(tree)
+        admitted.set()
+        if entered is not None:
+            entered.wait()
+        trees.enter(tree, process)
+
+    thread = threading.Thread(target=start)
+    thread.start()
+    assert admitted.wait(10)
+    return thread
+
+
+def test_a_termination_ends_every_running_tree_on_any_thread_and_starts_no_other(trees):
+    here, there, closed = _Started(), _Started(), _Started()
+    trees.admit(here_tree := _EndableTree())
+    trees.enter(here_tree, here)
+    _start_on_a_site_thread(trees, _EndableTree(), there).join()
+    trees.admit(closed_tree := _EndableTree())
+    trees.enter(closed_tree, closed)
+    trees.leave(closed_tree)
+
+    assert process_supervision.stop_every_tree(1.0) is True
+    assert (here.kills, there.kills, closed.kills) == (1, 1, 0)
+    with pytest.raises(process_supervision.ProcessSupervisionError):
+        process_supervision.process_tree()
+    with pytest.raises(process_supervision.ProcessSupervisionError) as error:
+        process_supervision.run(["az"], timeout=5, env=None, stdout_limit=64, stderr_limit=64, tool="Azure CLI")
+    assert str(error.value) == "Site Ops is stopping, so it did not start Azure CLI."
+
+
+def test_a_termination_waits_for_a_start_under_way_within_its_bound(trees):
+    entered = threading.Event()
+    late = _Started()
+    starting = _start_on_a_site_thread(trees, _EndableTree(), late, entered=entered)
+    threading.Timer(0.3, entered.set).start()
+
+    started = time.monotonic()
+    assert process_supervision.stop_every_tree(3.0) is True
+    assert 0.25 <= time.monotonic() - started < 3.0
+    assert late.kills == 1
+    starting.join()
+
+
+@pytest.mark.parametrize("stuck", ["start", "refused"])
+def test_a_termination_that_cannot_confirm_returns_at_its_bound(stuck, trees):
+    entered = threading.Event()
+    if stuck == "start":
+        starting = _start_on_a_site_thread(trees, _EndableTree(), _Started(), entered=entered)
+    else:
+        trees.admit(tree := _RefusingTree())
+        trees.enter(tree, _Started())
+
+    started = time.monotonic()
+    try:
+        assert process_supervision.stop_every_tree(0.5) is False
+        assert 0.45 <= time.monotonic() - started < 2.0
+    finally:
+        entered.set()
+    if stuck == "start":
+        starting.join()
+
+
+def test_a_termination_ends_a_running_call_on_another_thread_and_its_children(trees, heartbeat):
+    outcome = {}
+
+    def call():
+        try:
+            process_supervision.run(
+                [PYTHON, *_launcher_arguments(heartbeat, 30)],
+                timeout=30, env=None, stdout_limit=1 << 20, stderr_limit=1 << 20, tool="Azure CLI",
+            )
+        except BaseException as error:
+            outcome["error"] = error
+
+    worker = threading.Thread(target=call)
+    worker.start()
+    assert _beats(heartbeat, within=30), "the supervised call never started"
+
+    assert process_supervision.stop_every_tree(2.0) is True
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert isinstance(outcome.get("error"), process_supervision.ProcessSupervisionError)
+    assert str(outcome["error"]) == "Site Ops is stopping, so it ended Azure CLI."
+    assert not _beats(heartbeat, within=1.5), "the child outlived the termination"
+
+
+# Installs the Site Ops CLI termination handler, then runs a supervised call
+# that would outlive the test, on the main thread or on a Site thread.
+TERMINATED_SITE_OPS = r"""
+import sys, threading
+from siteops import cli, process_supervision
+
+cli._install_termination_handler()
+
+
+def call():
+    process_supervision.run(
+        [sys.executable, "-c", sys.argv[2], sys.argv[3], sys.argv[4], "60", "held"],
+        timeout=60, env=None, stdout_limit=1 << 20, stderr_limit=1 << 20, tool="Azure CLI",
+    )
+
+
+if sys.argv[1] == "site-thread":
+    site = threading.Thread(target=call)
+    site.start()
+    site.join()
+else:
+    call()
+"""
+
+
+@pytest.mark.parametrize("thread", ["main-thread", "site-thread"])
+def test_terminating_site_ops_ends_every_azure_cli_tree_within_the_grace(thread, heartbeat):
+    root = Path(__file__).resolve().parents[1]
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), *site.getsitepackages()])}
+    # A new session, as scripts/fleet_process.py starts Site Ops.
+    session = {} if os.name == "nt" else {"start_new_session": True}
+    site_ops = subprocess.Popen(
+        [PYTHON, "-c", TERMINATED_SITE_OPS, thread, LAUNCHER, CHILD, str(heartbeat)],
+        env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        **session,
+    )
+    try:
+        assert _beats(heartbeat, within=30), "the supervised call never started"
+        if os.name == "nt":
+            # Windows has no termination request for another process. This
+            # ends Site Ops at once, and the job ends with its last handle.
+            os.kill(site_ops.pid, signal.SIGTERM)
+        else:
+            # What scripts/fleet_process.py sends before it waits 5 seconds.
+            os.killpg(site_ops.pid, signal.SIGTERM)
+        returncode = site_ops.wait(timeout=5)
+    finally:
+        if site_ops.poll() is None:
+            site_ops.kill()
+            site_ops.wait()
+        stderr = site_ops.stderr.read().decode("utf-8", "replace")
+        site_ops.stderr.close()
+
+    assert not _beats(heartbeat, within=1.5), "an Azure CLI process outlived Site Ops"
+    if os.name != "nt":
+        assert returncode == 128 + signal.SIGTERM, stderr
+        assert "Site Ops received SIGTERM and ended the Azure CLI calls it was running." in stderr

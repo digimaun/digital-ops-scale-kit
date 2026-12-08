@@ -237,7 +237,9 @@ def test_posix_shared_empty_directory_is_refused_without_repair(tmp_path):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
 def test_windows_shared_empty_directory_is_refused_without_repair(tmp_path):
-    root = _empty_operator_directory(tmp_path / "selected")
+    # The current user owns the directory, also under an elevated token, so only the grant can refuse it.
+    root = tmp_path / "selected"
+    make_private_directory(root)
     subprocess.run(
         [str(Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"),
          str(root), "/grant", "*S-1-1-0:R"],

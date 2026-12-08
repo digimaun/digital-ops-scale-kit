@@ -23,7 +23,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from enum import Enum
@@ -724,6 +724,7 @@ def _probe_arc_proxy_ready(
     kubectl_path: str | None = None,
     kubeconfig_path: str | None = None,
     stop_requested: threading.Event | None = None,
+    launcher_exited: Callable[[], bool] | None = None,
 ) -> bool:
     """Active readiness probe for the Arc proxy.
 
@@ -741,8 +742,9 @@ def _probe_arc_proxy_ready(
     succeeds right before the overall deadline still gets a real chance
     to confirm the tunnel.
 
-    Bails early if the proxy process dies (`poll()` returns non-None) so
-    the caller can read stderr and retry on port-in-use.
+    Bails early if the proxy process exits so the caller can read stderr
+    and retry on port-in-use. `launcher_exited` tells, without reaping the
+    process, and defaults to `poll()`.
 
     Args:
         proxy_process: Running `az connectedk8s proxy` subprocess.
@@ -763,6 +765,7 @@ def _probe_arc_proxy_ready(
         False if the deadline elapsed, or the proxy died, or kubectl was
         not available.
     """
+    exited = launcher_exited or (lambda: proxy_process.poll() is not None)
     total_budget = timeout_s if timeout_s is not None else ARC_PROXY_STARTUP_WAIT.value()
     start = time.monotonic()
     tcp_budget, readiness_total = _compute_probe_phase_budget(total_budget)
@@ -772,7 +775,7 @@ def _probe_arc_proxy_ready(
     # Phase 1: TCP bind detection.
     bound = False
     while time.monotonic() < tcp_deadline:
-        if _stopping(stop_requested) or proxy_process.poll() is not None:
+        if _stopping(stop_requested) or exited():
             return False
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.5):
@@ -805,7 +808,7 @@ def _probe_arc_proxy_ready(
 
     last_observation = "no kubectl invocation yet"
     while time.monotonic() < deadline:
-        if _stopping(stop_requested) or proxy_process.poll() is not None:
+        if _stopping(stop_requested) or exited():
             return False
         # Clamp the subprocess timeout to the remaining budget so a single
         # hung kubectl call cannot overrun the readiness deadline by 10s.
@@ -929,9 +932,10 @@ def _warn_arc_proxy_exit_unconfirmed(cluster_name: str) -> None:
     )
 
 
-def _launcher_exited(process: subprocess.Popen) -> bool:
+def _launcher_exited(process: subprocess.Popen, tree: process_supervision.ProcessTree) -> bool:
+    # The tree does not reap the launcher, so its process group stays reserved for the stop.
     try:
-        return process.poll() is not None
+        return tree.launcher_exited(process)
     except Exception:
         return False
 
@@ -953,7 +957,7 @@ def _stop_arc_proxy(
     """
     logger.debug("Terminating Arc proxy...")
     asked = True
-    exited = _launcher_exited(process)
+    exited = _launcher_exited(process, tree)
     if not exited:
         try:
             if os.name == "nt":
@@ -962,14 +966,14 @@ def _stop_arc_proxy(
             else:
                 # SIGTERM reaches every process in the proxy's session group.
                 os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-            process.wait(timeout=5)
+            tree.wait_for_launcher(process, 5)
             exited = True
         except subprocess.TimeoutExpired:
             pass
         except Exception as error:
             logger.debug("Arc proxy stop request failed." if is_redaction_enabled()
                          else f"Arc proxy stop request failed: {error}")
-            exited = _launcher_exited(process)
+            exited = _launcher_exited(process, tree)
             if not exited:
                 asked = False
     try:
@@ -986,7 +990,7 @@ def _stop_arc_proxy(
         if not ended:
             _warn_arc_proxy_exit_unconfirmed(cluster_name)
         return ended
-    if not _launcher_exited(process):
+    if not _launcher_exited(process, tree):
         _warn_arc_proxy_exit_unconfirmed(cluster_name)
         return False
     _warn_arc_proxy_stop_forced(cluster_name, asked=asked, ended=ended)
@@ -1627,6 +1631,7 @@ class AzCliExecutor:
                     kubectl_path=self.kubectl_path,
                     kubeconfig_path=kubeconfig_path,
                     stop_requested=stop_requested,
+                    launcher_exited=lambda: _launcher_exited(proxy_process, proxy_tree),
                 )
                 if ready:
                     started = True
@@ -1636,7 +1641,7 @@ class AzCliExecutor:
                     break
 
                 # Probe did not become ready. Determine cause.
-                if proxy_process.poll() is None:
+                if not _launcher_exited(proxy_process, proxy_tree):
                     failure = ProviderFailure("timeout")
                     # The proxy is still running, so its port was not taken
                     # and it is not retried. Whether the port opened tells
@@ -1652,7 +1657,7 @@ class AzCliExecutor:
                             proxy_process.send_signal(signal.CTRL_BREAK_EVENT)
                         else:
                             os.killpg(os.getpgid(proxy_process.pid), signal.SIGTERM)
-                        proxy_process.wait(timeout=5)
+                        proxy_tree.wait_for_launcher(proxy_process, 5)
                     except (subprocess.TimeoutExpired, ProcessLookupError, OSError):
                         # Best-effort terminate. Finally block handles full cleanup.
                         pass

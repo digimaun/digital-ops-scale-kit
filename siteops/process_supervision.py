@@ -107,6 +107,13 @@ class PosixProcessGroup:
         except ChildProcessError:
             return True
 
+    def wait_for_launcher(self, process: subprocess.Popen[Any], timeout: float) -> None:
+        """Wait up to `timeout` seconds for the launcher to exit, without reaping it."""
+        deadline = time.monotonic() + timeout
+        while not self.launcher_exited(process):
+            if not _pause_until(deadline):
+                raise subprocess.TimeoutExpired(process.args, timeout)
+
     def kill(self, process: subprocess.Popen[Any]) -> bool:
         """Send the group SIGKILL without waiting. Returns whether the group got it or was gone."""
         group = _owned_group(process)
@@ -360,6 +367,9 @@ class WindowsJob:
     def launcher_exited(self, process: subprocess.Popen[Any]) -> bool:
         # A Windows process ID stays reserved while Site Ops holds the process handle.
         return process.poll() is not None
+
+    def wait_for_launcher(self, process: subprocess.Popen[Any], timeout: float) -> None:
+        process.wait(timeout=timeout)
 
     def is_done(self, process: subprocess.Popen[Any]) -> bool:
         # A job handle does not signal when its processes exit normally.

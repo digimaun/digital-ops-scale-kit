@@ -65,11 +65,12 @@ from siteops.executor import (
     _probe_arc_proxy_ready,
     _ProxyOutputDrainer,
     _release_arc_port_slot,
+    _stop_arc_proxy,
     probe_azure_cli_extension,
 )
 from siteops.runtime import TEMP_DIR_ENV, RuntimePathError, RuntimePaths
 from siteops.user_agent import azure_cli_run
-from tests.process_doubles import StubbornProcess
+from tests.process_doubles import PosixLauncher, PosixSystem, StubbornProcess
 from tests.process_doubles import supervised_process_doubles as supervised_process_doubles
 
 
@@ -1565,6 +1566,14 @@ class TestArcProxyPortInUseRetry:
             def assign_and_resume(self, _process, _deadline=None):
                 pass
 
+            @staticmethod
+            def launcher_exited(process):
+                return process.poll() is not None
+
+            @staticmethod
+            def wait_for_launcher(process, timeout):
+                process.wait(timeout=timeout)
+
             def stop(self, _process):
                 raise process_supervision.ProcessSupervisionError("The tree did not stop.")
 
@@ -1672,7 +1681,7 @@ class TestArcProxyPortInUseRetry:
 
         def recording_probe(
             proxy_process, port, *, timeout_s=None, kubectl_path=None, kubeconfig_path=None,
-            stop_requested=None,
+            stop_requested=None, launcher_exited=None,
         ):
             captured["kubeconfig_path"] = kubeconfig_path
             return True
@@ -3549,6 +3558,18 @@ class TestKubectlNeverWaitsForInput:
 
 class TestArcProxyProcessGroup:
     """The proxy starts in its own process group, so cleanup stops it as one."""
+
+    def test_a_proxy_that_exited_keeps_its_group_until_the_stop_ends_what_it_left(self, monkeypatch):
+        # The launcher exited by itself, and a process it started still runs in its group.
+        launcher = PosixLauncher()
+        launcher.exited = True
+        system = PosixSystem(monkeypatch, launcher, {launcher.pid + 1: (launcher.pid, "S")})
+        with recording_warnings() as recorder:
+            ended = _stop_arc_proxy(launcher, "FactoryBlue", process_supervision.PosixProcessGroup())
+        # Reaped only after the group signal, so the group ID could not name another group.
+        assert ended and launcher.events == [("killpg", 9), "reap"]
+        assert system.members[launcher.pid + 1][1] == "Z"
+        assert recorder.documents() == []
 
     @pytest.fixture(autouse=True)
     def _isolated_slots(self):

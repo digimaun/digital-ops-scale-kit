@@ -70,6 +70,12 @@ class _SupervisedDoubles:
     def launcher_exited(self, process):
         return self._tree.launcher_exited(process) if isinstance(process, _POPEN) else process.poll() is not None
 
+    def wait_for_launcher(self, process, timeout):
+        if isinstance(process, _POPEN):
+            self._tree.wait_for_launcher(process, timeout)
+        else:
+            process.wait(timeout=timeout)
+
     def is_done(self, process):
         return self._tree.is_done(process) if isinstance(process, _POPEN) else process.poll() is not None
 

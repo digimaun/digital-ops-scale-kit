@@ -375,26 +375,32 @@ def test_a_deadline_used_up_before_the_start_starts_nothing(monkeypatch):
     assert started == []
 
 
-def test_a_windows_launcher_whose_deadline_passes_before_its_resume_never_runs(monkeypatch):
+@pytest.mark.parametrize("slow", ["finding-threads", "opening-thread"])
+def test_a_windows_launcher_whose_deadline_passes_before_its_resume_never_runs(monkeypatch, slow):
     clock = _RecordingClock()
-    resumed = []
+    resumed, opened, closed = [], [], []
     launcher = _Launcher()
     launcher._handle = 2
-    finding = {"seconds": 0.0}
+    delay = {"finding-threads": 0.0, "opening-thread": 0.0}
 
     def first_thread(_snapshot, entry):
-        clock.now += finding["seconds"]
+        clock.now += delay["finding-threads"]
         entry._obj.owner_id, entry._obj.thread_id = launcher.pid, 7
         return True
+
+    def open_thread(_access, _inherit, thread_id):
+        clock.now += delay["opening-thread"]
+        opened.append(thread_id)
+        return thread_id
 
     kernel = SimpleNamespace(
         AssignProcessToJobObject=lambda _job, _process: True,
         CreateToolhelp32Snapshot=lambda _flags, _pid: 3,
         Thread32First=first_thread,
         Thread32Next=lambda _snapshot, _entry: False,
-        OpenThread=lambda _access, _inherit, thread_id: thread_id,
-        ResumeThread=lambda thread: resumed.append(thread) or 1,
-        CloseHandle=lambda _handle: True,
+        OpenThread=open_thread,
+        ResumeThread=lambda thread: resumed.append((thread, clock.now)) or 1,
+        CloseHandle=lambda handle: closed.append(handle) or True,
     )
     monkeypatch.setattr(process_supervision, "time", clock)
 
@@ -404,17 +410,19 @@ def test_a_windows_launcher_whose_deadline_passes_before_its_resume_never_runs(m
         return job
 
     job().assign_and_resume(launcher, deadline=2.0)
-    assert resumed == [7]
+    assert resumed == [(7, 0.0)]
 
     resumed.clear()
-    # Finding the launcher's threads takes the rest of the time.
-    finding["seconds"] = 5.0
+    opened.clear()
+    closed.clear()
+    # Preparing the resume takes the rest of the time.
+    delay[slow] = 5.0
     held = job()
     with pytest.raises(process_supervision.DeadlinePassed):
         held.assign_and_resume(launcher, deadline=2.0)
     assert resumed == []
-    # In the job, so stopping the job ends the suspended launcher.
-    assert held._assigned
+    # Every thread handle is closed, and the launcher is in the job, so stopping the job ends it.
+    assert set(opened) <= set(closed) and held._assigned
 
 
 def test_a_launcher_held_back_at_its_deadline_stops_as_a_timeout(monkeypatch):
@@ -500,6 +508,43 @@ def test_a_failed_stop_returns_within_its_bound_while_a_child_holds_the_pipes(mo
         assert not worker.is_alive(), "the call waited for the child that holds its pipes"
         assert time.monotonic() - started < 5
         assert isinstance(outcome["error"], process_supervision.ProcessSupervisionError)
+    finally:
+        launcher.stdout.child_ended.set()
+        launcher.stderr.child_ended.set()
+        worker.join(10)
+
+
+def test_an_interrupt_as_a_reader_starts_leaves_its_pipe_to_that_reader(monkeypatch):
+    launcher = _Launcher()
+    launcher.stdout, launcher.stderr = _PipeHeldByChild(), _PipeHeldByChild()
+    tree = _Tree(launcher, fails=True)
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", lambda *args, **kwargs: launcher)
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: tree)
+    monkeypatch.setattr(process_supervision, "STOP_SECONDS", 0.2)
+
+    class InterruptedStart(threading.Thread):
+        def start(self):
+            super().start()
+            # The interrupt arrives as soon as the reader runs.
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        process_supervision, "threading", SimpleNamespace(**{**vars(threading), "Thread": InterruptedStart}),
+    )
+    outcome = {}
+
+    def call():
+        try:
+            process_supervision.run(["az"], timeout=30, env=None, stdout_limit=64, stderr_limit=64)
+        except BaseException as error:
+            outcome["error"] = error
+
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    try:
+        worker.join(10)
+        assert not worker.is_alive(), "the call closed a pipe its reader was reading"
+        assert isinstance(outcome["error"], KeyboardInterrupt)
     finally:
         launcher.stdout.child_ended.set()
         launcher.stderr.child_ended.set()
@@ -615,6 +660,64 @@ def test_a_reaped_posix_launcher_group_gets_no_signal(monkeypatch):
     assert group.kill(launcher) is False
     # Its ID can name another group by now, so only a signal 0 checks it.
     assert system.signals == [(launcher.pid, 0)]
+
+
+def test_a_termination_cannot_signal_a_group_while_its_launcher_is_reaped(monkeypatch):
+    class SlowReap(PosixLauncher):
+        def __init__(self):
+            super().__init__()
+            self.reaping, self.release = threading.Event(), threading.Event()
+
+        def wait(self, timeout=None):
+            self.events.append("reaping")
+            self.reaping.set()
+            self.release.wait(10)
+            return super().wait(timeout)
+
+    launcher = SlowReap()
+    PosixSystem(monkeypatch, launcher, proc=False)
+    group = process_supervision.PosixProcessGroup()
+    stopping = threading.Thread(target=group.stop, args=(launcher,))
+    stopping.start()
+    killed = {}
+    # The termination handler's kill, on another thread, while the call reaps its launcher.
+    killer = threading.Thread(target=lambda: killed.update(result=group.kill(launcher)))
+    try:
+        assert launcher.reaping.wait(10)
+        killer.start()
+        killer.join(0.3)
+        assert killer.is_alive(), "the kill did not wait for the reap"
+    finally:
+        launcher.release.set()
+        stopping.join(10)
+        if killer.ident is not None:
+            killer.join(10)
+    assert killed["result"] is False
+    # Once the reap begins, the launcher's ID can name another group, so only the probe follows.
+    reaping = launcher.events.index("reaping")
+    assert ("killpg", 9) not in launcher.events[reaping:]
+
+
+def test_a_launcher_reaped_elsewhere_gets_no_group_signal(monkeypatch):
+    launcher = PosixLauncher()
+    system = PosixSystem(monkeypatch, launcher, proc=False)
+    system.reaped_elsewhere = True
+    group = process_supervision.PosixProcessGroup()
+    assert group.kill(launcher) is False
+    group.stop(launcher)
+    assert system.signals == [(launcher.pid, 0)]
+
+
+def test_without_waitid_the_group_stops_as_before(monkeypatch):
+    # macOS Python has no os.waitid, so the exit is seen by reaping, as before.
+    launcher = PosixLauncher()
+    system = PosixSystem(monkeypatch, launcher, {launcher.pid + 1: (launcher.pid, "S")}, waitid=False)
+    group = process_supervision.PosixProcessGroup()
+    assert group.launcher_exited(launcher) is False
+    group.stop(launcher)
+    assert system.signals[0] == (launcher.pid, 9)
+    assert launcher.returncode == -9 and system.members[launcher.pid + 1][1] == "Z"
+    assert group.kill(launcher) is False
 
 
 def test_a_posix_tree_stop_waits_for_live_members_of_its_group_only(monkeypatch):

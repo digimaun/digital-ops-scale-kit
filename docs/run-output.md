@@ -393,9 +393,13 @@ A signal that Site Ops starts with ignored stays ignored, so a run under
 `nohup` continues when its terminal closes.
 
 Ending an Azure CLI call ends the processes Site Ops supervises for it. On
-Windows that is every process the call started. On Linux and macOS it is every
+Windows that is every process the call started. If Site Ops itself is ended at
+once between starting a call and placing it in its job, the call's first
+process can remain, suspended, without running. On Linux and macOS it is every
 process in the call's process group, so a process that moves itself to another
-group or session is outside it.
+group or session is outside it. On macOS, which is not a supported operator
+platform, Python cannot see that a process exited without releasing its ID, so
+a stop can in rare cases signal a new group that took that ID.
 
 ## Preparation failures
 

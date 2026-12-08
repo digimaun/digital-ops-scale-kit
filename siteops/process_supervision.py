@@ -87,9 +87,18 @@ class PosixProcessGroup:
 
     The guarantee covers the process group. A descendant that moves itself to
     another group or session is outside it. The group is signalled only while
-    the launcher is not yet reaped, because until then its process ID, and so
-    the group ID, cannot name another process.
+    the launcher is this process's unreaped child, because until then its
+    process ID, and so the group ID, cannot name another process. One lock
+    covers each signal and the reap, so a termination on another thread
+    cannot signal between them. Without `os.waitid`, as on macOS, the
+    launcher's exit is seen by reaping it, as before, so a signal can still
+    reach a group that took the ID in that moment.
     """
+
+    def __init__(self) -> None:
+        # Reentrant, since a termination handler can run on the thread that holds it.
+        self._lock = threading.RLock()
+        self._reaped = False
 
     @staticmethod
     def popen_options() -> dict[str, Any]:
@@ -99,9 +108,11 @@ class PosixProcessGroup:
         _TREES.enter(self, process)
 
     def launcher_exited(self, process: subprocess.Popen[Any]) -> bool:
-        """Whether the launcher exited, without reaping it."""
+        """Whether the launcher exited, without reaping it where `os.waitid` exists."""
         if process.returncode is not None:
             return True
+        if not hasattr(os, "waitid"):
+            return process.poll() is not None
         try:
             return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
         except ChildProcessError:
@@ -114,17 +125,33 @@ class PosixProcessGroup:
             if not _pause_until(deadline):
                 raise subprocess.TimeoutExpired(process.args, timeout)
 
+    def _signalable(self, process: subprocess.Popen[Any]) -> bool:
+        """Whether the launcher's ID still names its group. Call it with the lock held."""
+        if not hasattr(os, "waitid"):
+            return not self._reaped
+        if process.returncode is not None:
+            return False
+        try:
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            # Something else reaped it, so its ID may already name another process.
+            return False
+        return True
+
     def kill(self, process: subprocess.Popen[Any]) -> bool:
         """Send the group SIGKILL without waiting. Returns whether the group got it or was gone."""
         group = _owned_group(process)
-        if group is None or process.returncode is not None:
+        if group is None:
             return False
-        try:
-            os.killpg(group, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError:
-            return False
+        with self._lock:
+            if not self._signalable(process):
+                return False
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                return False
         return True
 
     def stop(self, process: subprocess.Popen[Any]) -> None:
@@ -132,21 +159,26 @@ class PosixProcessGroup:
         if group is None:
             raise ProcessSupervisionError(_unconfirmed("the process"))
         deadline = time.monotonic() + STOP_SECONDS
-        if process.returncode is None:
-            try:
-                os.killpg(group, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except OSError:
-                raise ProcessSupervisionError(_unconfirmed("the process")) from None
+        with self._lock:
+            signalled = self._signalable(process)
+            if signalled:
+                try:
+                    os.killpg(group, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    raise ProcessSupervisionError(_unconfirmed("the process")) from None
+        if signalled:
             # Until the launcher is reaped, its ID still names this group.
             while not self.launcher_exited(process) or _live_member_in_proc(group):
                 if not _pause_until(deadline):
                     raise ProcessSupervisionError(_unconfirmed("the process"))
-            try:
-                process.wait(timeout=max(0.0, deadline - time.monotonic()))
-            except (OSError, subprocess.TimeoutExpired):
-                raise ProcessSupervisionError(_unconfirmed("the process")) from None
+            with self._lock:
+                try:
+                    process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                except (OSError, subprocess.TimeoutExpired):
+                    raise ProcessSupervisionError(_unconfirmed("the process")) from None
+                self._reaped = True
         # A launcher reaped earlier no longer reserves the group ID, so the group
         # gets no signal then, only this check that no member is left.
         while _live_member(group):
@@ -350,14 +382,15 @@ class WindowsJob:
             kernel.CloseHandle(snapshot)
         if not threads:
             raise ProcessSupervisionError(_unsupervised("the process"))
-        # Finding the threads takes time, so a launcher whose deadline passed meanwhile never runs.
-        if deadline is not None and time.monotonic() >= deadline:
-            raise DeadlinePassed()
         for thread_id in threads:
             thread = kernel.OpenThread(0x0002, False, thread_id)
             if not thread:
                 raise ProcessSupervisionError(_unsupervised("the process"))
             try:
+                # Checked last before the resume, so a launcher whose deadline
+                # passed while Site Ops prepared it never runs.
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise DeadlinePassed()
                 if kernel.ResumeThread(thread) == 0xFFFFFFFF:
                     raise ProcessSupervisionError(_unsupervised("the process"))
             finally:
@@ -621,7 +654,8 @@ def _supervise(
     tool: str,
 ) -> Completed:
     process: subprocess.Popen[bytes] | None = None
-    readers: list[threading.Thread] = []
+    # Each reader with the stream it owns.
+    readers: list[tuple[threading.Thread, Any]] = []
     interrupted = timed_out = False
 
     def check() -> None:
@@ -649,8 +683,9 @@ def _supervise(
         if not timed_out:
             for capture, stream in ((stdout, process.stdout), (stderr, process.stderr)):
                 reader = threading.Thread(target=_read_then_close, args=(capture, stream), daemon=True)
+                # Tracked before it starts, since from then on it may own the stream.
+                readers.append((reader, stream))
                 reader.start()
-                readers.append(reader)
         while not timed_out:
             check()
             now = time.monotonic()
@@ -659,7 +694,7 @@ def _supervise(
                 break
             # A child can outlive the launcher after closing its pipes. The
             # tree stops before this call returns.
-            if all(not reader.is_alive() for reader in readers) and tree.launcher_exited(process):
+            if all(not reader.is_alive() for reader, _ in readers) and tree.launcher_exited(process):
                 break
             time.sleep(min(_POLL_SECONDS, deadline - now))
         if not timed_out:
@@ -694,7 +729,9 @@ def _read_then_close(capture: BoundedCapture, stream: Any) -> None:
             pass
 
 
-def _stop(process: subprocess.Popen[bytes], tree: ProcessTree, readers: list[threading.Thread]) -> bool:
+def _stop(
+    process: subprocess.Popen[bytes], tree: ProcessTree, readers: list[tuple[threading.Thread, Any]],
+) -> bool:
     """Stop the tree, then wait a bounded time for its pipes to end. Return whether both are confirmed."""
     confirmed = True
     try:
@@ -705,14 +742,17 @@ def _stop(process: subprocess.Popen[bytes], tree: ProcessTree, readers: list[thr
         # Closing the job ends anything a failed stop left in it, which ends the pipes.
         tree.close()
         deadline = time.monotonic() + STOP_SECONDS
-        for reader in readers:
-            reader.join(timeout=max(0.0, deadline - time.monotonic()))
-        if not readers:
-            for stream in (process.stdout, process.stderr):
-                # No reader ever used these, so closing them cannot wait.
-                if stream is not None:
-                    stream.close()
-    return confirmed and not any(reader.is_alive() for reader in readers)
+        for reader, _ in readers:
+            try:
+                reader.join(timeout=max(0.0, deadline - time.monotonic()))
+            except RuntimeError:
+                # An interrupt came before its start. It may still start, so its stream stays its own.
+                pass
+        for stream in (process.stdout, process.stderr):
+            # No reader can use these, so closing them cannot wait.
+            if stream is not None and all(stream is not owned for _, owned in readers):
+                stream.close()
+    return confirmed and not any(reader.is_alive() for reader, _ in readers)
 
 
 def decode_text(data: bytes) -> str:

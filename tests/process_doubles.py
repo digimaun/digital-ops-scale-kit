@@ -131,18 +131,23 @@ class PosixSystem:
     `members` maps each other process ID to its group and state, as /proc
     shows them. A kill ends every member of the group except `survivors`,
     and an ended member stays a zombie, as under a first process that never
-    reaps. Without `proc` the system has no /proc, as on macOS.
+    reaps. Without `proc` the system has no /proc, and without `waitid` no
+    `os.waitid`, as on macOS. `reaped_elsewhere` makes the launcher a child
+    that something other than Site Ops reaped.
     """
 
-    def __init__(self, monkeypatch, launcher, members=None, *, proc=True, survivors=()):
+    def __init__(self, monkeypatch, launcher, members=None, *, proc=True, survivors=(), waitid=True):
         self.launcher, self.proc, self.survivors = launcher, proc, set(survivors)
         self.members = {pid: list(entry) for pid, entry in (members or {}).items()}
         self.signals, self.waitid_options = [], []
         self.refusal = None
-        namespace = SimpleNamespace(**{
-            **vars(os), "name": "posix", "killpg": self.killpg, "waitid": self.waitid, "listdir": self.listdir,
-            "P_PID": 1, "WEXITED": 4, "WNOHANG": 1, "WNOWAIT": 0x01000000,
-        })
+        self.reaped_elsewhere = False
+        names = {**vars(os), "name": "posix", "killpg": self.killpg, "listdir": self.listdir}
+        if waitid:
+            names.update(waitid=self.waitid, P_PID=1, WEXITED=4, WNOHANG=1, WNOWAIT=0x01000000)
+        else:
+            names.pop("waitid", None)
+        namespace = SimpleNamespace(**names)
         # Replaces only the supervisor's names, never the shared modules.
         monkeypatch.setattr(process_supervision, "os", namespace)
         monkeypatch.setattr(process_supervision, "open", self.open, raising=False)
@@ -155,7 +160,7 @@ class PosixSystem:
             raise self.refusal
         in_group = [pid for pid, (member_group, _) in self.members.items() if member_group == group]
         if signum == 0:
-            if in_group or (group == self.launcher.pid and self.launcher.returncode is None):
+            if in_group or (group == self.launcher.pid and self._unreaped()):
                 return
             raise ProcessLookupError(3, "No such process")
         if group == self.launcher.pid:
@@ -164,14 +169,19 @@ class PosixSystem:
             if pid not in self.survivors:
                 self.members[pid][1] = "Z"
 
+    def _unreaped(self):
+        return self.launcher.returncode is None and not self.reaped_elsewhere
+
     def waitid(self, _idtype, pid, options):
         self.waitid_options.append(options)
-        return SimpleNamespace(si_pid=pid) if pid == self.launcher.pid and self.launcher.exited else None
+        if pid != self.launcher.pid or self.reaped_elsewhere:
+            raise ChildProcessError(10, "No child processes")
+        return SimpleNamespace(si_pid=pid) if self.launcher.exited else None
 
     def listdir(self, path):
         if not self.proc or path != "/proc":
             raise FileNotFoundError(2, "No such file or directory", path)
-        listed = [*self.members, *([self.launcher.pid] if self.launcher.returncode is None else [])]
+        listed = [*self.members, *([self.launcher.pid] if self._unreaped() else [])]
         return [*map(str, listed), "self"]
 
     def open(self, path, mode="r"):

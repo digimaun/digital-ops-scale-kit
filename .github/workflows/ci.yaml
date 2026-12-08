@@ -433,6 +433,9 @@ jobs:
               tests\test_workspace_cache.py::test_windows_shared_empty_directory_is_refused_without_repair `
               tests\test_workspace_cache.py::test_windows_private_nodes_name_the_current_user_as_owner `
               tests\test_workspace_cache.py::test_windows_cache_creates_every_node_private_to_the_current_user `
+              tests\test_workspace_cache.py::test_private_files_open_only_for_writing_or_reading_and_writing `
+              tests\test_workspace_cache.py::test_windows_failed_private_creation_leaves_nothing `
+              tests\test_workspace_cache.py::test_windows_private_file_creation_opens_a_final_link_itself `
               tests\test_asset_transfer.py::test_worker_streams_exact_opaque_bytes `
               tests\test_asset_transfer.py::test_native_transfer_is_private_opaque_and_independent_of_workspace_imports `
               tests\test_source_profiles.py::test_windows_renewal_holding_directory_is_private_to_the_current_user `

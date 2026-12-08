@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 
 _GENERIC_ACCESS = {os.O_WRONLY: 0x40000000, os.O_RDWR: 0xC0000000}
+_INVALID_HANDLES = {None, ctypes.c_void_p(-1).value}
 
 
 @lru_cache(maxsize=1)
@@ -113,29 +114,53 @@ def create_directory(path: str | os.PathLike[str]) -> None:
         os.mkdir(path, 0o700)
         return
     _, kernel = _native()
-    with _private_attributes(directory=True) as attributes:
-        if not kernel.CreateDirectoryW(os.fspath(path), attributes):
-            raise _failure(path)
+    created = False
+    try:
+        with _private_attributes(directory=True) as attributes:
+            if not kernel.CreateDirectoryW(os.fspath(path), attributes):
+                raise _failure(path)
+            created = True
+    except BaseException:
+        # A failure after creation, such as an interrupt, removes the empty directory this call made.
+        if created:
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+        raise
 
 
 def create_file(path: str | os.PathLike[str], access: int) -> int:
     """Create one new file and return a binary descriptor open for `os.O_WRONLY` or `os.O_RDWR`.
 
-    An existing path, including a link, fails with FileExistsError. POSIX creates
-    mode 0o600. Windows names the current user as owner.
+    An existing path, including a link, fails with FileExistsError. A failure
+    after creation closes and removes the new file. POSIX creates mode 0o600.
+    Windows names the current user as owner.
     """
+    if access not in _GENERIC_ACCESS:
+        raise ValueError("A private file opens for os.O_WRONLY or os.O_RDWR access.")
     if os.name != "nt":
         return os.open(path, access | os.O_CREAT | os.O_EXCL, 0o600)
     import msvcrt
 
     _, kernel = _native()
-    with _private_attributes(directory=False) as attributes:
-        # Share read and write access and refuse an existing name, as os.open does.
-        handle = kernel.CreateFileW(os.fspath(path), _GENERIC_ACCESS[access], 0x3, attributes, 1, 0x80, None)
-        if handle in {None, ctypes.c_void_p(-1).value}:
-            raise _failure(path)
+    handle = None
     try:
+        with _private_attributes(directory=False) as attributes:
+            # Share read and write access and refuse an existing name, as os.open does. A final
+            # link is opened itself, so a dangling one is refused rather than created through.
+            handle = kernel.CreateFileW(
+                os.fspath(path), _GENERIC_ACCESS[access], 0x3, attributes, 1, 0x00200080, None,
+            )
+            if handle in _INVALID_HANDLES:
+                raise _failure(path)
         return msvcrt.open_osfhandle(handle, os.O_NOINHERIT)
     except BaseException:
-        kernel.CloseHandle(handle)
+        # Close the handle before removing the file this call created: it refuses deletion while open.
+        if handle not in _INVALID_HANDLES:
+            kernel.CloseHandle(handle)
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
         raise

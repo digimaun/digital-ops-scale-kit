@@ -297,6 +297,56 @@ def test_windows_private_nodes_name_the_current_user_as_owner(tmp_path, monkeypa
         create_private_file(tmp_path / "file", os.O_RDWR)
 
 
+@pytest.mark.parametrize("access", [os.O_RDONLY, os.O_WRONLY | os.O_APPEND, os.O_RDWR | os.O_TRUNC])
+def test_private_files_open_only_for_writing_or_reading_and_writing(tmp_path, access):
+    with pytest.raises(ValueError):
+        create_private_file(tmp_path / "file", access)
+    assert not os.path.lexists(tmp_path / "file")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
+@pytest.mark.parametrize(("kind", "failure"), [("file", "wrap"), ("file", "release"), ("directory", "release")])
+def test_windows_failed_private_creation_leaves_nothing(tmp_path, monkeypatch, kind, failure):
+    import msvcrt
+
+    _, kernel = _private_nodes._native()
+    _private_nodes.current_sid()
+    if failure == "wrap":
+        monkeypatch.setattr(msvcrt, "open_osfhandle", Mock(side_effect=OSError("injected")))
+    else:
+        release = kernel.LocalFree
+
+        def interrupted(memory):
+            # The interrupt lands after creation, as the security descriptor is released.
+            release(memory)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(kernel, "LocalFree", interrupted)
+    path = tmp_path / kind
+    with pytest.raises(OSError if failure == "wrap" else KeyboardInterrupt):
+        if kind == "file":
+            create_private_file(path, os.O_WRONLY)
+        else:
+            make_private_directory(path)
+    assert not os.path.lexists(path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
+def test_windows_private_file_creation_opens_a_final_link_itself(tmp_path, monkeypatch):
+    _, kernel = _private_nodes._native()
+    create = kernel.CreateFileW
+    requested = []
+
+    def record(name, access, share, attributes, disposition, flags, template):
+        requested.append((disposition, flags))
+        return create(name, access, share, attributes, disposition, flags, template)
+
+    monkeypatch.setattr(kernel, "CreateFileW", record)
+    os.close(create_private_file(tmp_path / "file", os.O_WRONLY))
+    # CREATE_NEW with FILE_FLAG_OPEN_REPARSE_POINT refuses a dangling final link instead of following it.
+    assert [(disposition, flags & 0x00200000) for disposition, flags in requested] == [(1, 0x00200000)]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
 def test_windows_cache_creates_every_node_private_to_the_current_user(populated, tmp_path):
     cache, _, digest, _, _ = populated

@@ -75,6 +75,20 @@ def package_archive(tmp_path):
 
 
 @pytest.fixture
+def standard_owner():
+    """Create files owned by the current user, as a standard user's token does.
+
+    An elevated administrator's token, which GitHub-hosted Windows runners use,
+    makes the Administrators group the owner of every new file. The cache
+    refuses such files for their owner, before the access a test changes.
+    """
+    from tests.windows_owner import user_as_default_owner
+
+    with user_as_default_owner():
+        yield
+
+
+@pytest.fixture
 def populated(tmp_path, package_archive):
     cache = WorkspaceCache(tmp_path / "cache", lock_timeout=0)
     archive, digest = package_archive
@@ -233,6 +247,7 @@ def test_posix_shared_empty_directory_is_refused_without_repair(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
+@pytest.mark.usefixtures("standard_owner")
 def test_windows_shared_empty_directory_is_refused_without_repair(tmp_path):
     root = _empty_operator_directory(tmp_path / "selected")
     subprocess.run(
@@ -597,6 +612,7 @@ def test_concurrent_native_initialization_and_publication_converge(tmp_path, pac
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
+@pytest.mark.usefixtures("standard_owner")
 @pytest.mark.parametrize("target", ["root", "archive", "payload"])
 def test_windows_cache_rejects_shared_access_without_repair(populated, target):
     cache, _, digest, verifier, _ = populated

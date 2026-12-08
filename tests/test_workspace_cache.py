@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from siteops import artifacts, cache_filesystem, package_builder
+from siteops import _private_nodes, artifacts, cache_filesystem, package_builder
 from siteops import workspace_cache as cache_module
 from siteops.artifact_verification import ArtifactVerification
 from siteops.artifacts import ArtifactError, hash_file
@@ -20,6 +20,7 @@ from siteops.cache_filesystem import (
     CacheError,
     cache_lock,
     check_private_node,
+    create_private_file,
     make_private_directory,
 )
 from siteops.cache_layout import CacheLayout, write_new
@@ -29,6 +30,8 @@ from siteops.orchestrator import Orchestrator
 from siteops.planning import CompilationBinding, PlanIntent, PlanStatus, SubmissionMode
 from siteops.results import RunStatus
 from siteops.workspace_cache import WorkspaceCache, default_cache_root
+from siteops.workspace_source import ArtifactIdentity
+from tests.windows_security import owner_and_access, private_to
 
 REVISION = "feed:release-7"
 
@@ -273,14 +276,56 @@ def test_new_nested_cache_is_private_and_reopens(tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
 def test_windows_cache_reuses_native_declarations_and_process_identity(tmp_path):
     cache_filesystem._windows.cache_clear()
-    cache_filesystem._current_windows_sid.cache_clear()
+    _private_nodes._native.cache_clear()
+    _private_nodes.current_sid.cache_clear()
     root = tmp_path / "private"
     make_private_directory(root)
     check_private_node(root, directory=True)
     check_private_node(root, directory=True)
     assert cache_filesystem._windows.cache_info().misses == 1
-    assert cache_filesystem._current_windows_sid.cache_info().misses == 1
-    assert cache_filesystem._current_windows_sid.cache_info().hits >= 2
+    assert _private_nodes._native.cache_info().misses == 1
+    assert _private_nodes.current_sid.cache_info().misses == 1
+    assert _private_nodes.current_sid.cache_info().hits >= 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
+def test_windows_private_nodes_name_the_current_user_as_owner(tmp_path, monkeypatch):
+    advapi, _ = _private_nodes._native()
+    convert = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    requested = []
+
+    def record(text, *arguments):
+        requested.append(text)
+        return convert(text, *arguments)
+
+    monkeypatch.setattr(advapi, "ConvertStringSecurityDescriptorToSecurityDescriptorW", record)
+    sid = _private_nodes.current_sid()
+    make_private_directory(tmp_path / "directory")
+    os.close(create_private_file(tmp_path / "file", os.O_WRONLY))
+    # Without an explicit owner, an elevated token makes the Administrators group the owner.
+    assert [text.partition("D:")[0] for text in requested] == [f"O:{sid}", f"O:{sid}"]
+    assert owner_and_access(tmp_path / "directory") == private_to(sid, directory=True)
+    assert owner_and_access(tmp_path / "file") == private_to(sid, directory=False)
+    with pytest.raises(FileExistsError):
+        create_private_file(tmp_path / "file", os.O_RDWR)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
+def test_windows_cache_creates_every_node_private_to_the_current_user(populated, tmp_path):
+    cache, _, digest, _, _ = populated
+    proof = tmp_path / "proof.jsonl"
+    proof.write_bytes(b'{"fixture":"opaque proof"}\n')
+    cache.retain_proof(proof, ArtifactIdentity(
+        proof.name, proof.stat().st_size, hashlib.sha256(proof.read_bytes()).hexdigest(),
+    ))
+    nodes = [cache.root, *cache.root.rglob("*")]
+    assert {"cache.json", f"{digest}.lock", "package.zip", "main.json", "proof.bin"} <= {
+        path.name for path in nodes
+    }
+    assert any(path.parent.parent == cache.root / "receipts" for path in nodes if path.is_file())
+    sid = _private_nodes.current_sid()
+    for path in nodes:
+        assert owner_and_access(path) == private_to(sid, directory=path.is_dir()), path
 
 
 @pytest.mark.parametrize("principal,allowed", [

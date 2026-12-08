@@ -42,6 +42,15 @@ def serialized(document):
     return (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 
+# Imported by path, as the bootstrap does. Otherwise the first command from either module makes
+# Windows PowerShell analyze every module on its module path, which this isolated profile has never
+# cached and which takes longer than the test's bound on a hosted runner.
+POWERSHELL_MODULES = (
+    "Import-Module \"$PSHOME\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1\"\n"
+    "Import-Module \"$PSHOME\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1\"\n"
+)
+
+
 def powershell_functions(*names):
     source = (BOOTSTRAP / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
     return "\n".join(
@@ -70,7 +79,8 @@ def parse_reference(tmp_path, shell, raw, *, preview=False):
         pytest.skip("Native Windows PowerShell is covered by the Windows lane.")
     wrapper = tmp_path / "reference.ps1"
     wrapper.write_text(
-        "$ErrorActionPreference='Stop'\nfunction Fail([string]$message) { throw $message }\n"
+        POWERSHELL_MODULES
+        + "$ErrorActionPreference='Stop'\nfunction Fail([string]$message) { throw $message }\n"
         + powershell_functions("Read-EngineReference")
         + "\n$r=Read-EngineReference $env:TEST_FILE 'v1.0.0b7' $env:TEST_COMMIT $env:TEST_REF $env:TEST_CALLER\n"
         + "@($r.Release,$r.Commit,$r.SourceRef,$r.Caller,$r.Version,$r.BundleSize,$r.BundleSha,$r.ProofSize,$r.ProofSha)\n",

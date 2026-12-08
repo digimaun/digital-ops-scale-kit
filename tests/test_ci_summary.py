@@ -1,6 +1,8 @@
 """Exercise the CI summary and the skipped test check against JUnit records."""
 
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
@@ -116,10 +118,54 @@ def test_a_linux_expected_failure_is_not_a_skip(tmp_path, capsys):
     assert code == 0
 
 
-def test_a_module_skipped_at_collection_is_covered_by_its_windows_tests(tmp_path, capsys):
-    linux = [("", "tests.test_windows_only", "skipped")]
-    assert _check(tmp_path, linux, [("tests.test_windows_only.TestX", "test_y", "ran")], {}, capsys=capsys)[0] == 0
-    assert _check(tmp_path, linux, [("tests.test_windows_only_other", "test_y", "ran")], {}, capsys=capsys)[0] == 1
+def _pytest_junit(root, files):
+    """Run pytest on test files and return its JUnit results, as a CI job records them."""
+    (root / "tests").mkdir(parents=True)
+    (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    for name, source in files.items():
+        (root / "tests" / name).write_text(source, encoding="utf-8")
+    results = root / "results.xml"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "tests", "-q", "-c", "pytest.ini", "--rootdir", ".", "-p", "no:cacheprovider",
+         f"--junitxml={results}"],
+        cwd=root, capture_output=True, text=True, timeout=120,
+    )
+    return results
+
+
+SKIPPED_TEST = "import pytest\n\n@pytest.mark.skip(reason='Linux')\ndef test_native():\n    pass\n"
+
+
+@pytest.mark.parametrize(("windows", "passes"), [
+    pytest.param("def test_native():\n    pass\n", True, id="ran"),
+    pytest.param("import pytest\n\n@pytest.mark.xfail(reason='known')\ndef test_native():\n    assert False\n",
+                 True, id="expected-failure-ran"),
+    pytest.param("import pytest\n\n@pytest.mark.xfail(run=False, reason='never')\ndef test_native():\n    pass\n",
+                 False, id="expected-failure-never-ran"),
+])
+def test_only_a_windows_test_that_executed_covers_a_linux_skip(tmp_path, capsys, windows, passes):
+    guard = _guard()
+    guard.ALLOWED = {}
+    linux = _pytest_junit(tmp_path / "linux", {"test_native.py": SKIPPED_TEST})
+    windows = _pytest_junit(tmp_path / "windows", {"test_native.py": windows})
+    assert guard.main(["--linux", str(linux), "--windows", str(windows)]) == (0 if passes else 1)
+    assert ("  - tests.test_native::test_native" in capsys.readouterr().out) is not passes
+
+
+def test_a_module_skipped_at_collection_fails_even_when_windows_runs_its_tests(tmp_path, capsys):
+    guard = _guard()
+    guard.ALLOWED = {}
+    tests = "def test_one():\n    pass\n\ndef test_two():\n    pass\n"
+    skipped = "import pytest\npytest.skip('Linux', allow_module_level=True)\n\n" + tests
+    linux = _pytest_junit(tmp_path / "linux", {"test_module.py": skipped, "test_other.py": SKIPPED_TEST})
+    windows = _pytest_junit(tmp_path / "windows", {"test_module.py": tests, "test_other.py": "def test_native():\n    pass\n"})
+    assert guard.main(["--linux", str(linux), "--windows", str(windows)]) == 1
+    out = capsys.readouterr().out
+    assert "skipped each module below at collection" in out and "  - tests.test_module" in out
+    assert "tests.test_other" not in out
+    guard.ALLOWED = {"tests.test_module": "Reason."}
+    assert guard.main(["--linux", str(linux), "--windows", str(windows)]) == 0
 
 
 def test_an_allowed_test_passes_until_its_reason_no_longer_holds(tmp_path, capsys):
@@ -152,11 +198,12 @@ def test_missing_or_unreadable_results_fail_closed(tmp_path, capsys, document):
 
 
 def test_a_test_name_never_starts_a_workflow_command(tmp_path, capsys):
-    code, out = _check(tmp_path, [("", "::set-output name=x::y", "skipped")], [("tests.test_b", "test_b", "ran")], {},
-                       capsys=capsys)
-    assert code == 1
-    commands = [line for line in out.splitlines() if line.startswith("::")]
-    assert commands and all(line.startswith("::error::Each test below") for line in commands)
+    for classname in ("", "tests.test_a"):
+        code, out = _check(tmp_path, [(classname, "::set-output name=x::y", "skipped")],
+                           [("tests.test_b", "test_b", "ran")], {}, capsys=capsys)
+        assert code == 1
+        commands = [line for line in out.splitlines() if line.startswith("::")]
+        assert commands and all(line.startswith("::error::") and "set-output" not in line for line in commands)
 
 
 def test_ci_compares_the_linux_skips_with_every_windows_test_step():

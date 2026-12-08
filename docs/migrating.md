@@ -219,8 +219,8 @@ exit codes do not change. If your automation fails on any diagnostic, check
 These need action only in uncommon cases.
 
 - `Run the installer as your own user, without sudo.`: the Linux bootstrap
-  now refuses to run through `sudo`, which would install Site Ops for root
-  with your settings. Run it as your own user. A root shell without `sudo`,
+  now refuses to run as root through `sudo`, which would install Site Ops for
+  root with your settings. Run it as your own user. A root shell without `sudo`,
   as in a container, still installs for root. On Windows an elevated
   terminal still works, and the bootstrap says that it is elevated. See
   [before you start](install-siteops.md#before-you-start).

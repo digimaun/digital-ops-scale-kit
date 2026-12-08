@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Sourcing would change the caller's shell options and umask, and a failure would end that shell.
-if [[ -n "${BASH_SOURCE[0]:-}" && "${BASH_SOURCE[0]}" != "$0" ]]; then
+# Only a sourced script can return outside a function, whatever name the caller gave $0.
+if (return 0 2>/dev/null); then
   printf 'Run siteops-bootstrap.sh with bash, not source.\n' >&2
   return 1
 fi

@@ -511,6 +511,12 @@ def test_windows_local_discovery_uses_real_acl_and_reparse_admission(tmp_path, c
                 os.rmdir(path)
             else:
                 path.unlink()
+    if case == "piped":
+        # Script text without its file is how Invoke-Expression runs it in the caller's session.
+        assert result.returncode != 0
+        assert "not by dot-sourcing it or through Invoke-Expression" in result.stdout + result.stderr
+        assert not calls and not writes and not (tmp_path / "curl.log").exists()
+        return
     message = "The source discovery asset or proof is unavailable or oversized." if case.startswith("asset-") or (
         case in {"symlink", "foreign-owner", "dangling-asset", "dangling-proof", "subject-only", "proof-only"}
     ) else "The bootstrap script must use a trusted file location for source discovery."
@@ -625,11 +631,14 @@ def test_bash_bootstrap_refuses_a_run_through_sudo_before_anything_else(tmp_path
         assert "Unknown installation option." in result.stderr
 
 
-def test_bash_bootstrap_refuses_to_be_sourced_before_changing_the_shell(tmp_path):
+@pytest.mark.parametrize("name", ["bash", "the-script-path"])
+def test_bash_bootstrap_refuses_to_be_sourced_before_changing_the_shell(tmp_path, name):
     script = bash_path(SCRIPTS / "siteops-bootstrap.sh")
     probe = f'umask 022; source "{script}" --release v1.0.0; echo "status=$? umask=$(umask) options=$-"'
+    # The caller chooses $0, which can even name the script itself.
+    zeroth = script if name == "the-script-path" else "bash"
     result = subprocess.run(
-        [str(required_bash()), "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        [str(required_bash()), "-c", probe, zeroth], cwd=tmp_path, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stderr == "Run siteops-bootstrap.sh with bash, not source.\n"

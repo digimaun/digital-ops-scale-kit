@@ -95,14 +95,15 @@ def bootstrap_commands(
 & {{
   $ErrorActionPreference = 'Stop'
   Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1')
+  $system = [Environment]::SystemDirectory
   $download = Join-Path $env:TEMP ('siteops-bootstrap-' + [guid]::NewGuid())
   New-Item -ItemType Directory -Path $download | Out-Null
   $script = Join-Path $download 'siteops-bootstrap.ps1'
   try {{
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    icacls $download /inheritance:r /grant:r "*${{sid}}:(OI)(CI)F" | Out-Null
+    & "$system\\icacls.exe" $download /inheritance:r /grant:r "*${{sid}}:(OI)(CI)F" | Out-Null
     if ($LASTEXITCODE -ne 0) {{ throw 'The download directory could not be protected.' }}
-    & curl.exe -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+    & "$system\\curl.exe" -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
       --tlsv1.2 --max-redirs 3 --max-time 120 --max-filesize {powershell.size} `
       --output $script '{downloads}{powershell.name}'
     if ($LASTEXITCODE -ne 0) {{ throw 'The bootstrap script could not be downloaded.' }}
@@ -185,16 +186,17 @@ def verified_bootstrap_commands(
   $repository = '{repository}'; $sourceRef = '{source_ref}'
   $signer = "https://github.com/$repository/.github/workflows/_siteops-distribution.yaml@$sourceRef"
   $builder = "https://github.com/$repository/.github/workflows/{caller}@$sourceRef"
+  $system = [Environment]::SystemDirectory
   $download = Join-Path $env:TEMP ('siteops-bootstrap-' + [guid]::NewGuid())
   New-Item -ItemType Directory -Path $download | Out-Null
   $script = Join-Path $download 'siteops-bootstrap.ps1'
   $proof = $script + '{proof}'
   try {{
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    icacls $download /inheritance:r /grant:r "*${{sid}}:(OI)(CI)F" | Out-Null
+    & "$system\\icacls.exe" $download /inheritance:r /grant:r "*${{sid}}:(OI)(CI)F" | Out-Null
     if ($LASTEXITCODE -ne 0) {{ throw 'The download directory could not be protected.' }}
     foreach ($name in @('siteops-bootstrap.ps1', 'siteops-bootstrap.ps1{proof}')) {{
-      & curl.exe -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+      & "$system\\curl.exe" -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
         --tlsv1.2 --max-redirs 3 --max-time 120 `
         --output (Join-Path $download $name) ('{downloads}' + $name)
       if ($LASTEXITCODE -ne 0) {{ throw 'A bootstrap asset could not be downloaded.' }}

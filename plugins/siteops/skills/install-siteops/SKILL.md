@@ -126,8 +126,8 @@ Windows x64, Windows PowerShell:
 
 ```powershell
 Set-Location $HOME
-curl.exe -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
-  --tlsv1.2 --output siteops-bootstrap.ps1 `
+& "$([Environment]::SystemDirectory)\curl.exe" -q --fail --silent --show-error --location `
+  --proto '=https' --proto-redir '=https' --tlsv1.2 --output siteops-bootstrap.ps1 `
   "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"
 if ($LASTEXITCODE -eq 0) {
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\siteops-bootstrap.ps1 `

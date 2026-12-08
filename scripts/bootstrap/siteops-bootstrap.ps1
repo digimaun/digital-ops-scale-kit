@@ -1,3 +1,10 @@
+# Dot-sourcing or Invoke-Expression would run the installer in the caller's scope and change that
+# session, so both are refused before anything binds or changes. Code from Invoke-Expression has no file.
+if ($MyInvocation.InvocationName -eq '.' -or -not {}.File) {
+    throw 'Run siteops-bootstrap.ps1 in its own process with powershell.exe -NoProfile -ExecutionPolicy Bypass -File, not by dot-sourcing it or through Invoke-Expression.'
+}
+# The options bind here, in this script's scope, through the call at the end of the file.
+function Install-SiteOps {
 param(
     [string]$Release,
     [string]$ContentRelease,
@@ -11,13 +18,7 @@ param(
     [switch]$DryRun,
     [switch]$NoModifyPath
 )
-
-# Dot-sourcing would run the installer in the caller's scope and change that session.
-if ($MyInvocation.InvocationName -eq '.') {
-    throw 'Run siteops-bootstrap.ps1 in its own process with powershell.exe -NoProfile -ExecutionPolicy Bypass -File, not by dot-sourcing it.'
-}
 $ErrorActionPreference = 'Stop'
-Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
 function Fail([string]$Message) { throw "Site Ops installation failed: $Message" }
 function Stage([string]$Message) { Write-Host "Site Ops installation: $Message" }
 # Windows PowerShell reads ACLs through FileSystemInfo; PowerShell 7 uses the .NET extension class.
@@ -521,17 +522,18 @@ function Invoke-Tool([scriptblock]$Run, [switch]$ClearUv, [string[]]$KeepUv, [ha
         foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $Set[$name]) }
         if ($Utf8) {
             try {
-                $private:current = [Console]::OutputEncoding
+                $encoding = [Console]::OutputEncoding
                 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-                $encoding = $current
             } catch [IO.IOException] {
                 # Without a console, PowerShell keeps its own decoding.
             }
         }
         & $Run
     } finally {
-        if ($encoding) { [Console]::OutputEncoding = $encoding }
         foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        if ($encoding) {
+            try { [Console]::OutputEncoding = $encoding } catch [IO.IOException] { }
+        }
     }
 }
 # -Runtime names the CPython version that a python install provisions, so its failure names a cause.
@@ -1500,4 +1502,45 @@ finally {
     if (Test-Path -LiteralPath $download) {
         Remove-Item -LiteralPath $download -Recurse -Force
     }
+}
+}
+
+# The caller's session changes only inside the try below, and its finally gives back the modules
+# and exit status that the session had, however the run ends.
+$private:modules = @('Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Management' | Where-Object {
+    -not (Get-Module -Name $_)
+})
+$private:status = $ExecutionContext.SessionState.PSVariable.Get('global:LASTEXITCODE')
+$private:status = if ($status) { @{ Value = $status.Value } }
+# A refused option ends the run, as it did when the script bound the options itself.
+$ErrorActionPreference = 'Stop'
+try {
+    # Imported by path for this script alone, so PowerShell neither searches the module path for
+    # these commands nor adds them to the caller's session.
+    Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -Scope Local
+    Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -Scope Local
+    # Splatting $args passes each option by name, except that it separates a value written as
+    # -Name:value from its name, which would turn -Yes:$false into -Yes. Such values go by name
+    # instead. Windows PowerShell -File drops the colon before this point, so there the value lands
+    # on a release option, which the checks refuse.
+    $private:named = @{}
+    $private:arguments = @()
+    for ($private:index = 0; $index -lt $args.Count; $index++) {
+        $private:parameter = if ($null -ne $args[$index]) { $args[$index].PSObject.Properties['<CommandParameterName>'] }
+        if ($parameter -and $index + 1 -lt $args.Count -and
+            ($args[$index].EndsWith(':') -or $args[$index + 1] -is [bool])) {
+            $named[$parameter.Value] = $args[$index + 1]
+            $index++
+        } else {
+            $arguments += , $args[$index]
+        }
+    }
+    Install-SiteOps @arguments @named
+} finally {
+    if ($status) {
+        $global:LASTEXITCODE = $status.Value
+    } elseif ($ExecutionContext.SessionState.PSVariable.Get('global:LASTEXITCODE')) {
+        $ExecutionContext.SessionState.PSVariable.Remove('global:LASTEXITCODE')
+    }
+    if ($modules.Count) { Remove-Module -Name $modules -ErrorAction Ignore }
 }

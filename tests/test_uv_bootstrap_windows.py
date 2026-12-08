@@ -46,8 +46,8 @@ def _functions(*names):
         bodies.append(found.group())
     return (
         "$ErrorActionPreference = 'Stop'\n"
-        "Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Utility\\"
-        "Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop\n"
+        "Import-Module \"$PSHOME\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1\"\n"
+        "Import-Module \"$PSHOME\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1\"\n"
         "function Fail([string]$message) { throw $message }\n" + "\n".join(bodies)
     )
 
@@ -346,8 +346,8 @@ $changes = $ast.FindAll({
 def test_native_session_changes_happen_only_inside_a_restoring_try():
     changes = _session_changes()
     # One runner owns every tool setting. The run's private temporary directory is the only other change.
-    assert {change["function"] for change in changes} == {"Invoke-Tool", None}
-    temporary = [change["text"] for change in changes if change["function"] is None]
+    assert {change["function"] for change in changes} == {"Invoke-Tool", "Install-SiteOps"}
+    temporary = [change["text"] for change in changes if change["function"] == "Install-SiteOps"]
     assert temporary and all(text.startswith("$env:T") for text in temporary)
     # A change before the try would stay if the pipeline stopped there.
     assert [change["text"] for change in changes if not change["guarded"]] == []
@@ -464,12 +464,20 @@ try {
 
 
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
-def test_native_dot_sourcing_is_refused_before_any_change(tmp_path, shell):
+@pytest.mark.parametrize("entry", ["dot-source", "invoke-expression"])
+def test_native_dot_sourcing_is_refused_before_any_change(tmp_path, shell, entry):
+    run = {
+        "dot-source": ". $env:TEST_SCRIPT -Release v1.0.0 -DryRun -Caller ci.yaml",
+        "invoke-expression": "Invoke-Expression ([IO.File]::ReadAllText($env:TEST_SCRIPT))",
+    }[entry]
     probe = (
-        "$ErrorActionPreference = 'Continue'; "
-        "try { . $env:TEST_SCRIPT -Release v1.0.0 -DryRun } catch { Write-Host \"REFUSED: $_\" }; "
+        "$ErrorActionPreference = 'Continue'; $Release = 'mine'; $Repository = 'kept'; $DryRun = 'no'; "
+        f"try {{ {run} }} catch {{ Write-Host \"REFUSED: $_\" }}; "
+        # A refused run must not leave its parameters, or their validation, in the caller's scope.
+        "$Caller = 'any value'; "
         "Write-Host \"PREFERENCE=$ErrorActionPreference\"; "
-        "Write-Host \"FAIL_DEFINED=$([bool](Get-Command Fail -ErrorAction SilentlyContinue))\""
+        "Write-Host \"VALUES=$Release|$Repository|$DryRun|$Caller\"; "
+        "Write-Host \"DEFINED=$([bool](Get-Command Fail, Install-SiteOps -ErrorAction SilentlyContinue))\""
     )
     result = subprocess.run(
         [_shell(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", probe],
@@ -478,7 +486,109 @@ def test_native_dot_sourcing_is_refused_before_any_change(tmp_path, shell):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "REFUSED: Run siteops-bootstrap.ps1 in its own process" in result.stdout
     assert "PREFERENCE=Continue" in result.stdout
-    assert "FAIL_DEFINED=False" in result.stdout
+    assert "VALUES=mine|kept|no|any value" in result.stdout, result.stdout + result.stderr
+    assert "DEFINED=False" in result.stdout
+
+
+def _bound_entry(tmp_path):
+    """The bootstrap's own entry point, with an installation that reports its options and runs a tool."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    start = source.index("function Install-SiteOps {\n")
+    parameters = source.index("\n)\n", start) + len("\n)\n")
+    # The installation's last statement and the function close on consecutive lines.
+    end = source.index("\n}\n}\n", start) + len("\n}\n}\n")
+    entry = tmp_path / "siteops-bootstrap.ps1"
+    entry.write_text(
+        source[:parameters]
+        + "cmd.exe /d /c exit 7\n"
+        + "[IO.File]::WriteAllText($env:TEST_OUT, (ConvertTo-Json -Compress @{\n"
+        + "    Release = $Release; ContentRelease = $ContentRelease; Caller = $Caller\n"
+        + "    Yes = [bool]$Yes; DryRun = [bool]$DryRun\n"
+        + "}))\n}\n"
+        + source[end:],
+        encoding="utf-8",
+    )
+    return entry
+
+
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_native_options_bind_as_written_and_a_session_call_changes_nothing(tmp_path, shell):
+    entry, out = _bound_entry(tmp_path), tmp_path / "bound.json"
+    environment = {**os.environ, "TEST_ENTRY": str(entry), "TEST_OUT": str(out)}
+    probe = (
+        "$ErrorActionPreference = 'Continue'; cmd.exe /d /c exit 3; "
+        "$before = @(Get-Module | ForEach-Object Name) -join ','; "
+        "& $env:TEST_ENTRY -Release v1.0.0 -Yes:$false -DryRun:$true -Caller:ci.yaml; "
+        "$status = $LASTEXITCODE; $after = @(Get-Module | ForEach-Object Name) -join ','; "
+        "Write-Host \"STATUS=$status\"; "
+        "Write-Host \"MODULES_KEPT=$($before -ceq $after)\"; "
+        "Write-Host \"PREFERENCE=$ErrorActionPreference\""
+    )
+    result = subprocess.run(
+        [_shell(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", probe],
+        env=environment, cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # -Yes:$false never means -Yes.
+    assert json.loads(out.read_text(encoding="utf-8")) == {
+        "Release": "v1.0.0", "ContentRelease": "", "Caller": "ci.yaml", "Yes": False, "DryRun": True,
+    }
+    for observed in ("STATUS=3", "MODULES_KEPT=True", "PREFERENCE=Continue"):
+        assert observed in result.stdout, result.stdout + result.stderr
+
+    def run_file(*arguments):
+        out.unlink(missing_ok=True)
+        return subprocess.run(
+            [_shell(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(entry), *arguments],
+            env=environment, cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        )
+
+    completed = run_file("-Release", "v1.0.0", "-Yes:False")
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    bound = json.loads(out.read_text(encoding="utf-8"))
+    if shell == "pwsh":
+        assert (bound["Yes"], bound["ContentRelease"]) == (False, "")
+    else:
+        # Windows PowerShell -File drops the colon, so the value lands on a release option. The
+        # installation refuses both release options together before it changes anything.
+        assert bound["ContentRelease"] == "False"
+    refused = run_file("-Caller", "unknown")
+    assert refused.returncode == 1 and not out.exists(), refused.stdout + refused.stderr
+
+
+def test_native_colon_switch_values_never_install_without_consent(tmp_path):
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
+         "-Release", "v1.0.0", "-Yes:False"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 1
+    assert "Choose either -Release for an engine or -ContentRelease" in result.stdout + result.stderr
+
+
+def test_native_tool_run_gives_the_environment_back_when_the_console_goes_away(tmp_path):
+    # Without its console, Windows PowerShell cannot restore the output encoding, which must not
+    # keep the caller's Python settings away from the session.
+    out = tmp_path / "environment.txt"
+    wrapper = tmp_path / "console.ps1"
+    wrapper.write_text(
+        _functions()
+        + r"""
+Add-Type -Namespace Probe -Name Console -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool FreeConsole();'
+$env:PYTHONPATH = 'caller-path'
+try {
+    Invoke-Tool -Utf8 { [void][Probe.Console]::FreeConsole() }
+    $outcome = 'returned'
+} catch {
+    $outcome = 'failed'
+}
+[IO.File]::WriteAllText($env:TEST_OUT, "$outcome PYTHONPATH=$env:PYTHONPATH")
+""",
+        encoding="utf-8",
+    )
+    result = _run(wrapper, tmp_path, TEST_OUT=out)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert out.read_text(encoding="utf-8") == "returned PYTHONPATH=caller-path"
 
 
 def test_native_system_tools_come_from_the_windows_directory(tmp_path):
@@ -2006,7 +2116,8 @@ def test_native_staging_is_private_per_run_and_replaces_temporary_storage(tmp_pa
     prefix = "$staging = Join-Path $data 'install-staging'\n"
     # The staging setup ends where source discovery begins.
     setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
-    cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1]
+    # The cleanup ends where the installation function does.
+    cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
     wrapper = tmp_path / "staging.ps1"
     wrapper.write_text(
         _functions("Require-PrivateDataRoot")

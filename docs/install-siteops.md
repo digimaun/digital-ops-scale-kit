@@ -28,11 +28,11 @@ The bootstrap scripts support Windows x64 and x64 Linux distributions based
 on glibc, such as Ubuntu 24.04, Ubuntu 26.04 and Azure Cloud Shell. Install
 `curl` and GitHub CLI 2.95 or newer first. The scripts need no
 administrator rights and install no OS packages. Run them as your own
-user: the Linux script refuses to run through `sudo`, and the Windows
-script reports an elevated terminal. Run the PowerShell script with
+user: the Linux script refuses to run as root through `sudo`, and the
+Windows script reports an elevated terminal. Run the PowerShell script with
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`, as the examples
-do, so its changes stay in that process. Select an
-exact approved release. Its release notes provide complete commands with the
+do, so its changes stay in that process. It refuses to run when dot-sourced
+or through `Invoke-Expression`. Select an exact approved release. Its release notes provide complete commands with the
 tag, source commit, publisher and script digest already filled in.
 Do not use a floating branch or `latest` as installation
 authority. Both scripts disclose required tool changes and ask for consent.
@@ -82,8 +82,8 @@ bash siteops-bootstrap.sh --release "<release>"
 ```
 
 ```powershell
-curl.exe -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
-  --tlsv1.2 --output siteops-bootstrap.ps1 `
+& "$([Environment]::SystemDirectory)\curl.exe" -q --fail --silent --show-error --location `
+  --proto '=https' --proto-redir '=https' --tlsv1.2 --output siteops-bootstrap.ps1 `
   "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"
 if ($LASTEXITCODE -eq 0) {
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\siteops-bootstrap.ps1 -Release "<release>"
@@ -98,7 +98,9 @@ notes command instead.
 
 Every `curl` command starts with `-q`, which keeps a personal curl
 configuration file such as `.curlrc` from changing the download. Proxy and
-certificate settings from the environment and the system still apply.
+certificate settings from the environment and the system still apply. The
+Windows commands run `curl.exe` and `icacls.exe` from the Windows system
+directory, so an earlier `PATH` entry cannot replace them.
 
 The short command downloads the script over HTTPS and runs it before anything
 is authenticated. It trusts the official HTTPS endpoint and the complete
@@ -276,15 +278,16 @@ Windows PowerShell:
 & {
   $ErrorActionPreference = "Stop"
   $tag = "<approved-release-tag>"; $sha = "<full-source-commit>"
+  $system = [Environment]::SystemDirectory
   $download = Join-Path $env:TEMP ("siteops-bootstrap-" + [guid]::NewGuid())
   New-Item -ItemType Directory -Path $download | Out-Null
   $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  icacls $download /inheritance:r /grant:r "*${sid}:(OI)(CI)F" | Out-Null
+  & "$system\icacls.exe" $download /inheritance:r /grant:r "*${sid}:(OI)(CI)F" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "The download directory could not be protected." }
   $script = Join-Path $download "siteops-bootstrap.ps1"
   $url = "https://github.com/Azure/digital-ops-scale-kit/releases/download/$([uri]::EscapeDataString($tag))/"
   foreach ($name in @("siteops-bootstrap.ps1", "siteops-bootstrap.ps1.attestation.jsonl")) {
-    & curl.exe -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+    & "$system\curl.exe" -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
       --tlsv1.2 --max-redirs 3 --max-time 120 --output (Join-Path $download $name) ($url + $name)
     if ($LASTEXITCODE -ne 0) { throw "A bootstrap asset could not be downloaded." }
   }
@@ -497,8 +500,9 @@ explicitly selected. Do not assume a fixed command directory.
 
 Run as your ordinary user rather than as an administrator or with `sudo`, and
 keep downloaded files in a private directory. The Linux bootstrap refuses to
-run through `sudo`. A root shell without `sudo`, as in a container, installs
-for root. On Windows an elevated terminal works, and the bootstrap says that
+run as root through `sudo`. A root shell without `sudo`, as in a container,
+installs for root, and `sudo -u` with another ordinary user installs for that
+user. On Windows an elevated terminal works, and the bootstrap says that
 it is elevated. After consent, the bootstrap
 provisions only uv and managed Python. Install `curl` and GitHub CLI first,
 through your organization's approved channels when software installation is

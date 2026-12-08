@@ -384,11 +384,12 @@ An interrupted execution prints its final result and exits `130`, with
 `summary.interrupted` set to `true`.
 
 A request to terminate does not wait. When a CI runner, a supervisor or a
-closed terminal sends SIGTERM or SIGHUP, Site Ops ends every Azure CLI call it
-is running, including calls on other Sites, and exits at once with `128` plus
-the signal number, such as `143` for SIGTERM, without a result. On Windows,
-ending the Site Ops process ends its Azure CLI calls with it. Azure work
-already accepted is not cancelled, so inspect the Sites before retrying.
+closed terminal sends SIGTERM or SIGHUP, Site Ops asks the operating system to
+end every Azure CLI call it is running, including calls on other Sites, and
+exits at once with `128` plus the signal number, such as `143` for SIGTERM,
+without a result. On Windows, ending the Site Ops process ends its Azure CLI
+calls with it. Azure work already accepted is not cancelled, so inspect the
+Sites before retrying.
 A signal that Site Ops starts with ignored stays ignored, so a run under
 `nohup` continues when its terminal closes.
 

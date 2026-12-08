@@ -3843,7 +3843,7 @@ class TestTermination:
         assert (here.kills, there.kills) == (1, 1)
         assert exits == [128 + signum]
         assert capfd.readouterr().err == (
-            f"Site Ops received {name} and ended the Azure CLI calls it was running. "
+            f"Site Ops received {name} and asked the operating system to end every Azure CLI call it was running. "
             "Work already accepted by Azure is not cancelled. Inspect the Sites before retrying.\n"
         )
         with pytest.raises(process_supervision.ProcessSupervisionError):

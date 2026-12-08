@@ -1589,7 +1589,7 @@ def _terminate(signum: int, frame: FrameType | None) -> None:
             ended = process_supervision.stop_every_tree(_TERMINATION_WAIT_SECONDS)
         finally:
             outcome = (
-                "ended the Azure CLI calls it was running" if ended
+                "asked the operating system to end every Azure CLI call it was running" if ended
                 else "could not confirm that every Azure CLI call it was running ended"
             )
             message = (

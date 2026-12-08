@@ -2345,12 +2345,13 @@ class TestPortRetrySurvivesABoundedTail:
     retryable collision into a hard failure once the proxy was chatty enough.
     """
 
-    def _proxy_writing(self, trailing_lines: int, popen=None) -> subprocess.Popen:
+    def _proxy_writing(self, trailing_lines: int, popen=None, **options) -> subprocess.Popen:
         """Start a proxy that reports a port collision then keeps talking.
 
         `popen` is injectable because a test that patches
         `subprocess.Popen` to observe the retry would otherwise recurse into
-        this helper.
+        this helper. `options` are the process creation options of the
+        executor's own start.
         """
         script = (
             "import sys\n"
@@ -2365,6 +2366,7 @@ class TestPortRetrySurvivesABoundedTail:
             text=True,
             encoding="utf-8",
             errors="replace",
+            **options,
         )
 
     @pytest.mark.parametrize(
@@ -2534,9 +2536,12 @@ class TestPortRetrySurvivesABoundedTail:
         real_popen = subprocess.Popen
         attempts: list[subprocess.Popen] = []
 
-        def spawn(cmd, *_args, **_kwargs):
+        def spawn(cmd, *_args, **kwargs):
             ports.append(int(cmd[cmd.index("--port") + 1]))
-            process = self._proxy_writing(0, popen=real_popen)
+            # Started suspended in its new group as the executor starts it. A stand-in that ran at
+            # once could exit before the executor placed it in its job, which refuses an exited process.
+            creation = {name: kwargs[name] for name in ("creationflags", "start_new_session") if name in kwargs}
+            process = self._proxy_writing(0, popen=real_popen, **creation)
             attempts.append(process)
             return process
 

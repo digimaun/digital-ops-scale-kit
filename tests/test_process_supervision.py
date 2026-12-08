@@ -19,6 +19,7 @@ from siteops.compilation import TemplateCompilationSession
 from siteops.diagnostics import OTHER_FAILURE, ProviderFailure
 from siteops.executor import ENGINE_TIMEOUT_SENTINEL, AzCliExecutor, _run_local_az
 from siteops.runtime import RuntimePaths
+from tests.process_doubles import PosixLauncher, PosixSystem
 
 # The base interpreter, because a virtual environment's launcher on Windows
 # would add a process between the test and the launcher.
@@ -174,7 +175,7 @@ def test_output_past_its_limit_stops_the_tree_and_names_the_stream(heartbeat):
         )
     assert error.value.stream == "standard error" and error.value.limit == 1024
     assert str(error.value) == (
-        "Site Ops stopped Azure CLI and every process it started because it wrote more than "
+        f"Site Ops stopped Azure CLI and {process_supervision.TREE_SCOPE} because it wrote more than "
         "1024 bytes to standard error."
     )
     assert not _beats(heartbeat, within=1.5)
@@ -190,7 +191,7 @@ def test_azure_cli_output_past_its_limit_fails_the_call_without_partial_output(t
         executor.close()
     assert not call.success and call.stdout == ""
     assert call.stderr == (
-        "Site Ops stopped Azure CLI and every process it started because it wrote more than "
+        f"Site Ops stopped Azure CLI and {process_supervision.TREE_SCOPE} because it wrote more than "
         "4096 bytes to standard output."
     )
     assert call.diagnostic == OTHER_FAILURE
@@ -257,8 +258,12 @@ class _Tree:
     def popen_options():
         return {}
 
-    def assign_and_resume(self, _process):
+    def assign_and_resume(self, _process, _deadline=None):
         pass
+
+    @staticmethod
+    def launcher_exited(process):
+        return process.poll() is not None
 
     def stop(self, process):
         self.stopped = True
@@ -352,6 +357,155 @@ def test_a_deadline_already_passed_starts_nothing_it_waits_for(monkeypatch):
     assert tree.stopped
 
 
+def test_a_deadline_used_up_before_the_start_starts_nothing(monkeypatch):
+    clock = _RecordingClock()
+    started = []
+
+    def prepare(argv):
+        # Preparing the command takes longer than the whole timeout.
+        clock.now += 3.0
+        return list(argv)
+
+    monkeypatch.setattr(process_supervision, "prepare_process_args", prepare)
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", lambda *args, **kwargs: started.append(args))
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: _Tree(None))
+    monkeypatch.setattr(process_supervision, "time", clock)
+    with pytest.raises(subprocess.TimeoutExpired):
+        process_supervision.run(["az"], timeout=2.0, env=None, stdout_limit=64, stderr_limit=64)
+    assert started == []
+
+
+def test_a_windows_launcher_whose_deadline_passes_before_its_resume_never_runs(monkeypatch):
+    clock = _RecordingClock()
+    resumed = []
+    launcher = _Launcher()
+    launcher._handle = 2
+    finding = {"seconds": 0.0}
+
+    def first_thread(_snapshot, entry):
+        clock.now += finding["seconds"]
+        entry._obj.owner_id, entry._obj.thread_id = launcher.pid, 7
+        return True
+
+    kernel = SimpleNamespace(
+        AssignProcessToJobObject=lambda _job, _process: True,
+        CreateToolhelp32Snapshot=lambda _flags, _pid: 3,
+        Thread32First=first_thread,
+        Thread32Next=lambda _snapshot, _entry: False,
+        OpenThread=lambda _access, _inherit, thread_id: thread_id,
+        ResumeThread=lambda thread: resumed.append(thread) or 1,
+        CloseHandle=lambda _handle: True,
+    )
+    monkeypatch.setattr(process_supervision, "time", clock)
+
+    def job():
+        job = object.__new__(process_supervision.WindowsJob)
+        job._kernel, job._handle, job._assigned = kernel, 1, False
+        return job
+
+    job().assign_and_resume(launcher, deadline=2.0)
+    assert resumed == [7]
+
+    resumed.clear()
+    # Finding the launcher's threads takes the rest of the time.
+    finding["seconds"] = 5.0
+    held = job()
+    with pytest.raises(process_supervision.DeadlinePassed):
+        held.assign_and_resume(launcher, deadline=2.0)
+    assert resumed == []
+    # In the job, so stopping the job ends the suspended launcher.
+    assert held._assigned
+
+
+def test_a_launcher_held_back_at_its_deadline_stops_as_a_timeout(monkeypatch):
+    launcher = _Launcher()
+
+    class HeldBack(_Tree):
+        def assign_and_resume(self, _process, _deadline=None):
+            raise process_supervision.DeadlinePassed()
+
+    tree = HeldBack(launcher)
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", lambda *args, **kwargs: launcher)
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: tree)
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        process_supervision.run(["az"], timeout=5, env=None, stdout_limit=64, stderr_limit=64)
+    assert tree.stopped and error.value.output == b""
+
+
+def test_a_failure_before_the_start_leaves_no_process_behind(monkeypatch):
+    launched = []
+    tree = _Tree(None)
+    created = []
+    create = process_supervision.BoundedCapture.create
+
+    def create_once(limit):
+        if created:
+            raise MemoryError
+        created.append(limit)
+        return create(limit)
+
+    def popen(*_args, **_kwargs):
+        launched.append(_Launcher())
+        return launched[-1]
+
+    monkeypatch.setattr(process_supervision.BoundedCapture, "create", staticmethod(create_once))
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", popen)
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: tree)
+    with pytest.raises(MemoryError):
+        process_supervision.run(["az"], timeout=5, env=None, stdout_limit=64, stderr_limit=64)
+    assert not launched or tree.stopped
+
+
+class _PipeHeldByChild:
+    """A pipe that a surviving child holds open.
+
+    A read waits for that child to end, and a close waits for the read, as
+    closing a Windows pipe waits for a read on another thread.
+    """
+
+    def __init__(self):
+        self.child_ended = threading.Event()
+        self._reading = threading.Lock()
+
+    def read(self, _size):
+        with self._reading:
+            self.child_ended.wait()
+            return b""
+
+    def close(self):
+        with self._reading:
+            pass
+
+
+def test_a_failed_stop_returns_within_its_bound_while_a_child_holds_the_pipes(monkeypatch):
+    launcher = _Launcher()
+    launcher.stdout, launcher.stderr = _PipeHeldByChild(), _PipeHeldByChild()
+    tree = _Tree(launcher, fails=True)
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", lambda *args, **kwargs: launcher)
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: tree)
+    monkeypatch.setattr(process_supervision, "STOP_SECONDS", 0.2)
+    outcome = {}
+
+    def call():
+        try:
+            process_supervision.run(["az"], timeout=0.2, env=None, stdout_limit=64, stderr_limit=64)
+        except BaseException as error:
+            outcome["error"] = error
+
+    worker = threading.Thread(target=call, daemon=True)
+    started = time.monotonic()
+    worker.start()
+    try:
+        worker.join(10)
+        assert not worker.is_alive(), "the call waited for the child that holds its pipes"
+        assert time.monotonic() - started < 5
+        assert isinstance(outcome["error"], process_supervision.ProcessSupervisionError)
+    finally:
+        launcher.stdout.child_ended.set()
+        launcher.stderr.child_ended.set()
+        worker.join(10)
+
+
 def test_a_process_the_system_cannot_start_is_a_start_failure(tmp_path):
     missing = tmp_path / "missing-az"
     with pytest.raises(process_supervision.ProcessStartError) as error:
@@ -400,47 +554,88 @@ def test_a_timeout_carries_the_decoded_output_read_before_it(heartbeat):
 
 
 def test_a_posix_tree_stop_signals_the_session_and_confirms_the_launcher(monkeypatch):
-    launcher = _Launcher()
-    signals = []
-
-    def killpg(group, signum):
-        signals.append((group, signum))
-        launcher.returncode = -9
-
-    # Replaces only the supervisor's `os` name, never the shared module.
-    namespace = SimpleNamespace(**{**vars(os), "name": "posix", "killpg": killpg})
-    monkeypatch.setattr(process_supervision, "os", namespace)
-    monkeypatch.setattr(process_supervision.signal, "SIGKILL", 9, raising=False)
+    launcher = PosixLauncher()
+    system = PosixSystem(monkeypatch, launcher, proc=False)
     group = process_supervision.process_tree()
     assert isinstance(group, process_supervision.PosixProcessGroup)
     assert group.popen_options() == {"start_new_session": True}
     group.stop(launcher)
-    assert signals == [(launcher.pid, 9)]
+    # Without /proc, a signal 0 after the reap shows that the group is empty.
+    assert system.signals == [(launcher.pid, 9), (launcher.pid, 0)]
+    assert launcher.returncode == -9
 
-    def refused(_group, _signum):
-        raise PermissionError(1, "Operation not permitted")
-
-    namespace.killpg = refused
+    system.refusal = PermissionError(1, "Operation not permitted")
     with pytest.raises(process_supervision.ProcessSupervisionError):
-        group.stop(_Launcher())
+        group.stop(PosixLauncher())
 
     # A process ID that a started process cannot have signals nothing.
-    namespace.killpg = killpg
-    signals.clear()
+    system.refusal = None
+    system.signals.clear()
     for pid in (0, 1, -5, MagicMock().pid):
-        stranger = _Launcher()
+        stranger = PosixLauncher()
         stranger.pid = pid
         with pytest.raises(process_supervision.ProcessSupervisionError):
             group.stop(stranger)
         assert group.kill(stranger) is False
-    assert signals == []
+    assert system.signals == []
 
     # A termination ends the group without waiting for it.
-    assert group.kill(_Launcher()) is True
-    assert signals == [(_Launcher.pid, 9)]
-    namespace.killpg = refused
-    assert group.kill(_Launcher()) is False
+    assert group.kill(PosixLauncher()) is True
+    assert system.signals == [(PosixLauncher.pid, 9)]
+    system.refusal = PermissionError(1, "Operation not permitted")
+    assert group.kill(PosixLauncher()) is False
     group.close()
+
+
+def test_a_posix_launcher_that_exits_first_keeps_its_group_until_the_group_is_killed(monkeypatch):
+    # The launcher exited on its own while a process it started still runs.
+    launcher = PosixLauncher()
+    launcher.exited = True
+    system = PosixSystem(monkeypatch, launcher, {launcher.pid + 1: (launcher.pid, "S")})
+    group = process_supervision.PosixProcessGroup()
+
+    assert group.launcher_exited(launcher)
+    group.stop(launcher)
+
+    # Only the reap frees the group ID, so it comes after the group signal.
+    assert launcher.events == [("killpg", 9), "reap"]
+    assert system.waitid_options and all(
+        options & process_supervision.os.WNOWAIT for options in system.waitid_options
+    )
+    assert system.members[launcher.pid + 1][1] == "Z"
+
+
+def test_a_reaped_posix_launcher_group_gets_no_signal(monkeypatch):
+    launcher = PosixLauncher()
+    launcher.returncode = 0
+    system = PosixSystem(monkeypatch, launcher, proc=False)
+    group = process_supervision.PosixProcessGroup()
+
+    group.stop(launcher)
+    assert group.kill(launcher) is False
+    # Its ID can name another group by now, so only a signal 0 checks it.
+    assert system.signals == [(launcher.pid, 0)]
+
+
+def test_a_posix_tree_stop_waits_for_live_members_of_its_group_only(monkeypatch):
+    launcher = PosixLauncher()
+    members = {
+        launcher.pid + 1: (launcher.pid, "Z"),  # ended earlier, never reaped by the first process
+        launcher.pid + 2: (launcher.pid, "S"),
+        launcher.pid + 3: (77, "S"),  # another group
+    }
+    system = PosixSystem(monkeypatch, launcher, members)
+    process_supervision.PosixProcessGroup().stop(launcher)
+    assert system.signals == [(launcher.pid, 9)]
+
+    monkeypatch.setattr(process_supervision, "STOP_SECONDS", 0.05)
+    launcher = PosixLauncher()
+    PosixSystem(monkeypatch, launcher, {launcher.pid + 2: (launcher.pid, "D")}, survivors={launcher.pid + 2})
+    with pytest.raises(process_supervision.ProcessSupervisionError) as error:
+        process_supervision.PosixProcessGroup().stop(launcher)
+    assert str(error.value) == (
+        f"Site Ops could not confirm that the process and {process_supervision.TREE_SCOPE} stopped."
+    )
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
@@ -472,6 +667,10 @@ class _EndableTree:
         process.kill()
         return True
 
+    @staticmethod
+    def launcher_exited(process):
+        return process.poll() is not None
+
 
 class _RefusingTree:
     """A tree that the operating system refuses to end."""
@@ -479,6 +678,10 @@ class _RefusingTree:
     @staticmethod
     def kill(_process):
         return False
+
+    @staticmethod
+    def launcher_exited(process):
+        return process.poll() is not None
 
 
 @pytest.fixture

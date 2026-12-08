@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -3768,6 +3769,10 @@ class _EndableTree:
         process.returncode = -9
         return True
 
+    @staticmethod
+    def launcher_exited(process):
+        return process.poll() is not None
+
 
 _TERMINATION_SIGNALS = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
 
@@ -3863,13 +3868,42 @@ class TestTermination:
 
         # The handler returned, so the interrupted start can finish.
         observed = (list(exits), launcher.kills)
-        trees.enter(tree, launcher)
+        # Found before the start finishes, while the handler's thread still waits for it.
         ending = [thread for thread in threading.enumerate() if thread.name == "siteops-termination"]
+        trees.enter(tree, launcher)
         for thread in ending:
             thread.join(timeout=10)
         assert observed == ([], 0)
         assert len(ending) == 1 and not ending[0].is_alive()
         assert (exits, launcher.kills) == ([128 + signal.SIGTERM], 1)
+
+    def test_termination_exits_while_a_full_stderr_blocks_its_message(self, trees, exits, monkeypatch):
+        released = threading.Event()
+        monkeypatch.setattr(cli_module, "_write_error", lambda _message: released.wait(30))
+        ending = threading.Thread(target=cli_module._terminate, args=(signal.SIGTERM, None), daemon=True)
+        started = time.monotonic()
+        ending.start()
+        try:
+            ending.join(5)
+            assert exits == [128 + signal.SIGTERM]
+            assert time.monotonic() - started < 5
+        finally:
+            released.set()
+            ending.join(10)
+
+    @pytest.mark.parametrize("name", _TERMINATION_SIGNALS)
+    def test_a_termination_signal_the_caller_ignores_stays_ignored(self, name):
+        signum = getattr(signal, name)
+        previous = signal.signal(signum, signal.SIG_IGN)
+        try:
+            restore = cli_module._install_termination_handler()
+            try:
+                assert signal.getsignal(signum) is signal.SIG_IGN
+            finally:
+                restore()
+            assert signal.getsignal(signum) is signal.SIG_IGN
+        finally:
+            signal.signal(signum, previous)
 
 
 class TestDocumentedInterruptBounds:

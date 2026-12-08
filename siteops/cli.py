@@ -1534,6 +1534,15 @@ def _install_stop_handler(
 # A cancelled GitHub Actions step gets 2.5 seconds after SIGTERM, and
 # scripts/fleet_process.py waits 5 seconds, before they kill the process.
 _TERMINATION_WAIT_SECONDS = 1.5
+_TERMINATION_MESSAGE_SECONDS = 0.2
+
+
+def _write_error(message: bytes) -> None:
+    # No lock is taken here, since the thread a signal interrupted can hold the stream's.
+    try:
+        os.write(2, message)
+    except OSError:
+        pass
 
 
 def _install_termination_handler() -> Callable[[], None]:
@@ -1545,7 +1554,8 @@ def _install_termination_handler() -> Callable[[], None]:
     status 128 plus the signal number, the status a shell reported when the
     signal ended Site Ops, and writes no result. Writing the interrupted run
     result would wait for calls in progress, which a supervisor's grace does
-    not allow. SIGINT keeps `_install_stop_handler`.
+    not allow. SIGINT keeps `_install_stop_handler`, and a signal that Site Ops
+    inherits as ignored stays ignored.
 
     Like that handler it applies only on the main thread, so an embedded
     caller keeps its own disposition and can call
@@ -1557,7 +1567,8 @@ def _install_termination_handler() -> Callable[[], None]:
     previous = {}
     for name in ("SIGTERM", "SIGHUP"):
         signum = getattr(signal, name, None)
-        if signum is None:
+        # A signal the caller ignores stays ignored, as `nohup` relies on for SIGHUP.
+        if signum is None or signal.getsignal(signum) is signal.SIG_IGN:
             continue
         try:
             previous[signum] = signal.signal(signum, _terminate)
@@ -1581,15 +1592,18 @@ def _terminate(signum: int, frame: FrameType | None) -> None:
                 "ended the Azure CLI calls it was running" if ended
                 else "could not confirm that every Azure CLI call it was running ended"
             )
-            # No lock is taken here, since the thread this signal interrupted can hold the stream's.
+            message = (
+                f"Site Ops received {signal.Signals(signum).name} and {outcome}. Work already "
+                "accepted by Azure is not cancelled. Inspect the Sites before retrying.\n"
+            ).encode("utf-8")
+            # A full stderr pipe would block the write, so it runs on its own
+            # thread and the exit does not wait for it beyond a moment.
             try:
-                os.write(2, (
-                    f"Site Ops received {signal.Signals(signum).name} and {outcome}. Work already "
-                    "accepted by Azure is not cancelled. Inspect the Sites before retrying.\n"
-                ).encode("utf-8"))
-            except OSError:
-                pass
-            os._exit(128 + signum)
+                writer = threading.Thread(target=_write_error, args=(message,), daemon=True)
+                writer.start()
+                writer.join(_TERMINATION_MESSAGE_SECONDS)
+            finally:
+                os._exit(128 + signum)
 
     if process_supervision.starting_on_this_thread():
         # The signal interrupted this thread while it started a call. Let the

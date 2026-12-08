@@ -6,14 +6,16 @@
 A launcher such as `az.cmd` starts the program that does the work, so ending
 only the launcher can leave that program running and holding the output
 pipes. Each process here starts in its own supervised tree: a Windows job
-object, or a new session on other platforms. A call ends only after Site Ops
-has stopped every process in the tree, whether the tool completed, reached its
-deadline, exceeded an output limit or was interrupted. When Site Ops cannot
-confirm that, the call raises `ProcessSupervisionError`, unless an interrupt
-is already propagating. The new tree also keeps a terminal's Ctrl+C from
-reaching the tool, so the caller decides when it stops. For the same reason a
-signal sent to Site Ops' process group does not reach the tool either, so a
-termination handler calls `stop_every_tree` to end every tree, on any thread.
+object, which holds every process the tool starts, or on other platforms a new
+session whose process group holds them unless one moves to another group. A
+call ends only after Site Ops has stopped every process in the tree, whether
+the tool completed, reached its deadline, exceeded an output limit or was
+interrupted. When Site Ops cannot confirm that, the call raises
+`ProcessSupervisionError`, unless an interrupt is already propagating. The new
+tree also keeps a terminal's Ctrl+C from reaching the tool, so the caller
+decides when it stops. For the same reason a signal sent to Site Ops' process
+group does not reach the tool either, so a termination handler calls
+`stop_every_tree` to end every tree, on any thread.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any
@@ -40,6 +42,8 @@ STOP_SECONDS = 2.0
 # bound leaves wide room above that, and a tool that writes past it fails the
 # call clearly rather than growing memory without limit.
 TEXT_OUTPUT_LIMIT_BYTES = 64 * 1024 * 1024
+# What a stopped tree covers, as messages state it.
+TREE_SCOPE = "every process it started" if os.name == "nt" else "every process in its process group"
 _MIB = 1024 * 1024
 _POLL_SECONDS = 0.01
 _CREATE_SUSPENDED = 0x00000004
@@ -48,6 +52,10 @@ _CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 class ProcessSupervisionError(subprocess.SubprocessError):
     """Site Ops could not supervise a process tree or confirm that it stopped."""
+
+
+class DeadlinePassed(Exception):
+    """The deadline passed before a suspended launcher was allowed to run."""
 
 
 class ProcessStartError(OSError):
@@ -62,7 +70,7 @@ class OutputLimitError(subprocess.SubprocessError):
         self.limit = limit
         size = f"{limit // _MIB} MiB" if limit % _MIB == 0 else f"{limit} bytes"
         super().__init__(
-            f"Site Ops stopped {tool} and every process it started because it wrote "
+            f"Site Ops stopped {tool} and {TREE_SCOPE} because it wrote "
             f"more than {size} to {stream}."
         )
 
@@ -75,22 +83,34 @@ def _owned_group(process: subprocess.Popen[Any]) -> int | None:
 
 
 class PosixProcessGroup:
-    """Supervise a process that leads a new session, with every process in its group."""
+    """Supervise a process that leads a new session, with every process in its group.
+
+    The guarantee covers the process group. A descendant that moves itself to
+    another group or session is outside it. The group is signalled only while
+    the launcher is not yet reaped, because until then its process ID, and so
+    the group ID, cannot name another process.
+    """
 
     @staticmethod
     def popen_options() -> dict[str, Any]:
         return {"start_new_session": True}
 
-    def assign_and_resume(self, process: subprocess.Popen[Any]) -> None:
+    def assign_and_resume(self, process: subprocess.Popen[Any], deadline: float | None = None) -> None:
         _TREES.enter(self, process)
 
-    def is_done(self, process: subprocess.Popen[Any]) -> bool:
-        return process.poll() is not None
+    def launcher_exited(self, process: subprocess.Popen[Any]) -> bool:
+        """Whether the launcher exited, without reaping it."""
+        if process.returncode is not None:
+            return True
+        try:
+            return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError:
+            return True
 
     def kill(self, process: subprocess.Popen[Any]) -> bool:
         """Send the group SIGKILL without waiting. Returns whether the group got it or was gone."""
         group = _owned_group(process)
-        if group is None:
+        if group is None or process.returncode is not None:
             return False
         try:
             os.killpg(group, signal.SIGKILL)
@@ -104,19 +124,75 @@ class PosixProcessGroup:
         group = _owned_group(process)
         if group is None:
             raise ProcessSupervisionError(_unconfirmed("the process"))
-        try:
-            os.killpg(group, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError:
-            raise ProcessSupervisionError(_unconfirmed("the process")) from None
-        try:
-            process.wait(timeout=STOP_SECONDS)
-        except (OSError, subprocess.TimeoutExpired):
-            raise ProcessSupervisionError(_unconfirmed("the process")) from None
+        deadline = time.monotonic() + STOP_SECONDS
+        if process.returncode is None:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                raise ProcessSupervisionError(_unconfirmed("the process")) from None
+            # Until the launcher is reaped, its ID still names this group.
+            while not self.launcher_exited(process) or _live_member_in_proc(group):
+                if not _pause_until(deadline):
+                    raise ProcessSupervisionError(_unconfirmed("the process"))
+            try:
+                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except (OSError, subprocess.TimeoutExpired):
+                raise ProcessSupervisionError(_unconfirmed("the process")) from None
+        # A launcher reaped earlier no longer reserves the group ID, so the group
+        # gets no signal then, only this check that no member is left.
+        while _live_member(group):
+            if not _pause_until(deadline):
+                raise ProcessSupervisionError(_unconfirmed("the process"))
 
     def close(self) -> None:
         _TREES.leave(self)
+
+
+def _pause_until(deadline: float) -> bool:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return False
+    time.sleep(min(_POLL_SECONDS, remaining))
+    return True
+
+
+def _live_member_in_proc(group: int) -> bool | None:
+    """Whether /proc lists a member of `group` that is not a zombie, or None without /proc.
+
+    A zombie does not count, since a container's first process may never
+    reap one.
+    """
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return None
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as stream:
+                fields = stream.read().rpartition(b")")[2].split()
+        except OSError:
+            continue
+        if len(fields) > 2 and fields[2] == str(group).encode() and fields[0] not in (b"Z", b"X"):
+            return True
+    return False
+
+
+def _live_member(group: int) -> bool:
+    """Whether a member of `group` may remain. Without /proc a signal 0 answers, and a zombie counts."""
+    listed = _live_member_in_proc(group)
+    if listed is not None:
+        return listed
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 class JobAccounting(ctypes.Structure):
@@ -218,7 +294,11 @@ class WindowsJob:
     def popen_options() -> dict[str, Any]:
         return {"creationflags": _CREATE_SUSPENDED | _CREATE_NEW_PROCESS_GROUP}
 
-    def assign_and_resume(self, process: subprocess.Popen[Any]) -> None:
+    def assign_and_resume(self, process: subprocess.Popen[Any], deadline: float | None = None) -> None:
+        """Place the suspended launcher in the job, then let it run unless `deadline` has passed.
+
+        Raises `DeadlinePassed` with the launcher still suspended, for the caller to stop.
+        """
         if not self._kernel.AssignProcessToJobObject(self._handle, process._handle):
             raise ProcessSupervisionError(_unsupervised("the process"))
         self._assigned = True
@@ -248,30 +328,38 @@ class WindowsJob:
         snapshot = kernel.CreateToolhelp32Snapshot(0x00000004, 0)
         if snapshot in (None, ctypes.c_void_p(-1).value):
             raise ProcessSupervisionError(_unsupervised("the process"))
+        threads = []
         try:
             entry = ThreadEntry()
             entry.size = ctypes.sizeof(entry)
             if not kernel.Thread32First(snapshot, ctypes.byref(entry)):
                 raise ProcessSupervisionError(_unsupervised("the process"))
-            found = False
             while True:
                 if entry.owner_id == process.pid:
-                    found = True
-                    thread = kernel.OpenThread(0x0002, False, entry.thread_id)
-                    if not thread:
-                        raise ProcessSupervisionError(_unsupervised("the process"))
-                    try:
-                        if kernel.ResumeThread(thread) == 0xFFFFFFFF:
-                            raise ProcessSupervisionError(_unsupervised("the process"))
-                    finally:
-                        kernel.CloseHandle(thread)
+                    threads.append(entry.thread_id)
                 if not kernel.Thread32Next(snapshot, ctypes.byref(entry)):
                     break
-            if not found:
-                raise ProcessSupervisionError(_unsupervised("the process"))
         finally:
             kernel.CloseHandle(snapshot)
+        if not threads:
+            raise ProcessSupervisionError(_unsupervised("the process"))
+        # Finding the threads takes time, so a launcher whose deadline passed meanwhile never runs.
+        if deadline is not None and time.monotonic() >= deadline:
+            raise DeadlinePassed()
+        for thread_id in threads:
+            thread = kernel.OpenThread(0x0002, False, thread_id)
+            if not thread:
+                raise ProcessSupervisionError(_unsupervised("the process"))
+            try:
+                if kernel.ResumeThread(thread) == 0xFFFFFFFF:
+                    raise ProcessSupervisionError(_unsupervised("the process"))
+            finally:
+                kernel.CloseHandle(thread)
         _TREES.enter(self, process)
+
+    def launcher_exited(self, process: subprocess.Popen[Any]) -> bool:
+        # A Windows process ID stays reserved while Site Ops holds the process handle.
+        return process.poll() is not None
 
     def is_done(self, process: subprocess.Popen[Any]) -> bool:
         # A job handle does not signal when its processes exit normally.
@@ -395,14 +483,21 @@ class _Trees:
                 except Exception:
                     ended = False
         # A delivered kill cannot be ignored, so this only gives the launchers
-        # time to exit before Site Ops does. The thread that runs a call may be
-        # reaping its launcher, so one seen running here is not an error.
-        while not all(entry.process.poll() is not None for entry in running):
+        # time to exit before Site Ops does. It does not reap a launcher, so the
+        # call that runs it still owns its exit.
+        while not all(_exited(entry) for entry in running):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             time.sleep(min(_POLL_SECONDS, remaining))
         return ended
+
+
+def _exited(entry: _Entry) -> bool:
+    try:
+        return entry.tree.launcher_exited(entry.process)
+    except Exception:
+        return False
 
 
 _TREES = _Trees()
@@ -472,6 +567,7 @@ def run(
     """
     deadline = time.monotonic() + timeout
     prepared = prepare_process_args(argv)
+    stdout, stderr = BoundedCapture.create(stdout_limit), BoundedCapture.create(stderr_limit)
     try:
         tree = process_tree()
     except ProcessSupervisionError:
@@ -479,8 +575,12 @@ def run(
             f"Site Ops is stopping, so it did not start {tool}." if _TREES.stopping else _unsupervised(tool)
         ) from None
     try:
-        try:
-            process = subprocess.Popen(
+        if time.monotonic() >= deadline:
+            # Preparing the arguments used the whole time, so nothing starts.
+            raise subprocess.TimeoutExpired(argv[0], timeout, output=b"", stderr=b"")
+
+        def start() -> subprocess.Popen[bytes]:
+            return subprocess.Popen(
                 prepared,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -490,19 +590,17 @@ def run(
                 env=None if env is None else dict(env),
                 **tree.popen_options(),
             )
-        except OSError as error:
-            raise ProcessStartError(str(error)) from error
+
         return _supervise(
-            process, tree, deadline=deadline, timeout=timeout, command=argv[0],
-            stdout=BoundedCapture.create(stdout_limit), stderr=BoundedCapture.create(stderr_limit),
-            tool=tool,
+            start, tree, deadline=deadline, timeout=timeout, command=argv[0],
+            stdout=stdout, stderr=stderr, tool=tool,
         )
     finally:
         tree.close()
 
 
 def _supervise(
-    process: subprocess.Popen[bytes],
+    start: Callable[[], subprocess.Popen[bytes]],
     tree: ProcessTree,
     *,
     deadline: float,
@@ -512,6 +610,7 @@ def _supervise(
     stderr: BoundedCapture,
     tool: str,
 ) -> Completed:
+    process: subprocess.Popen[bytes] | None = None
     readers: list[threading.Thread] = []
     interrupted = timed_out = False
 
@@ -523,17 +622,26 @@ def _supervise(
             raise ProcessSupervisionError(f"Site Ops could not read the output of {tool}.")
 
     try:
+        # The process belongs to this call from the moment it exists, so every
+        # exit below stops it, including one before it runs.
         try:
-            tree.assign_and_resume(process)
+            process = start()
+        except OSError as error:
+            raise ProcessStartError(str(error)) from error
+        try:
+            tree.assign_and_resume(process, deadline)
+        except DeadlinePassed:
+            timed_out = True
         except ProcessSupervisionError:
             raise ProcessSupervisionError(_unsupervised(tool)) from None
         if process.stdout is None or process.stderr is None:
             raise ProcessSupervisionError(f"Site Ops could not read the output of {tool}.")
-        for capture, stream in ((stdout, process.stdout), (stderr, process.stderr)):
-            reader = threading.Thread(target=capture.read, args=(stream,), daemon=True)
-            reader.start()
-            readers.append(reader)
-        while True:
+        if not timed_out:
+            for capture, stream in ((stdout, process.stdout), (stderr, process.stderr)):
+                reader = threading.Thread(target=_read_then_close, args=(capture, stream), daemon=True)
+                reader.start()
+                readers.append(reader)
+        while not timed_out:
             check()
             now = time.monotonic()
             if now >= deadline:
@@ -541,19 +649,16 @@ def _supervise(
                 break
             # A child can outlive the launcher after closing its pipes. The
             # tree stops before this call returns.
-            if all(not reader.is_alive() for reader in readers) and process.poll() is not None:
+            if all(not reader.is_alive() for reader in readers) and tree.launcher_exited(process):
                 break
             time.sleep(min(_POLL_SECONDS, deadline - now))
         if not timed_out:
             check()
-            returncode = process.poll()
-            if returncode is None:
-                raise ProcessSupervisionError(f"Site Ops could not read the output of {tool}.")
     except BaseException as error:
         interrupted = not isinstance(error, Exception)
         raise
     finally:
-        if not _stop(process, tree, readers) and not interrupted:
+        if process is not None and not _stop(process, tree, readers) and not interrupted:
             raise ProcessSupervisionError(_unconfirmed(tool))
     if _TREES.stopping:
         # A termination ended this tree, so its exit status says nothing about the tool.
@@ -562,24 +667,41 @@ def _supervise(
         raise subprocess.TimeoutExpired(
             command, timeout, output=bytes(stdout.content), stderr=bytes(stderr.content),
         )
-    return Completed(returncode, bytes(stdout.content), bytes(stderr.content))
+    if process.returncode is None:
+        raise ProcessSupervisionError(f"Site Ops could not read the output of {tool}.")
+    return Completed(process.returncode, bytes(stdout.content), bytes(stderr.content))
+
+
+def _read_then_close(capture: BoundedCapture, stream: Any) -> None:
+    # Only the reader closes its stream. Closing it from another thread can wait
+    # for this read, which lasts as long as any process holds the pipe open.
+    try:
+        capture.read(stream)
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
 
 
 def _stop(process: subprocess.Popen[bytes], tree: ProcessTree, readers: list[threading.Thread]) -> bool:
-    """Stop the tree, then release its pipes. Return whether both are confirmed."""
+    """Stop the tree, then wait a bounded time for its pipes to end. Return whether both are confirmed."""
     confirmed = True
     try:
         tree.stop(process)
     except ProcessSupervisionError:
         confirmed = False
     finally:
-        # Closing the job ends anything a failed stop left in it, which frees the pipes.
+        # Closing the job ends anything a failed stop left in it, which ends the pipes.
         tree.close()
-        for stream in (process.stdout, process.stderr):
-            if stream is not None:
-                stream.close()
+        deadline = time.monotonic() + STOP_SECONDS
         for reader in readers:
-            reader.join(timeout=STOP_SECONDS)
+            reader.join(timeout=max(0.0, deadline - time.monotonic()))
+        if not readers:
+            for stream in (process.stdout, process.stderr):
+                # No reader ever used these, so closing them cannot wait.
+                if stream is not None:
+                    stream.close()
     return confirmed and not any(reader.is_alive() for reader in readers)
 
 
@@ -623,4 +745,4 @@ def _unsupervised(tool: str) -> str:
 
 
 def _unconfirmed(tool: str) -> str:
-    return f"Site Ops could not confirm that {tool} and every process it started stopped."
+    return f"Site Ops could not confirm that {tool} and {TREE_SCOPE} stopped."

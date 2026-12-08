@@ -880,12 +880,12 @@ def _arc_proxy_timeout_message(port: int, *, bound: bool, wait: int) -> str:
 # operator-visible warning. The text names the cluster only when output is
 # not redacted, and never a kubeconfig path. It states only what Site Ops
 # observed: whether its request reached the proxy, and whether it confirmed
-# that the forced stop ended the proxy and every process the proxy started.
+# that the forced stop ended the proxy and its supervised tree.
 def _warn_arc_proxy_stop_forced(cluster_name: str, *, asked: bool, ended: bool) -> None:
     """Report a launcher that exited only after Site Ops tried to end it.
 
     `asked` is whether the stop request reached it, and `ended` whether Site
-    Ops confirmed that it ended the launcher and every process it started.
+    Ops confirmed that it ended the launcher and its supervised tree.
     """
     redacted = is_redaction_enabled()
     proxy = "an Arc proxy" if redacted else f"the Arc proxy for cluster '{cluster_name}'"
@@ -897,7 +897,8 @@ def _warn_arc_proxy_stop_forced(cluster_name: str, *, asked: bool, ended: bool) 
     remaining = "A process that the proxy started can still be running."
     if asked and ended:
         message = (
-            f"{sentence(proxy)} did not stop when asked, so Site Ops ended it and every process it started."
+            f"{sentence(proxy)} did not stop when asked, so Site Ops ended it and "
+            f"{process_supervision.TREE_SCOPE}."
         )
     elif asked:
         message = (
@@ -905,7 +906,9 @@ def _warn_arc_proxy_stop_forced(cluster_name: str, *, asked: bool, ended: bool) 
             f"{sentence(launcher)} has since exited. {remaining}"
         )
     elif ended:
-        message = f"Site Ops could not ask {proxy} to stop, so it ended it and every process it started."
+        message = (
+            f"Site Ops could not ask {proxy} to stop, so it ended it and {process_supervision.TREE_SCOPE}."
+        )
     else:
         message = (
             f"Site Ops could not ask {proxy} to stop or end it. {sentence(launcher)} has since exited. "
@@ -935,8 +938,8 @@ def _launcher_exited(process: subprocess.Popen) -> bool:
 
 def _stop_arc_proxy(
     process: subprocess.Popen, cluster_name: str, tree: process_supervision.ProcessTree,
-) -> None:
-    """Ask a running proxy to stop, then end it and every process it started.
+) -> bool:
+    """Ask a running proxy to stop, then end it and its supervised tree.
 
     The request goes to the proxy's process group: CTRL+BREAK on Windows and
     SIGTERM elsewhere. Whatever the launcher does, its supervised tree is then
@@ -945,7 +948,8 @@ def _stop_arc_proxy(
     with what Site Ops observed, and a tree whose end Site Ops cannot confirm
     is reported as unconfirmed. Ordinary failures of these steps are handled
     here, so the caller's cleanup and the step's outcome survive them. An
-    interrupt still propagates.
+    interrupt still propagates. Returns whether Site Ops confirmed that the
+    tree ended.
     """
     logger.debug("Terminating Arc proxy...")
     asked = True
@@ -981,11 +985,12 @@ def _stop_arc_proxy(
         # process it started may remain.
         if not ended:
             _warn_arc_proxy_exit_unconfirmed(cluster_name)
-        return
+        return ended
     if not _launcher_exited(process):
         _warn_arc_proxy_exit_unconfirmed(cluster_name)
-        return
+        return False
     _warn_arc_proxy_stop_forced(cluster_name, asked=asked, ended=ended)
+    return ended
 
 
 class UnconfirmedCompletion(str, Enum):
@@ -1670,18 +1675,24 @@ class AzCliExecutor:
                         f"in use, retrying with next slot "
                         f"(attempt {attempt + 1}/{attempts})"
                     )
-                    # The launcher has exited. Anything it started ends with its tree.
+                    # The launcher has exited. Anything it started ends with its
+                    # tree, through the same cleanup and warnings as the last attempt.
                     try:
-                        proxy_tree.stop(proxy_process)
-                    except Exception as error:
-                        logger.debug("Arc proxy cleanup before a retry failed." if is_redaction_enabled()
-                                     else f"Arc proxy cleanup before a retry failed: {error}")
+                        ended = _stop_arc_proxy(proxy_process, cluster_name, proxy_tree)
                     finally:
                         proxy_tree.close()
                     allocated_port = None
                     proxy_process = None
                     proxy_tree = None
                     drainer = None
+                    if not ended:
+                        # A process from that attempt may still use the kubeconfig.
+                        detail = (
+                            "Arc proxy did not start. Site Ops could not confirm that the attempt on a "
+                            "port in use stopped, so it did not retry with the same kubeconfig."
+                        )
+                        logger.error(detail)
+                        break
                     continue
 
                 # Not retryable: surface stderr and bail.

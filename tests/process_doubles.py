@@ -1,7 +1,10 @@
 """A child process stand-in for code that stops a process and waits for it."""
 
+import io
+import os
 import signal
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -60,9 +63,12 @@ class _SupervisedDoubles:
     def popen_options(self):
         return self._tree.popen_options()
 
-    def assign_and_resume(self, process):
+    def assign_and_resume(self, process, deadline=None):
         if isinstance(process, _POPEN):
-            self._tree.assign_and_resume(process)
+            self._tree.assign_and_resume(process, deadline)
+
+    def launcher_exited(self, process):
+        return self._tree.launcher_exited(process) if isinstance(process, _POPEN) else process.poll() is not None
 
     def is_done(self, process):
         return self._tree.is_done(process) if isinstance(process, _POPEN) else process.poll() is not None
@@ -87,3 +93,86 @@ def supervised_process_doubles(monkeypatch):
     """Let a process double stand in wherever production supervises a process tree."""
     create = process_supervision.process_tree
     monkeypatch.setattr(process_supervision, "process_tree", lambda: _SupervisedDoubles(create()))
+
+
+class PosixLauncher:
+    """A launcher that leads its own process group, exits when the group is killed, and keeps its ID until reaped.
+
+    `events` records each reap, by `poll` or `wait`, and each group signal, in order.
+    """
+
+    pid = 2**22 + 11
+
+    def __init__(self):
+        self.returncode, self.exited, self.events = None, False, []
+        self.stdout = self.stderr = None
+
+    def poll(self):
+        self.events.append("reap")
+        if self.exited:
+            self.returncode = -9
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if not self.exited:
+            raise subprocess.TimeoutExpired("launcher", timeout)
+        return self.poll()
+
+
+class PosixSystem:
+    """The process calls of a POSIX system that the session supervisor makes, around one launcher.
+
+    `members` maps each other process ID to its group and state, as /proc
+    shows them. A kill ends every member of the group except `survivors`,
+    and an ended member stays a zombie, as under a first process that never
+    reaps. Without `proc` the system has no /proc, as on macOS.
+    """
+
+    def __init__(self, monkeypatch, launcher, members=None, *, proc=True, survivors=()):
+        self.launcher, self.proc, self.survivors = launcher, proc, set(survivors)
+        self.members = {pid: list(entry) for pid, entry in (members or {}).items()}
+        self.signals, self.waitid_options = [], []
+        self.refusal = None
+        namespace = SimpleNamespace(**{
+            **vars(os), "name": "posix", "killpg": self.killpg, "waitid": self.waitid, "listdir": self.listdir,
+            "P_PID": 1, "WEXITED": 4, "WNOHANG": 1, "WNOWAIT": 0x01000000,
+        })
+        # Replaces only the supervisor's names, never the shared modules.
+        monkeypatch.setattr(process_supervision, "os", namespace)
+        monkeypatch.setattr(process_supervision, "open", self.open, raising=False)
+        monkeypatch.setattr(process_supervision.signal, "SIGKILL", 9, raising=False)
+
+    def killpg(self, group, signum):
+        self.launcher.events.append(("killpg", signum))
+        self.signals.append((group, signum))
+        if self.refusal is not None:
+            raise self.refusal
+        in_group = [pid for pid, (member_group, _) in self.members.items() if member_group == group]
+        if signum == 0:
+            if in_group or (group == self.launcher.pid and self.launcher.returncode is None):
+                return
+            raise ProcessLookupError(3, "No such process")
+        if group == self.launcher.pid:
+            self.launcher.exited = True
+        for pid in in_group:
+            if pid not in self.survivors:
+                self.members[pid][1] = "Z"
+
+    def waitid(self, _idtype, pid, options):
+        self.waitid_options.append(options)
+        return SimpleNamespace(si_pid=pid) if pid == self.launcher.pid and self.launcher.exited else None
+
+    def listdir(self, path):
+        if not self.proc or path != "/proc":
+            raise FileNotFoundError(2, "No such file or directory", path)
+        listed = [*self.members, *([self.launcher.pid] if self.launcher.returncode is None else [])]
+        return [*map(str, listed), "self"]
+
+    def open(self, path, mode="r"):
+        pid = int(path.split("/")[2])
+        if pid == self.launcher.pid:
+            group, state = pid, "Z" if self.launcher.exited else "S"
+        else:
+            group, state = self.members[pid]
+        # A command name can hold spaces and parentheses.
+        return io.BytesIO(f"{pid} (a) b) {state} 1 {group} {group} 0".encode())

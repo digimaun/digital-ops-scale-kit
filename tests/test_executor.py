@@ -1547,6 +1547,50 @@ class TestArcProxyPortInUseRetry:
         # After exit, the successful slot is released too. No slots held.
         assert len(_allocated_arc_port_slots) == 0
 
+    def test_an_unconfirmed_stop_of_a_port_in_use_attempt_is_reported_and_not_retried(self, caplog):
+        """A process left by the failed attempt may still write the kubeconfig, so no retry uses it."""
+        executor = self._executor()
+        popen = self._make_popen_factory([
+            {"poll": 1, "stderr": "ERROR: Port 47020 is already in use."},
+            {"poll": None},
+        ])
+
+        class UnconfirmedTree:
+            closed = False
+
+            @staticmethod
+            def popen_options():
+                return {}
+
+            def assign_and_resume(self, _process, _deadline=None):
+                pass
+
+            def stop(self, _process):
+                raise process_supervision.ProcessSupervisionError("The tree did not stop.")
+
+            def close(self):
+                self.closed = True
+
+        trees = []
+
+        def unconfirmed_tree():
+            trees.append(UnconfirmedTree())
+            return trees[-1]
+
+        with patch("siteops.executor.subprocess.Popen", popen), \
+             patch("siteops.executor.time.sleep"), \
+             patch.object(process_supervision, "process_tree", unconfirmed_tree), \
+             patch("siteops.executor._probe_arc_proxy_ready", side_effect=[False, True]), \
+             caplog.at_level(logging.WARNING, logger="siteops"), recording_warnings() as recorder:
+            with executor._arc_proxy("cluster", "rg", "sub") as session:
+                outcome = (session.kubeconfig, session.error)
+
+        assert popen.call_count == 1
+        assert outcome[0] is None and "did not retry with the same kubeconfig" in outcome[1]
+        assert [document["code"] for document in recorder.documents()] == [ARC_PROXY_EXIT_UNCONFIRMED]
+        assert [tree.closed for tree in trees] == [True]
+        assert len(_allocated_arc_port_slots) == 0
+
     def test_probe_timeout_with_proxy_still_running_yields_none(self):
         """Probe returns False but proxy is still alive (bound but unresponsive).
         Engine must terminate the proxy and yield None without retrying."""
@@ -3752,13 +3796,13 @@ class TestAForcedArcProxyStopIsAWarning:
 
     @pytest.mark.parametrize(("refuses_signal", "kill_fails", "observed"), [
         pytest.param(False, False, "The Arc proxy for cluster 'FactoryBlue' did not stop when asked, so Site Ops "
-                     "ended it and every process it started.", id="ignored-then-ended"),
+                     f"ended it and {process_supervision.TREE_SCOPE}.", id="ignored-then-ended"),
         pytest.param(False, True, "The Arc proxy for cluster 'FactoryBlue' did not stop when asked, and Site Ops "
                      "could not end it. The `az connectedk8s proxy` process it started has since exited. "
                      "A process that the proxy started can still be running.",
                      id="ignored-then-exited-on-its-own"),
         pytest.param(True, False, "Site Ops could not ask the Arc proxy for cluster 'FactoryBlue' to stop, so it "
-                     "ended it and every process it started.", id="unreachable-then-ended"),
+                     f"ended it and {process_supervision.TREE_SCOPE}.", id="unreachable-then-ended"),
         pytest.param(True, True, "Site Ops could not ask the Arc proxy for cluster 'FactoryBlue' to stop or end it. "
                      "The `az connectedk8s proxy` process it started has since exited. "
                      "A process that the proxy started can still be running.",
@@ -3868,10 +3912,10 @@ class TestAForcedArcProxyStopIsAWarning:
         assert launcher_exited
         assert not child_running
         assert [document["code"] for document in recorder.documents()] == [ARC_PROXY_STOP_FORCED]
-        assert "so Site Ops ended it and every process it started." in caplog.text
+        assert f"so Site Ops ended it and {process_supervision.TREE_SCOPE}." in caplog.text
         assert "can still be running" not in caplog.text
         guidance = recorder.documents()[0]["guidance"]
-        assert "whether Site Ops ended it and every process it started" in guidance
+        assert "whether Site Ops ended the proxy together with the processes it supervises" in guidance
 
 
 class TestSubscriptionNotVisible:

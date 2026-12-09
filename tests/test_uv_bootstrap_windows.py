@@ -353,6 +353,34 @@ def test_native_session_changes_happen_only_inside_a_restoring_try():
     assert [change["text"] for change in changes if not change["guarded"]] == []
 
 
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_native_tool_settings_are_removed_rather_than_emptied(tmp_path, shell):
+    wrapper = tmp_path / "presence.ps1"
+    wrapper.write_text(
+        _functions()
+        + r"""
+function Absent([string]$Name) { $null -eq [Environment]::GetEnvironmentVariable($Name) }
+Invoke-Tool -Set @{ GH_TELEMETRY = 'false' } {
+    Write-Host "DURING PYTHONPATH_ABSENT=$(Absent PYTHONPATH) GH_TELEMETRY=$env:GH_TELEMETRY"
+}
+Write-Host "AFTER PYTHONPATH=$env:PYTHONPATH GH_TELEMETRY_ABSENT=$(Absent GH_TELEMETRY)"
+""",
+        encoding="utf-8",
+    )
+    environment = {
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith(("UV_", "PYTHON")) and key.upper() != "GH_TELEMETRY"
+    }
+    result = subprocess.run(
+        [_shell(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper)],
+        env={**environment, "PYTHONPATH": "caller"}, cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # PowerShell 7 passes $null to a .NET string as an empty one, which a program sees as set.
+    assert "DURING PYTHONPATH_ABSENT=True GH_TELEMETRY=false" in result.stdout, result.stdout
+    assert "AFTER PYTHONPATH=caller GH_TELEMETRY_ABSENT=True" in result.stdout, result.stdout
+
+
 def test_native_stopped_tool_gives_back_every_setting(tmp_path):
     marker = tmp_path / "started"
     wrapper = tmp_path / "stop.ps1"

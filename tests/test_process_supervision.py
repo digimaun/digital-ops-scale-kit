@@ -187,13 +187,26 @@ def test_a_batch_launcher_timeout_ends_the_program_it_started(site, heartbeat, t
     assert not _beats(heartbeat, within=1.5), "the program outlived the call"
 
 
+# Starts CHILD with the heartbeat argv[2], and writes past the limit only once that child beats.
+OVERFLOWING_LAUNCHER = r"""
+import os, subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]], stdin=subprocess.DEVNULL)
+deadline = time.monotonic() + 30
+while not os.path.exists(sys.argv[2]) and time.monotonic() < deadline:
+    time.sleep(0.05)
+sys.stderr.write("e" * 4096)
+sys.stderr.flush()
+time.sleep(30)
+"""
+
+
 def test_output_past_its_limit_stops_the_tree_and_names_the_stream(heartbeat):
-    script = "import sys; sys.stderr.write('e' * 4096); sys.stderr.flush()\n" + LAUNCHER
     with pytest.raises(process_supervision.OutputLimitError) as error:
         process_supervision.run(
-            [PYTHON, "-c", script, CHILD, str(heartbeat), "30", "held"],
+            [PYTHON, "-c", OVERFLOWING_LAUNCHER, CHILD, str(heartbeat)],
             timeout=20, env=None, stdout_limit=1024 * 1024, stderr_limit=1024, tool="Azure CLI",
         )
+    assert heartbeat.exists(), "the overflow came before the launcher's child ran"
     assert error.value.stream == "standard error" and error.value.limit == 1024
     assert str(error.value) == (
         f"Site Ops stopped Azure CLI and {process_supervision.TREE_SCOPE} because it wrote more than "
@@ -279,7 +292,7 @@ class _Tree:
     def popen_options():
         return {}
 
-    def assign_and_resume(self, _process, _deadline=None):
+    def assign_and_resume(self, _process, _deadline=None, **_options):
         pass
 
     @staticmethod
@@ -403,7 +416,7 @@ class _SignalledTree:
     def popen_options():
         return {}
 
-    def assign_and_resume(self, _process, _deadline=None):
+    def assign_and_resume(self, _process, _deadline=None, **_options):
         pass
 
     @staticmethod
@@ -445,7 +458,7 @@ class _UnreadPipe:
 class _JoiningTree(_SignalledTree):
     """A tree that records whether the launcher joined it."""
 
-    def assign_and_resume(self, _process, _deadline=None):
+    def assign_and_resume(self, _process, _deadline=None, **_options):
         self.events.append("assigned")
 
 
@@ -477,7 +490,7 @@ class _FailingTree(_SignalledTree):
         super().__init__("stop")
         self.failure = failure
 
-    def assign_and_resume(self, _process, _deadline=None):
+    def assign_and_resume(self, _process, _deadline=None, **_options):
         if self.failure == "deadline":
             raise process_supervision.DeadlinePassed()
 
@@ -554,6 +567,30 @@ def test_ctrl_c_before_the_start_starts_nothing(monkeypatch, python_sigint):
     with pytest.raises(KeyboardInterrupt):
         process_supervision.run(["az"], timeout=5, env=None, stdout_limit=64, stderr_limit=64)
     assert started == [] and tree.events == ["close"]
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+def test_ctrl_c_before_a_windows_launcher_resumes_keeps_it_from_running(monkeypatch, tmp_path, python_sigint):
+    ran = tmp_path / "ran"
+    kernel = process_supervision._kernel32()
+    open_thread, resume_thread = kernel.OpenThread, kernel.ResumeThread
+    resumed = []
+
+    def interrupted_open(*arguments):
+        # Ctrl+C while Site Ops opens the suspended launcher's thread to resume it.
+        signal.raise_signal(signal.SIGINT)
+        return open_thread(*arguments)
+
+    monkeypatch.setattr(kernel, "OpenThread", interrupted_open)
+    monkeypatch.setattr(kernel, "ResumeThread", lambda thread: resumed.append(thread) or resume_thread(thread))
+    with pytest.raises(KeyboardInterrupt):
+        process_supervision.run(
+            [PYTHON, "-c", "import sys; open(sys.argv[1], 'w').close()", str(ran)],
+            timeout=30, env=None, stdout_limit=64, stderr_limit=64,
+        )
+    # Its job ended it still suspended, so it never ran.
+    assert resumed == [] and not ran.exists()
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
@@ -720,7 +757,7 @@ def test_a_launcher_held_back_at_its_deadline_stops_as_a_timeout(monkeypatch):
     launcher = _Launcher()
 
     class HeldBack(_Tree):
-        def assign_and_resume(self, _process, _deadline=None):
+        def assign_and_resume(self, _process, _deadline=None, **_options):
             raise process_supervision.DeadlinePassed()
 
     tree = HeldBack(launcher)
@@ -842,6 +879,83 @@ def test_an_interrupt_as_a_reader_starts_leaves_its_pipe_to_that_reader(monkeypa
         launcher.stdout.child_ended.set()
         launcher.stderr.child_ended.set()
         worker.join(10)
+
+
+class _ClosedPipe:
+    """An empty pipe that records its close, and fails it when `fails` is set."""
+
+    def __init__(self, fails=False):
+        self.fails, self.closed = fails, False
+
+    def read(self, _size=-1):
+        return b""
+
+    def close(self):
+        self.closed = True
+        if self.fails:
+            raise OSError("The pipe could not be closed.")
+
+
+@pytest.mark.parametrize("refused", ["stdout", "stderr"])
+def test_a_reader_that_cannot_start_fails_the_call_and_closes_both_pipes(monkeypatch, tmp_path, refused):
+    launcher = _Finished()
+    launcher.stdout, launcher.stderr = _ClosedPipe(), _ClosedPipe()
+    tree = _SignalledTree(None)
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", lambda *args, **kwargs: launcher)
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: tree)
+
+    class Refused(threading.Thread):
+        def start(self):
+            # A loaded host refuses this reader's thread.
+            if self._args[1] is getattr(launcher, refused):
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(process_supervision, "threading", SimpleNamespace(**{**vars(threading), "Thread": Refused}))
+    executor = AzCliExecutor(tmp_path, runtime_paths=RuntimePaths(temp_root=tmp_path / "scratch"))
+    executor._az_path = "az"
+    try:
+        call = executor._run_az(["deployment", "group", "create"])
+    finally:
+        executor.close()
+    # The launcher ran, so the request may have reached Azure and its outcome is unknown.
+    assert not call.success and call.diagnostic == OTHER_FAILURE
+    assert call.stderr == "Site Ops could not read the output of Azure CLI."
+    assert tree.events[0] == "stopped" and launcher.stdout.closed and launcher.stderr.closed
+
+
+def test_a_pipe_that_fails_to_close_keeps_the_interrupt_and_the_other_close(monkeypatch):
+    launcher = _Finished()
+    launcher.stdout, launcher.stderr = _ClosedPipe(fails=True), _ClosedPipe()
+
+    class Interrupted(_SignalledTree):
+        def assign_and_resume(self, _process, _deadline=None, **_options):
+            # Before any reader starts, so the stop closes both pipes.
+            raise KeyboardInterrupt
+
+    tree = Interrupted(None)
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", lambda *args, **kwargs: launcher)
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: tree)
+    with pytest.raises(KeyboardInterrupt):
+        process_supervision.run(["az"], timeout=5, env=None, stdout_limit=64, stderr_limit=64)
+    assert tree.events[0] == "stopped" and launcher.stdout.closed and launcher.stderr.closed
+
+
+def test_a_launcher_its_tree_refuses_is_stopped_without_running(monkeypatch):
+    launcher = _Finished()
+    launcher.stdout, launcher.stderr = _ClosedPipe(), _ClosedPipe()
+
+    class Refusing(_SignalledTree):
+        def assign_and_resume(self, _process, _deadline=None, **_options):
+            raise process_supervision.ProcessSupervisionError("The job refused the process.")
+
+    tree = Refusing(None)
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", lambda *args, **kwargs: launcher)
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: tree)
+    with pytest.raises(process_supervision.ProcessSupervisionError) as error:
+        process_supervision.run(["az"], timeout=5, env=None, stdout_limit=64, stderr_limit=64, tool="Azure CLI")
+    assert str(error.value) == "Site Ops could not supervise Azure CLI, so it did not let it run."
+    assert tree.events[0] == "stopped" and launcher.stdout.closed and launcher.stderr.closed
 
 
 def test_a_process_the_system_cannot_start_is_a_start_failure(tmp_path):
@@ -1127,12 +1241,19 @@ def test_a_termination_waits_for_a_start_under_way_within_its_bound(trees):
     entered = threading.Event()
     late = _Started()
     starting = _start_on_a_site_thread(trees, _EndableTree(), late, entered=entered)
-    threading.Timer(0.3, entered.set).start()
 
+    def enter_once_the_termination_waits():
+        # Entering takes the registry's lock, which the termination gives up only to wait for starts.
+        while not trees.stopping:
+            time.sleep(0.001)
+        entered.set()
+
+    threading.Thread(target=enter_once_the_termination_waits, daemon=True).start()
     started = time.monotonic()
     assert process_supervision.stop_every_tree(3.0) is True
-    assert 0.25 <= time.monotonic() - started < 3.0
+    # The start entered during the wait and was ended, well before the bound.
     assert late.kills == 1
+    assert time.monotonic() - started < 3.0
     starting.join()
 
 

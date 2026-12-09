@@ -106,7 +106,14 @@ class PosixProcessGroup:
     def popen_options() -> dict[str, Any]:
         return {"start_new_session": True}
 
-    def assign_and_resume(self, process: subprocess.Popen[Any], deadline: float | None = None) -> None:
+    def assign_and_resume(
+        self,
+        process: subprocess.Popen[Any],
+        deadline: float | None = None,
+        *,
+        interrupted: Callable[[], bool] | None = None,
+    ) -> None:
+        # The process runs from its start, so there is no resume to hold back.
         _TREES.enter(self, process)
 
     def launcher_exited(self, process: subprocess.Popen[Any]) -> bool:
@@ -352,10 +359,18 @@ class WindowsJob:
     def popen_options() -> dict[str, Any]:
         return {"creationflags": _CREATE_SUSPENDED | _CREATE_NEW_PROCESS_GROUP}
 
-    def assign_and_resume(self, process: subprocess.Popen[Any], deadline: float | None = None) -> None:
-        """Place the suspended launcher in the job, then let it run unless `deadline` has passed.
+    def assign_and_resume(
+        self,
+        process: subprocess.Popen[Any],
+        deadline: float | None = None,
+        *,
+        interrupted: Callable[[], bool] | None = None,
+    ) -> None:
+        """Place the suspended launcher in the job, then let it run unless it must not.
 
-        Raises `DeadlinePassed` with the launcher still suspended, for the caller to stop.
+        Raises `DeadlinePassed` once `deadline` has passed, and `KeyboardInterrupt`
+        once `interrupted()` is true, with the launcher still suspended in the
+        job, for the caller to stop.
         """
         if not self._kernel.AssignProcessToJobObject(self._handle, process._handle):
             raise ProcessSupervisionError(_unsupervised("the process"))
@@ -385,9 +400,12 @@ class WindowsJob:
                 raise ProcessSupervisionError(_unsupervised("the process"))
             try:
                 # Checked last before the resume, so a launcher whose deadline
-                # passed while Site Ops prepared it never runs.
+                # passed, or whose call was interrupted, while Site Ops prepared
+                # it never runs.
                 if deadline is not None and time.monotonic() >= deadline:
                     raise DeadlinePassed()
+                if interrupted is not None and interrupted():
+                    raise KeyboardInterrupt
                 if kernel.ResumeThread(thread) == 0xFFFFFFFF:
                     raise ProcessSupervisionError(_unsupervised("the process"))
             finally:
@@ -695,11 +713,13 @@ def run(
 
     On the main thread, while Python's own SIGINT handler is installed, Ctrl+C
     is held from before the tree exists until it is stopped and closed. A
-    request recorded before the start starts nothing. One recorded during the
-    start ends the process before it joins its tree, so a Windows launcher
-    never runs, and one recorded later ends the tree by the next poll. The
-    call then restores the handler, unless another one was installed
-    meanwhile, and raises `KeyboardInterrupt` in place of any other outcome.
+    request recorded before the start starts nothing. On Windows, one
+    recorded before the launcher is resumed means it never runs: it ends
+    still suspended. A POSIX process runs from its start, so one recorded
+    during the start ends it right after. One recorded later ends the tree by
+    the next poll. The call then restores the handler, unless another one was
+    installed meanwhile, and raises `KeyboardInterrupt` in place of any other
+    outcome.
     Any other SIGINT handler, such as Site Ops' stop handler during
     execution, stays in effect.
     """
@@ -809,7 +829,9 @@ def _supervise(
         # Before it joins its tree, so a suspended Windows launcher is ended without running.
         interrupt_if_requested()
         try:
-            tree.assign_and_resume(process, deadline)
+            tree.assign_and_resume(
+                process, deadline, interrupted=None if interrupts is None else lambda: interrupts.requested,
+            )
         except DeadlinePassed:
             timed_out = True
         except ProcessSupervisionError:
@@ -821,7 +843,12 @@ def _supervise(
                 reader = threading.Thread(target=_read_then_close, args=(capture, stream), daemon=True)
                 # Tracked before it starts, since from then on it may own the stream.
                 readers.append((reader, stream))
-                reader.start()
+                try:
+                    reader.start()
+                except RuntimeError:
+                    # No thread started, so the stream is not its own and the stop closes it.
+                    readers.pop()
+                    raise ProcessSupervisionError(f"Site Ops could not read the output of {tool}.") from None
         while not timed_out:
             interrupt_if_requested()
             check()
@@ -886,9 +913,13 @@ def _stop(
                 # An interrupt came before its start. It may still start, so its stream stays its own.
                 pass
         for stream in (process.stdout, process.stderr):
-            # No reader can use these, so closing them cannot wait.
+            # No reader can use these, so closing them cannot wait. Each closes on
+            # its own, and a failure replaces neither the outcome nor an interrupt.
             if stream is not None and all(stream is not owned for _, owned in readers):
-                stream.close()
+                try:
+                    stream.close()
+                except OSError:
+                    pass
     return confirmed and not any(reader.is_alive() for reader, _ in readers)
 
 

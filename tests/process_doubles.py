@@ -63,9 +63,9 @@ class _SupervisedDoubles:
     def popen_options(self):
         return self._tree.popen_options()
 
-    def assign_and_resume(self, process, deadline=None):
+    def assign_and_resume(self, process, deadline=None, **options):
         if isinstance(process, _POPEN):
-            self._tree.assign_and_resume(process, deadline)
+            self._tree.assign_and_resume(process, deadline, **options)
 
     def launcher_exited(self, process):
         return self._tree.launcher_exited(process) if isinstance(process, _POPEN) else process.poll() is not None

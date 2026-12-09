@@ -1623,15 +1623,14 @@ def _install_termination_handler() -> Callable[[], None]:
     Like that handler it applies only on the main thread, so an embedded
     caller keeps its own disposition and can call
     `process_supervision.stop_every_tree` itself. Returns the callable that
-    restores the previous dispositions.
+    restores the previous dispositions. Raises `RuntimeError`, with nothing
+    installed, when that thread cannot start: without it, a termination
+    during the start of a call could exit and leave that call running.
     """
     if threading.current_thread() is not threading.main_thread():
         return lambda: None
     global _TERMINATION_WORKER
-    try:
-        worker: _TerminationWorker | None = _TerminationWorker()
-    except RuntimeError:  # pragma: no cover - no thread can start
-        worker = None
+    worker = _TerminationWorker()
     _TERMINATION_WORKER = worker
     previous = {}
     for name in ("SIGTERM", "SIGHUP"):
@@ -1649,8 +1648,7 @@ def _install_termination_handler() -> Callable[[], None]:
         for signum, disposition in previous.items():
             signal.signal(signum, disposition)
         _TERMINATION_WORKER = None
-        if worker is not None:
-            worker.close()
+        worker.close()
 
     return restore
 
@@ -2528,7 +2526,16 @@ def _global_option_hint(parser: argparse.ArgumentParser, args: argparse.Namespac
 
 def main() -> None:
     """Main entry point for the Site Ops CLI."""
-    restore_termination_handler = _install_termination_handler()
+    try:
+        restore_termination_handler = _install_termination_handler()
+    except RuntimeError:
+        # Before any command starts a tool, which a termination could then leave running.
+        print(
+            "Error: Site Ops could not start the thread that ends its Azure CLI calls when it is asked "
+            "to terminate, so it did not run the command. Retry when the system can start more threads.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     try:
         _main()
     finally:

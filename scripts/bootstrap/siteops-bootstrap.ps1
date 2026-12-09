@@ -505,7 +505,9 @@ function Get-RuntimeFailure([string[]]$Report, [string]$Version) {
 # code a Python program runs, as the Bash bootstrap's env -u does. -ClearUv also removes uv settings
 # outside -KeepUv. -Set gives the tool its own settings, and -Utf8 reads its output as UTF-8, which
 # Windows PowerShell would otherwise decode with the console code page. Nothing changes before the
-# try, so a failure or a stopped pipeline always gives the caller's session every setting back.
+# try, so a failure or a stopped pipeline always gives the caller's session every setting back. An
+# unset setting is removed with [NullString]::Value, since PowerShell 7 passes $null to a .NET
+# string as an empty one, which would leave the variable present.
 function Invoke-Tool([scriptblock]$Run, [switch]$ClearUv, [string[]]$KeepUv, [hashtable]$Set = @{}, [switch]$Utf8) {
     $private:saved = @{}
     $private:encoding = $null
@@ -519,7 +521,10 @@ function Invoke-Tool([scriptblock]$Run, [switch]$ClearUv, [string[]]$KeepUv, [ha
             }
         }
         foreach ($name in $Set.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
-        foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $Set[$name]) }
+        foreach ($name in @($saved.Keys)) {
+            if ($null -eq $Set[$name]) { [Environment]::SetEnvironmentVariable($name, [NullString]::Value) }
+            else { [Environment]::SetEnvironmentVariable($name, $Set[$name]) }
+        }
         if ($Utf8) {
             try {
                 $encoding = [Console]::OutputEncoding
@@ -530,7 +535,10 @@ function Invoke-Tool([scriptblock]$Run, [switch]$ClearUv, [string[]]$KeepUv, [ha
         }
         & $Run
     } finally {
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        foreach ($name in $saved.Keys) {
+            if ($null -eq $saved[$name]) { [Environment]::SetEnvironmentVariable($name, [NullString]::Value) }
+            else { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        }
         if ($encoding) {
             try { [Console]::OutputEncoding = $encoding } catch [IO.IOException] { }
         }

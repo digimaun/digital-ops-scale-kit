@@ -324,7 +324,7 @@ def controlled_process(monkeypatch, tmp_path):
     class FakeGroup(_ProductionOptions):
         active_processes = 0
 
-        def assign_and_resume(self, _process, _deadline=None):
+        def assign_and_resume(self, _process, _deadline=None, **_options):
             self.active_processes = 1 if _process.poll() is None else 0
 
         def is_done(self, process):
@@ -752,7 +752,7 @@ def test_failed_tree_cleanup_overrides_success_or_timeout(controlled_process, mo
         attempted = False
         closed = False
 
-        def assign_and_resume(self, _process, _deadline=None):
+        def assign_and_resume(self, _process, _deadline=None, **_options):
             pass
 
         def is_done(self, _process):
@@ -804,7 +804,7 @@ def test_exited_launcher_with_drained_pipes_stops_remaining_job_child(
         child_stopped = False
         stop_calls = 0
 
-        def assign_and_resume(self, _process, _deadline=None):
+        def assign_and_resume(self, _process, _deadline=None, **_options):
             pass
 
         def is_done(self, _process):
@@ -854,7 +854,7 @@ def test_exited_launcher_with_pipe_held_by_child_still_times_out(controlled_proc
     class ChildGroup(_ProductionOptions):
         child_stopped = False
 
-        def assign_and_resume(self, _process, _deadline=None):
+        def assign_and_resume(self, _process, _deadline=None, **_options):
             pass
 
         def is_done(self, _process):
@@ -893,7 +893,7 @@ def test_interrupted_read_stops_child_tree_and_returns_safe_cancelled(
         stopped = False
         closed = False
 
-        def assign_and_resume(self, _process, _deadline=None):
+        def assign_and_resume(self, _process, _deadline=None, **_options):
             pass
 
         def is_done(self, process):

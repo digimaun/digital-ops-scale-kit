@@ -1563,7 +1563,7 @@ class TestArcProxyPortInUseRetry:
             def popen_options():
                 return {}
 
-            def assign_and_resume(self, _process, _deadline=None):
+            def assign_and_resume(self, _process, _deadline=None, **_options):
                 pass
 
             @staticmethod
@@ -1617,7 +1617,7 @@ class TestArcProxyPortInUseRetry:
         def popen_options():
             return {}
 
-        def assign_and_resume(self, _process, _deadline=None):
+        def assign_and_resume(self, _process, _deadline=None, **_options):
             if self.refuse is not None:
                 raise self.refuse
 

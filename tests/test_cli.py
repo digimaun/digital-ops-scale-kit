@@ -3898,7 +3898,27 @@ class TestTermination:
             trees._released.set()
             starting.join(10)
 
-    def test_a_termination_during_a_start_ends_it_when_no_thread_can_start(
+    def test_site_ops_runs_no_command_when_no_thread_can_start_at_entry(self, monkeypatch, capsys):
+        signals = [getattr(signal, name) for name in _TERMINATION_SIGNALS]
+        previous = {signum: signal.getsignal(signum) for signum in signals}
+        ran = []
+
+        class NoThreads(threading.Thread):
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+        # No thread can start from before Site Ops installs its termination handler.
+        monkeypatch.setattr(cli_module, "threading", SimpleNamespace(**{**vars(threading), "Thread": NoThreads}))
+        monkeypatch.setattr(cli_module, "_main", lambda: ran.append("command"))
+        with pytest.raises(SystemExit) as exited:
+            main()
+
+        assert exited.value.code == 1 and ran == []
+        assert "could not start the thread that ends its Azure CLI calls" in capsys.readouterr().err
+        assert {signum: signal.getsignal(signum) for signum in signals} == previous
+        assert cli_module._TERMINATION_WORKER is None
+
+    def test_a_termination_during_a_start_ends_it_when_no_thread_can_start_at_the_signal(
         self, trees, exits, handler, monkeypatch,
     ):
         launcher = _Started()

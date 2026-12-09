@@ -756,6 +756,49 @@ def test_a_worker_reader_that_cannot_start_is_a_worker_failure(
     assert len(list(private_parent.iterdir())) == (0 if honors else 1)
 
 
+@pytest.mark.parametrize("path", ["refused-reader", "timeout"])
+def test_a_worker_that_survives_its_stop_cannot_hold_the_transfer(private_parent, monkeypatch, path):
+    # A real worker that keeps both pipes open and never exits, as one that survived its stop does.
+    worker_process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+    )
+
+    def survives(_process):
+        raise transfer._WorkerStillRunning()
+
+    class Refused(threading.Thread):
+        def start(self):
+            if path == "refused-reader" and self._args[0] is worker_process.stderr:
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(transfer.subprocess, "Popen", lambda *args, **kwargs: worker_process)
+    monkeypatch.setattr(transfer, "_stop_worker", survives)
+    monkeypatch.setattr(transfer, "threading", SimpleNamespace(**{**vars(threading), "Thread": Refused}))
+    outcome = {}
+
+    def transfer_asset():
+        try:
+            with download(private_parent, timeout=0.5):
+                pytest.fail("An unfinished transfer was yielded.")
+        except BaseException as error:
+            outcome["error"] = error
+
+    caller = threading.Thread(target=transfer_asset, daemon=True)
+    caller.start()
+    try:
+        # A started reader still reads a pipe the worker holds, so closing that pipe here would wait for the worker.
+        caller.join(10)
+        assert not caller.is_alive(), "the transfer waited for a worker that survived its stop"
+        assert isinstance(outcome["error"], transfer.AssetTransferError)
+        assert outcome["error"].code == "source.worker"
+    finally:
+        worker_process.kill()
+        worker_process.wait()
+        caller.join(10)
+
+
 def test_caller_failure_keeps_its_meaning_and_cleans_staging(https_source, private_parent):
     origin, _, _, _ = https_source
     with pytest.raises(OSError, match="caller"):

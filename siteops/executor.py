@@ -1646,6 +1646,15 @@ class AzCliExecutor:
                 # Python callback that `preexec_fn` runs between fork and exec,
                 # which is unsafe while Sites run on threads.
                 proxy_tree = process_supervision.process_tree()
+                if process_supervision.stopping():
+                    # A termination began after the tree was admitted, so the
+                    # proxy does not start. The tree leaves now, so the
+                    # termination does not wait for it while the session runs.
+                    unstarted, proxy_tree = proxy_tree, None
+                    unstarted.close()
+                    raise process_supervision.ProcessSupervisionError(
+                        "Site Ops is stopping, so it did not start the Arc proxy."
+                    )
                 proxy_process = subprocess.Popen(
                     prepare_process_args(cmd),
                     stdin=subprocess.DEVNULL,
@@ -1666,7 +1675,13 @@ class AzCliExecutor:
                         # The launcher may never have run, so ending its tree is its
                         # whole stop, without the request a running proxy gets.
                         launcher, proxy_process = proxy_process, None
-                        _end_unstarted_arc_proxy(launcher, cluster_name, proxy_tree)
+                        unstarted, proxy_tree = proxy_tree, None
+                        try:
+                            _end_unstarted_arc_proxy(launcher, cluster_name, unstarted)
+                        finally:
+                            # Before the session yields, so a termination does not
+                            # wait for this start while the caller's body runs.
+                            unstarted.close()
 
                 # Drain from the moment the process exists, so it can never
                 # block on a full pipe.

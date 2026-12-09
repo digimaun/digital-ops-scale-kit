@@ -110,19 +110,23 @@ def _run_worker(operation: Path, request: bytes, timeout: float) -> tuple[int, b
             )
         except OSError:
             raise AssetTransferError("worker") from None
-        readers = []
+        # Each reader with the stream it owns and closes.
+        owned: list[tuple[threading.Thread, Any]] = []
         stdout = BoundedCapture.create(worker.MAX_STATUS_BYTES)
         stderr = BoundedCapture.create(worker.MAX_STATUS_BYTES)
         try:
             if process.stdout is None or process.stderr is None:
                 raise AssetTransferError("worker")
             for capture, stream in ((stdout, process.stdout), (stderr, process.stderr)):
-                reader = threading.Thread(target=capture.read, args=(stream,), daemon=True)
+                reader = threading.Thread(target=capture.read_then_close, args=(stream,), daemon=True)
+                # Tracked before it starts, since from then on it may own the stream.
+                owned.append((reader, stream))
                 try:
                     reader.start()
                 except RuntimeError:
+                    owned.pop()
                     raise AssetTransferError("worker") from None
-                readers.append(reader)
+            readers = [reader for reader, _ in owned]
             while process.poll() is None:
                 if any(capture.exceeded.is_set() or capture.failed.is_set() for capture in (stdout, stderr)):
                     raise AssetTransferError("worker")
@@ -143,12 +147,19 @@ def _run_worker(operation: Path, request: bytes, timeout: float) -> tuple[int, b
             try:
                 _stop_worker(process)
             finally:
-                # Even when the worker's exit cannot be confirmed.
-                for reader in readers:
-                    reader.join(timeout=_STOP_SECONDS)
+                # Even when the worker's exit cannot be confirmed. A reader still
+                # reading keeps its stream: closing it here could wait for a worker
+                # that survived its stop.
+                deadline = time.monotonic() + _STOP_SECONDS
+                for reader, _ in owned:
+                    try:
+                        reader.join(timeout=max(0.0, deadline - time.monotonic()))
+                    except RuntimeError:
+                        # An interrupt came before its start, so it never reads.
+                        pass
                 for stream in (process.stdout, process.stderr):
-                    # Each closes on its own, and a failure replaces neither the outcome nor an interrupt.
-                    if stream is not None:
+                    # Only a stream no reader owns closes here, each on its own.
+                    if stream is not None and all(stream is not taken for _, taken in owned):
                         try:
                             stream.close()
                         except OSError:

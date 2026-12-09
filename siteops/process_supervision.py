@@ -626,6 +626,11 @@ def stop_every_tree(wait: float) -> bool:
     return _TREES.stop_every_tree(wait)
 
 
+def stopping() -> bool:
+    """Whether a termination has begun, after which no supervised process starts."""
+    return _TREES.stopping
+
+
 def stop_after_start_on_this_thread() -> bool:
     """For a termination: whether this thread is between admitting a tree and starting its process.
 

@@ -1764,6 +1764,72 @@ class TestArcProxyPortInUseRetry:
         assert [document["code"] for document in recorder.documents()] == codes
         assert len(_allocated_arc_port_slots) == 0
 
+    @pytest.fixture
+    def registered(self, monkeypatch):
+        """A registry of its own, and trees that join it when made and leave it when closed."""
+        trees = process_supervision._Trees()
+        monkeypatch.setattr(process_supervision, "_TREES", trees)
+        recorded = self._RecordedTree
+
+        class Registered(recorded):
+            def __init__(self, **options):
+                super().__init__(**options)
+                trees.admit(self)
+
+            def close(self):
+                super().close()
+                trees.leave(self)
+
+        return trees, Registered
+
+    def test_a_proxy_admitted_as_site_ops_stops_does_not_start(self, registered):
+        trees, Registered = registered
+        executor = self._executor()
+        popen = MagicMock(side_effect=AssertionError("The proxy started after Site Ops began stopping."))
+
+        def admitted_then_terminated():
+            tree = Registered()
+            # A termination begins right after the tree is admitted.
+            trees.stopping = True
+            return tree
+
+        with patch("siteops.executor.subprocess.Popen", popen), \
+             patch("siteops.executor.time.sleep"), \
+             patch.object(process_supervision, "process_tree", admitted_then_terminated):
+            with executor._arc_proxy("cluster", "rg", "sub") as session:
+                assert session.kubeconfig is None and "Site Ops is stopping" in session.error
+                # The tree left before the session yielded, so the termination does not wait for it.
+                assert trees._entries == {}
+        popen.assert_not_called()
+        assert len(_allocated_arc_port_slots) == 0
+
+    @pytest.mark.parametrize("ends", ["stopped", "interrupted"])
+    def test_a_proxy_launcher_that_never_ran_leaves_its_tree_before_the_session(self, registered, ends):
+        trees, Registered = registered
+        executor = self._executor()
+        launcher = MagicMock()
+        launcher.poll.return_value = None
+        launcher.stdout, launcher.stderr = io.StringIO(""), io.StringIO("")
+        tree = Registered(
+            refuse=process_supervision.ProcessSupervisionError("Site Ops is stopping, so it did not let the process run."),
+            interrupt_stop=KeyboardInterrupt() if ends == "interrupted" else None,
+        )
+
+        with patch("siteops.executor.subprocess.Popen", MagicMock(return_value=launcher)), \
+             patch("siteops.executor.time.sleep"), \
+             patch.object(process_supervision, "process_tree", lambda: tree):
+            if ends == "interrupted":
+                # Its stop is interrupted, and its tree still leaves.
+                with pytest.raises(KeyboardInterrupt):
+                    with executor._arc_proxy("cluster", "rg", "sub"):
+                        pytest.fail("An interrupted start yielded a session.")
+            else:
+                with executor._arc_proxy("cluster", "rg", "sub") as session:
+                    assert "Failed to start Arc proxy" in session.error
+                    assert trees._entries == {}
+        assert tree.events == ["stop", "close"] and trees._entries == {}
+        assert len(_allocated_arc_port_slots) == 0
+
     def test_probe_timeout_with_proxy_still_running_yields_none(self):
         """Probe returns False but proxy is still alive (bound but unresponsive).
         Engine must terminate the proxy and yield None without retrying."""

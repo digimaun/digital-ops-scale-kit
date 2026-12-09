@@ -1803,6 +1803,21 @@ class TestArcProxyPortInUseRetry:
         popen.assert_not_called()
         assert len(_allocated_arc_port_slots) == 0
 
+    def test_a_proxy_that_cannot_be_launched_leaves_its_tree_before_the_session(self, registered):
+        trees, Registered = registered
+        executor = self._executor()
+        tree = Registered()
+
+        with patch("siteops.executor.subprocess.Popen", MagicMock(side_effect=FileNotFoundError("az"))), \
+             patch("siteops.executor.time.sleep"), \
+             patch.object(process_supervision, "process_tree", lambda: tree):
+            with executor._arc_proxy("cluster", "rg", "sub") as session:
+                assert "Failed to start Arc proxy" in session.error
+                # A termination now would not wait for a launcher that will never exist.
+                assert trees._entries == {}
+        assert tree.events == ["close"]
+        assert len(_allocated_arc_port_slots) == 0
+
     @pytest.mark.parametrize("ends", ["stopped", "interrupted"])
     def test_a_proxy_launcher_that_never_ran_leaves_its_tree_before_the_session(self, registered, ends):
         trees, Registered = registered

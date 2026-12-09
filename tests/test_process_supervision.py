@@ -832,6 +832,15 @@ def test_a_start_admitted_before_site_ops_stopped_starts_nothing_and_waits_for_t
             trees.leave(self)
 
     tree = Closing(None)
+    holding = threading.Event()
+
+    class Hold(threading.Event):
+        def wait(self, timeout=None):
+            # The thread has entered the hold.
+            holding.set()
+            return super().wait(timeout)
+
+    trees._released = Hold()
 
     def admitted_then_terminated():
         trees.admit(tree)
@@ -850,7 +859,7 @@ def test_a_start_admitted_before_site_ops_stopped_starts_nothing_and_waits_for_t
     caller = threading.Thread(target=call, daemon=True)
     caller.start()
     try:
-        caller.join(1.0)
+        assert holding.wait(10), "the call never reached the hold"
         # The call started nothing, and its thread waits for the exit rather than return.
         assert caller.is_alive() and started == [] and tree.events == ["close"]
         # The termination does not wait for that start, which has left the registry.

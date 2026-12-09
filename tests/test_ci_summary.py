@@ -185,44 +185,52 @@ def test_an_allowed_test_passes_until_its_reason_no_longer_holds(tmp_path, capsy
 
 
 def _imperative_xfails(source: str) -> list[int]:
-    """Lines that call `pytest.xfail` through any name, which the marker form does not."""
+    """Lines that refer to the imperative `pytest.xfail`, by any module name or import.
+
+    Attribute access on the pytest module, through `import pytest` or an alias,
+    and an import of `xfail` from pytest are refused, so no assignment can carry
+    it under another name. `pytest.mark.xfail` is a marker and stays allowed.
+    """
     tree = ast.parse(source)
-    modules, functions = {"pytest"}, set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            modules |= {alias.asname or alias.name for alias in node.names if alias.name == "pytest"}
-        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
-            functions |= {alias.asname or alias.name for alias in node.names if alias.name == "xfail"}
-    return [
+    modules = {"pytest"} | {
+        alias.asname or alias.name
+        for node in ast.walk(tree) if isinstance(node, ast.Import)
+        for alias in node.names if alias.name == "pytest"
+    }
+    return sorted(
         node.lineno for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and (
-            (isinstance(node.func, ast.Attribute) and node.func.attr == "xfail"
-             and isinstance(node.func.value, ast.Name) and node.func.value.id in modules)
-            or (isinstance(node.func, ast.Name) and node.func.id in functions)
-        )
-    ]
+        if (isinstance(node, ast.Attribute) and node.attr == "xfail"
+            and isinstance(node.value, ast.Name) and node.value.id in modules)
+        or (isinstance(node, ast.ImportFrom) and node.module == "pytest"
+            and any(alias.name == "xfail" for alias in node.names))
+    )
 
 
-@pytest.mark.parametrize("source", [
-    "import pytest\n\ndef test_linux():\n    pytest.xfail('Linux')\n",
-    "import pytest as pt\n\ndef test_linux():\n    pt.xfail('Linux')\n",
-    "from pytest import xfail as known\n\ndef test_linux():\n    known('Linux')\n",
-])
-def test_imperative_xfail_is_found_in_every_spelling(source):
-    assert _imperative_xfails(source) == [4]
+@pytest.mark.parametrize(("source", "lines"), [
+    ("import pytest\n\ndef test_linux():\n    pytest.xfail('Linux')\n", [4]),
+    ("import pytest as pt\n\ndef test_linux():\n    pt.xfail('Linux')\n", [4]),
+    ("from pytest import xfail as known\n\ndef test_linux():\n    known('Linux')\n", [1]),
+    ("import pytest\n\nknown = pytest.xfail\n\ndef test_linux():\n    known('Linux')\n", [3]),
+], ids=["module", "module-alias", "imported-name", "assignment-alias"])
+def test_imperative_xfail_is_found_in_every_spelling(source, lines):
+    assert _imperative_xfails(source) == lines
 
 
-def test_no_test_calls_pytest_xfail():
+def test_no_test_refers_to_imperative_xfail():
     # JUnit records such a test as skipped by pytest.xfail without [NOTRUN], which the skipped
     # test check counts as run, so a Linux skip written that way would escape it. The
     # @pytest.mark.xfail marker records run=False as [NOTRUN] and stays allowed.
-    calls = [
+    references = [
         f"{path.relative_to(ROOT).as_posix()}:{line}"
         for path in sorted((ROOT / "tests").rglob("*.py"))
         for line in _imperative_xfails(path.read_text(encoding="utf-8"))
     ]
-    assert calls == []
-    assert _imperative_xfails("import pytest\n\n@pytest.mark.xfail(reason='known')\ndef test_native():\n    pass\n") == []
+    assert references == []
+    for marker in (
+        "import pytest\n\n@pytest.mark.xfail(reason='known')\ndef test_native():\n    pass\n",
+        "from pytest import mark\n\n@mark.xfail(run=False, reason='never')\ndef test_native():\n    pass\n",
+    ):
+        assert _imperative_xfails(marker) == []
 
 
 def test_every_allowed_test_names_its_reason():

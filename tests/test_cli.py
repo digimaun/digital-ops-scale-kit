@@ -4126,16 +4126,38 @@ with open(sys.argv[1], "w") as stream:
         # One wait, and the first signal's status.
         assert events == ["stopping", "second returned", 128 + signal.SIGTERM]
 
+    @pytest.mark.parametrize("interruption", [KeyboardInterrupt, RuntimeError])
+    def test_a_termination_cut_short_before_its_exit_leaves_the_next_one_free(
+        self, trees, exits, monkeypatch, interruption,
+    ):
+        attempts = []
+
+        def silence_once():
+            attempts.append("silence")
+            if len(attempts) == 1:
+                # Such as Ctrl+C under Python's own handler, before the exit begins.
+                raise interruption
+
+        monkeypatch.setattr(cli_module, "_silence_output", silence_once)
+        with pytest.raises(interruption):
+            cli_module._terminate(signal.SIGTERM, None)
+        assert exits == []
+        # The latch is free, so a later termination still ends Site Ops.
+        cli_module._terminate(signal.SIGTERM, None)
+        assert exits == [128 + signal.SIGTERM] and attempts == ["silence", "silence"]
+
     def test_a_second_termination_on_a_held_thread_runs_no_second_exit(self, trees, exits, handler, monkeypatch):
         launcher, tree = _Started(), _EndableTree()
-        returned = threading.Event()
+        returned, holding, second_returned = threading.Event(), threading.Event(), threading.Event()
         second = []
 
         class Held(threading.Event):
             def wait(self, timeout=None):
+                holding.set()
                 # A second signal wakes the thread a first one holds after its interrupted start.
                 cli_module._terminate(_SECOND_TERMINATION, None)
                 second.append(list(exits))
+                second_returned.set()
                 return super().wait(timeout)
 
         trees._released = Held()
@@ -4151,8 +4173,11 @@ with open(sys.argv[1], "w") as stream:
         starting = threading.Thread(target=start, daemon=True)
         starting.start()
         try:
+            assert holding.wait(10), "the start never reached the hold"
+            # The second handler returned on the held thread instead of running an exit.
+            assert second_returned.wait(10) and len(second) == 1
             waited = time.monotonic() + 10
-            while not (exits and second) and time.monotonic() < waited:
+            while not exits and time.monotonic() < waited:
                 time.sleep(0.01)
             time.sleep(0.2)
             # Only the worker ended Site Ops, once, with the first signal's status.

@@ -439,6 +439,9 @@ jobs:
               tests\test_workspace_cache.py::test_windows_private_file_creation_refuses_an_existing_file_link `
               tests\test_asset_transfer.py::test_worker_streams_exact_opaque_bytes `
               tests\test_asset_transfer.py::test_native_transfer_is_private_opaque_and_independent_of_workspace_imports `
+              tests\test_asset_transfer.py::test_a_worker_that_survives_its_stop_cannot_hold_the_transfer `
+              tests\test_github_source.py::test_a_github_cli_that_survives_its_stop_cannot_hold_the_read `
+              tests\test_cli.py::TestTermination `
               tests\test_source_profiles.py::test_windows_renewal_holding_directory_is_private_to_the_current_user `
               tests\test_guided_inputs.py::test_exclusive_yaml_writer_does_not_overwrite_or_create_parents `
               tests\test_published_e2e_workflow.py::test_windows_capability_probe_parses_in_native_powershell `

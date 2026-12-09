@@ -496,7 +496,7 @@ class _Trees:
     `process_tree` admits a tree before its process starts, the tree enters
     once its process runs in it and leaves when it closes. A termination
     therefore waits for starts already under way instead of missing them,
-    and no tree starts after it.
+    and admits no tree after it.
     """
 
     def __init__(self) -> None:
@@ -615,7 +615,7 @@ def process_tree() -> ProcessTree:
 
 
 def stop_every_tree(wait: float) -> bool:
-    """End every supervised tree, and refuse to start another one.
+    """End every supervised tree, and refuse to admit another one.
 
     For a termination signal: every running tree is ended at once, without
     waiting for its caller. A tree whose process is still starting on another
@@ -627,7 +627,11 @@ def stop_every_tree(wait: float) -> bool:
 
 
 def stopping() -> bool:
-    """Whether a termination has begun, after which no supervised process starts."""
+    """Whether a termination has begun.
+
+    A start checks this before it creates its process, so a start already past
+    the check runs until the termination ends it.
+    """
     return _TREES.stopping
 
 

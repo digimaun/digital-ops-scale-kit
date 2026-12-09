@@ -63,9 +63,10 @@ architecture and directory responsibilities.
   results of the Linux and Windows jobs and fails for a test that Linux skips
   and Windows does not run. A test that no CI job can run belongs in
   `ALLOWED` in `scripts/check-skipped-tests.py`, with the reason. Mark an
-  expected failure with `@pytest.mark.xfail` rather than calling
-  `pytest.xfail()`, which the check would count as run. A test in
-  `tests/test_ci_summary.py` refuses such a call.
+  expected failure with `@pytest.mark.xfail` rather than `pytest.xfail()`,
+  which the check would count as run. A test in `tests/test_ci_summary.py`
+  refuses any `xfail` attribute of the pytest module, under any import name,
+  and any import of `xfail` from pytest.
 
 Packaging tests require the development dependencies because they build a
 wheel with package-index access disabled.

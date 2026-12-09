@@ -699,18 +699,20 @@ def _run_gh(argv: list[str], *, timeout: float = _CLI_TIMEOUT_SECONDS) -> tuple[
             raise _error("github.timeout", "GitHub CLI read timed out.")
         return return_code, bytes(stdout.content), bytes(stderr.content)
     finally:
-        if process.poll() is None:
-            _stop_process(process)
-        # A reader still reading keeps its stream: closing it here could wait for a
-        # gh that survived its stop.
-        deadline = time.monotonic() + _PROCESS_STOP_SECONDS
-        for reader, _ in owned:
-            try:
-                reader.join(timeout=max(0.0, deadline - time.monotonic()))
-            except RuntimeError:
-                # An interrupt came before its start, so it never reads.
-                pass
-        _close_process_pipes(process, [stream for _, stream in owned])
+        try:
+            if process.poll() is None:
+                _stop_process(process)
+        finally:
+            # Even when the stop is interrupted. A reader still reading keeps its
+            # stream: closing it here could wait for a gh that survived its stop.
+            deadline = time.monotonic() + _PROCESS_STOP_SECONDS
+            for reader, _ in owned:
+                try:
+                    reader.join(timeout=max(0.0, deadline - time.monotonic()))
+                except RuntimeError:
+                    # An interrupt came before its start, so it never reads.
+                    pass
+            _close_process_pipes(process, [stream for _, stream in owned])
 
 
 class GitHubClient:

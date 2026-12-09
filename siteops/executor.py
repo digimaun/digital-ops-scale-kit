@@ -1646,42 +1646,43 @@ class AzCliExecutor:
                 # Python callback that `preexec_fn` runs between fork and exec,
                 # which is unsafe while Sites run on threads.
                 proxy_tree = process_supervision.process_tree()
-                if process_supervision.stopping():
-                    # A termination began after the tree was admitted, so the
-                    # proxy does not start. The tree leaves now, so the
-                    # termination does not wait for it while the session runs.
-                    unstarted, proxy_tree = proxy_tree, None
-                    unstarted.close()
-                    raise process_supervision.ProcessSupervisionError(
-                        "Site Ops is stopping, so it did not start the Arc proxy."
-                    )
-                proxy_process = subprocess.Popen(
-                    prepare_process_args(cmd),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    env=azure_cli_environment(),
-                    **proxy_tree.popen_options(),
-                )
-                resumed = False
+                launched = False
                 try:
-                    proxy_tree.assign_and_resume(proxy_process)
-                    resumed = True
+                    if process_supervision.stopping():
+                        # A termination began after the tree was admitted, so the
+                        # proxy does not start.
+                        raise process_supervision.ProcessSupervisionError(
+                            "Site Ops is stopping, so it did not start the Arc proxy."
+                        )
+                    proxy_process = subprocess.Popen(
+                        prepare_process_args(cmd),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        env=azure_cli_environment(),
+                        **proxy_tree.popen_options(),
+                    )
+                    resumed = False
+                    try:
+                        proxy_tree.assign_and_resume(proxy_process)
+                        resumed = True
+                    finally:
+                        if not resumed:
+                            # The launcher may never have run, so ending its tree is its
+                            # whole stop, without the request a running proxy gets.
+                            launcher, proxy_process = proxy_process, None
+                            _end_unstarted_arc_proxy(launcher, cluster_name, proxy_tree)
+                    launched = True
                 finally:
-                    if not resumed:
-                        # The launcher may never have run, so ending its tree is its
-                        # whole stop, without the request a running proxy gets.
-                        launcher, proxy_process = proxy_process, None
+                    if not launched:
+                        # Whatever stopped the start, the tree leaves before the
+                        # failure is yielded, so a termination does not wait for
+                        # this start while the caller's body runs.
                         unstarted, proxy_tree = proxy_tree, None
-                        try:
-                            _end_unstarted_arc_proxy(launcher, cluster_name, unstarted)
-                        finally:
-                            # Before the session yields, so a termination does not
-                            # wait for this start while the caller's body runs.
-                            unstarted.close()
+                        unstarted.close()
 
                 # Drain from the moment the process exists, so it can never
                 # block on a full pipe.

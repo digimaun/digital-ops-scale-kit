@@ -1612,15 +1612,16 @@ def _install_termination_handler() -> Callable[[], None]:
     sent to Site Ops' process group does not reach it. The handler ends every
     tree, including those of calls on Site threads, then exits at once with
     status 128 plus the signal number, the status a shell reported when the
-    signal ended Site Ops. A second termination signal changes nothing. Once
-    the handler runs, standard output and standard error go to the null
-    device, so no thread writes anything from then on, including a Site
-    thread whose call the handler ended. Until Python runs it on the main
-    thread, other threads write as usual. Writing the interrupted run result
-    would wait for calls in progress, which a supervisor's grace does not
-    allow. A thread started here ends Site Ops when the signal interrupts the
-    start of a call. SIGINT keeps `_install_stop_handler`, and a signal that
-    Site Ops inherits as ignored stays ignored.
+    signal ended Site Ops. Once the first termination signal has begun the
+    exit, a second one changes nothing. Once the handler runs, standard
+    output and standard error go to the null device, so no thread writes
+    anything from then on, including a Site thread whose call the handler
+    ended. Until Python runs it on the main thread, other threads write as
+    usual. Writing the interrupted run result would wait for calls in
+    progress, which a supervisor's grace does not allow. A thread started
+    here ends Site Ops when the signal interrupts the start of a call. SIGINT
+    keeps `_install_stop_handler`, and a signal that Site Ops inherits as
+    ignored stays ignored.
 
     Like that handler it applies only on the main thread, so an embedded
     caller keeps its own disposition and can call
@@ -1663,16 +1664,25 @@ def _terminate(signum: int, frame: FrameType | None) -> None:
     # arrive on a main thread that a first one holds after an interrupted start.
     if not _TERMINATING.acquire(blocking=False):
         return
-    # Before Site Ops starts stopping, after which other threads report the calls it ends.
-    _silence_output()
-    worker = _TERMINATION_WORKER
-    if worker is not None and process_supervision.stop_after_start_on_this_thread():
-        # The signal interrupted this thread while it started a call. The worker
-        # ends Site Ops once that start finishes, so its tree ends with the rest,
-        # and this thread then waits for the exit, so it cannot write a result first.
-        worker.end(signum)
-        return
-    _end_after_termination(signum)
+    dispatched = False
+    try:
+        # Before Site Ops starts stopping, after which other threads report the calls it ends.
+        _silence_output()
+        worker = _TERMINATION_WORKER
+        if worker is not None and process_supervision.stop_after_start_on_this_thread():
+            # The signal interrupted this thread while it started a call. The worker
+            # ends Site Ops once that start finishes, so its tree ends with the rest,
+            # and this thread then waits for the exit, so it cannot write a result first.
+            worker.end(signum)
+            dispatched = True
+            return
+        dispatched = True
+        _end_after_termination(signum)
+    finally:
+        if not dispatched:
+            # Something, such as Ctrl+C, ended this handler before it began the
+            # exit, so a later termination signal still can.
+            _TERMINATING.release()
 
 
 def _require_interactive_deployment(args: argparse.Namespace) -> None:

@@ -648,6 +648,25 @@ def test_a_github_cli_read_returns_once_its_readers_closed_their_pipes(monkeypat
     assert process.terminated and process.stdout.closed and process.stderr.closed
 
 
+def test_an_interrupted_github_cli_stop_still_closes_the_unread_pipes(monkeypatch):
+    process = _Process(b"", hangs=True)
+    _install_process(monkeypatch, process)
+
+    class Refused(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    def interrupted_stop(_process):
+        # Ctrl+C while Site Ops waits for gh to end.
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(github_source, "threading", SimpleNamespace(**{**vars(threading), "Thread": Refused}))
+    monkeypatch.setattr(github_source, "_stop_process", interrupted_stop)
+    with pytest.raises(KeyboardInterrupt):
+        github_source._run_gh(["gh", "attestation"])
+    assert process.stdout.closed and process.stderr.closed
+
+
 @pytest.mark.parametrize("path", ["refused-reader", "timeout"])
 def test_a_github_cli_that_survives_its_stop_cannot_hold_the_read(monkeypatch, path):
     # A real gh that keeps both pipes open and never exits, as one that survived its stop does.

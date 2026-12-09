@@ -1818,6 +1818,25 @@ class TestArcProxyPortInUseRetry:
         assert tree.events == ["close"]
         assert len(_allocated_arc_port_slots) == 0
 
+    def test_a_proxy_refused_while_sigchld_is_ignored_reports_it_and_starts_nothing(self, registered, monkeypatch):
+        trees, _ = registered
+        executor = self._executor()
+        popen = MagicMock(side_effect=AssertionError("The proxy started while SIGCHLD was ignored."))
+        # As on POSIX when the caller left SIGCHLD ignored and `main` did not restore it.
+        monkeypatch.setattr(process_supervision, "sigchld_ignored", lambda: True)
+
+        with patch("siteops.executor.subprocess.Popen", popen), patch("siteops.executor.time.sleep"):
+            with executor._arc_proxy("cluster", "rg", "sub") as session:
+                assert (session.kubeconfig, session.diagnostic) == (None, OTHER_FAILURE)
+                assert session.error == (
+                    "Failed to start Arc proxy: Site Ops cannot supervise a process while SIGCHLD is "
+                    "ignored, because the system would discard its exit status. Set SIGCHLD to its "
+                    "default action first."
+                )
+                assert trees._entries == {}
+        popen.assert_not_called()
+        assert len(_allocated_arc_port_slots) == 0
+
     @pytest.mark.parametrize("ends", ["stopped", "interrupted"])
     def test_a_proxy_launcher_that_never_ran_leaves_its_tree_before_the_session(self, registered, ends):
         trees, Registered = registered

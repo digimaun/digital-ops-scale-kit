@@ -1620,8 +1620,8 @@ def _install_termination_handler() -> Callable[[], None]:
     usual. Writing the interrupted run result would wait for calls in
     progress, which a supervisor's grace does not allow. A thread started
     here ends Site Ops when the signal interrupts the start of a call. SIGINT
-    keeps `_install_stop_handler`, and a signal that Site Ops inherits as
-    ignored stays ignored.
+    keeps `_install_stop_handler`, and a SIGTERM or SIGHUP that Site Ops
+    inherits as ignored stays ignored.
 
     Like that handler it applies only on the main thread, so an embedded
     caller keeps its own disposition and can call
@@ -2545,6 +2545,15 @@ def _global_option_hint(parser: argparse.ArgumentParser, args: argparse.Namespac
 
 def main() -> None:
     """Main entry point for the Site Ops CLI."""
+    if process_supervision.sigchld_ignored():
+        # Left ignored, the kernel would reap each process Site Ops starts as it
+        # exits, so a failed tool would read as a success and a timed-out tool's
+        # process group could not be stopped. A handler or the default stays.
+        try:
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        except ValueError:
+            # Off the main thread, where `process_supervision.process_tree` refuses instead.
+            pass
     try:
         restore_termination_handler = _install_termination_handler()
     except RuntimeError:

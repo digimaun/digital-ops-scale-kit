@@ -2,6 +2,7 @@
 
 import ctypes
 import io
+import json
 import os
 import signal
 import site
@@ -1522,3 +1523,141 @@ def test_terminating_site_ops_ends_every_azure_cli_tree_within_the_grace(thread,
     if os.name != "nt":
         assert returncode == 128 + signal.SIGTERM, stderr
         assert stderr == ""
+
+
+# A parent that leaves SIGCHLD ignored for the program it starts, as some supervisors do.
+IGNORING_SIGCHLD = r"""
+import os, signal, sys
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+# Site Ops' entry point, with a command that runs a tool that fails, the same
+# tool unsupervised, as gh, kubectl and the asset worker run, and a launcher
+# that exits at once while its child holds the pipes past the call's timeout.
+# Only the launcher's unreaped exit then keeps its group ID reserved.
+SITE_OPS_RUNNING_TOOLS = r"""
+import json, signal, subprocess, sys
+from siteops import cli, process_supervision
+
+outcome = {"inherited": signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN}
+
+
+def supervised(argv, timeout):
+    try:
+        return process_supervision.run(
+            argv, timeout=timeout, env=None, stdout_limit=1 << 20, stderr_limit=1 << 20, tool="Azure CLI",
+        ).returncode
+    except subprocess.TimeoutExpired:
+        return "timed out"
+    except process_supervision.ProcessSupervisionError as error:
+        return str(error)
+
+
+def command():
+    failing = [sys.executable, "-c", "raise SystemExit(3)"]
+    outcome["supervised"] = supervised(failing, 60)
+    outcome["unsupervised"] = subprocess.run(failing, stdin=subprocess.DEVNULL).returncode
+    outcome["outlived"] = supervised(
+        [sys.executable, "-c", sys.argv[2], sys.argv[3], sys.argv[4], "0", "held"], float(sys.argv[5]),
+    )
+    with open(sys.argv[1], "w") as stream:
+        json.dump(outcome, stream)
+
+
+cli._main = command
+cli.main()
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGCHLD"), reason="POSIX SIGCHLD")
+def test_site_ops_started_with_sigchld_ignored_reads_exit_statuses_and_stops_trees(heartbeat, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), *site.getsitepackages()])}
+    result = tmp_path / "result.json"
+    completed = subprocess.run(
+        [
+            PYTHON, "-c", IGNORING_SIGCHLD, PYTHON, "-c", SITE_OPS_RUNNING_TOOLS,
+            str(result), LAUNCHER, CHILD, str(heartbeat), str(TIMEOUT),
+        ],
+        env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    outcome = json.loads(result.read_text())
+    outcome["child started"] = heartbeat.exists()
+    outcome["child outlived the call"] = _beats(heartbeat, within=1.5)
+    assert outcome == {
+        "inherited": True, "supervised": 3, "unsupervised": 3, "outlived": "timed out",
+        "child started": True, "child outlived the call": False,
+    }
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGCHLD"), reason="POSIX SIGCHLD")
+def test_site_ops_keeps_a_sigchld_handler_it_starts_with(monkeypatch):
+    from siteops import cli
+
+    def handler(signum, frame):
+        pass
+
+    observed = []
+    monkeypatch.setattr(cli, "_main", lambda: observed.append(signal.getsignal(signal.SIGCHLD)))
+    previous = signal.signal(signal.SIGCHLD, handler)
+    try:
+        cli.main()
+    finally:
+        signal.signal(signal.SIGCHLD, previous)
+
+    assert observed == [handler]
+
+
+# Asks for a tree and runs a failing tool while SIGCHLD is ignored, then has a
+# handler, then is back at its default.
+TREES_BY_SIGCHLD = r"""
+import signal, sys
+from siteops import process_supervision
+
+
+def tree():
+    try:
+        process_supervision.process_tree().close()
+    except process_supervision.ProcessSupervisionError as error:
+        return str(error)
+    return "supervised"
+
+
+def call():
+    try:
+        return str(process_supervision.run(
+            [sys.executable, "-c", "raise SystemExit(3)"],
+            timeout=60, env=None, stdout_limit=1024, stderr_limit=1024, tool="Azure CLI",
+        ).returncode)
+    except process_supervision.ProcessSupervisionError as error:
+        return str(error)
+
+
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+outcomes = [tree(), call(), str(len(process_supervision._TREES._entries))]
+signal.signal(signal.SIGCHLD, lambda signum, frame: None)
+outcomes.append(tree())
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+outcomes += [tree(), call()]
+print("\n".join(outcomes))
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGCHLD"), reason="POSIX SIGCHLD")
+def test_a_process_tree_is_refused_while_sigchld_is_ignored():
+    root = Path(__file__).resolve().parents[1]
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), *site.getsitepackages()])}
+    completed = subprocess.run(
+        [PYTHON, "-c", TREES_BY_SIGCHLD], env=environment, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=120,
+    )
+
+    refusal = (
+        "Site Ops cannot supervise {} while SIGCHLD is ignored, because the system would discard "
+        "its exit status. Set SIGCHLD to its default action first."
+    )
+    assert completed.stdout.splitlines() == [
+        refusal.format("a process"), refusal.format("Azure CLI"), "0", "supervised", "supervised", "3",
+    ], completed.stderr

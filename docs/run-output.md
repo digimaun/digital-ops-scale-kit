@@ -390,8 +390,8 @@ exits at once with `128` plus the signal number, such as `143` for SIGTERM,
 without a result or a message. On Windows, ending the Site Ops process ends
 its Azure CLI calls with it. Azure work already accepted is not cancelled, so
 inspect the Sites before retrying.
-A signal that Site Ops starts with ignored stays ignored, so a run under
-`nohup` continues when its terminal closes.
+A SIGTERM or SIGHUP that Site Ops starts with ignored stays ignored, so a run
+under `nohup` continues when its terminal closes.
 
 Ending an Azure CLI call ends the processes Site Ops supervises for it. On
 Windows that is every process the call started. If Site Ops itself is ended at

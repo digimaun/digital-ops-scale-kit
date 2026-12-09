@@ -90,7 +90,8 @@ class PosixProcessGroup:
     The guarantee covers the process group. A descendant that moves itself to
     another group or session is outside it. The group is signalled only while
     the launcher is this process's unreaped child, because until then its
-    process ID, and so the group ID, cannot name another process. One lock
+    process ID, and so the group ID, cannot name another process. That needs
+    SIGCHLD not ignored, so `process_tree` refuses while it is. One lock
     covers each signal and the reap, so a termination on another thread
     cannot signal between them. Without `os.waitid`, as on macOS, the
     launcher's exit is seen by reaping it, as before, so a signal can still
@@ -600,11 +601,26 @@ def _exited(entry: _Entry) -> bool:
 _TREES = _Trees()
 
 
+def sigchld_ignored() -> bool:
+    """Whether SIGCHLD is ignored, as a parent can leave it for Site Ops on POSIX.
+
+    The kernel then reaps each child as it exits, so `subprocess` reads every
+    exit status as 0 and a launcher's ID stops reserving its process group.
+    """
+    child_exit = getattr(signal, "SIGCHLD", None)
+    return child_exit is not None and signal.getsignal(child_exit) is signal.SIG_IGN
+
+
 def process_tree() -> ProcessTree:
     """Return a supervisor for one new process tree on this platform.
 
-    Raises `ProcessSupervisionError` once `stop_every_tree` has run.
+    Raises `ProcessSupervisionError` once `stop_every_tree` has run, and on
+    POSIX while SIGCHLD is ignored: the launcher's exit status would then read
+    0 and its process group could not be stopped. `siteops.cli.main` restores
+    the default before any call.
     """
+    if sigchld_ignored():
+        raise ProcessSupervisionError(_sigchld_refusal("a process"))
     tree = WindowsJob() if os.name == "nt" else PosixProcessGroup()
     try:
         _TREES.admit(tree)
@@ -717,11 +733,11 @@ def run(
     carries the output read until then. Output past a limit raises
     `OutputLimitError`. Arguments that cannot be prepared raise what
     `prepare_process_args` raises, and a process the operating system does not
-    start raises `ProcessStartError`. `ProcessSupervisionError` means the tree
-    could not be supervised, its end could not be confirmed or Site Ops is
-    stopping, and it replaces any other outcome except an interrupt, which
-    propagates once the tree has been stopped or its stop has failed. `tool`
-    names the program in messages.
+    start raises `ProcessStartError`. `ProcessSupervisionError` means Site Ops
+    is stopping, the tree's end could not be confirmed or the tree could not
+    be supervised, as on POSIX while SIGCHLD is ignored. It replaces any other
+    outcome except an interrupt, which propagates once the tree has been
+    stopped or its stop has failed. `tool` names the program in messages.
 
     On the main thread, while Python's own SIGINT handler is installed, Ctrl+C
     is held from before the tree exists until it is stopped and closed. A
@@ -773,9 +789,13 @@ def _run_in_tree(
     try:
         tree = process_tree()
     except ProcessSupervisionError:
-        raise ProcessSupervisionError(
-            f"Site Ops is stopping, so it did not start {tool}." if _TREES.stopping else _unsupervised(tool)
-        ) from None
+        if _TREES.stopping:
+            message = f"Site Ops is stopping, so it did not start {tool}."
+        elif sigchld_ignored():
+            message = _sigchld_refusal(tool)
+        else:
+            message = _unsupervised(tool)
+        raise ProcessSupervisionError(message) from None
     try:
         if time.monotonic() >= deadline:
             # Preparing the arguments used the whole time, so nothing starts.
@@ -973,6 +993,13 @@ def run_text(
         raise
     return subprocess.CompletedProcess(
         list(argv), completed.returncode, decode_text(completed.stdout), decode_text(completed.stderr),
+    )
+
+
+def _sigchld_refusal(subject: str) -> str:
+    return (
+        f"Site Ops cannot supervise {subject} while SIGCHLD is ignored, because the system "
+        "would discard its exit status. Set SIGCHLD to its default action first."
     )
 
 

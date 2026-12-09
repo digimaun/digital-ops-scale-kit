@@ -7,6 +7,7 @@ Tests cover:
 - Exit codes
 """
 
+import _thread
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +24,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 import yaml
 
+from siteops import cli as cli_module
+from siteops import process_supervision
 from siteops.cli import (
     cmd_deploy,
     cmd_plan,
@@ -3750,6 +3754,336 @@ class TestCooperativeInterruption:
         assert isinstance(observed["event"], threading.Event)
         assert observed["exit_code"] == 130
         assert signal.getsignal(signal.SIGINT) is previous
+
+
+class _Started:
+    def __init__(self):
+        self.returncode, self.kills = None, 0
+
+    def poll(self):
+        return self.returncode
+
+
+class _EndableTree:
+    def kill(self, process):
+        process.kills += 1
+        process.returncode = -9
+        return True
+
+    @staticmethod
+    def launcher_exited(process):
+        return process.poll() is not None
+
+
+_TERMINATION_SIGNALS = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+
+
+class TestTermination:
+    """SIGTERM and SIGHUP end every Azure CLI tree, then Site Ops exits at once."""
+
+    @pytest.fixture
+    def trees(self, monkeypatch):
+        registry = process_supervision._Trees()
+        monkeypatch.setattr(process_supervision, "_TREES", registry)
+        return registry
+
+    @pytest.fixture
+    def exits(self, monkeypatch):
+        statuses = []
+        monkeypatch.setattr(cli_module.os, "_exit", statuses.append)
+        return statuses
+
+    @pytest.fixture(autouse=True)
+    def silenced(self, monkeypatch):
+        # The real one would point this test process's own output at the null device.
+        events = []
+        monkeypatch.setattr(cli_module, "_silence_output", lambda: events.append("silenced"))
+        return events
+
+    @pytest.fixture
+    def handler(self):
+        # As `main` installs it before any call starts.
+        restore = cli_module._install_termination_handler()
+        yield
+        restore()
+
+    def test_main_handles_termination_only_while_it_runs_and_keeps_sigint(self, monkeypatch):
+        signals = [getattr(signal, name) for name in _TERMINATION_SIGNALS]
+        previous = {signum: signal.getsignal(signum) for signum in [*signals, signal.SIGINT]}
+        observed = {}
+
+        def record():
+            observed.update({signum: signal.getsignal(signum) for signum in [*signals, signal.SIGINT]})
+
+        monkeypatch.setattr(cli_module, "_main", record)
+        main()
+
+        assert all(observed[signum] is cli_module._terminate for signum in signals)
+        assert observed[signal.SIGINT] is previous[signal.SIGINT]
+        assert {signum: signal.getsignal(signum) for signum in previous} == previous
+
+    def test_no_termination_handler_is_installed_off_the_main_thread(self):
+        previous = signal.getsignal(signal.SIGTERM)
+        observed = {}
+
+        def install():
+            restore = cli_module._install_termination_handler()
+            observed["installed"] = signal.getsignal(signal.SIGTERM)
+            restore()
+
+        worker = threading.Thread(target=install)
+        worker.start()
+        worker.join()
+        assert observed["installed"] is previous
+
+    @pytest.mark.parametrize("name", _TERMINATION_SIGNALS)
+    def test_termination_ends_every_running_tree_then_exits_with_the_signal_status(
+        self, name, trees, exits, capfd,
+    ):
+        signum = getattr(signal, name)
+        here, there = _Started(), _Started()
+        trees.admit(here_tree := _EndableTree())
+        trees.enter(here_tree, here)
+
+        def start_on_a_site_thread():
+            trees.admit(there_tree := _EndableTree())
+            trees.enter(there_tree, there)
+
+        site = threading.Thread(target=start_on_a_site_thread)
+        site.start()
+        site.join()
+
+        cli_module._terminate(signum, None)
+
+        assert (here.kills, there.kills) == (1, 1)
+        assert exits == [128 + signum]
+        assert capfd.readouterr() == ("", "")
+        with pytest.raises(process_supervision.ProcessSupervisionError):
+            process_supervision.process_tree()
+
+    def test_termination_exits_when_it_cannot_confirm_every_end(self, trees, exits, capfd, monkeypatch):
+        monkeypatch.setattr(cli_module, "_TERMINATION_WAIT_SECONDS", 0.2)
+        stuck = _Started()
+        trees.admit(tree := SimpleNamespace(kill=lambda process: False))
+        trees.enter(tree, stuck)
+
+        cli_module._terminate(signal.SIGTERM, None)
+
+        assert exits == [128 + signal.SIGTERM]
+        assert capfd.readouterr() == ("", "")
+
+    def test_termination_during_a_start_ends_that_tree_and_holds_the_thread(self, trees, exits, handler):
+        launcher = _Started()
+        tree = _EndableTree()
+        reached = []
+
+        def start():
+            trees.admit(tree)
+            # The signal arrives while this thread starts the call.
+            cli_module._terminate(signal.SIGTERM, None)
+            reached.append(("handler returned", list(exits), trees.stopping))
+            trees.enter(tree, launcher)
+            reached.append("back in the caller")
+
+        starting = threading.Thread(target=start, daemon=True)
+        starting.start()
+        try:
+            waited = time.monotonic() + 10
+            while not exits and time.monotonic() < waited:
+                time.sleep(0.01)
+            assert (exits, launcher.kills) == ([128 + signal.SIGTERM], 1)
+            # The start finished, but its thread never returned to code that could write a result.
+            assert reached == [("handler returned", [], True)]
+        finally:
+            trees._released.set()
+            starting.join(10)
+
+    def test_a_termination_during_a_start_ends_it_when_no_thread_can_start(
+        self, trees, exits, handler, monkeypatch,
+    ):
+        launcher = _Started()
+        tree = _EndableTree()
+        ended = []
+        monkeypatch.setattr(cli_module.os, "_exit", lambda status: ended.append((status, launcher.kills)))
+        # Long enough that an exit before the start finishes is not a matter of timing.
+        monkeypatch.setattr(cli_module, "_TERMINATION_WAIT_SECONDS", 10)
+
+        class NoThreads(threading.Thread):
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+        def start():
+            trees.admit(tree)
+            # From here on, no thread can start.
+            monkeypatch.setattr(cli_module, "threading", SimpleNamespace(**{**vars(threading), "Thread": NoThreads}))
+            monkeypatch.setattr(cli_module, "_thread", SimpleNamespace(allocate_lock=_thread.allocate_lock))
+            cli_module._terminate(signal.SIGTERM, None)
+            trees.enter(tree, launcher)
+
+        starting = threading.Thread(target=start, daemon=True)
+        starting.start()
+        try:
+            waited = time.monotonic() + 20
+            while not ended and time.monotonic() < waited:
+                time.sleep(0.01)
+            # Site Ops exits only after the start it interrupted is ended.
+            assert ended == [(128 + signal.SIGTERM, 1)]
+        finally:
+            trees._released.set()
+            starting.join(20)
+
+    def test_a_termination_during_a_start_writes_no_result(self, tmp_path):
+        # The output is silenced, so a result the thread wrote would leave this file instead.
+        result = tmp_path / "result"
+        site_ops = r"""
+import signal, sys, time
+from siteops import cli, process_supervision
+
+cli._install_termination_handler()
+stop_every_tree = process_supervision.stop_every_tree
+
+
+def slow_stop(wait):
+    ended = stop_every_tree(wait)
+    # A slow end: the exit comes well after the call ends.
+    time.sleep(0.5)
+    return ended
+
+
+process_supervision.stop_every_tree = slow_stop
+start = process_supervision.subprocess.Popen
+
+
+def interrupted_start(*args, **kwargs):
+    signal.raise_signal(signal.SIGTERM)
+    return start(*args, **kwargs)
+
+
+process_supervision.subprocess.Popen = interrupted_start
+try:
+    process_supervision.run(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        timeout=30, env=None, stdout_limit=1024, stderr_limit=1024, tool="Azure CLI",
+    )
+except Exception as error:
+    print("result:", type(error).__name__, flush=True)
+with open(sys.argv[1], "w") as stream:
+    stream.write("written")
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", site_ops, str(result)], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        assert (completed.stdout, completed.stderr) == (b"", b"")
+        assert completed.returncode == 128 + signal.SIGTERM
+        assert not result.exists()
+
+    def test_a_termination_writes_nothing_while_the_calls_it_ended_report(self):
+        site_ops = r"""
+import logging, signal, sys
+from siteops import cli, process_supervision
+
+# As the engine reports a failed step, through a handler made before the signal.
+report = logging.getLogger("site")
+report.addHandler(logging.StreamHandler())
+cli._install_termination_handler()
+
+
+def stop_every_tree(wait):
+    # What Site threads whose calls just ended write while the launchers exit.
+    sys.stderr.write("Site Ops is stopping, so it ended Azure CLI.\n")
+    sys.stderr.flush()
+    report.error("Step failed.")
+    print("result", flush=True)
+    return True
+
+
+process_supervision.stop_every_tree = stop_every_tree
+signal.raise_signal(signal.SIGTERM)
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", site_ops], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        assert (completed.returncode, completed.stdout, completed.stderr) == (128 + signal.SIGTERM, b"", b"")
+
+    @pytest.mark.parametrize("closed", [1, 2], ids=["stdout-closed", "stderr-closed"])
+    def test_silencing_keeps_both_streams_open_when_one_started_closed(self, tmp_path, closed):
+        result = tmp_path / "result"
+        site_ops = r"""
+import os, stat, sys
+from siteops import cli
+
+os.close(int(sys.argv[2]))
+cli._silence_output()
+
+
+def on_null(descriptor):
+    try:
+        info = os.fstat(descriptor)
+    except OSError:
+        return "closed"
+    if os.name == "nt":
+        return "null" if stat.S_ISCHR(info.st_mode) else "other"
+    return "null" if os.path.samestat(info, os.stat(os.devnull)) else "other"
+
+
+# Measured before opening the file, which could otherwise take a closed number.
+state = f"{on_null(1)} {on_null(2)}"
+with open(sys.argv[1], "w") as stream:
+    stream.write(state)
+"""
+        subprocess.run(
+            [sys.executable, "-c", site_ops, str(result), str(closed)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        assert result.read_text() == "null null"
+
+    @pytest.mark.parametrize("starting", [False, True], ids=["main-thread", "worker"])
+    def test_termination_silences_the_output_before_it_stops_anything(
+        self, trees, exits, silenced, monkeypatch, starting,
+    ):
+        def stopping():
+            silenced.append("stopping")
+            return starting
+
+        monkeypatch.setattr(process_supervision, "stop_after_start_on_this_thread", stopping)
+        monkeypatch.setattr(process_supervision, "stop_every_tree", lambda wait: silenced.append("stopped"))
+        monkeypatch.setattr(
+            cli_module, "_TERMINATION_WORKER", SimpleNamespace(end=lambda signum: silenced.append("worker")),
+        )
+        cli_module._terminate(signal.SIGTERM, None)
+        # Once Site Ops is stopping, other threads fail their calls and would report them.
+        assert silenced == ["silenced", "stopping", "worker" if starting else "stopped"]
+
+    def test_termination_exits_while_the_interrupted_thread_starts_a_thread(self, trees, exits, handler):
+        finished = threading.Event()
+
+        def terminate():
+            try:
+                cli_module._terminate(signal.SIGTERM, None)
+            finally:
+                finished.set()
+
+        # The signal interrupted a thread inside `threading.Thread.start`, which holds this lock.
+        with threading._active_limbo_lock:
+            _thread.start_new_thread(terminate, ())
+            completed = finished.wait(5)
+        finished.wait(10)
+        assert completed
+        assert exits == [128 + signal.SIGTERM]
+
+    @pytest.mark.parametrize("name", _TERMINATION_SIGNALS)
+    def test_a_termination_signal_the_caller_ignores_stays_ignored(self, name):
+        signum = getattr(signal, name)
+        previous = signal.signal(signum, signal.SIG_IGN)
+        try:
+            restore = cli_module._install_termination_handler()
+            try:
+                assert signal.getsignal(signum) is signal.SIG_IGN
+            finally:
+                restore()
+            assert signal.getsignal(signum) is signal.SIG_IGN
+        finally:
+            signal.signal(signum, previous)
 
 
 class TestDocumentedInterruptBounds:

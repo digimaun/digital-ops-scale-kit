@@ -18,6 +18,7 @@ Commands:
 Global options precede the command. `-v/--verbose` enables debug logging.
 """
 
+import _thread
 import argparse
 import json
 import logging
@@ -36,7 +37,7 @@ from typing import Any, Callable
 
 import yaml
 
-from siteops import __version__, terminal
+from siteops import __version__, process_supervision, terminal
 from siteops.arm_resources import ArmResourceError, new_arm_reader
 from siteops.artifacts import ArtifactError
 from siteops.browse import (
@@ -1531,6 +1532,142 @@ def _install_stop_handler(
     return restore
 
 
+# A cancelled GitHub Actions step gets 2.5 seconds after SIGTERM, and
+# scripts/fleet_process.py waits 5 seconds, before they kill the process.
+_TERMINATION_WAIT_SECONDS = 1.5
+
+
+def _silence_output() -> None:
+    """Point standard output and standard error at the null device, for every thread.
+
+    The termination handler calls it first: the calls it then ends fail on
+    their Site threads, which would report it while the launchers exit.
+    """
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+    except OSError:
+        return
+    try:
+        for descriptor in (1, 2):
+            try:
+                os.dup2(null, descriptor)
+            except OSError:
+                pass
+    finally:
+        # Started with descriptor 1 or 2 closed, the null device took its number.
+        if null not in (1, 2):
+            os.close(null)
+
+
+def _end_after_termination(signum: int) -> None:
+    """Stop every Azure CLI tree, then exit with 128 plus the signal number.
+
+    `_terminate` has already silenced the output.
+    """
+    try:
+        process_supervision.stop_every_tree(_TERMINATION_WAIT_SECONDS)
+    finally:
+        os._exit(128 + signum)
+
+
+class _TerminationWorker:
+    """Ends Site Ops for a termination that interrupted a start, on a thread started in advance.
+
+    The handler then never starts a thread, which could fail and leave the
+    interrupted start's launcher running.
+    """
+
+    def __init__(self) -> None:
+        self._signum: int | None = None
+        # A low-level lock, which a handler can release without taking any other lock.
+        self._wake = _thread.allocate_lock()
+        self._wake.acquire()
+        threading.Thread(target=self._run, name="siteops-termination", daemon=True).start()
+
+    def _run(self) -> None:
+        self._wake.acquire()
+        if self._signum is not None:
+            _end_after_termination(self._signum)
+
+    def end(self, signum: int) -> None:
+        self._signum = signum
+        self.close()
+
+    def close(self) -> None:
+        try:
+            self._wake.release()
+        except RuntimeError:
+            pass
+
+
+_TERMINATION_WORKER: _TerminationWorker | None = None
+
+
+def _install_termination_handler() -> Callable[[], None]:
+    """End every Azure CLI process tree when Site Ops is asked to terminate.
+
+    Each Azure CLI call runs in its own process tree, so a SIGTERM or SIGHUP
+    sent to Site Ops' process group does not reach it. The handler ends every
+    tree, including those of calls on Site threads, then exits at once with
+    status 128 plus the signal number, the status a shell reported when the
+    signal ended Site Ops. Once the handler runs, standard output and
+    standard error go to the null device, so no thread writes anything from
+    then on, including a Site thread whose call the handler ended. Until
+    Python runs it on the main thread, other threads write as usual. Writing
+    the interrupted run result would wait for calls in progress, which a
+    supervisor's grace does not allow. A thread started here ends Site Ops
+    when the signal interrupts the start of a call. SIGINT keeps
+    `_install_stop_handler`, and a signal that Site Ops inherits as ignored
+    stays ignored.
+
+    Like that handler it applies only on the main thread, so an embedded
+    caller keeps its own disposition and can call
+    `process_supervision.stop_every_tree` itself. Returns the callable that
+    restores the previous dispositions.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    global _TERMINATION_WORKER
+    try:
+        worker: _TerminationWorker | None = _TerminationWorker()
+    except RuntimeError:  # pragma: no cover - no thread can start
+        worker = None
+    _TERMINATION_WORKER = worker
+    previous = {}
+    for name in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        # A signal the caller ignores stays ignored, as `nohup` relies on for SIGHUP.
+        if signum is None or signal.getsignal(signum) is signal.SIG_IGN:
+            continue
+        try:
+            previous[signum] = signal.signal(signum, _terminate)
+        except (OSError, ValueError):  # pragma: no cover - host restriction
+            pass
+
+    def restore() -> None:
+        global _TERMINATION_WORKER
+        for signum, disposition in previous.items():
+            signal.signal(signum, disposition)
+        _TERMINATION_WORKER = None
+        if worker is not None:
+            worker.close()
+
+    return restore
+
+
+def _terminate(signum: int, frame: FrameType | None) -> None:
+    # Before Site Ops starts stopping, after which other threads report the calls it ends.
+    _silence_output()
+    worker = _TERMINATION_WORKER
+    if worker is not None and process_supervision.stop_after_start_on_this_thread():
+        # The signal interrupted this thread while it started a call. The worker
+        # ends Site Ops once that start finishes, so its tree ends with the rest,
+        # and this thread then waits for the exit, so it cannot write a result first.
+        worker.end(signum)
+        return
+    _end_after_termination(signum)
+
+
 def _require_interactive_deployment(args: argparse.Namespace) -> None:
     if getattr(args, "yes", False):
         return
@@ -2391,6 +2528,14 @@ def _global_option_hint(parser: argparse.ArgumentParser, args: argparse.Namespac
 
 def main() -> None:
     """Main entry point for the Site Ops CLI."""
+    restore_termination_handler = _install_termination_handler()
+    try:
+        _main()
+    finally:
+        restore_termination_handler()
+
+
+def _main() -> None:
     # Reconfigure stdout/stderr to UTF-8 so the status glyphs render on
     # Windows consoles defaulting to cp1252. `reconfigure` is a no-op
     # when the stream is already UTF-8.

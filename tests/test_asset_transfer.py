@@ -15,6 +15,7 @@ import urllib.error
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import urlsplit
 
@@ -711,6 +712,48 @@ def test_worker_that_ignores_termination_is_killed_before_staging_is_removed(
     assert caught.value.code == ("source.worker" if retained else "source.timeout")
     assert [path.name[:9] for path in private_parent.iterdir()] == (["transfer-"] if retained else [])
     assert ("worker exit could not be confirmed" in caplog.text) is retained
+
+
+class _ClosedPipe(io.BytesIO):
+    """An empty worker pipe that records its close, and fails it when `fails` is set."""
+
+    def __init__(self, fails=False):
+        super().__init__()
+        self.fails, self.closes = fails, 0
+
+    def close(self):
+        self.closes += 1
+        super().close()
+        if self.fails:
+            raise OSError("The pipe could not be closed.")
+
+
+@pytest.mark.parametrize(("refused", "failing", "honors"), [
+    ("stdout", None, {"stop"}), ("stderr", None, {"stop"}), ("stderr", "stdout", {"stop"}), ("stdout", None, set()),
+], ids=["first-reader", "second-reader", "second-reader-and-a-failed-close", "worker-survives-its-stop"])
+def test_a_worker_reader_that_cannot_start_is_a_worker_failure(
+    private_parent, monkeypatch, refused, failing, honors,
+):
+    pipes = {"stdout": _ClosedPipe(failing == "stdout"), "stderr": _ClosedPipe()}
+    worker_process = StubbornProcess(honors, **pipes)
+    monkeypatch.setattr(transfer.subprocess, "Popen", lambda *args, **kwargs: worker_process)
+
+    class Refused(threading.Thread):
+        def start(self):
+            # A loaded host refuses this reader's thread.
+            if self._args[0] is pipes[refused]:
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(transfer, "threading", SimpleNamespace(**{**vars(threading), "Thread": Refused}))
+    with pytest.raises(transfer.AssetTransferError) as caught:
+        with download(private_parent):
+            pytest.fail("A transfer without its reader was yielded.")
+    assert caught.value.code == "source.worker"
+    assert worker_process.requests == (["stop"] if honors else ["stop", "kill"])
+    # Even when the worker's exit cannot be confirmed, and its operation is then kept.
+    assert pipes["stdout"].closes and pipes["stderr"].closes
+    assert len(list(private_parent.iterdir())) == (0 if honors else 1)
 
 
 def test_caller_failure_keeps_its_meaning_and_cleans_staging(https_source, private_parent):

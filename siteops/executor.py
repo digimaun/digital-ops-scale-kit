@@ -610,10 +610,9 @@ class _ProxyOutputDrainer:
         # identifies a missing connectedk8s extension is written to stdout.
         self._extension_missing = False
 
-        for name in ("stdout", "stderr"):
-            stream = getattr(process, name, None)
-            if stream is None:
-                continue
+        streams = [(name, getattr(process, name, None)) for name in ("stdout", "stderr")]
+        streams = [(name, stream) for name, stream in streams if stream is not None]
+        for index, (name, stream) in enumerate(streams):
             # Both pipes are drained, since either one filling blocks the
             # proxy. Only stderr is retained, because the diagnostic is its
             # only reader, and an unbounded buffer would move the pipe's growth
@@ -626,7 +625,17 @@ class _ProxyOutputDrainer:
                 name=f"arc-proxy-{name}",
                 daemon=True,
             )
-            thread.start()
+            try:
+                thread.start()
+            except RuntimeError:
+                # No reader owns this pipe or the next, so they close here. The
+                # caller reports a failed start and stops the proxy.
+                for _, unread in streams[index:]:
+                    try:
+                        unread.close()
+                    except (OSError, ValueError):
+                        pass
+                raise
             self._threads.append(thread)
 
     def _drain(

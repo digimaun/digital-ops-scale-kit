@@ -133,9 +133,11 @@ def create_directory(path: str | os.PathLike[str]) -> None:
 def create_file(path: str | os.PathLike[str], access: int) -> int:
     """Create one new file and return a binary descriptor open for `os.O_WRONLY` or `os.O_RDWR`.
 
-    An existing path, including a link, fails with FileExistsError. A failure
-    after creation closes and removes the new file. POSIX creates mode 0o600.
-    Windows names the current user as owner.
+    An existing file or link fails with FileExistsError. On Windows an existing
+    directory or junction, even one whose target is gone, fails with
+    PermissionError instead, as `os.open` does there. A failure after creation
+    closes and removes the new file. POSIX creates mode 0o600. Windows names
+    the current user as owner.
     """
     if access not in _GENERIC_ACCESS:
         raise ValueError("A private file opens for os.O_WRONLY or os.O_RDWR access.")

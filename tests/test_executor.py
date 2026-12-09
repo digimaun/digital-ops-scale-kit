@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -1631,9 +1632,10 @@ class TestArcProxyPortInUseRetry:
                 raise self.interrupt_wait
             process.wait(timeout=timeout)
 
-        def stop(self, _process):
+        def stop(self, process):
             self.stop_calls += 1
             self.events.append("stop")
+            self.stopped_process = process
             if self.interrupt_stop is not None:
                 interrupt, self.interrupt_stop = self.interrupt_stop, None
                 raise interrupt
@@ -1694,6 +1696,34 @@ class TestArcProxyPortInUseRetry:
         # still ends its tree before the tree is closed and its port released.
         assert tree.events == ["wait", "stop", "close"]
         assert [document["code"] for document in recorder.documents()] == codes
+        assert len(_allocated_arc_port_slots) == 0
+
+    @pytest.mark.parametrize("refused", ["stdout", "stderr"])
+    def test_a_proxy_reader_that_cannot_start_closes_its_pipes_and_stops_the_proxy(self, refused, monkeypatch):
+        executor = self._executor()
+        popen = self._make_popen_factory([{"poll": None}])
+        tree = self._RecordedTree()
+
+        class Refused(threading.Thread):
+            def start(self):
+                # A loaded host refuses this drainer's thread.
+                if self.name == f"arc-proxy-{refused}":
+                    raise RuntimeError("can't start new thread")
+                super().start()
+
+        monkeypatch.setattr("siteops.executor.threading", SimpleNamespace(**{**vars(threading), "Thread": Refused}))
+        with patch("siteops.executor.subprocess.Popen", popen), \
+             patch("siteops.executor.time.sleep"), \
+             patch.object(process_supervision, "process_tree", lambda: tree), \
+             patch("siteops.executor._probe_arc_proxy_ready", return_value=True):
+            with executor._arc_proxy("cluster", "rg", "sub") as session:
+                assert session.kubeconfig is None and "Failed to start Arc proxy" in session.error
+        proxy = tree.stopped_process
+        waited = time.monotonic() + 5
+        while not (proxy.stdout.closed and proxy.stderr.closed) and time.monotonic() < waited:
+            time.sleep(0.01)
+        assert proxy.stdout.closed and proxy.stderr.closed
+        assert tree.events[-2:] == ["stop", "close"]
         assert len(_allocated_arc_port_slots) == 0
 
     @pytest.mark.parametrize(("refuse", "stops", "codes"), [

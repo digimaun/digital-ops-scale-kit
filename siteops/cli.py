@@ -1601,6 +1601,8 @@ class _TerminationWorker:
 
 
 _TERMINATION_WORKER: _TerminationWorker | None = None
+# Taken by the first termination, never released: Site Ops exits while it holds it.
+_TERMINATING = _thread.allocate_lock()
 
 
 def _install_termination_handler() -> Callable[[], None]:
@@ -1610,15 +1612,15 @@ def _install_termination_handler() -> Callable[[], None]:
     sent to Site Ops' process group does not reach it. The handler ends every
     tree, including those of calls on Site threads, then exits at once with
     status 128 plus the signal number, the status a shell reported when the
-    signal ended Site Ops. Once the handler runs, standard output and
-    standard error go to the null device, so no thread writes anything from
-    then on, including a Site thread whose call the handler ended. Until
-    Python runs it on the main thread, other threads write as usual. Writing
-    the interrupted run result would wait for calls in progress, which a
-    supervisor's grace does not allow. A thread started here ends Site Ops
-    when the signal interrupts the start of a call. SIGINT keeps
-    `_install_stop_handler`, and a signal that Site Ops inherits as ignored
-    stays ignored.
+    signal ended Site Ops. A second termination signal changes nothing. Once
+    the handler runs, standard output and standard error go to the null
+    device, so no thread writes anything from then on, including a Site
+    thread whose call the handler ended. Until Python runs it on the main
+    thread, other threads write as usual. Writing the interrupted run result
+    would wait for calls in progress, which a supervisor's grace does not
+    allow. A thread started here ends Site Ops when the signal interrupts the
+    start of a call. SIGINT keeps `_install_stop_handler`, and a signal that
+    Site Ops inherits as ignored stays ignored.
 
     Like that handler it applies only on the main thread, so an embedded
     caller keeps its own disposition and can call
@@ -1629,9 +1631,10 @@ def _install_termination_handler() -> Callable[[], None]:
     """
     if threading.current_thread() is not threading.main_thread():
         return lambda: None
-    global _TERMINATION_WORKER
+    global _TERMINATION_WORKER, _TERMINATING
     worker = _TerminationWorker()
     _TERMINATION_WORKER = worker
+    _TERMINATING = _thread.allocate_lock()
     previous = {}
     for name in ("SIGTERM", "SIGHUP"):
         signum = getattr(signal, name, None)
@@ -1644,16 +1647,22 @@ def _install_termination_handler() -> Callable[[], None]:
             pass
 
     def restore() -> None:
-        global _TERMINATION_WORKER
+        global _TERMINATION_WORKER, _TERMINATING
         for signum, disposition in previous.items():
             signal.signal(signum, disposition)
         _TERMINATION_WORKER = None
+        _TERMINATING = _thread.allocate_lock()
         worker.close()
 
     return restore
 
 
 def _terminate(signum: int, frame: FrameType | None) -> None:
+    # A later SIGTERM or SIGHUP returns at once, so it neither extends the wait,
+    # changes the exit status nor runs a second exit beside the first. It can
+    # arrive on a main thread that a first one holds after an interrupted start.
+    if not _TERMINATING.acquire(blocking=False):
+        return
     # Before Site Ops starts stopping, after which other threads report the calls it ends.
     _silence_output()
     worker = _TERMINATION_WORKER

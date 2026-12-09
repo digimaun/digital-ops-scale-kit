@@ -62,7 +62,10 @@ architecture and directory responsibilities.
   `.github/workflows/ci.yaml`. The Skipped Tests job compares the JUnit
   results of the Linux and Windows jobs and fails for a test that Linux skips
   and Windows does not run. A test that no CI job can run belongs in
-  `ALLOWED` in `scripts/check-skipped-tests.py`, with the reason.
+  `ALLOWED` in `scripts/check-skipped-tests.py`, with the reason. Mark an
+  expected failure with `@pytest.mark.xfail` rather than calling
+  `pytest.xfail()`, which the check would count as run. A test in
+  `tests/test_ci_summary.py` refuses such a call.
 
 Packaging tests require the development dependencies because they build a
 wheel with package-index access disabled.

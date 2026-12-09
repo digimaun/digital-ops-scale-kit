@@ -33,11 +33,16 @@ TIMEOUT = 10
 
 # Starts a child that beats into a file, then lives for argv[3] seconds. The
 # child keeps the launcher's output pipes unless argv[4] is "detached", as the
-# Python that `az.cmd` starts keeps the pipes of `cmd.exe`.
+# Python that `az.cmd` starts keeps the pipes of `cmd.exe`. A detached child
+# has begun to beat before the launcher reports, so its end proves something.
 LAUNCHER = r"""
-import subprocess, sys, time
-streams = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if sys.argv[4] == "detached" else {}
+import os, subprocess, sys, time
+detached = sys.argv[4] == "detached"
+streams = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if detached else {}
 subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]], stdin=subprocess.DEVNULL, **streams)
+started = time.monotonic() + 30
+while detached and not os.path.exists(sys.argv[2]) and time.monotonic() < started:
+    time.sleep(0.05)
 print("launched", flush=True)
 time.sleep(float(sys.argv[3]))
 """
@@ -137,17 +142,19 @@ def test_a_timeout_returns_at_its_deadline_and_ends_the_child_holding_the_pipes(
 @pytest.mark.parametrize("site", SITES)
 def test_a_completed_call_ends_a_child_that_released_the_pipes(site, heartbeat, tmp_path):
     started = time.monotonic()
-    outcome = _call_site(site, [PYTHON, *_launcher_arguments(heartbeat, 0.5, "detached")], 20, tmp_path)
+    outcome = _call_site(site, [PYTHON, *_launcher_arguments(heartbeat, 0, "detached")], 20, tmp_path)
     elapsed = time.monotonic() - started
 
     assert not _timed_out(site, outcome)
+    assert heartbeat.exists(), "the launcher's child never started"
     if site == "deployment":
         assert outcome.success and outcome.stdout.strip() == "launched"
     elif site in {"extension-probe", "compiler"}:
         assert outcome.returncode == 0 and outcome.stdout.strip() == "launched"
     else:
         assert outcome == (0, b"launched" + os.linesep.encode(), b"")
-    assert elapsed < 10
+    # It returned once the launcher exited, not at its 20 second timeout.
+    assert elapsed < 20
     assert not _beats(heartbeat, within=1.5), "the child outlived the call"
 
 
@@ -594,6 +601,32 @@ def test_ctrl_c_before_a_windows_launcher_resumes_keeps_it_from_running(monkeypa
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+def test_a_windows_launcher_is_not_resumed_once_site_ops_is_stopping(monkeypatch, tmp_path):
+    ran = tmp_path / "ran"
+    kernel = process_supervision._kernel32()
+    open_thread, resume_thread = kernel.OpenThread, kernel.ResumeThread
+    resumed = []
+    trees = process_supervision._Trees()
+    monkeypatch.setattr(process_supervision, "_TREES", trees)
+
+    def terminated_open(*arguments):
+        # A termination begins while Site Ops opens the suspended launcher's thread.
+        trees.stopping = True
+        return open_thread(*arguments)
+
+    monkeypatch.setattr(kernel, "OpenThread", terminated_open)
+    monkeypatch.setattr(kernel, "ResumeThread", lambda thread: resumed.append(thread) or resume_thread(thread))
+    with pytest.raises(process_supervision.ProcessSupervisionError) as error:
+        process_supervision.run(
+            [PYTHON, "-c", "import sys; open(sys.argv[1], 'w').close()", str(ran)],
+            timeout=30, env=None, stdout_limit=64, stderr_limit=64, tool="Azure CLI",
+        )
+    assert str(error.value) == "Site Ops is stopping, so it did not let Azure CLI run."
+    # Its job ended it still suspended, so it never ran.
+    assert resumed == [] and not ran.exists()
+
+
 @pytest.mark.parametrize("handler", ["own", "ignored"])
 def test_another_sigint_handler_stays_in_effect(monkeypatch, handler):
     received = []
@@ -751,6 +784,81 @@ def test_a_windows_launcher_whose_deadline_passes_before_its_resume_never_runs(m
     assert resumed == []
     # Every thread handle is closed, and the launcher is in the job, so stopping the job ends it.
     assert set(opened) <= set(closed) and held._assigned
+
+
+def test_a_job_opening_its_launcher_as_site_ops_stops_never_resumes_it(monkeypatch):
+    resumed, opened, closed = [], [], []
+    launcher = _Launcher()
+    launcher._handle = 2
+    trees = process_supervision._Trees()
+    monkeypatch.setattr(process_supervision, "_TREES", trees)
+
+    def first_thread(_snapshot, entry):
+        entry._obj.owner_id, entry._obj.thread_id = launcher.pid, 7
+        return True
+
+    def open_thread(_access, _inherit, thread_id):
+        # A termination begins while the job opens the launcher's thread.
+        trees.stopping = True
+        opened.append(thread_id)
+        return thread_id
+
+    kernel = SimpleNamespace(
+        AssignProcessToJobObject=lambda _job, _process: True,
+        CreateToolhelp32Snapshot=lambda _flags, _pid: 3,
+        Thread32First=first_thread,
+        Thread32Next=lambda _snapshot, _entry: False,
+        OpenThread=open_thread,
+        ResumeThread=lambda thread: resumed.append(thread) or 1,
+        CloseHandle=lambda handle: closed.append(handle) or True,
+    )
+    job = object.__new__(process_supervision.WindowsJob)
+    job._kernel, job._handle, job._assigned = kernel, 1, False
+    with pytest.raises(process_supervision.ProcessSupervisionError):
+        job.assign_and_resume(launcher, deadline=None)
+    # The launcher is in the job, still suspended, so stopping the job ends it.
+    assert resumed == [] and set(opened) <= set(closed) and job._assigned
+
+
+def test_a_start_admitted_before_site_ops_stopped_starts_nothing_and_waits_for_the_exit(monkeypatch):
+    trees = process_supervision._Trees()
+    monkeypatch.setattr(process_supervision, "_TREES", trees)
+    started, outcome = [], {}
+
+    class Closing(_SignalledTree):
+        def close(self):
+            super().close()
+            # As a real tree's close leaves the registry, where a held thread waits.
+            trees.leave(self)
+
+    tree = Closing(None)
+
+    def admitted_then_terminated():
+        trees.admit(tree)
+        # SIGTERM arrives on this thread right after the tree is admitted.
+        assert trees.stop_after_start_on_this_thread()
+        return tree
+
+    def call():
+        try:
+            process_supervision.run(["az"], timeout=5, env=None, stdout_limit=64, stderr_limit=64, tool="Azure CLI")
+        except BaseException as error:
+            outcome["error"] = error
+
+    monkeypatch.setattr(process_supervision, "process_tree", admitted_then_terminated)
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", lambda *args, **kwargs: started.append(args))
+    caller = threading.Thread(target=call, daemon=True)
+    caller.start()
+    try:
+        caller.join(1.0)
+        # The call started nothing, and its thread waits for the exit rather than return.
+        assert caller.is_alive() and started == [] and tree.events == ["close"]
+        # The termination does not wait for that start, which has left the registry.
+        assert process_supervision.stop_every_tree(1.0) is True
+    finally:
+        trees._released.set()
+        caller.join(10)
+    assert str(outcome["error"]) == "Site Ops is stopping, so it did not start Azure CLI."
 
 
 def test_a_launcher_held_back_at_its_deadline_stops_as_a_timeout(monkeypatch):
@@ -1002,6 +1110,7 @@ def test_a_timeout_carries_the_decoded_output_read_before_it(heartbeat):
             timeout=TIMEOUT, env=None, tool="Azure CLI",
         )
     assert error.value.output.startswith("partial\n")
+    assert heartbeat.exists(), "the launcher's child never started"
     assert not _beats(heartbeat, within=1.5)
 
 

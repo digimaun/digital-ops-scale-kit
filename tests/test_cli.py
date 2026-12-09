@@ -3776,6 +3776,8 @@ class _EndableTree:
 
 
 _TERMINATION_SIGNALS = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+# Another signal where the platform has one, so a second exit would show its own status.
+_SECOND_TERMINATION = getattr(signal, _TERMINATION_SIGNALS[-1])
 
 
 class TestTermination:
@@ -3798,6 +3800,8 @@ class TestTermination:
         # The real one would point this test process's own output at the null device.
         events = []
         monkeypatch.setattr(cli_module, "_silence_output", lambda: events.append("silenced"))
+        # Each test is a run of its own, which a termination in another test has not ended.
+        monkeypatch.setattr(cli_module, "_TERMINATING", _thread.allocate_lock())
         return events
 
     @pytest.fixture
@@ -4074,22 +4078,88 @@ with open(sys.argv[1], "w") as stream:
         # Once Site Ops is stopping, other threads fail their calls and would report them.
         assert silenced == ["silenced", "stopping", "worker" if starting else "stopped"]
 
-    def test_termination_exits_while_the_interrupted_thread_starts_a_thread(self, trees, exits, handler):
-        finished = threading.Event()
+    @pytest.mark.parametrize("starting", [False, True], ids=["running", "starting"])
+    def test_termination_exits_while_the_interrupted_thread_starts_a_thread(
+        self, trees, exits, handler, starting,
+    ):
+        launcher, tree = _Started(), _EndableTree()
+        returned = threading.Event()
 
         def terminate():
             try:
+                if starting:
+                    # The signal interrupts this thread while it starts a call, so the worker ends Site Ops.
+                    trees.admit(tree)
                 cli_module._terminate(signal.SIGTERM, None)
+                if starting:
+                    trees.enter(tree, launcher)
             finally:
-                finished.set()
+                returned.set()
 
         # The signal interrupted a thread inside `threading.Thread.start`, which holds this lock.
-        with threading._active_limbo_lock:
-            _thread.start_new_thread(terminate, ())
-            completed = finished.wait(5)
-        finished.wait(10)
-        assert completed
-        assert exits == [128 + signal.SIGTERM]
+        try:
+            with threading._active_limbo_lock:
+                _thread.start_new_thread(terminate, ())
+                waited = time.monotonic() + 5
+                while not exits and time.monotonic() < waited:
+                    time.sleep(0.01)
+                ended = list(exits)
+        finally:
+            trees._released.set()
+            returned.wait(10)
+        assert ended == [128 + signal.SIGTERM]
+        assert launcher.kills == (1 if starting else 0)
+
+    def test_a_second_termination_while_the_first_stops_changes_nothing(self, trees, exits, monkeypatch):
+        events = []
+
+        def stop_every_tree(wait):
+            events.append("stopping")
+            # A second signal while the first one waits for the launchers to exit.
+            cli_module._terminate(_SECOND_TERMINATION, None)
+            events.append("second returned")
+            return True
+
+        monkeypatch.setattr(process_supervision, "stop_every_tree", stop_every_tree)
+        monkeypatch.setattr(cli_module.os, "_exit", lambda status: events.append(status))
+        cli_module._terminate(signal.SIGTERM, None)
+        # One wait, and the first signal's status.
+        assert events == ["stopping", "second returned", 128 + signal.SIGTERM]
+
+    def test_a_second_termination_on_a_held_thread_runs_no_second_exit(self, trees, exits, handler, monkeypatch):
+        launcher, tree = _Started(), _EndableTree()
+        returned = threading.Event()
+        second = []
+
+        class Held(threading.Event):
+            def wait(self, timeout=None):
+                # A second signal wakes the thread a first one holds after its interrupted start.
+                cli_module._terminate(_SECOND_TERMINATION, None)
+                second.append(list(exits))
+                return super().wait(timeout)
+
+        trees._released = Held()
+
+        def start():
+            try:
+                trees.admit(tree)
+                cli_module._terminate(signal.SIGTERM, None)
+                trees.enter(tree, launcher)
+            finally:
+                returned.set()
+
+        starting = threading.Thread(target=start, daemon=True)
+        starting.start()
+        try:
+            waited = time.monotonic() + 10
+            while not (exits and second) and time.monotonic() < waited:
+                time.sleep(0.01)
+            time.sleep(0.2)
+            # Only the worker ended Site Ops, once, with the first signal's status.
+            assert exits == [128 + signal.SIGTERM] and launcher.kills == 1
+        finally:
+            trees._released.set()
+            returned.wait(10)
 
     @pytest.mark.parametrize("name", _TERMINATION_SIGNALS)
     def test_a_termination_signal_the_caller_ignores_stays_ignored(self, name):

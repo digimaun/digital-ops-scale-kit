@@ -584,6 +584,26 @@ def test_native_options_bind_as_written_and_a_session_call_changes_nothing(tmp_p
     assert refused.returncode == 1 and not out.exists(), refused.stdout + refused.stderr
 
 
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+@pytest.mark.parametrize("options", [
+    "-Release:v1.0.0 -Release:v2.0.0",
+    "-Yes:$false -Yes:$true",
+    "-Release v1.0.0 -Release:v2.0.0",
+    "-Release:v1.0.0 -Release v2.0.0",
+    "-Rel v1.0.0 -Release:v2.0.0",
+])
+def test_native_an_option_given_twice_is_refused(tmp_path, shell, options):
+    entry, out = _bound_entry(tmp_path), tmp_path / "bound.json"
+    result = subprocess.run(
+        [_shell(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f"& $env:TEST_ENTRY {options}"],
+        env={**os.environ, "TEST_ENTRY": str(entry), "TEST_OUT": str(out)},
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    # As binding the options directly refused it, on both PowerShells, before the installation runs.
+    assert result.returncode == 1 and not out.exists(), result.stdout + result.stderr
+    assert "is specified more than once" in " ".join(result.stderr.split()), result.stderr
+
+
 def test_native_colon_switch_values_never_install_without_consent(tmp_path):
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),

@@ -6,9 +6,11 @@ import hashlib
 import io
 import json
 import subprocess
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from types import SimpleNamespace
 
 import pytest
 
@@ -584,6 +586,26 @@ def test_github_cli_bounds_stdout_stderr_and_elapsed_time(monkeypatch):
         github_source._run_gh(["gh", "attestation"], timeout=0.01)
     _assert_code(error, "github.timeout")
     assert hanging.terminated
+
+
+@pytest.mark.parametrize("refused", ["stdout", "stderr"])
+def test_a_github_cli_reader_that_cannot_start_is_a_typed_failure(monkeypatch, refused):
+    process = _Process(b"", hangs=True)
+    _install_process(monkeypatch, process)
+    refusing = getattr(process, refused)
+
+    class Refused(threading.Thread):
+        def start(self):
+            # A loaded host refuses this reader's thread.
+            if self._args[0] is refusing:
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(github_source, "threading", SimpleNamespace(**{**vars(threading), "Thread": Refused}))
+    with pytest.raises(BrowseError) as error:
+        github_source._run_gh(["gh", "attestation"])
+    _assert_code(error, "github.network")
+    assert process.terminated and process.stdout.closed and process.stderr.closed
 
 
 def test_github_cli_cancellation_terminates_the_owned_process(monkeypatch):

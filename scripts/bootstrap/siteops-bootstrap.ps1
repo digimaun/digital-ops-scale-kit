@@ -1530,11 +1530,24 @@ try {
     # Splatting $args passes each option by name, except that it separates a value written as
     # -Name:value from its name, which would turn -Yes:$false into -Yes. Such values go by name
     # instead. Windows PowerShell -File drops the colon before this point, so there the value lands
-    # on a release option, which the checks refuse.
+    # on a release option, which the checks refuse. An option given twice, in any form or by an
+    # abbreviation, is refused as binding the options directly refused it.
     $private:named = @{}
     $private:arguments = @()
+    $private:given = @{}
+    $private:declared = @((Get-Command Install-SiteOps).Parameters.Keys)
     for ($private:index = 0; $index -lt $args.Count; $index++) {
         $private:parameter = if ($null -ne $args[$index]) { $args[$index].PSObject.Properties['<CommandParameterName>'] }
+        if ($parameter) {
+            $private:written = [string]$parameter.Value
+            $private:prefixed = @($declared | Where-Object { $_.StartsWith($written, [StringComparison]::OrdinalIgnoreCase) })
+            $private:exact = @($declared | Where-Object { [string]::Equals($_, $written, [StringComparison]::OrdinalIgnoreCase) })
+            $private:option = if ($exact.Count) { $exact[0] } elseif ($prefixed.Count -eq 1) { $prefixed[0] } else { $written }
+            if ($given.ContainsKey($option)) {
+                throw "Cannot bind parameter because parameter '$option' is specified more than once."
+            }
+            $given[$option] = $true
+        }
         if ($parameter -and $index + 1 -lt $args.Count -and
             ($args[$index].EndsWith(':') -or $args[$index + 1] -is [bool])) {
             $named[$parameter.Value] = $args[$index + 1]

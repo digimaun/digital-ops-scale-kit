@@ -656,7 +656,11 @@ def _run_gh(argv: list[str], *, timeout: float = _CLI_TIMEOUT_SECONDS) -> tuple[
     ]
     try:
         for reader in readers:
-            reader.start()
+            try:
+                reader.start()
+            except RuntimeError:
+                # The cleanup below stops gh and closes both pipes.
+                raise _error("github.network", "GitHub CLI output could not be captured safely.") from None
 
         deadline = time.monotonic() + timeout
         timed_out = False

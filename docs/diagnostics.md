@@ -496,13 +496,15 @@ Inspect the detailed error locally or in the Azure activity log. Confirm
 unknown work before another deployment. Unrecognized or conflicting causes
 use this category without an Azure code, including `QuotaExceeded`.
 
-An Azure CLI call other than an Arc proxy (`az connectedk8s proxy`) that
-writes more than 64 MiB to standard output or standard error also reports this
-category. Site Ops stops the call with the processes it supervises, and the
-message names the stream. ARM limits keep a deployment record far below that
-size, so inspect the step's Azure CLI output locally to find what produced it.
-A submission whose result Site Ops did not read stays unknown, so confirm the
-deployment state in Azure before another deployment.
+An Azure CLI call of a deployment step that writes more than 64 MiB to
+standard output or standard error also reports this category. Site Ops stops
+the call with the processes it supervises, and the message names the stream.
+ARM limits keep a deployment record far below that size, so inspect the step's
+Azure CLI output locally to find what produced it. A submission whose result
+Site Ops did not read stays unknown, so confirm the deployment state in Azure
+before another deployment. Other Azure CLI calls report their own outcome: a
+resource read has smaller limits and its own code, a template compilation
+fails, and an Arc proxy's output has no byte limit.
 
 Provider groups count logical Site Ops operations, not provider attempts,
 Sites or nested ARM operations. Failed and unknown groups stay distinct.

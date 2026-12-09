@@ -368,9 +368,10 @@ class WindowsJob:
     ) -> None:
         """Place the suspended launcher in the job, then let it run unless it must not.
 
-        Raises `DeadlinePassed` once `deadline` has passed, and `KeyboardInterrupt`
-        once `interrupted()` is true, with the launcher still suspended in the
-        job, for the caller to stop.
+        Raises `DeadlinePassed` once `deadline` has passed, `KeyboardInterrupt`
+        once `interrupted()` is true, and `ProcessSupervisionError` once Site
+        Ops is stopping, with the launcher still suspended in the job, for the
+        caller to stop.
         """
         if not self._kernel.AssignProcessToJobObject(self._handle, process._handle):
             raise ProcessSupervisionError(_unsupervised("the process"))
@@ -406,6 +407,8 @@ class WindowsJob:
                     raise DeadlinePassed()
                 if interrupted is not None and interrupted():
                     raise KeyboardInterrupt
+                if _TREES.stopping:
+                    raise ProcessSupervisionError("Site Ops is stopping, so it did not let the process run.")
                 if kernel.ResumeThread(thread) == 0xFFFFFFFF:
                     raise ProcessSupervisionError(_unsupervised("the process"))
             finally:
@@ -820,6 +823,10 @@ def _supervise(
 
     try:
         interrupt_if_requested()
+        if _TREES.stopping:
+            # A termination began after this tree was admitted. Its thread may
+            # be held by the close below, and the exit ends Site Ops.
+            raise ProcessSupervisionError(f"Site Ops is stopping, so it did not start {tool}.")
         # The process belongs to this call from the moment it exists, so every
         # exit below stops it, including one before it runs.
         try:
@@ -835,7 +842,9 @@ def _supervise(
         except DeadlinePassed:
             timed_out = True
         except ProcessSupervisionError:
-            raise ProcessSupervisionError(_unsupervised(tool)) from None
+            raise ProcessSupervisionError(
+                f"Site Ops is stopping, so it did not let {tool} run." if _TREES.stopping else _unsupervised(tool)
+            ) from None
         if process.stdout is None or process.stderr is None:
             raise ProcessSupervisionError(f"Site Ops could not read the output of {tool}.")
         if not timed_out:

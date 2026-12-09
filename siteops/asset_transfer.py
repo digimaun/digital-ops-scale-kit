@@ -118,7 +118,10 @@ def _run_worker(operation: Path, request: bytes, timeout: float) -> tuple[int, b
                 raise AssetTransferError("worker")
             for capture, stream in ((stdout, process.stdout), (stderr, process.stderr)):
                 reader = threading.Thread(target=capture.read, args=(stream,), daemon=True)
-                reader.start()
+                try:
+                    reader.start()
+                except RuntimeError:
+                    raise AssetTransferError("worker") from None
                 readers.append(reader)
             while process.poll() is None:
                 if any(capture.exceeded.is_set() or capture.failed.is_set() for capture in (stdout, stderr)):
@@ -137,12 +140,19 @@ def _run_worker(operation: Path, request: bytes, timeout: float) -> tuple[int, b
                 raise AssetTransferError("worker")
             return process.returncode, bytes(stdout.content)
         finally:
-            _stop_worker(process)
-            for reader in readers:
-                reader.join(timeout=_STOP_SECONDS)
-            for stream in (process.stdout, process.stderr):
-                if stream is not None:
-                    stream.close()
+            try:
+                _stop_worker(process)
+            finally:
+                # Even when the worker's exit cannot be confirmed.
+                for reader in readers:
+                    reader.join(timeout=_STOP_SECONDS)
+                for stream in (process.stdout, process.stderr):
+                    # Each closes on its own, and a failure replaces neither the outcome nor an interrupt.
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
 
 
 def _check_result(returncode: int, raw: bytes, identity: ArtifactIdentity) -> None:

@@ -508,6 +508,24 @@ deployment. Other Azure CLI calls report their own outcome: a resource read has
 smaller limits and its own code, a template compilation fails, and an Arc
 proxy's output has no byte limit.
 
+A deployment step also reports this category with one of these messages when
+Site Ops cannot supervise its Azure CLI call to the end:
+
+- `Site Ops could not confirm that Azure CLI and every process it started
+  stopped.` On Linux and macOS the message ends `every process in its process
+  group stopped.` Site Ops stopped the call but could not confirm that its
+  processes exited. Treat the step's Azure work as unknown and confirm it in
+  Azure before another deployment. End any process from the call that is still
+  running.
+- `Site Ops could not supervise Azure CLI, so it did not let it run.` The
+  operating system did not let Site Ops place the call in a process tree it
+  supervises, so the call never ran and nothing reached Azure. Retry the
+  command.
+- `Site Ops could not read the output of Azure CLI.` Site Ops stopped the call
+  because it could not read its output, for example when the system could not
+  start another thread. Azure CLI may already have sent its request, so confirm
+  the deployment state in Azure before you retry.
+
 Provider groups count logical Site Ops operations, not provider attempts,
 Sites or nested ARM operations. Failed and unknown groups stay distinct.
 Their counts reconcile with the existing operation counters.

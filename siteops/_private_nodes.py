@@ -67,7 +67,7 @@ def current_sid() -> str:
         size = w.DWORD()
         advapi.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
         if not 0 < size.value <= 65536:
-            raise OSError("The process user identity is unsupported.")
+            raise OSError("Site Ops could not read the current user's identity.")
         buffer = ctypes.create_string_buffer(size.value)
         if not advapi.GetTokenInformation(token, 1, buffer, size, ctypes.byref(size)):
             raise _failure()

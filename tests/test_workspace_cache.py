@@ -348,6 +348,26 @@ def test_windows_private_file_creation_opens_a_final_link_itself(tmp_path, monke
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
+@pytest.mark.parametrize("target", ["file", "missing"], ids=["to-a-file", "dangling"])
+def test_windows_private_file_creation_refuses_an_existing_file_link(tmp_path, target):
+    original = tmp_path / "file"
+    original.write_bytes(b"kept")
+    link = tmp_path / "link"
+    try:
+        os.symlink(tmp_path / target, link)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Creating a file symbolic link needs a privilege this account does not hold.")
+        raise
+    pointed = os.readlink(link)
+    with pytest.raises(FileExistsError):
+        create_private_file(link, os.O_WRONLY)
+    # The link is neither followed nor replaced, and its target is unchanged.
+    assert link.is_symlink() and os.readlink(link) == pointed
+    assert original.read_bytes() == b"kept" and not (tmp_path / "missing").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access-control contract")
 def test_windows_cache_creates_every_node_private_to_the_current_user(populated, tmp_path):
     cache, _, digest, _, _ = populated
     proof = tmp_path / "proof.jsonl"

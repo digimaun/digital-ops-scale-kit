@@ -231,7 +231,9 @@ These need action only in uncommon cases.
   `siteops source remove` refused the source. Delete a cache that such a run
   left, `%LOCALAPPDATA%\siteops\cache` by default, and repeat the command. To
   remove such a source, delete its directory under
-  `%LOCALAPPDATA%\siteops\sources`.
+  `%LOCALAPPDATA%\siteops\sources`. To keep such a source, delete its
+  directory and repeat `siteops source enroll`. To pin such a project again,
+  delete its `.siteops` directory and repeat `siteops project pin`.
 - `Warning: new terminals run`: the PowerShell bootstrap now adds uv's
   command directory to your user PATH, and warns when another `siteops`
   would run first. Add `-NoModifyPath` to keep your saved PATH. See

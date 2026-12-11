@@ -410,7 +410,8 @@ suite catches it rather than the engine.
 A Site lists the features it needs in `requiredFeatures`, at the top level in
 the flat shape and under `spec` in the envelope shape. Content that cannot
 honor a setting the Site relies on then refuses the Site before any operation
-runs, rather than deploying without it:
+runs, rather than deploying without it. A Site lists a feature only when it
+uses a setting that needs one, as this Site does for `skipAllRoleAssignments`:
 
 ```yaml
 apiVersion: siteops/v1
@@ -421,6 +422,9 @@ requiredFeatures:
 subscription: "00000000-0000-0000-0000-000000000000"
 resourceGroup: rg-iot-munich-dev
 location: germanywestcentral
+parameters:
+  clusterName: munich-dev-arc
+  skipAllRoleAssignments: true
 ```
 
 A feature name is lowercase, starts with a letter and ends in a version:

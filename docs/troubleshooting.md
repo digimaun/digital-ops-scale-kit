@@ -393,6 +393,9 @@ after `inputs.resource.` names the reason, and the message ends with its fix.
 | `forbidden` | Ask for a role that grants read access to the resource, such as Reader. |
 | `not-found` | Check the resource ID. |
 | `timeout` | Azure CLI did not answer within one minute. Check network access to Azure. |
+| `throttled` | Azure throttled the read. Wait a few minutes. |
+| `server-error` | Azure reported a server error. Wait a few minutes. |
+| `tls-verification-disabled` | Unset `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION`. Behind a proxy that inspects TLS, set `REQUESTS_CA_BUNDLE` to a bundle that holds the proxy's certificate. |
 
 **Solution**: Nothing was planned or deployed. Apply the fix, then rerun the
 same command.

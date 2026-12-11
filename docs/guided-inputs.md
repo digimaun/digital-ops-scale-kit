@@ -153,7 +153,8 @@ The read starts no Azure CLI process while
 skips TLS certificate verification. Azure CLI retries a read that Azure
 throttles or fails with a server error, so when that persists the read can
 end as [`inputs.resource.timeout`](diagnostics.md#inputsresourcetimeout)
-rather than [`inputs.resource.throttled`](diagnostics.md#inputsresourcethrottled).
+rather than [`inputs.resource.throttled`](diagnostics.md#inputsresourcethrottled)
+or [`inputs.resource.server-error`](diagnostics.md#inputsresourceserver-error).
 `--offline-content` on a pinned project restricts source content acquisition,
 not Azure resource reads or deployment. Direct `--source` instead requires
 online release resolution, even if its verified content is already cached.

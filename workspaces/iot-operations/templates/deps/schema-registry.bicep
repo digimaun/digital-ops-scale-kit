@@ -6,7 +6,7 @@
 //
 // Inputs:  schemaRegistryName, optional storageAccountName/containerName/location/tags,
 //          useScopedSchemaRegistryNamespace, skipAllRoleAssignments and
-//          skipStorageRoleAssignment.
+//          skipStorageRoleAssignments.
 // Outputs: schemaRegistry { id, name, principalId }, storageAccount { id, name, containerUrl }.
 // -------------------------------------------------------------------------------------
 
@@ -38,7 +38,7 @@ param tags object = {}
 param skipAllRoleAssignments bool = false
 
 @description('Assign the schema registry no role on its storage container. Set true only when the registry identity already has Storage Blob Data Contributor, or an equivalent role, on the container.')
-param skipStorageRoleAssignment bool = false
+param skipStorageRoleAssignments bool = false
 
 /*****************************************************************************/
 /*                          Storage Account                                  */
@@ -130,10 +130,10 @@ resource schemaRegistry 'Microsoft.DeviceRegistry/schemaRegistries@2025-10-01' =
 
 // Storage Blob Data Contributor role for Schema Registry MI on the container
 // Role ID: ba92f5b4-2d11-453d-a403-e96b0029c9fe
-// Skipped with skipAllRoleAssignments or skipStorageRoleAssignment. Azure refuses a
+// Skipped with skipAllRoleAssignments or skipStorageRoleAssignments. Azure refuses a
 // second assignment of the same role, principal and scope under another name with
 // RoleAssignmentExists.
-resource schemaRegistryStorageRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipAllRoleAssignments && !skipStorageRoleAssignment) {
+resource schemaRegistryStorageRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipAllRoleAssignments && !skipStorageRoleAssignments) {
   name: guid(container.id, schemaRegistry.id, 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
   scope: container
   properties: {

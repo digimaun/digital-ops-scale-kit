@@ -7,8 +7,8 @@ features:
   - name: aio.role-assignment-control/v1
     sitePaths:
       parameters.skipAllRoleAssignments: false
-      parameters.skipStorageRoleAssignment: false
-      parameters.skipSchemaRegistryRoleAssignment: false
+      parameters.skipStorageRoleAssignments: false
+      parameters.skipSchemaRegistryRoleAssignments: false
       parameters.skipKeyVaultRoleAssignments: false
 deprecatedSitePaths:
   - path: parameters.skipRoleAssignments

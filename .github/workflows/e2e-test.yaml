@@ -3243,7 +3243,7 @@ jobs:
           umask 077
           case "$E2E_ROLE_ASSIGNMENT_MODE" in
             skip-all) skip=skipAllRoleAssignments ;;
-            storage-existing) skip=skipStorageRoleAssignment ;;
+            storage-existing) skip=skipStorageRoleAssignments ;;
             *) echo "::error::Unexpected role assignment mode."; exit 1 ;;
           esac
           mkdir "$RUNNER_TEMP/rollback"

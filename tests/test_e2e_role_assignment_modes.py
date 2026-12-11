@@ -127,10 +127,10 @@ def test_the_sample_grant_takes_its_ids_from_the_extension_id_azure_reports():
 
 @pytest.mark.parametrize("parameters,kinds", [
     ({}, ["storage", "registry", "vault", "vault", "event-hubs"]),
-    ({"skipAllRoleAssignments": False, "skipStorageRoleAssignment": False}, [
+    ({"skipAllRoleAssignments": False, "skipStorageRoleAssignments": False}, [
         "storage", "registry", "vault", "vault", "event-hubs"]),
-    ({"skipStorageRoleAssignment": True}, ["registry", "vault", "vault", "event-hubs"]),
-    ({"skipSchemaRegistryRoleAssignment": True}, ["storage", "vault", "vault", "event-hubs"]),
+    ({"skipStorageRoleAssignments": True}, ["registry", "vault", "vault", "event-hubs"]),
+    ({"skipSchemaRegistryRoleAssignments": True}, ["storage", "vault", "vault", "event-hubs"]),
     ({"skipKeyVaultRoleAssignments": True}, ["storage", "registry", "event-hubs"]),
     ({"skipKeyVaultRoleAssignments": None}, ["storage", "registry", "vault", "vault", "event-hubs"]),
     ({"createRoleAssignment": False}, ["storage", "registry", "vault", "vault"]),
@@ -341,7 +341,7 @@ RENDER_ENV = {
 
 @pytest.mark.parametrize("mode,skip", [
     (None, None), ("managed", None), ("skip-all", "skipAllRoleAssignments"),
-    ("storage-existing", "skipStorageRoleAssignment"),
+    ("storage-existing", "skipStorageRoleAssignments"),
 ])
 def test_the_rendered_site_carries_the_mode_skip_and_its_feature(tmp_path, mode, skip):
     values = render_e2e_site.compute_defaults({**RENDER_ENV, **({"E2E_ROLE_ASSIGNMENT_MODE": mode} if mode else {})})
@@ -635,7 +635,7 @@ def test_only_the_rollback_job_opts_in_to_the_official_baseline():
 
 
 @pytest.mark.parametrize("mode,skip", [("skip-all", "skipAllRoleAssignments"),
-                                       ("storage-existing", "skipStorageRoleAssignment")])
+                                       ("storage-existing", "skipStorageRoleAssignments")])
 def test_the_rollback_site_lists_the_feature_beside_the_mode_skip(tmp_path, monkeypatch, mode, skip):
     monkeypatch.chdir(ROOT)
     run = _step("role-rollback", "Save a Site with the run's role skip")["run"]
@@ -945,7 +945,7 @@ def test_the_storage_existing_checks_need_one_assignment_under_another_name():
     live.test_the_redeploy_with_the_skip_succeeds(stage)
     live.test_only_the_assignment_under_another_name_remains(stage)
     content = roles.install_grants(*_install_outputs())[0].content_name
-    with pytest.raises(AssertionError, match="despite skipStorageRoleAssignment"):
+    with pytest.raises(AssertionError, match="despite skipStorageRoleAssignments"):
         live.test_the_skipped_install_assigned_no_storage_role(_storage_stage([{"name": content}], foreign, [foreign]))
     with pytest.raises(AssertionError):
         live.test_the_redeploy_with_the_skip_succeeds(_storage_stage([], foreign, [foreign], status="failed"))

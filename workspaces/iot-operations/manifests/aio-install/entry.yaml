@@ -64,18 +64,18 @@ inputs:
     description: True assigns no role anywhere in this content, for a deployment identity that cannot create role assignments. Grant each role yourself, as Assign Azure roles in the CI/CD setup guide lists. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipAllRoleAssignments input.
     defaultBehavior: False assigns every role that the installation needs.
     source: templates/deps/schema-registry.bicep
-  - field: parameters.skipStorageRoleAssignment
+  - field: parameters.skipStorageRoleAssignments
     type: boolean
     requirement: optional
     sensitivity: non-sensitive
-    description: True assigns the schema registry no role on its storage container, for a registry identity that already has Storage Blob Data Contributor or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipStorageRoleAssignment input.
+    description: True assigns the schema registry no role on its storage container, for a registry identity that already has Storage Blob Data Contributor or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipStorageRoleAssignments input.
     defaultBehavior: False assigns Storage Blob Data Contributor to the schema registry identity on its storage container.
     source: templates/deps/schema-registry.bicep
-  - field: parameters.skipSchemaRegistryRoleAssignment
+  - field: parameters.skipSchemaRegistryRoleAssignments
     type: boolean
     requirement: optional
     sensitivity: non-sensitive
-    description: True assigns no schema registry role, for an AIO extension identity that already has Azure Device Registry Administrator or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipSchemaRegistryRoleAssignment input.
+    description: True assigns no schema registry role, for an AIO extension identity that already has Azure Device Registry Administrator or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipSchemaRegistryRoleAssignments input.
     defaultBehavior: False assigns Azure Device Registry Administrator to the AIO extension identity on the schema registry.
     source: templates/deps/schema-registry-role.bicep
   - field: parameters.skipKeyVaultRoleAssignments

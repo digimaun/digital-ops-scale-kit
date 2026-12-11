@@ -25,10 +25,10 @@ def test_an_omitted_guided_skip_keeps_a_fleet_template_skip(workspace, tmp_path,
 
 
 def test_typed_skips_reach_the_site_and_need_the_feature(workspace):
-    answers = ["skipAllRoleAssignments=true", "skipStorageRoleAssignment=true", "skipSchemaRegistryRoleAssignment=false"]
+    answers = ["skipAllRoleAssignments=true", "skipStorageRoleAssignments=true", "skipSchemaRegistryRoleAssignments=false"]
     site = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml").resolve(inline=[*MANUAL, *answers])
     assert {name: site.parameters[name] for name in SKIPS if name in site.parameters} == {
-        "skipAllRoleAssignments": True, "skipStorageRoleAssignment": True, "skipSchemaRegistryRoleAssignment": False,
+        "skipAllRoleAssignments": True, "skipStorageRoleAssignments": True, "skipSchemaRegistryRoleAssignments": False,
     }
     assert Orchestrator(workspace).declare_needed_features(site).required_features == (FEATURE,)
 

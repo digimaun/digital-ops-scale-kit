@@ -145,14 +145,14 @@ def storage_existing_stage(request, orchestrator, selector):
 
 
 class TestStorageExistingRoleAssignment:
-    """A storage role granted under another name survives a redeploy with `skipStorageRoleAssignment`."""
+    """A storage role granted under another name survives a redeploy with `skipStorageRoleAssignments`."""
 
     def test_the_skipped_install_assigned_no_storage_role(self, storage_existing_stage):
         observed, _, _ = storage_existing_stage
         for name, (_, before, _) in observed.items():
             assert before == [], (
                 f"Site '{site_name_for_output(name)}': the install assigned the storage role "
-                f"{len(before)} times despite skipStorageRoleAssignment."
+                f"{len(before)} times despite skipStorageRoleAssignments."
             )
 
     def test_the_redeploy_with_the_skip_succeeds(self, storage_existing_stage):

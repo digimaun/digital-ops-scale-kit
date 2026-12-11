@@ -115,7 +115,7 @@ az role assignment create \
   --condition-version "2.0"
 ```
 
-The condition follows Microsoft's [example that constrains roles and principal types](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-principal-types). When Secret Sync uses an existing Key Vault in another resource group, the deployment creates its role assignments through a deployment in that resource group. Grant Contributor and the same constrained role on that resource group too, or assign the two Key Vault roles yourself and set `skipKeyVaultRoleAssignments: true`. Likewise, to assign Azure Device Registry Administrator on the schema registry yourself, set `skipSchemaRegistryRoleAssignment: true`, and to assign Storage Blob Data Contributor on the registry's container yourself, set `skipStorageRoleAssignment: true`. A Site that sets a skip to `true` lists the feature it needs, as the next section shows.
+The condition follows Microsoft's [example that constrains roles and principal types](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-principal-types). When Secret Sync uses an existing Key Vault in another resource group, the deployment creates its role assignments through a deployment in that resource group. Grant Contributor and the same constrained role on that resource group too, or assign the two Key Vault roles yourself and set `skipKeyVaultRoleAssignments: true`. Likewise, to assign Azure Device Registry Administrator on the schema registry yourself, set `skipSchemaRegistryRoleAssignments: true`, and to assign Storage Blob Data Contributor on the registry's container yourself, set `skipStorageRoleAssignments: true`. A Site that sets a skip to `true` lists the feature it needs, as the next section shows.
 
 ##### Deploy without role assignment rights
 
@@ -129,7 +129,7 @@ parameters:
 
 With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs --save-site` then writes the Site with the feature. Content without the skips, such as v1.0.0b7, refuses a Site that lists the feature instead of creating the grants. Validation refuses a Site that sets a skip to `true` without the feature, with [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
 
-To skip one grant, such as one that already exists under another name, set its own skip instead: `skipStorageRoleAssignment`, `skipSchemaRegistryRoleAssignment` or `skipKeyVaultRoleAssignments`. Each needs the same feature. `skipRoleAssignments`, the earlier name of `skipKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
+To skip one grant, such as one that already exists under another name, set its own skip instead: `skipStorageRoleAssignments`, `skipSchemaRegistryRoleAssignments` or `skipKeyVaultRoleAssignments`. Each needs the same feature. `skipRoleAssignments`, the earlier name of `skipKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
 
 Installation does not wait for the grants. They are used only when AIO writes schemas and Secret Sync reads secrets, so an administrator grants each role after the deployment and before you add a workload:
 

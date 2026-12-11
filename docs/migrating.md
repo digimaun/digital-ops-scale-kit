@@ -167,9 +167,9 @@ deployment identity can assign, allow this role, as
 [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) shows.
 
 To manage the role yourself, set
-`parameters.skipSchemaRegistryRoleAssignment: true` on the Site and add
+`parameters.skipSchemaRegistryRoleAssignments: true` on the Site and add
 `aio.role-assignment-control/v1` to its `requiredFeatures`, or pass
-`--input skipSchemaRegistryRoleAssignment=true`, which adds the feature.
+`--input skipSchemaRegistryRoleAssignments=true`, which adds the feature.
 Without the feature, validation refuses the Site with
 [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
 Set it also when `aio-install` fails with `RoleAssignmentExists`, which

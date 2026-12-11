@@ -94,16 +94,16 @@ inputs:
     required: false
     description: Assign no role anywhere in this content. Set true when the deployment identity cannot create role assignments, then grant each role yourself.
     sitePath: parameters.skipAllRoleAssignments
-  - name: skipStorageRoleAssignment
+  - name: skipStorageRoleAssignments
     type: boolean
     required: false
     description: Assign the schema registry no role on its storage container. Set true only when the registry identity already has Storage Blob Data Contributor, or an equivalent role, on the container.
-    sitePath: parameters.skipStorageRoleAssignment
-  - name: skipSchemaRegistryRoleAssignment
+    sitePath: parameters.skipStorageRoleAssignments
+  - name: skipSchemaRegistryRoleAssignments
     type: boolean
     required: false
     description: Assign no schema registry role. Set true only when the AIO extension identity already has Azure Device Registry Administrator, or an equivalent role, on the schema registry.
-    sitePath: parameters.skipSchemaRegistryRoleAssignment
+    sitePath: parameters.skipSchemaRegistryRoleAssignments
   - name: skipKeyVaultRoleAssignments
     type: boolean
     required: false

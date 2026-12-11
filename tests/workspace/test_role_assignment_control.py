@@ -23,13 +23,14 @@ from siteops.planning import (
     PlanStatus,
     resolve_plan_value,
 )
+from siteops.site_admission import site_near_misses
 from tests.integration.helpers import roles
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
 from tests.workspace.test_aio_extension_settings import _session
 from tests.workspace.test_aio_upgrade_paths import _bicep, _snapshot, _snapshot_document
 
 FEATURE = "aio.role-assignment-control/v1"
-SKIPS = ("skipAllRoleAssignments", "skipStorageRoleAssignment", "skipSchemaRegistryRoleAssignment",
+SKIPS = ("skipAllRoleAssignments", "skipStorageRoleAssignments", "skipSchemaRegistryRoleAssignments",
          "skipKeyVaultRoleAssignments")
 STORAGE = "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
 ADMINISTRATOR = "12675fd7-7f59-493f-9201-f7944860a2f1"
@@ -68,7 +69,7 @@ def _skips(**values):
 def test_the_storage_grant_follows_its_skips(templates, skip_all, skip_storage):
     roles = _roles(templates, f"storage-{skip_all}-{skip_storage}", "templates/deps/schema-registry.bicep", {
         "schemaRegistryName": "plant-registry",
-        **_skips(skipAllRoleAssignments=skip_all, skipStorageRoleAssignment=skip_storage),
+        **_skips(skipAllRoleAssignments=skip_all, skipStorageRoleAssignments=skip_storage),
     })
     assert roles == ([] if skip_all or skip_storage else [STORAGE])
 
@@ -77,7 +78,7 @@ def test_the_storage_grant_follows_its_skips(templates, skip_all, skip_storage):
 def test_the_schema_registry_grant_follows_its_skips(templates, skip_all, skip_registry):
     roles = _roles(templates, f"registry-{skip_all}-{skip_registry}", "templates/deps/schema-registry-role.bicep", {
         "schemaRegistryName": "plant-registry", "aioExtensionPrincipalId": "00000000-0000-0000-0000-0000000000aa",
-        **_skips(skipAllRoleAssignments=skip_all, skipSchemaRegistryRoleAssignment=skip_registry),
+        **_skips(skipAllRoleAssignments=skip_all, skipSchemaRegistryRoleAssignments=skip_registry),
     })
     assert roles == ([] if skip_all or skip_registry else [ADMINISTRATOR])
 
@@ -141,6 +142,18 @@ def test_the_interface_lists_each_skip_and_the_renamed_vault_skip(workspace):
     assert [(item.path, item.replacement) for item in interface.renamed] == [
         ("parameters.skipRoleAssignments", "parameters.skipKeyVaultRoleAssignments"),
     ]
+
+
+def test_a_singular_skip_name_suggests_the_plural_one(workspace):
+    interface = read_content_interface(local_interface_path(workspace))
+    site = dataclasses.replace(Orchestrator(workspace).load_site("munich-dev"), parameters={
+        "clusterName": "arc", **{name.removesuffix("s"): True for name in SKIPS},
+    })
+    messages = site_near_misses(site, interface, frozenset({"clusterName"}))
+    assert sorted(messages) == sorted(
+        f"Site 'munich-dev' sets parameters.{name.removesuffix('s')}, which no template accepts. "
+        f"Did you mean parameters.{name}?" for name in SKIPS
+    )
 
 
 def _run_templates(workspace: Path) -> set[Path]:
@@ -311,14 +324,14 @@ def _planned_skips(workspace, tmp_path, monkeypatch, manifest: str, parameters: 
 
 @pytest.mark.parametrize("manifest,parameters,secret_sync,features,expected", [
     pytest.param("manifests/aio-install/manifest.yaml",
-                 {"skipAllRoleAssignments": True, "skipStorageRoleAssignment": True,
+                 {"skipAllRoleAssignments": True, "skipStorageRoleAssignments": True,
                   "skipKeyVaultRoleAssignments": True}, True, (FEATURE,),
-                 {"schema-registry": {"skipAllRoleAssignments": True, "skipStorageRoleAssignment": True},
+                 {"schema-registry": {"skipAllRoleAssignments": True, "skipStorageRoleAssignments": True},
                   "schema-registry-role": {"skipAllRoleAssignments": True},
                   "secretsync": {"skipAllRoleAssignments": True, "skipKeyVaultRoleAssignments": True}},
                  id="install with Secret Sync"),
-    pytest.param("manifests/aio-install/manifest.yaml", {"skipSchemaRegistryRoleAssignment": True}, False,
-                 (FEATURE,), {"schema-registry-role": {"skipSchemaRegistryRoleAssignment": True}},
+    pytest.param("manifests/aio-install/manifest.yaml", {"skipSchemaRegistryRoleAssignments": True}, False,
+                 (FEATURE,), {"schema-registry-role": {"skipSchemaRegistryRoleAssignments": True}},
                  id="install, registry skip"),
     pytest.param("manifests/secretsync/manifest.yaml", {"skipAllRoleAssignments": True}, True, (FEATURE,),
                  {"secretsync": {"skipAllRoleAssignments": True}}, id="secretsync, global skip"),

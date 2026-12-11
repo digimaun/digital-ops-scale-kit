@@ -180,8 +180,8 @@ describes.
 
 To install with an identity that cannot assign roles, add
 `--input skipAllRoleAssignments=true`. To skip one grant that already
-exists under another name, use `skipStorageRoleAssignment`,
-`skipSchemaRegistryRoleAssignment` or, with Secret Sync,
+exists under another name, use `skipStorageRoleAssignments`,
+`skipSchemaRegistryRoleAssignments` or, with Secret Sync,
 `skipKeyVaultRoleAssignments`. Each is optional with no default, so an
 omitted skip writes nothing, and a saved Site that later inherits a fleet
 template keeps the template's skip. A Site that sets a skip to `true` lists

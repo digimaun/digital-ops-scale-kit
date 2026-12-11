@@ -63,28 +63,28 @@ def test_the_skip_option_reaches_the_role_step_on_every_install_route(
     Registry Administrator."""
     if route == "typed":
         contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
-        site = contract.resolve(inline=[*MANUAL, f"skipSchemaRegistryRoleAssignment={str(skip).lower()}"])
+        site = contract.resolve(inline=[*MANUAL, f"skipSchemaRegistryRoleAssignments={str(skip).lower()}"])
         # As `inputs` and `plan --input` do, the Site lists the feature that its skip needs.
         site = Orchestrator(workspace).declare_needed_features(site)
         assert site.required_features == ((FEATURE,) if skip else ())
         plan = _plan(workspace, tmp_path, "aio-install", monkeypatch, sites=[site])
     else:
-        project = _configured(tmp_path, {"skipSchemaRegistryRoleAssignment": skip}, (FEATURE,) if skip else ())
+        project = _configured(tmp_path, {"skipSchemaRegistryRoleAssignments": skip}, (FEATURE,) if skip else ())
         plan = _plan(workspace, tmp_path, "aio-install", monkeypatch, selector="name=plant", site_config_root=project)
-    value = resolve_plan_value(_parameters(plan, "schema-registry-role")["skipSchemaRegistryRoleAssignment"], {})
+    value = resolve_plan_value(_parameters(plan, "schema-registry-role")["skipSchemaRegistryRoleAssignments"], {})
     assert value is skip
     # Planning allows no real tools. The template's effect needs the Bicep snapshot.
     monkeypatch.undo()
-    roles = _assigned_roles(role_template, f"{route}-{skip}", {"skipSchemaRegistryRoleAssignment": value})
+    roles = _assigned_roles(role_template, f"{route}-{skip}", {"skipSchemaRegistryRoleAssignments": value})
     assert roles == ([] if skip else [ADMINISTRATOR])
 
 
 def test_the_role_is_assigned_unless_a_site_asks_otherwise(workspace, tmp_path, monkeypatch, role_template):
     contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
-    assert "skipSchemaRegistryRoleAssignment" not in contract.resolve(inline=MANUAL).parameters
+    assert "skipSchemaRegistryRoleAssignments" not in contract.resolve(inline=MANUAL).parameters
     plan = _plan(workspace, tmp_path, "aio-install", monkeypatch, selector="name=plant",
                  site_config_root=_configured(tmp_path, {}))
-    assert "skipSchemaRegistryRoleAssignment" not in _parameters(plan, "schema-registry-role")
+    assert "skipSchemaRegistryRoleAssignments" not in _parameters(plan, "schema-registry-role")
     monkeypatch.undo()
     assert _assigned_roles(role_template, "default", {}) == [ADMINISTRATOR]
 

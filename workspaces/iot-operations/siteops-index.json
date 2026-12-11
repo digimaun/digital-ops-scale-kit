@@ -182,16 +182,16 @@
           },
           {
             "defaultBehavior": "False assigns Storage Blob Data Contributor to the schema registry identity on its storage container.",
-            "description": "True assigns the schema registry no role on its storage container, for a registry identity that already has Storage Blob Data Contributor or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipStorageRoleAssignment input.",
-            "field": "parameters.skipStorageRoleAssignment",
+            "description": "True assigns the schema registry no role on its storage container, for a registry identity that already has Storage Blob Data Contributor or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipStorageRoleAssignments input.",
+            "field": "parameters.skipStorageRoleAssignments",
             "requirement": "optional",
             "sensitivity": "non-sensitive",
             "type": "boolean"
           },
           {
             "defaultBehavior": "False assigns Azure Device Registry Administrator to the AIO extension identity on the schema registry.",
-            "description": "True assigns no schema registry role, for an AIO extension identity that already has Azure Device Registry Administrator or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipSchemaRegistryRoleAssignment input.",
-            "field": "parameters.skipSchemaRegistryRoleAssignment",
+            "description": "True assigns no schema registry role, for an AIO extension identity that already has Azure Device Registry Administrator or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipSchemaRegistryRoleAssignments input.",
+            "field": "parameters.skipSchemaRegistryRoleAssignments",
             "requirement": "optional",
             "sensitivity": "non-sensitive",
             "type": "boolean"

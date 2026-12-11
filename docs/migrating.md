@@ -77,7 +77,9 @@ use Scale Kit.
 | Use Site Ops in any way | Install the v1.0.0b8 engine, and take workspace content, Azure Pipelines templates and helper scripts from the same release. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Return to v1.0.0b7 with a Site that lists `requiredFeatures` | Use the v1.0.0b8 engine and content, or remove the field and the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
-| Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or set `skipSchemaRegistryRoleAssignment`. See [schema registry role](#schema-registry-role). |
+| Set `skipRoleAssignments` | Rename it `skipKeyVaultRoleAssignments`. The old name still works. See [role assignment skips](#role-assignment-skips). |
+| Deploy with an identity that cannot assign roles | Set `skipAllRoleAssignments` and list `aio.role-assignment-control/v1`, then grant the roles yourself. See [role assignment skips](#role-assignment-skips). |
+| Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
 | Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. See [upgrade path check](#upgrade-path-check). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
@@ -133,6 +135,47 @@ or `when`, applies it for the first time, so review the plan before you
 deploy. If the content was written for a newer Site Ops engine, install that
 engine.
 
+### Role assignment skips
+
+```text
+Site 'plant-a' sets parameters.skipAllRoleAssignments, which needs aio.role-assignment-control/v1. Add aio.role-assignment-control/v1 to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site.
+sites/plant-a.yaml sets parameters.skipRoleAssignments, renamed parameters.skipKeyVaultRoleAssignments. Both mean the same. Use the new name.
+Set skipKeyVaultRoleAssignments or skipRoleAssignments, not both with different values.
+```
+
+Every role assignment that the content creates now has a skip, so an
+identity without role assignment rights can deploy, and a grant that exists
+under another name no longer fails a rerun with `RoleAssignmentExists`:
+
+| Site parameter | Skips |
+|---|---|
+| `skipAllRoleAssignments` | Every role assignment, the OPC UA solution sample's included |
+| `skipStorageRoleAssignment` | Storage Blob Data Contributor for the schema registry on its container |
+| `skipSchemaRegistryRoleAssignment` | Azure Device Registry Administrator for the AIO extension on the schema registry |
+| `skipKeyVaultRoleAssignments` | Key Vault Secrets User and Key Vault Reader for the Secret Sync identity on the vault |
+
+A Site that sets a skip to `true` lists the feature, so content without the
+skips refuses the Site instead of creating the grant:
+
+```yaml
+requiredFeatures: [aio.role-assignment-control/v1]
+parameters:
+  skipAllRoleAssignments: true
+```
+
+Typed answers add the feature for you. Grant each skipped role yourself, as
+[deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows.
+
+`skipKeyVaultRoleAssignments` is the new name of `skipRoleAssignments`, which
+read as every role while it skipped only the vault's. The old name still
+works with the same meaning, needs no feature, and warns once for each Site
+on `validate`, `plan` and `deploy` without changing the status or exit code.
+Rename it in the file that the warning names. A file that sets both names is
+refused. When both reach the template from different sources, such as a step
+parameter file, with different values, the deployment fails with the last
+message above.
+
 ### Schema registry role
 
 `aio-install` now gives the AIO extension the Azure Device Registry
@@ -142,10 +185,12 @@ deployment identity can assign, allow this role, as
 [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) shows.
 
 To manage the role yourself, set
-`parameters.skipSchemaRegistryRoleAssignment: true` on the Site, or pass
-`--input skipSchemaRegistryRoleAssignment=true`. Set it also when
-`aio-install` fails with `RoleAssignmentExists`, which means the extension
-already has this role under another assignment.
+`parameters.skipSchemaRegistryRoleAssignment: true` on the Site and add
+`aio.role-assignment-control/v1` to its `requiredFeatures`, or pass
+`--input skipSchemaRegistryRoleAssignment=true`, which adds the feature. Set
+it also when `aio-install` fails with `RoleAssignmentExists`, which means the
+extension already has this role under another assignment. See
+[role assignment skips](#role-assignment-skips).
 
 An existing instance keeps Contributor. To replace it with the narrower
 role, see the
@@ -1003,7 +1048,9 @@ Find text from the message in the first column, then follow the link.
 |---|---|---|
 | `This package requires unsupported Site Ops features.`, or `has unknown top-level key(s)` or `has unknown spec key(s)` naming `requiredFeatures` | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
 | `has unknown step`, `has unsupported type` or `to text, one of:` | v1.0.0b8 | [Unknown step fields and types](#unknown-step-fields-and-types) |
-| `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [Schema registry role](#schema-registry-role) |
+| `RoleAssignmentExists` from `aio-install` or `secretsync` | v1.0.0b8 | [Role assignment skips](#role-assignment-skips) |
+| `AuthorizationFailed` for `Microsoft.Authorization/roleAssignments/write` | v1.0.0b8 | [Role assignment skips](#role-assignment-skips) |
+| `which needs aio.role-assignment-control/v1`, `renamed parameters.skipKeyVaultRoleAssignments` or `Set skipKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Role assignment skips](#role-assignment-skips) |
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |
 | `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |

@@ -197,6 +197,8 @@ role assignments. Optional capabilities add their own resources.
 Deployment can incur Azure charges. The deployment identity needs Contributor
 and Role Based Access Control Administrator at the deployment scope, with a
 condition that allows only the roles the content assigns. Owner also works.
+An identity with Contributor alone sets `skipAllRoleAssignments`, and an
+administrator grants each role afterwards.
 See [Assign Azure roles](../../../../docs/ci-cd-setup.md#3-assign-azure-roles)
 and [schema registry role](#schema-registry-role).
 
@@ -213,13 +215,18 @@ differently named existing instance.
 
 Installation gives the AIO extension the Azure Device Registry Administrator
 role (`12675fd7-7f59-493f-9201-f7944860a2f1`) on the schema registry. Set
-`parameters.skipSchemaRegistryRoleAssignment: true`, or the typed
-`skipSchemaRegistryRoleAssignment` input, only when the AIO extension identity
-already has Azure Device Registry Administrator, or an equivalent role, on the
-schema registry, such as when installation fails with `RoleAssignmentExists`.
-The content then assigns the AIO extension no role on the schema registry.
-The schema registry's own Storage Blob Data Contributor grant on its storage
-account is still assigned.
+`parameters.skipSchemaRegistryRoleAssignment: true`, with
+`aio.role-assignment-control/v1` in the Site's `requiredFeatures`, or the
+typed `skipSchemaRegistryRoleAssignment` input, which adds the feature, only
+when the AIO extension identity already has Azure Device Registry
+Administrator, or an equivalent role, on the schema registry, such as when
+installation fails with `RoleAssignmentExists`. The content then assigns the
+AIO extension no role on the schema registry. The schema registry's own
+Storage Blob Data Contributor grant on its storage account is still
+assigned, unless `skipStorageRoleAssignment` is also set. To assign no role
+at all, set `skipAllRoleAssignments`, as
+[deploy without role assignment rights](../../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows.
 
 Installations from v1.0.0b7 and earlier gave the AIO extension Contributor
 on the schema registry instead, and `aio-upgrade` changes neither role. To

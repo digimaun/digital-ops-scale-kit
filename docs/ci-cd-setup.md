@@ -104,7 +104,7 @@ az role assignment create \
 | Key Vault Secrets User | `4633458b-17de-408a-b874-0445c86b69e6` | Secret Sync, to its managed identity on the Key Vault |
 | Key Vault Reader | `21090545-7ca7-4776-b22c-e363652d74d2` | Secret Sync, to its managed identity on the Key Vault |
 
-The OPC UA solution sample also assigns Azure Event Hubs Data Sender (`2b629674-e913-4c01-ae53-ef4638d8f975`) to the AIO extension, unless you set `createRoleAssignment: false`. Add that ID to both role lists in the condition when you deploy the sample.
+The OPC UA solution sample also assigns Azure Event Hubs Data Sender (`2b629674-e913-4c01-ae53-ef4638d8f975`) to the AIO extension, unless you set `createRoleAssignment: false` or `skipAllRoleAssignments: true`. Add that ID to both role lists in the condition when you deploy the sample.
 
 ```bash
 az role assignment create \
@@ -115,7 +115,54 @@ az role assignment create \
   --condition-version "2.0"
 ```
 
-The condition follows Microsoft's [example that constrains roles and principal types](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-principal-types). When Secret Sync uses an existing Key Vault in another resource group, the deployment creates its role assignments through a deployment in that resource group. Grant Contributor and the same constrained role on that resource group too, or assign the two Key Vault roles yourself and set `skipRoleAssignments: true`. Likewise, to assign Azure Device Registry Administrator on the schema registry yourself, set `skipSchemaRegistryRoleAssignment: true`.
+The condition follows Microsoft's [example that constrains roles and principal types](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-principal-types). When Secret Sync uses an existing Key Vault in another resource group, the deployment creates its role assignments through a deployment in that resource group. Grant Contributor and the same constrained role on that resource group too, or assign the two Key Vault roles yourself and set `skipKeyVaultRoleAssignments: true`. Likewise, to assign Azure Device Registry Administrator on the schema registry yourself, set `skipSchemaRegistryRoleAssignment: true`, and to assign Storage Blob Data Contributor on the registry's container yourself, set `skipStorageRoleAssignment: true`. A Site that sets a skip to `true` lists the feature it needs, as the next section shows.
+
+##### Deploy without role assignment rights
+
+A deployment identity with Contributor alone can install AIO and enable Secret Sync when the Site skips every role assignment. Set `skipAllRoleAssignments: true` in the Site's parameters, and list the feature that the skip needs:
+
+```yaml
+requiredFeatures: [aio.role-assignment-control/v1]
+parameters:
+  skipAllRoleAssignments: true
+```
+
+With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs --save-site` then writes the Site with the feature. Content without the skips, such as v1.0.0b7, refuses a Site that lists the feature instead of creating the grants. Validation refuses a Site that sets a skip to `true` without the feature, with [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
+
+To skip one grant, such as one that already exists under another name, set its own skip instead: `skipStorageRoleAssignment`, `skipSchemaRegistryRoleAssignment` or `skipKeyVaultRoleAssignments`. Each needs the same feature. `skipRoleAssignments`, the earlier name of `skipKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
+
+Installation does not wait for the grants. They are used only when AIO writes schemas and Secret Sync reads secrets, so an administrator grants each role after the deployment and before you add a workload:
+
+| Role | Principal | Scope |
+| ---- | --------- | ----- |
+| Storage Blob Data Contributor | The schema registry's identity | The schema registry's storage container |
+| Azure Device Registry Administrator | The AIO extension's identity | The schema registry |
+| Key Vault Secrets User and Key Vault Reader | The Secret Sync managed identity | The Key Vault |
+| Azure Event Hubs Data Sender | The AIO extension's identity | The OPC UA solution sample's Event Hubs namespace, only with that sample |
+
+Look up each principal and scope:
+
+```bash
+# The schema registry's identity, and the container that it uses
+az resource show --resource-type Microsoft.DeviceRegistry/schemaRegistries --resource-group "<resource-group>" --name "<schema-registry>" --query "{principalId: identity.principalId, registry: id, container: properties.storageAccountContainerUrl}"
+# The storage account named in that container URL
+az storage account show --resource-group "<resource-group>" --name "<storage-account>" --query id -o tsv
+# The AIO extension's identity
+az k8s-extension list --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --query "[?extensionType=='microsoft.iotoperations'].identity.principalId" -o tsv
+# The Secret Sync managed identity, named mi-aio-... unless the Site sets managedIdentityName
+az identity list --resource-group "<resource-group>" --query "[?starts_with(name, 'mi-aio-')].{name: name, principalId: principalId}"
+```
+
+Grant each role, with the container's scope as `<storage-account-ID>/blobServices/default/containers/<container>`, then confirm the grants:
+
+```bash
+az role assignment create --assignee-object-id "<principal-ID>" --assignee-principal-type ServicePrincipal --role "<role-ID>" --scope "<scope>"
+az role assignment list --assignee "<principal-ID>" --scope "<scope>" --query "[].roleDefinitionName" -o tsv
+```
+
+A new grant can take several minutes to take effect. Then observe AIO readiness, as the [`aio-install` guide](../workspaces/iot-operations/manifests/aio-install/README.md) describes, before you add a workload.
+
+A skip leaves grants made earlier in place, because Site Ops deletes nothing. If you later deploy without the skip, the content's own assignment for a role you granted under another name fails with `RoleAssignmentExists`. Keep the skip, or remove your assignment first.
 
 #### Kubernetes RBAC for Arc proxy operations
 

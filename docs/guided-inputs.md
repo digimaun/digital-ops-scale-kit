@@ -178,6 +178,18 @@ experience, give your account a Key Vault data role as
 [vault access](secret-sync.md#give-your-account-access-to-the-vault)
 describes.
 
+To install with an identity that cannot assign roles, add
+`--input skipAllRoleAssignments=true`. To skip one grant that already
+exists under another name, use `skipStorageRoleAssignment`,
+`skipSchemaRegistryRoleAssignment` or, with Secret Sync,
+`skipKeyVaultRoleAssignments`. Each is optional with no default, so an
+omitted skip writes nothing, and a saved Site that later inherits a fleet
+template keeps the template's skip. A Site that sets a skip to `true` lists
+`aio.role-assignment-control/v1` in `requiredFeatures`. Grant the skipped
+roles yourself, as
+[deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows.
+
 ## Set Arc extension settings
 
 `aioExtensionSettings`, `secretStoreExtensionSettings` and
@@ -289,7 +301,9 @@ name. Optional `environment` and `country` values label enablement resources.
 Add `existingVault` to use your existing Key Vault, including one in another
 resource group of the same subscription. Otherwise enablement uses its
 default vault. Review that choice before updating an existing Secret Sync
-configuration.
+configuration. Add `skipAllRoleAssignments` or `skipKeyVaultRoleAssignments`
+when your identity cannot assign roles, or when the Secret Sync identity
+already has the vault roles.
 
 The existing content forwards instance settings and preserves the bound
 Secret Provider Class object list when no secrets are declared. Enablement

@@ -242,3 +242,12 @@ def test_the_earlier_vault_skip_keeps_working_without_the_feature(workspace, tmp
     assert "sites/plant.yaml sets parameters.skipRoleAssignments, renamed parameters.skipKeyVaultRoleAssignments." in (
         caplog.text
     )
+
+
+def test_the_setup_guide_names_every_skip_and_how_to_find_each_principal():
+    section = " ".join(_setup_section().split())
+    for name in (*SKIPS, "skipRoleAssignments", "requiredFeatures", FEATURE, "RoleAssignmentExists"):
+        assert name in section, name
+    for command in ("az resource show", "az k8s-extension list", "az identity list", "az role assignment create",
+                    "az role assignment list"):
+        assert command in section, command

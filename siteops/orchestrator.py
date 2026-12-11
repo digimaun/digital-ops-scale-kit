@@ -50,6 +50,7 @@ from siteops.composition import (
     merge_contracts,
     report_composition_error,
 )
+from siteops.content_interface import ContentInterface, local_interface_path, read_content_interface
 from siteops.diagnostics import (
     ContentDiagnostic,
     ContentError,
@@ -180,13 +181,15 @@ from siteops.sanitize import (
 )
 from siteops.step_reports import publish_step_warnings
 from siteops.workspace_compatibility import (
+    CONTENT_INTERFACE_FEATURE,
+    CONTENT_INTERFACE_PATH,
     FEATURE_NAME_GUIDANCE,
     MAX_REQUIRED_FEATURES,
     SUPPORTED_FEATURES,
     is_content_feature,
     is_feature_name,
 )
-from siteops.workspace_package import MaterializedPackageBinding
+from siteops.workspace_package import MaterializedPackageBinding, workspace_payload_path
 
 logger = logging.getLogger(__name__)
 
@@ -1086,6 +1089,8 @@ class Orchestrator:
         # sites sharing one template, the template would otherwise be
         # parsed N times. Returns are deepcopied to keep callers safe.
         self._inherited_data_cache: dict[Path, tuple[dict[str, Any], tuple[SiteLayer, ...]]] = {}
+        self._content_interface: ContentInterface | None = None
+        self._content_interface_lock = threading.Lock()
         self._extra_trusted_sites_dirs = self._normalize_extra_sites_dirs(
             extra_trusted_sites_dirs or []
         )
@@ -1154,10 +1159,13 @@ class Orchestrator:
 
         A supplied model is admitted like a loaded file, and an acquired one
         may need only features that its package declares, which package
-        admission already checked against this engine.
+        admission already checked against this engine. The content's interface
+        is read here too, so content with an invalid one is refused by every
+        command that admits a Manifest.
         """
         features = manifest.needed_features()
         admit_manifest_features(features, manifest.source_path)
+        self.content_interface()
         if self._materialized_package is None:
             return
         missing = sorted(
@@ -1168,6 +1176,38 @@ class Orchestrator:
                 f"The selected manifest needs Site Ops feature(s) {', '.join(missing)}, "
                 "which its package does not declare."
             )
+
+    def content_interface(self) -> ContentInterface:
+        """Read the selected content's interface once, from the package or the local workspace.
+
+        Absent means the content provides no features. An invalid document
+        raises rather than reading as absent, and is read again on the next
+        call. Loading a Site never reads it.
+
+        Raises:
+            ContentError: The document is invalid.
+            ArtifactError: A package carries the document without requiring
+                the feature that reads it.
+        """
+        with self._content_interface_lock:
+            if self._content_interface is not None:
+                return self._content_interface
+            if self._materialized_package is not None:
+                metadata = self._materialized_package.inspection.metadata
+                relative = workspace_payload_path(metadata.workspace_root, CONTENT_INTERFACE_PATH)
+                path = None
+                if any(entry.path == relative for entry in metadata.files):
+                    if CONTENT_INTERFACE_FEATURE not in metadata.required_features:
+                        raise ArtifactError(
+                            f"A package that carries a content interface must require {CONTENT_INTERFACE_FEATURE}."
+                        )
+                    path = self._materialized_package.require_authored_file(
+                        CONTENT_INTERFACE_PATH, label="Content interface",
+                    )
+            else:
+                path = local_interface_path(self.workspace)
+            self._content_interface = read_content_interface(path)
+            return self._content_interface
 
     def _content_file(self, reference: str, *, label: str) -> Path:
         if self._materialized_package is not None:
@@ -3772,7 +3812,7 @@ class Orchestrator:
                 )
 
         for site in sites:
-            errors = errors.extend(self._site_feature_diagnostics(site, frozenset()))
+            errors = errors.extend(self._site_feature_diagnostics(site, self.content_interface().feature_names))
 
         # Validate manifest-level parameter files
         if sites:

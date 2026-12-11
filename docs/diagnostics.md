@@ -70,6 +70,11 @@ ends in a version, such as `step-reports/v1`, with a dotted namespace for a
 content feature, such as `aio.role-assignment-control/v1`. Local output names
 the file. See [required features](site-configuration.md#required-features).
 
+The same code refuses content whose
+[content interface](content-interface.md),
+`contracts/content-interface.yaml`, is invalid. Correct the document. Content
+with an invalid interface is refused, never read as having none.
+
 ## content.required-value-empty
 
 Give the required field a value. Remove an empty Site scalar when its value

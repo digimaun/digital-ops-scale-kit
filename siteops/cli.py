@@ -1226,6 +1226,7 @@ def cmd_inputs(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
         return 1
     try:
         manifest_name = _content_text(orchestrator.manifest_name(manifest_path))
+        orchestrator.content_interface()
         contract = load_contract(
             manifest_path,
             binding=getattr(args, "package_binding", None),

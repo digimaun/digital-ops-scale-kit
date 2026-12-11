@@ -67,6 +67,8 @@ For advanced authoring:
   composition.
 - [Parameter resolution](parameter-resolution.md) covers merge order,
   template variables, and output chaining.
+- [Content interface](content-interface.md) covers the features content
+  provides to Sites and the Site settings it renamed.
 
 `validate` checks structure without compiling or reading Azure resources. `plan`
 adds compilation and local capability preflight, with authorized prerequisite

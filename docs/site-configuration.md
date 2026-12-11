@@ -426,10 +426,10 @@ location: germanywestcentral
 A feature name is lowercase, starts with a letter and ends in a version:
 
 - **A content feature** has a dotted namespace, such as
-  `aio.role-assignment-control/v1`. The selected content provides it, and its
-  documentation says which settings need it. `siteops validate`, `plan` and
-  `deploy` refuse a Site that needs a content feature the selected content
-  does not provide.
+  `aio.role-assignment-control/v1`. The selected content provides it in its
+  [content interface](content-interface.md), and its documentation says which
+  settings need it. `siteops validate`, `plan` and `deploy` refuse a Site that
+  needs a content feature the selected content does not provide.
 - **An engine feature** has no dot, such as `step-reports/v1`. A Site that
   needs an engine feature the installed Site Ops engine lacks fails to load,
   so a Site written for a newer engine names the feature it needs rather than

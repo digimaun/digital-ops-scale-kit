@@ -3158,13 +3158,18 @@ class Orchestrator:
 
         Use this for a single step. `build_plan()` and `execute_plan()` cover a
         whole manifest. The step must belong to `manifest`, and each prior-step
-        output reference must have supplied outputs.
+        output reference must have supplied outputs. The Site is admitted
+        against the selected content first, as planning admits it.
+
+        Raises:
+            ContentError: The selected content refuses the Site.
         """
         if step not in manifest.steps:
             raise ValueError(
                 f"Step '{step.name}' is not part of manifest "
                 f"'{manifest.name}'."
             )
+        site = self.admitted_site(site)
         step_index = manifest.steps.index(step)
         prior_names = {
             prior.name for prior in manifest.steps[:step_index]
@@ -3673,25 +3678,25 @@ class Orchestrator:
 
         The outcome is cached by the Site's values and files, so a Site that
         validation, planning and inputs each admit logs its renamed settings
-        once. An admitted Site admits to itself without a warning.
+        once, even when callers on several threads admit it together. An
+        admitted Site admits to itself without a warning.
         """
         key = _site_state_digest(site)
+        interface = self.content_interface()
         with self._admission_lock:
             cached = self._admissions.get(key)
-        if cached is not None:
-            return cached
-        interface = self.content_interface()
-        admission = admit_site(site, interface, interface.feature_names)
+            if cached is not None:
+                return cached
+            admission = admit_site(site, interface, interface.feature_names)
+            self._admissions[key] = admission
+            if admission.site is not None and admission.site is not site:
+                self._admissions[_site_state_digest(admission.site)] = Admission(admission.site)
         for message in admission.renamed:
             warn(
                 logger, SITE_PATH_RENAMED,
                 "A Site uses a setting name that the selected content renamed. The old name still works."
                 if is_redaction_enabled() else message,
             )
-        with self._admission_lock:
-            self._admissions[key] = admission
-            if admission.site is not None and admission.site is not site:
-                self._admissions[_site_state_digest(admission.site)] = Admission(admission.site)
         return admission
 
     def admitted_site(self, site: Site) -> Site:

@@ -6,14 +6,22 @@ import json
 import logging
 import shutil
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 import yaml
 
 from siteops import cli
+from siteops import orchestrator as orchestrator_module
 from siteops.content_interface import parse_content_interface
-from siteops.diagnostics import REGISTRY, SITE_PATH_RENAMED, public_entry, recording_warnings
+from siteops.diagnostics import (
+    REGISTRY,
+    SITE_PATH_RENAMED,
+    ContentError,
+    public_entry,
+    recording_warnings,
+)
 from siteops.executor import DeploymentResult
 from siteops.guided_inputs import load_contract, load_direct_site
 from siteops.models import Manifest, ParameterSource, Site, SiteLayer
@@ -545,3 +553,39 @@ def test_a_listed_setting_names_the_type_its_neutral_value_takes(root, path, val
     assert [item.private_detail for item in _validate(root).diagnostics] == [
         f"sites/plant-a.yaml sets properties.widget.{path} {phrase}",
     ]
+
+
+def test_concurrent_callers_log_a_renamed_setting_once(root, monkeypatch, caplog):
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True}))
+    orchestrator = Orchestrator(root)
+    site = orchestrator.load_site("plant-a")
+    others = []
+    original = orchestrator_module.admit_site
+
+    def admit_while_another_caller_admits(*arguments):
+        if not others:
+            others.append(threading.Thread(target=orchestrator.admitted_site, args=(site,)))
+            others[0].start()
+            # Either the other caller finishes first, or it waits for this one.
+            others[0].join(0.2)
+        return original(*arguments)
+
+    monkeypatch.setattr(orchestrator_module, "admit_site", admit_while_another_caller_admits)
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        assert orchestrator.admitted_site(site).parameters == {VAULT: True}
+        others[0].join()
+    assert len([record for record in caplog.records if "renamed" in record.getMessage()]) == 1
+
+
+def test_the_single_step_api_admits_its_site(root):
+    orchestrator = Orchestrator(root)
+    manifest = orchestrator.load_manifest(root / "manifests" / "widget.yaml")
+    step = manifest.steps[0]
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", parameters={OLD: True})
+    parameters = orchestrator.resolve_parameters(step, site, manifest)
+    assert parameters[VAULT] is True and OLD not in parameters
+    conflicted = Site("plant-b", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                      parameters={OLD: True, VAULT: True})
+    with pytest.raises(ContentError) as caught:
+        orchestrator.resolve_parameters(step, conflicted, manifest)
+    assert caught.value.diagnostic.code == "content.site-path-conflict"

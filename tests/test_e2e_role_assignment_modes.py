@@ -571,6 +571,55 @@ def test_the_rollback_and_guided_steps_never_name_a_private_value_in_their_messa
             assert "$" not in message, message
 
 
+# --- The earlier vault skip name on both CI platforms ------------------------------------------
+
+def _validate_json(sites: Path, marker: str, monkeypatch, capsys) -> tuple[int, dict]:
+    monkeypatch.delenv("SITEOPS_REDACT_OUTPUT", raising=False)
+    for name in ("GITHUB_ACTIONS", "TF_BUILD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(marker, "True")
+    capsys.readouterr()
+    code = _invoke(["-w", str(WORKSPACE), "--extra-sites-dir", str(sites), "validate",
+                    "manifests/secretsync/manifest.yaml", "-l", "name=plant", "--output", "json",
+                    "--projection", "publishable"])
+    return code, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("marker,platform,prefix", [
+    ("GITHUB_ACTIONS", "github", "::warning::"), ("TF_BUILD", "ado", "##vso[task.logissue type=warning]"),
+])
+def test_the_earlier_vault_skip_name_warns_once_without_changing_the_result(
+    tmp_path, monkeypatch, capsys, marker, platform, prefix,
+):
+    outcomes = {}
+    for name, parameters in (("plain", {}), ("renamed", {"skipRoleAssignments": True})):
+        sites = tmp_path / name
+        sites.mkdir()
+        (sites / "plant.yaml").write_text(yaml.safe_dump({
+            "apiVersion": "siteops/v1", "kind": "Site", "name": "plant", "subscription": SUBSCRIPTION,
+            "resourceGroup": "rg-plant", "location": "eastus2",
+            "properties": {"aioRelease": "2609", "deployOptions": {
+                "enableGlobalSite": False, "enableEdgeSite": False, "enableSecretSync": True,
+                "enableCertManager": True,
+            }},
+            "parameters": {"clusterName": "arc-plant", **parameters},
+        }), encoding="utf-8")
+        code, document = _validate_json(sites, marker, monkeypatch, capsys)
+        logs, _, valid = render_output.render(document, "ValidationResult", code, platform)
+        outcomes[name] = code, document, logs, valid
+    (plain_code, plain, plain_logs, _), (code, document, logs, valid) = outcomes["plain"], outcomes["renamed"]
+    assert code == plain_code == 0 and valid
+    assert document["status"] == plain["status"]
+    assert [item["code"] for item in document["diagnostics"]] == [
+        *(item["code"] for item in plain["diagnostics"]), "deprecation.site-path-renamed",
+    ]
+    assert plain_logs[0].startswith("Validation result: valid.") and logs[0].startswith("Validation result: valid.")
+    assert logs[1:-1] == plain_logs[1:]
+    assert logs[-1].startswith(f"{prefix}deprecation.site-path-renamed: ")
+    assert not any(line.startswith(("::error::", "##vso[task.logissue type=error]")) for line in logs)
+    assert "plant" not in json.dumps(document)
+
+
 # --- The live checks, given recorded observations ----------------------------------------------
 
 def _live_module():

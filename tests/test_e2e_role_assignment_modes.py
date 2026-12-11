@@ -27,7 +27,12 @@ from siteops.orchestrator import Orchestrator
 from tests.actions_expressions import dispatch_inputs, evaluate, job_runs
 from tests.integration.helpers import roles
 from tests.test_consumer_compatibility import RELEASE, RELEASE_COMMIT
-from tests.test_published_e2e_workflow import _embedded_python, _outputs, _parse_inputs
+from tests.test_published_e2e_workflow import (
+    _bash_executable,
+    _embedded_python,
+    _outputs,
+    _parse_inputs,
+)
 from tests.yaml_documents import cached_safe_load
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -521,7 +526,7 @@ def test_the_guided_save_writes_the_skip_all_site_the_cell_deploys(tmp_path, mon
     orchestrator = Orchestrator(WORKSPACE, extra_trusted_sites_dirs=[tmp_path])
     loaded = orchestrator.load_site(site_name)
     for manifest in ("manifests/aio-install/manifest.yaml", "manifests/secretsync/manifest.yaml",
-                     "samples/opc-ua-solution/manifest.yaml"):
+                     "samples/secretsync-sample/manifest.yaml", "samples/opc-ua-solution/manifest.yaml"):
         assert orchestrator.validate(WORKSPACE / manifest, sites=[loaded]).diagnostics == (), manifest
 
 
@@ -703,25 +708,41 @@ def test_the_rollback_and_guided_steps_never_name_a_private_value_in_their_messa
             assert "$" not in message, message
 
 
+@pytest.mark.parametrize("job,name", [
+    ("e2e", "Save the guided Site without role assignments"),
+    ("role-rollback", "Save a Site with the run's role skip"),
+    ("role-rollback", "Refuse the Site on v1.0.0b7"),
+])
+def test_each_new_bash_step_parses(job, name):
+    parsed = subprocess.run([str(_bash_executable()), "-n"], input=_step(job, name)["run"],
+                            capture_output=True, text=True, timeout=30, check=False)
+    assert parsed.returncode == 0, parsed.stderr
+
+
 # --- The earlier vault skip name on both CI platforms ------------------------------------------
 
-def _validate_json(sites: Path, marker: str, monkeypatch, capsys) -> tuple[int, dict]:
+def _publishable_json(sites: Path, command: list[str], marker: tuple[str, str], monkeypatch, capsys) -> tuple[int, dict]:
     monkeypatch.delenv("SITEOPS_REDACT_OUTPUT", raising=False)
     for name in ("GITHUB_ACTIONS", "TF_BUILD"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv(marker, "True")
+    monkeypatch.setenv(*marker)
     capsys.readouterr()
-    code = _invoke(["-w", str(WORKSPACE), "--extra-sites-dir", str(sites), "validate",
+    code = _invoke(["-w", str(WORKSPACE), "--extra-sites-dir", str(sites), *command,
                     "manifests/secretsync/manifest.yaml", "-l", "name=plant", "--output", "json",
                     "--projection", "publishable"])
     return code, json.loads(capsys.readouterr().out)
 
 
+# Each CI platform sets its marker to the value shown, and both CI templates render these two results.
 @pytest.mark.parametrize("marker,platform,prefix", [
-    ("GITHUB_ACTIONS", "github", "::warning::"), ("TF_BUILD", "ado", "##vso[task.logissue type=warning]"),
+    (("GITHUB_ACTIONS", "true"), "github", "::warning::"),
+    (("TF_BUILD", "True"), "ado", "##vso[task.logissue type=warning]"),
+])
+@pytest.mark.parametrize("command,kind", [
+    (["validate"], "ValidationResult"), (["plan", "--describe"], "DeploymentPlan"),
 ])
 def test_the_earlier_vault_skip_name_warns_once_without_changing_the_result(
-    tmp_path, monkeypatch, capsys, marker, platform, prefix,
+    tmp_path, monkeypatch, capsys, marker, platform, prefix, command, kind,
 ):
     outcomes = {}
     for name, parameters in (("plain", {}), ("renamed", {"skipRoleAssignments": True})):
@@ -736,21 +757,23 @@ def test_the_earlier_vault_skip_name_warns_once_without_changing_the_result(
             }},
             "parameters": {"clusterName": "arc-plant", **parameters},
         }), encoding="utf-8")
-        code, document = _validate_json(sites, marker, monkeypatch, capsys)
-        logs, _, valid = render_output.render(document, "ValidationResult", code, platform)
-        outcomes[name] = code, document, logs, valid
-    (plain_code, plain, plain_logs, _), (code, document, logs, valid) = outcomes["plain"], outcomes["renamed"]
+        code, document = _publishable_json(sites, command, marker, monkeypatch, capsys)
+        logs, summary, valid = render_output.render(document, kind, code, platform)
+        outcomes[name] = code, document, logs, summary, valid
+    (plain_code, plain, plain_logs, _, _), (code, document, logs, summary, valid) = (
+        outcomes["plain"], outcomes["renamed"]
+    )
     assert code == plain_code == 0 and valid
     assert document["status"] == plain["status"]
     assert [item["code"] for item in document["diagnostics"]] == [
         *(item["code"] for item in plain["diagnostics"]), "deprecation.site-path-renamed",
     ]
-    assert plain_logs[0].startswith("Validation result: valid.") and logs[0].startswith("Validation result: valid.")
+    # The first line counts the diagnostics, so only its numbers change.
+    assert re.sub(r"\d+", "N", logs[0]) == re.sub(r"\d+", "N", plain_logs[0])
     assert logs[1:-1] == plain_logs[1:]
     assert logs[-1].startswith(f"{prefix}deprecation.site-path-renamed: ")
     assert not any(line.startswith(("::error::", "##vso[task.logissue type=error]")) for line in logs)
-    assert "plant" not in json.dumps(document)
-
+    assert all("plant" not in text for text in (json.dumps(document), *logs, *summary))
 
 # --- The live checks, given recorded observations ----------------------------------------------
 

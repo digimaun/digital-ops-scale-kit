@@ -1,17 +1,29 @@
 """Role assignment control: every grant the content creates, and the Site settings that skip it."""
 
+import dataclasses
 import itertools
 import re
 import shutil
+import subprocess
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 import yaml
 
 from siteops.content_interface import local_interface_path, read_content_interface
-from siteops.models import Manifest
+from siteops.models import DeploymentStep, Manifest
 from siteops.orchestrator import Orchestrator
+from siteops.planning import (
+    DeploymentOperation,
+    LiteralValue,
+    PlanDisposition,
+    PlanIntent,
+    PlanStatus,
+    resolve_plan_value,
+)
 from tests.workspace.conftest import WORKSPACE_PATH
+from tests.workspace.test_aio_extension_settings import _session
 from tests.workspace.test_aio_upgrade_paths import _snapshot, _snapshot_document
 
 FEATURE = "aio.role-assignment-control/v1"
@@ -101,6 +113,24 @@ def test_the_sample_grant_follows_its_option_and_the_global_skip(templates, crea
         **_skips(createRoleAssignment=create, skipAllRoleAssignments=skip_all),
     })
     assert roles == ([DATA_SENDER] if create and not skip_all else [])
+
+
+# A Site that writes the old name as null reaches the vault template as an explicit null under the new name.
+EXPLICIT_NULL = "explicit null"
+
+
+@pytest.mark.parametrize("new,old,skipped", [
+    (EXPLICIT_NULL, None, False), (None, EXPLICIT_NULL, False), (EXPLICIT_NULL, EXPLICIT_NULL, False),
+    (EXPLICIT_NULL, True, True), (False, EXPLICIT_NULL, False), (True, EXPLICIT_NULL, True),
+])
+def test_an_explicit_null_reads_as_unset_on_the_vault(templates, new, old, skipped):
+    parameters = dict(VAULT)
+    for name, value in (("skipKeyVaultRoleAssignments", new), ("skipRoleAssignments", old)):
+        if value is not None:
+            parameters[name] = None if value == EXPLICIT_NULL else value
+    roles = _roles(templates, f"vault-null-{new}-{old}".replace(" ", "-"),
+                   "templates/secretsync/enable-secretsync.bicep", parameters)
+    assert roles == ([] if skipped else sorted([SECRETS_USER, READER]))
 
 
 def test_the_interface_lists_each_skip_and_the_renamed_vault_skip(workspace):
@@ -242,6 +272,67 @@ def test_the_earlier_vault_skip_keeps_working_without_the_feature(workspace, tmp
     assert "sites/plant.yaml sets parameters.skipRoleAssignments, renamed parameters.skipKeyVaultRoleAssignments." in (
         caplog.text
     )
+
+
+def _planned_skips(workspace, tmp_path, monkeypatch, manifest: str, parameters: dict, *, secret_sync=False,
+                   features=(FEATURE,)) -> dict:
+    """Plan a manifest for a workspace Site with the given parameters, and return each step's skip values."""
+    session = _session(tmp_path)
+    monkeypatch.setattr("siteops.orchestrator.TemplateCompilationSession", lambda: session)
+    monkeypatch.setattr(subprocess, "Popen", MagicMock(side_effect=AssertionError("No real tools")))
+    orchestrator = Orchestrator(workspace)
+    base = orchestrator.load_site("munich-dev")
+    properties = {**base.properties, "deployOptions": {**base.properties["deployOptions"],
+                                                       "enableSecretSync": secret_sync}}
+    site = dataclasses.replace(base, parameters={**base.parameters, **parameters}, properties=properties,
+                               required_features=features, _layers=())
+    path = workspace / manifest
+    # The OPC UA sample's kubectl step needs a real tool, and reads no skip.
+    selected = Manifest.from_file(path, workspace_root=workspace)
+    selected.steps[:] = [step for step in selected.steps if isinstance(step, DeploymentStep)]
+    result = orchestrator.build_plan(path, sites=[site], intent=PlanIntent.EXECUTABLE, manifest=selected)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    found = {}
+    for operation in result.plan.targets[0].operations:
+        if operation.disposition is not PlanDisposition.EXECUTE or not isinstance(
+            operation.details, DeploymentOperation,
+        ):
+            continue
+        values = {
+            entry.key.value: resolve_plan_value(entry.value, {}) for entry in operation.details.parameters.entries
+            if isinstance(entry.key, LiteralValue) and entry.key.value.startswith("skip")
+        }
+        if values:
+            found[operation.identity.step] = values
+    return found
+
+
+@pytest.mark.parametrize("manifest,parameters,secret_sync,features,expected", [
+    pytest.param("manifests/aio-install/manifest.yaml",
+                 {"skipAllRoleAssignments": True, "skipStorageRoleAssignment": True,
+                  "skipKeyVaultRoleAssignments": True}, True, (FEATURE,),
+                 {"schema-registry": {"skipAllRoleAssignments": True, "skipStorageRoleAssignment": True},
+                  "schema-registry-role": {"skipAllRoleAssignments": True},
+                  "secretsync": {"skipAllRoleAssignments": True, "skipKeyVaultRoleAssignments": True}},
+                 id="install with Secret Sync"),
+    pytest.param("manifests/aio-install/manifest.yaml", {"skipSchemaRegistryRoleAssignment": True}, False,
+                 (FEATURE,), {"schema-registry-role": {"skipSchemaRegistryRoleAssignment": True}},
+                 id="install, registry skip"),
+    pytest.param("manifests/secretsync/manifest.yaml", {"skipAllRoleAssignments": True}, True, (FEATURE,),
+                 {"secretsync": {"skipAllRoleAssignments": True}}, id="secretsync, global skip"),
+    pytest.param("manifests/secretsync/manifest.yaml", {"skipRoleAssignments": True}, True, (),
+                 {"secretsync": {"skipKeyVaultRoleAssignments": True}}, id="secretsync, earlier name"),
+    pytest.param("manifests/secretsync/manifest.yaml", {"skipRoleAssignments": None}, True, (),
+                 {"secretsync": {"skipKeyVaultRoleAssignments": None}}, id="secretsync, earlier name null"),
+    pytest.param("samples/opc-ua-solution/manifest.yaml", {"skipAllRoleAssignments": True}, False, (FEATURE,),
+                 {"opc-ua-solution": {"skipAllRoleAssignments": True}}, id="OPC UA sample, global skip"),
+])
+def test_each_skip_reaches_the_steps_whose_templates_read_it(workspace, tmp_path, monkeypatch, manifest, parameters,
+                                                             secret_sync, features, expected):
+    """A planned step carries exactly the skips its template declares, and the earlier vault name arrives
+    under the new one only, null included."""
+    assert _planned_skips(workspace, tmp_path, monkeypatch, manifest, parameters, secret_sync=secret_sync,
+                          features=features) == expected
 
 
 def test_the_setup_guide_names_every_skip_and_how_to_find_each_principal():

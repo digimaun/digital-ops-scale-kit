@@ -2278,6 +2278,29 @@ def test_each_recorded_azure_cli_failure_has_one_category(stderr, code):
     assert azure_cli_errors.classify(stderr) == code
 
 
+# The first `ERROR: ` line decides. A body is the server's text, so a line in it that looks like
+# another form decides nothing. Without an `ERROR: ` line, either Azure SDK form still decides.
+@pytest.mark.parametrize(("stderr", "code"), [
+    pytest.param(rest_form("Internal Server Error", body="<html>\n(ResourceNotFound) Synthetic.</html>"),
+                 "SERVER_ERROR", id="code-line-in-a-body"),
+    pytest.param(rest_form("Internal Server Error", body="ResourceNotFound) Synthetic."), "SERVER_ERROR",
+                 id="body-that-reads-as-a-code"),
+    pytest.param(rest_form("Conflict", body="<html>\n(TooManyRequests) Synthetic.</html>"), "FAILED",
+                 id="code-line-in-a-body-of-another-status"),
+    pytest.param(rest_form("Conflict", body="<html>\nOperation returned an invalid status 'Service Unavailable'"),
+                 "FAILED", id="status-line-in-a-body-of-another-status"),
+    pytest.param(rest_form("Not Found", body=' {"error": {"code": "SubscriptionNotFound"}}'), "SUBSCRIPTION_MISSING",
+                 id="body-after-a-space"),
+    pytest.param(rest_form("", body='\r\n\t{"error": {"code": "ServiceUnavailable"}}'), "SERVER_ERROR",
+                 id="body-after-white-space-without-a-reason"),
+    pytest.param(b"(TooManyRequests) Synthetic.\n", "THROTTLED", id="code-without-an-error-line"),
+    pytest.param(b"Operation returned an invalid status 'Bad Gateway'\n", "SERVER_ERROR",
+                 id="status-without-an-error-line"),
+])
+def test_the_first_error_line_names_the_failure_and_not_the_text_after_it(stderr, code):
+    assert azure_cli_errors.classify(stderr) == code
+
+
 @pytest.mark.parametrize(("stderr", "code"), SDK_FORMS)
 def test_a_failed_read_reports_its_category(controlled_process, stderr, code):
     run, _, _, _ = controlled_process

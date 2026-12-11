@@ -8,9 +8,10 @@
 // already has the role, or an equivalent one, on the schema registry under an
 // assignment that this template did not create. Azure refuses a second
 // assignment of the same role, principal and scope under another name with
-// RoleAssignmentExists.
+// RoleAssignmentExists. skipAllRoleAssignments skips it too.
 //
-// Inputs:  schemaRegistryName, aioExtensionPrincipalId, skipSchemaRegistryRoleAssignment.
+// Inputs:  schemaRegistryName, aioExtensionPrincipalId, skipSchemaRegistryRoleAssignment,
+//          skipAllRoleAssignments.
 // Outputs: none (role assignment is idempotent on the same triple of scope/principal/role).
 // -------------------------------------------------------------------------------------
 
@@ -29,6 +30,9 @@ param aioExtensionPrincipalId string
 @description('Assign no schema registry role. Set true only when the AIO extension identity already has Azure Device Registry Administrator, or an equivalent role, on the schema registry.')
 param skipSchemaRegistryRoleAssignment bool = false
 
+@description('Assign no role anywhere in this content. Set true when the deployment identity cannot create role assignments, then grant each role yourself.')
+param skipAllRoleAssignments bool = false
+
 /*****************************************************************************/
 /*                          Existing Resources                               */
 /*****************************************************************************/
@@ -45,7 +49,7 @@ resource schemaRegistry 'Microsoft.DeviceRegistry/schemaRegistries@2025-10-01' e
 // Role ID: 12675fd7-7f59-493f-9201-f7944860a2f1
 // The name includes the role ID, so changing the role creates a new assignment and
 // leaves the earlier one in place.
-resource aioExtensionSchemaRegistryRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipSchemaRegistryRoleAssignment) {
+resource aioExtensionSchemaRegistryRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipAllRoleAssignments && !skipSchemaRegistryRoleAssignment) {
   name: guid(schemaRegistry.id, aioExtensionPrincipalId, '12675fd7-7f59-493f-9201-f7944860a2f1')
   scope: schemaRegistry
   properties: {

@@ -2,6 +2,7 @@
 
 import dataclasses
 import itertools
+import json
 import re
 import shutil
 import subprocess
@@ -22,9 +23,10 @@ from siteops.planning import (
     PlanStatus,
     resolve_plan_value,
 )
-from tests.workspace.conftest import WORKSPACE_PATH
+from tests.integration.helpers import roles
+from tests.workspace.conftest import WORKSPACE_PATH, az_path
 from tests.workspace.test_aio_extension_settings import _session
-from tests.workspace.test_aio_upgrade_paths import _snapshot, _snapshot_document
+from tests.workspace.test_aio_upgrade_paths import _bicep, _snapshot, _snapshot_document
 
 FEATURE = "aio.role-assignment-control/v1"
 SKIPS = ("skipAllRoleAssignments", "skipStorageRoleAssignment", "skipSchemaRegistryRoleAssignment",
@@ -342,3 +344,57 @@ def test_the_setup_guide_names_every_skip_and_how_to_find_each_principal():
     for command in ("az resource show", "az k8s-extension list", "az identity list", "az keyvault list",
                     "az eventhubs namespace list", "az role assignment create", "az role assignment list"):
         assert command in section, command
+
+# The live managed check names each assignment with tests/integration/helpers/roles.py. A snapshot in a
+# fixed group lets Bicep evaluate the same names, so the helper cannot drift from a template.
+GROUP = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-Plant"
+PRINCIPAL = "00000000-0000-0000-0000-0000000000aa"
+
+
+def _in_group(root: Path, name: str, template: str, parameters: dict) -> list[dict]:
+    lines = [f"using '{template}'", *(f"param {key} = {_bicep(value)}" for key, value in parameters.items())]
+    (root / f"{name}.bicepparam").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    result = subprocess.run(
+        [az_path(), "bicep", "snapshot", "--file", str(root / f"{name}.bicepparam"), "--subscription-id",
+         SUBSCRIPTION, "--resource-group", "rg-Plant", "--location", "eastus"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, cwd=root,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads((root / f"{name}.snapshot.json").read_text(encoding="utf-8"))["predictedResources"]
+
+
+def _names(resources: list[dict]) -> dict[str, str]:
+    return {
+        GUID.findall(resource["properties"]["roleDefinitionId"])[-1]: resource["name"]
+        for resource in resources if resource["type"] == "Microsoft.Authorization/roleAssignments"
+    }
+
+
+def test_the_integration_helpers_name_each_assignment_as_the_templates_do(templates):
+    resources = _in_group(templates, "names-storage", "templates/deps/schema-registry.bicep",
+                          {"schemaRegistryName": "plant-registry"})
+    account = next(item for item in resources if item["type"] == "Microsoft.Storage/storageAccounts")
+    registry = next(item for item in resources if item["type"] == "Microsoft.DeviceRegistry/schemaRegistries")
+    storage, schema_registry = roles.install_grants(
+        {"id": registry["id"], "principalId": "unused"},
+        {"id": account["id"], "containerUrl": f"https://{account['name']}.blob.core.windows.net/schemas"},
+        {"identityPrincipalId": PRINCIPAL},
+    )
+    assert _names(resources) == {STORAGE: storage.content_name}
+    resources = _in_group(templates, "names-registry", "templates/deps/schema-registry-role.bicep",
+                          {"schemaRegistryName": "plant-registry", "aioExtensionPrincipalId": PRINCIPAL})
+    assert _names(resources) == {ADMINISTRATOR: schema_registry.content_name}
+    resources = _in_group(templates, "names-vault", "templates/secretsync/modules/keyvault-roles.bicep",
+                          {"keyVaultName": "kvaio-plant", "principalId": PRINCIPAL})
+    vault = roles.vault_grants(f"{GROUP}/providers/Microsoft.KeyVault/vaults/kvaio-plant", PRINCIPAL)
+    assert _names(resources) == {grant.role_id: grant.content_name for grant in vault}
+    resources = _in_group(templates, "names-sample", "samples/opc-ua-solution/template.bicep", {
+        "clusterName": "arc", "customLocationName": "cl", "aioInstanceName": "aio", "adrNamespaceName": "ns",
+        "aioExtensionName": "aio-extension",
+    })
+    namespace = next(item for item in resources if item["type"] == "Microsoft.EventHub/namespaces")
+    sample = roles.event_hubs_grant(
+        *roles.sample_ids(SUBSCRIPTION, "rg-Plant", "arc", namespace["name"], "aio-extension"), PRINCIPAL,
+    )
+    assert namespace["id"] == sample.scope
+    assert _names(resources) == {DATA_SENDER: sample.content_name}

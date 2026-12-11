@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -42,11 +43,16 @@ _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.!+_-]{0,127}")
 _PYTHON = re.compile(r"3\.(?:[0-9]|[1-9][0-9])")
 _PLATFORM = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-# Emitted by the qualified uv 0.12.20 virtual environment creator.
-_UV_STARTUP_FILES = {
-    "_virtualenv.pth": "69ac3d8f27e679c81b94ab30b3b56e9cd138219b1ba94a1fa3606d5a76a1433d",
-    "_virtualenv.py": "cfb3db86aaa53bb62b5ff764970bec2d71c9228590a0ebec57f6ec926cc0bf1a",
+# The startup files each qualified uv writes into a tool environment, by the version that
+# pyvenv.cfg records. A tool environment from any other uv is refused.
+_UV_CREATORS = {
+    "0.12.20": {
+        "_virtualenv.pth": "69ac3d8f27e679c81b94ab30b3b56e9cd138219b1ba94a1fa3606d5a76a1433d",
+        "_virtualenv.py": "cfb3db86aaa53bb62b5ff764970bec2d71c9228590a0ebec57f6ec926cc0bf1a",
+    },
+    "0.13.14": {},
 }
+_UV_STARTUP_NAMES = {name for files in _UV_CREATORS.values() for name in files}
 _RESERVED_WINDOWS_NAMES = {
     "CON",
     "PRN",
@@ -59,6 +65,13 @@ _RESERVED_WINDOWS_NAMES = {
 
 class DistributionError(ValueError):
     """The bundle metadata or payload does not satisfy the distribution contract."""
+
+
+# A uv change that did not finish can leave the tool incomplete, and only uv can remove it.
+_INCOMPLETE_TOOL = (
+    "The Site Ops tool is incomplete. Close every running siteops command, then use "
+    "uv tool uninstall siteops after review and retry."
+)
 
 
 class InstallationError(DistributionError):
@@ -358,6 +371,14 @@ def _uv_configuration(environment: Path) -> dict[str, str]:
     return settings
 
 
+def _uv_startup_files(settings: Mapping[str, str]) -> dict[str, str]:
+    """Return the startup files that the uv which created a tool environment writes."""
+    files = _UV_CREATORS.get(settings.get("uv", ""))
+    if files is None:
+        raise DistributionError("The installed environment differs from the selected runtime or tool.")
+    return files
+
+
 def verify_installed_payload(
     bundle: Path, manifest: BundleManifest, environment: Path, *, python: str, platform: str,
 ) -> None:
@@ -365,9 +386,9 @@ def verify_installed_payload(
     verify_payload(bundle, manifest)
     target = select_target(manifest, python, platform)
     settings = _uv_configuration(environment)
+    hooks = _uv_startup_files(settings)
     if (
         settings.get("include-system-site-packages") != "false"
-        or settings.get("uv") != "0.12.20"
         or not settings.get("version_info", "").startswith(python + ".")
     ):
         raise DistributionError("The installed environment differs from the selected runtime or tool.")
@@ -397,7 +418,6 @@ def verify_installed_payload(
                     while block := stream.read(1024 * 1024):
                         digest.update(block)
                 expected[name] = (member.file_size, digest.hexdigest())
-    hooks = _UV_STARTUP_FILES
     for name, digest in hooks.items():
         if _hash_regular_file(packages / name)[1] != digest:
             raise DistributionError("The installed environment hook differs from the qualified tool.")
@@ -469,20 +489,22 @@ def _uv_matches_selection(environment: Path, bundle: Path, manifest: BundleManif
     if _require_node(receipt, directory=False, label="uv tool receipt").st_size > _MAX_MANIFEST_BYTES:
         raise DistributionError("The native tool receipt exceeds its byte limit.")
     configuration = _uv_configuration(environment)
+    hooks = _uv_startup_files(configuration)
     version = re.match(r"^(3\.[0-9]{1,2})\.", configuration.get("version_info", ""))
     if version is None:
         raise DistributionError("The existing native runtime identity is invalid.")
     packages = _uv_package_directory(environment, version[1])
     for path in packages.iterdir():
+        # Each uv writes only its own startup files. Any other .pth file runs at Python startup.
         if (
-            path.suffix == ".pth" and path.name != "_virtualenv.pth"
+            path.name not in hooks and (path.suffix == ".pth" or path.name in _UV_STARTUP_NAMES)
             or path.stem in {"sitecustomize", "usercustomize"}
         ):
             raise InstallationError(
                 "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.",
                 exit_code=4,
             )
-    for name, digest in _UV_STARTUP_FILES.items():
+    for name, digest in hooks.items():
         if _hash_regular_file(packages / name)[1] != digest:
             raise InstallationError(
                 "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.",
@@ -510,23 +532,49 @@ def _uv_matches_selection(environment: Path, bundle: Path, manifest: BundleManif
     )
 
 
-def _uv_runtime_binding(environment: Path) -> None:
-    configuration = _uv_configuration(environment)
-    if Path(configuration.get("home", "")) != Path(sys._base_executable).parent:
-        raise InstallationError(
-            "The installed runtime differs from the selected runtime. "
-            "Inspect the tool before using uv tool uninstall siteops, then retry.",
-        )
+@contextlib.contextmanager
+def _inspecting_tool():
+    """Report a tool missing files, as a stopped uv change leaves it, as one to remove with uv."""
+    try:
+        yield
+    except FileNotFoundError as error:
+        raise InstallationError(_INCOMPLETE_TOOL, exit_code=5) from error
+    except DistributionError as error:
+        if isinstance(error, InstallationError) or not isinstance(error.__cause__, FileNotFoundError):
+            raise
+        raise InstallationError(_INCOMPLETE_TOOL, exit_code=5) from error
+
+
+def _uv_runtime_binding(environment: Path, earlier_home: Path | None = None) -> bool:
+    """Return whether the tool is bound to the earlier runtime, after refusing any other runtime."""
+    home = Path(_uv_configuration(environment).get("home", ""))
+    if home == Path(sys._base_executable).parent:
+        return False
+    if earlier_home is not None and home == earlier_home:
+        return True
+    raise InstallationError(
+        "The installed runtime differs from the selected runtime. "
+        "Inspect the tool before using uv tool uninstall siteops, then retry.",
+    )
 
 
 def install_verified_bundle(
     archive: Path, bundle: Path, *, uv: Path, tool_directory: Path, command_directory: Path,
     repository: str, source_sha: str, source_ref: str, replace: bool = False,
-    environment: Mapping[str, str] | None = None,
+    earlier_home: Path | None = None, environment: Mapping[str, str] | None = None,
 ) -> BundleManifest:
-    """Use native uv after caller-owned provenance, tool and storage admission."""
+    """Use native uv after caller-owned provenance, tool and storage admission.
+
+    earlier_home names the runtime the caller moves the tool from. A tool bound to it is rebuilt on
+    the selected runtime, the interpreter running this helper. The selection rules still apply first,
+    so a different selection needs replace.
+    """
     if not all(path.is_absolute() for path in (archive, bundle, uv, tool_directory, command_directory)):
         raise InstallationError("Native installation requires absolute tool, bundle and storage paths.")
+    if earlier_home is not None and (
+        not earlier_home.is_absolute() or earlier_home == Path(sys._base_executable).parent
+    ):
+        raise DistributionError("The earlier runtime must be absolute and differ from the selected runtime.")
     manifest = admit_bundle(
         archive, bundle, repository=repository, source_sha=source_sha, source_ref=source_ref,
     )
@@ -540,21 +588,23 @@ def install_verified_bundle(
     tool = tool_directory / "siteops"
     command = command_directory / ("siteops.exe" if os.name == "nt" else "siteops")
     existing = os.path.lexists(tool)
-    if os.path.lexists(command):
-        if not existing:
-            raise InstallationError(
-                "The exposed command belongs to another installation. Remove it with its original manager.",
-                exit_code=3,
-            )
-        _verify_uv_command(command, tool)
+    if os.path.lexists(command) and not existing:
+        raise InstallationError(
+            "The exposed command belongs to another installation. Remove it with its original manager.",
+            exit_code=3,
+        )
     if existing:
-        _uv_runtime_binding(tool)
-        matching = _uv_matches_selection(tool, bundle, manifest)
+        with _inspecting_tool():
+            if os.path.lexists(command):
+                _verify_uv_command(command, tool)
+        earlier = _uv_runtime_binding(tool, earlier_home)
+        with _inspecting_tool():
+            matching = _uv_matches_selection(tool, bundle, manifest)
         if not matching and not replace:
             raise InstallationError(
                 "Another Site Ops selection is installed. Use --replace after review.", exit_code=2,
             )
-        if not replace:
+        if not replace and not earlier:
             verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
             _verify_uv_command(command, tool)
             return manifest
@@ -579,9 +629,9 @@ def install_verified_bundle(
                     stderr=subprocess.STDOUT, timeout=300, check=False,
                 )
             except (OSError, subprocess.TimeoutExpired):
-                raise InstallationError("Native uv could not complete installation. Inspect the tool before retrying.") from None
+                raise InstallationError(_INCOMPLETE_TOOL, exit_code=5) from None
             if result.returncode:
-                raise InstallationError("Native uv installation failed. Inspect the tool before retrying.")
+                raise InstallationError(_INCOMPLETE_TOOL, exit_code=5)
     _uv_runtime_binding(tool)
     verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
     _verify_uv_command(command, tool)
@@ -828,18 +878,42 @@ def _hash_regular_file(path: Path) -> tuple[int, str]:
 
 
 def main() -> None:
-    """Run the shared helper only after external archive and storage admission."""
+    """Run the shared helper only after external archive and storage admission.
+
+    install and replace take an optional fourth path, the runtime the tool moves from, or - for
+    none. selection exits 0 when the tool in the given tool directory holds the selected bundle,
+    2 when it holds another selection, 4 for unrecognized startup files and 5 for a tool with missing
+    files, without running uv. install and replace also exit 5 when uv does not finish.
+    """
     try:
         mode, archive, bundle, repository, commit, ref, *remaining = sys.argv[1:]
-        counts = {"admit": 0, "installed": 1, "install": 3, "replace": 3}
-        if mode not in counts or len(remaining) != counts[mode]:
+        counts = {
+            "admit": {0}, "installed": {1}, "selection": {1}, "install": {3, 4}, "replace": {3, 4},
+        }
+        if mode not in counts or len(remaining) not in counts[mode]:
             raise DistributionError("Unsupported installer helper operation.")
         root = Path(bundle)
+        if mode == "selection":
+            tool = Path(remaining[0]) / "siteops"
+            if not tool.is_absolute():
+                raise DistributionError("The selection check requires an absolute tool directory.")
+            manifest = admit_bundle(
+                Path(archive), root, repository=repository, source_sha=commit, source_ref=ref,
+            )
+            with _inspecting_tool():
+                matching = _uv_matches_selection(tool, root, manifest)
+            if not matching:
+                raise InstallationError(
+                    "Another Site Ops selection is installed. Use --replace after review.", exit_code=2,
+                )
+            return
         if mode in {"install", "replace"}:
-            uv, tools, commands = map(Path, remaining)
+            uv, tools, commands = map(Path, remaining[:3])
+            earlier = None if len(remaining) == 3 or remaining[3] == "-" else Path(remaining[3])
             manifest = install_verified_bundle(
                 Path(archive), root, repository=repository, source_sha=commit, source_ref=ref,
                 uv=uv, tool_directory=tools, command_directory=commands, replace=mode == "replace",
+                earlier_home=earlier,
             )
         else:
             manifest = admit_bundle(

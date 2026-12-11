@@ -349,7 +349,7 @@ def render_notes(
     )
     command = (
         f'uv tool install "{downloads}{wheel}" '
-        '--python 3.14.7 --managed-python --no-build --system-certs'
+        '--python 3.14.10 --managed-python --no-build --system-certs'
     )
     bootstrap: list[str] = []
     bootstrap_details: list[str] = []
@@ -411,7 +411,7 @@ def render_notes(
         f"Package version: `{engine_version}`. "
         "Installing the CLI does not authenticate to Azure or deploy resources.",
         "### Already have uv",
-        "Use this route on a supported Windows x64 or Linux x64 host with uv 0.12.20 from an "
+        "Use this route on a supported Windows x64 or Linux x64 host with uv 0.13.14 from an "
         "approved channel and a package index that serves the runtime dependencies as wheels. "
         "The command uses uv-managed CPython and can provision it when needed.",
         f"```console\n{command}\n```",

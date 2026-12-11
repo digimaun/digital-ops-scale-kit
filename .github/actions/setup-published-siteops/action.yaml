@@ -218,6 +218,7 @@ runs:
         export UV_PYTHON_INSTALL_DIR="$STATE/python"
         export UV_CACHE_DIR="$STATE/cache"
         export UV_PYTHON_DOWNLOADS=never
+        # Published releases through v1.0.0b7 qualified this uv and CPython. Keep them while v1.0.0b7 is the upgrade baseline.
         curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
           --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 19827214 \
           --output "$STATE/uv.tar.gz" \

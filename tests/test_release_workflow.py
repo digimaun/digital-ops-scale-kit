@@ -1455,7 +1455,7 @@ def test_install_notes_bind_downloads_and_commands_to_the_selected_release(candi
     assert "native uv only after independent payload admission" in notes
     assert "`install.py`" not in notes and "siteops_distribution.py" not in notes
     assert "Invoke-WebRequest" not in notes and "urllib.request" not in notes
-    assert "uv 0.12.20" in notes
+    assert "uv 0.13.14" in notes
     assert "uv-managed CPython" in notes
     routes, details = notes.split(PROVENANCE + "\n\n", 1)
     details = details.split("\n\n</details>", 1)[0]

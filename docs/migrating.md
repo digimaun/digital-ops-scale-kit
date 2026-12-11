@@ -82,6 +82,7 @@ use Scale Kit.
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
+| Install the release wheel with your own uv | Use uv 0.13.14, which Site Ops qualifies. uv 0.12.20 cannot provision CPython 3.14.10, which the wheel command selects. See [install the release wheel](install-siteops.md#install-the-release-wheel). |
 
 Less common changes, including message text, are in
 [other changes in v1.0.0b8](#other-changes-in-v100b8).
@@ -244,9 +245,27 @@ These need action only in uncommon cases.
   command directory to your user PATH, and warns when another `siteops`
   would run first. Add `-NoModifyPath` to keep your saved PATH. See
   [install Site Ops](install-siteops.md#common-problems).
-- `CPython 3.14.7 could not be downloaded.`: new installations use CPython
-  3.14.7, and existing ones keep their runtime. Follow the remedy in the
-  message.
+- `Moving the existing Site Ops installation from CPython`: rerunning the
+  bootstrap now moves an existing installation to the newest supported patch
+  release of its CPython minor version, such as 3.11.16 to 3.11.18, and a new
+  installation uses CPython 3.14.10. The earlier runtime stays installed.
+  Remove it with `uv python uninstall` once no tool uses it.
+- `Keep: CPython`: the newer patch release could not be installed, so the
+  installation stays on its runtime. The next line names the cause. Follow
+  its remedy, then rerun the bootstrap to move.
+- `CPython 3.14.10 could not be downloaded.`: a new installation needs that
+  runtime. Follow the remedy in the message.
+- `The Site Ops tool is incomplete.`: a running `siteops` command held the
+  tool's files while the bootstrap rebuilt it, or uv stopped partway. Close
+  every `siteops` command, run `uv tool uninstall siteops` after review, then
+  rerun the bootstrap.
+- `Keep: the other uv installation unchanged.`: the bootstraps now pin uv
+  0.13.14. When no uv is on `PATH` and another file already holds the place
+  for the maintenance uv, such as the uv 0.12.20 that an earlier bootstrap
+  placed there, the bootstrap leaves that file as it is without running it,
+  and installs with its own pinned copy. Earlier releases stopped when that
+  file was not their pinned uv. To place uv 0.13.14 for maintenance, delete
+  the older `uv` from your command directory and rerun the bootstrap.
 - `found a duplicate key '='`: YAML reads a bare `=` key and a quoted `"="`
   key as the same key. Keep one.
 - `is not a valid property path`: `forEach`, `when`, parameter file paths
@@ -996,7 +1015,7 @@ Find text from the message in the first column, then follow the link.
 | `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
-| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `CPython 3.14.7 could not be downloaded.`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `The Site Ops tool is incomplete.`, `Keep: the other uv installation unchanged.`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |
 | `Azure CLI 2.70.0 or newer is required` or `A required local tool is unavailable` | v1.0.0b7 | [Azure CLI and local tools](#azure-cli-and-local-tools) |
 | `Noninteractive deployment requires --yes` | v1.0.0b7 | [Deployment confirmation](#deployment-confirmation) |

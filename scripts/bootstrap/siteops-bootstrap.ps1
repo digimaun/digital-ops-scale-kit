@@ -325,6 +325,7 @@ function Check-Payload([string[]]$Arguments) {
     if ($codeExit -eq 2) { Fail 'Another Site Ops selection is installed. Use -Replace after review.' }
     if ($codeExit -eq 3) { Fail 'The exposed command belongs to another installation. Remove it with its original manager.' }
     if ($codeExit -eq 4) { Fail 'The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.' }
+    if ($codeExit -eq 5) { Fail 'The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall siteops after review and retry.' }
     if ($codeExit -ne 0) { Fail 'The bundle or installed payload failed validation.' }
     $text = $output -join "`n"
     if ([Text.Encoding]::UTF8.GetByteCount($text) -gt 4096) {
@@ -548,7 +549,10 @@ function Invoke-Tool([scriptblock]$Run, [switch]$ClearUv, [string[]]$KeepUv, [ha
     }
 }
 # -Runtime names the CPython version that a python install provisions, so its failure names a cause.
-function Invoke-Uv([string]$Executable, [string[]]$Arguments, [string]$Runtime) {
+# With -KeepRuntime, a failed python install returns that cause as [pscustomobject]@{ Ok; Failure }
+# for the caller to keep its runtime. Policy refusals and oversized output still fail.
+function Invoke-Uv([string]$Executable, [string[]]$Arguments, [string]$Runtime, [switch]$KeepRuntime) {
+    if ($KeepRuntime -and -not $Runtime) { Fail 'A kept runtime needs its CPython version.' }
     if ($env:UV_INSECURE_HOST -or $env:UV_PYTHON_DOWNLOADS_JSON_URL -or
         ($env:UV_INSECURE_NO_ZIP_VALIDATION -and
          $env:UV_INSECURE_NO_ZIP_VALIDATION -notin @('0', 'false'))) {
@@ -586,6 +590,10 @@ function Invoke-Uv([string]$Executable, [string[]]$Arguments, [string]$Runtime) 
         $lines.Add($_)
     }
     $code = $LASTEXITCODE
+    if ($KeepRuntime) {
+        if ($code -eq 0) { return [pscustomobject]@{ Ok = $true; Failure = '' } }
+        return [pscustomobject]@{ Ok = $false; Failure = (Get-RuntimeFailure $report $Runtime) }
+    }
     if ($code -ne 0) {
         if ($Runtime) { Fail (Get-RuntimeFailure $report $Runtime) }
         Fail 'The selected uv operation failed. Inspect the approved tool and runtime source.'
@@ -725,15 +733,15 @@ function Require-PrivateRuntimeTree([string]$Root, [string]$Storage, [string]$In
     }
 }
 function Assert-UvArchive([string]$Archive, [string]$Executable = '') {
-    if ((Get-Item -LiteralPath $Archive -Force).Length -ne 18039150 -or
+    if ((Get-Item -LiteralPath $Archive -Force).Length -ne 16057989 -or
         (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne
-            '95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06') {
+            '6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113') {
         Fail 'The native uv archive differs from the selected release.'
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
     try {
-        $expected = @{ 'uv.exe' = 42547504; 'uvx.exe' = 348976; 'uvw.exe' = 348976 }
+        $expected = @{ 'uv.exe' = 33782064; 'uvx.exe' = 338736; 'uvw.exe' = 339248 }
         $members = @($zip.Entries)
         if ($members.Count -ne 3 -or
             @($members | Where-Object {
@@ -753,10 +761,10 @@ function Assert-UvArchive([string]$Archive, [string]$Executable = '') {
                     $size = 0
                     while (($read = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
                         $size += $read
-                        if ($size -gt 42547504) { Fail 'The native uv executable exceeds its byte limit.' }
+                        if ($size -gt 33782064) { Fail 'The native uv executable exceeds its byte limit.' }
                         $output.Write($buffer, 0, $read)
                     }
-                    if ($size -ne 42547504) { Fail 'The native uv executable is incomplete.' }
+                    if ($size -ne 33782064) { Fail 'The native uv executable is incomplete.' }
                 } finally { $output.Dispose() }
             } finally { $inputStream.Dispose() }
         }
@@ -764,9 +772,9 @@ function Assert-UvArchive([string]$Archive, [string]$Executable = '') {
 }
 function Assert-PinnedUv([string]$Executable, [string]$Root) {
     Require-PrivateExecutablePath $Executable $Root
-    if ((Get-Item -LiteralPath $Executable -Force).Length -ne 42547504 -or
+    if ((Get-Item -LiteralPath $Executable -Force).Length -ne 33782064 -or
         (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash.ToLowerInvariant() -cne
-            'a0d2742d49564a32488753b02e76276e7b5ef1b1ea8cf30bcbf06ee28f60cd73') {
+            '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e') {
         Fail 'The retained native uv executable differs from the selected release.'
     }
 }
@@ -781,9 +789,9 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
             Stage 'Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy.'
         }
         if ($admitted) {
-            if ((Get-Item -LiteralPath $available -Force).Length -eq 42547504 -and
+            if ((Get-Item -LiteralPath $available -Force).Length -eq 33782064 -and
                 (Get-FileHash -LiteralPath $available -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
-                    'a0d2742d49564a32488753b02e76276e7b5ef1b1ea8cf30bcbf06ee28f60cd73') {
+                    '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e') {
                 Stage 'Keep: the selected qualified uv installation.'
                 return $available
             }
@@ -798,15 +806,10 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
         }
         Ensure-UvStorage $commandHome
         $maintenance = Join-Path $commandHome 'uv.exe'
-        if (Test-Path -LiteralPath $maintenance) {
-            Assert-PinnedUv $maintenance $commandHome
-            Stage 'Keep: the selected qualified uv maintenance command.'
-            return $maintenance
-        }
     }
     $parent = Join-Path $Data 'tools\uv'
     Ensure-UvStorage $parent
-    $cache = Join-Path $parent '0.12.20'
+    $cache = Join-Path $parent '0.13.14'
     $archive = Join-Path $cache 'uv-windows.zip'
     $uv = Join-Path $cache 'uv.exe'
     if (Test-Path -LiteralPath $cache) {
@@ -820,8 +823,8 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
     } else {
         $incoming = Join-Path $Downloads 'uv-windows.zip'
         & $Curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
-            --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 18039150 `
-            --output $incoming 'https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-pc-windows-msvc.zip'
+            --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 16057989 `
+            --output $incoming 'https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-pc-windows-msvc.zip'
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $incoming -PathType Leaf)) {
             Fail 'The native uv archive could not be downloaded.'
         }
@@ -835,13 +838,32 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
         Assert-PinnedUv $uv $cache
     }
     if (-not $available) {
+        # Anything already at the maintenance location, including a link, stays as it is and never runs.
+        $occupied = $true
         try {
-            [IO.File]::Copy($uv, $maintenance, $false)
+            $null = [IO.File]::GetAttributes($maintenance)
         } catch [IO.IOException] {
-            Fail 'An unrelated uv command occupies the native maintenance location. Inspect it before installation.'
+            $occupied = $false
+        } catch [UnauthorizedAccessException] { }
+        if ($occupied) {
+            $identical = $false
+            try {
+                $identical = (Get-Item -LiteralPath $maintenance -Force).Length -eq 33782064 -and
+                    (Get-FileHash -LiteralPath $maintenance -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
+                        '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e'
+            } catch { }
+            if (-not $identical) {
+                Stage 'Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy.'
+            }
+        } else {
+            try {
+                [IO.File]::Copy($uv, $maintenance, $false)
+            } catch [IO.IOException] {
+                Fail 'The uv maintenance command could not be exposed.'
+            }
+            Assert-PinnedUv $maintenance $commandHome
+            Stage "uv maintenance directory: $commandHome. Add it to your PATH if needed."
         }
-        Assert-PinnedUv $maintenance $commandHome
-        Stage "uv maintenance directory: $commandHome. Add it to your PATH if needed."
     }
     return $uv
 }
@@ -884,68 +906,115 @@ function Read-PythonIdentity([string]$Python) {
     if ($values.Count -ne 6) { return $null }
     return ($values | ForEach-Object { [string]$_ }) -join ' '
 }
-function Select-ManagedPython([string]$Uv, [string]$Directory, [string]$Tools) {
-    # An existing Site Ops tool keeps its bound runtime. A new installation uses the pinned
-    # runtime, and uv provisions it when it is absent.
-    $pinned = '3.14.7'
+function Get-RuntimePatch([string]$Minor) {
+    # The newest supported patch release of each CPython minor version that a rerun moves to.
+    switch -CaseSensitive ($Minor) {
+        '3.11' { return '3.11.18' }
+        '3.12' { return '3.12.16' }
+        '3.13' { return '3.13.18' }
+        '3.14' { return '3.14.10' }
+    }
+    return $null
+}
+# Admits a concrete managed runtime, then runs its interpreter once to check its identity.
+function Require-ManagedRuntime([string]$Directory, [string]$Version, [string]$Python) {
+    Require-PrivateDataRoot (Split-Path -Parent $Python) -Managed
+    if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
+        Fail 'The uv-managed Python installation is incomplete. Inspect it before repair.'
+    }
+    Require-PrivateRuntimeTree (Split-Path -Parent $Python) $Directory $Python
+    $parts = $Version.Split('.')
+    if ((Read-PythonIdentity $Python) -cne "cpython $($parts[0]) $($parts[1]) $($parts[2]) True $Python") {
+        Fail 'The selected concrete uv-managed Python differs from the installed runtime.'
+    }
+}
+# Returns the admitted runtime an existing Site Ops tool is bound to, or $null without a tool.
+function Select-BoundRuntime([string]$Directory, [string]$Tools) {
     $siteopsHome = Join-Path $Tools 'siteops'
-    $existingVersion = ''
-    $existingHome = ''
-    if (Test-Path -LiteralPath $siteopsHome) {
-        Require-PrivateDataRoot $siteopsHome -Managed
-        $configuration = Join-Path $siteopsHome 'pyvenv.cfg'
-        Require-PrivateExecutablePath $configuration $Tools
-        if ((Get-Item -LiteralPath $configuration).Length -gt 65536) {
-            Fail 'The current Site Ops runtime configuration exceeds its byte limit.'
-        }
-        $text = [IO.File]::ReadAllText($configuration)
-        $versionMatch = [regex]::Match($text, '(?m)^version_info\s*=\s*(3\.(?:10|11|12|13|14)\.[0-9]+)\s*$')
-        $homeMatch = [regex]::Match($text, '(?m)^home\s*=\s*(.+?)\s*$')
-        if (-not $versionMatch.Success -or -not $homeMatch.Success) {
-            Fail 'The current Site Ops runtime configuration needs inspection.'
-        }
-        $existingVersion = $versionMatch.Groups[1].Value
-        $existingHome = $homeMatch.Groups[1].Value
+    if (-not (Get-Item -LiteralPath $siteopsHome -Force -ErrorAction SilentlyContinue)) { return $null }
+    Require-PrivateDataRoot $siteopsHome -Managed
+    $configuration = Join-Path $siteopsHome 'pyvenv.cfg'
+    if (-not (Test-Path -LiteralPath $configuration -PathType Leaf)) {
+        Fail 'The current Site Ops tool needs inspection. Use uv tool uninstall siteops after review.'
     }
-    $records = @(Get-ManagedPythonCandidates $Directory)
-    $selected = $null
-    if ($existingVersion) {
-        $selected = @($records | Where-Object {
-            $_.Version -ceq $existingVersion -and
-            [string]::Equals((Split-Path -Parent $_.Python), $existingHome, [StringComparison]::OrdinalIgnoreCase)
-        } | Select-Object -First 1)
-        if ($selected.Count -ne 1) {
-            Fail 'The existing Site Ops runtime is not an available uv-managed Python. Inspect it or run uv tool uninstall siteops after review, then retry.'
-        } else { $selected = $selected[0] }
+    Require-PrivateExecutablePath $configuration $Tools
+    if ((Get-Item -LiteralPath $configuration).Length -gt 65536) {
+        Fail 'The current Site Ops runtime configuration exceeds its byte limit.'
     }
+    $text = [IO.File]::ReadAllText($configuration)
+    $versionMatch = [regex]::Match($text, '(?m)^version_info\s*=\s*(3\.(?:10|11|12|13|14)\.[0-9]+)\s*$')
+    $homeMatch = [regex]::Match($text, '(?m)^home\s*=\s*(.+?)\s*$')
+    if (-not $versionMatch.Success -or -not $homeMatch.Success) {
+        Fail 'The current Site Ops runtime configuration needs inspection.'
+    }
+    $version = $versionMatch.Groups[1].Value
+    $boundHome = $homeMatch.Groups[1].Value
+    $records = @(Get-ManagedPythonCandidates $Directory | Where-Object {
+        $_.Version -ceq $version -and
+        [string]::Equals((Split-Path -Parent $_.Python), $boundHome, [StringComparison]::OrdinalIgnoreCase)
+    })
+    if ($records.Count -ne 1) {
+        Fail 'The existing Site Ops runtime is not an available uv-managed Python. Inspect it or run uv tool uninstall siteops after review, then retry.'
+    }
+    Require-ManagedRuntime $Directory $version $records[0].Python
+    $parts = $version.Split('.')
+    return [pscustomobject]@{
+        Version = $version; Minor = "$($parts[0]).$($parts[1])"; Home = $boundHome; Python = $records[0].Python
+    }
+}
+# Before any download, the helper reports on the bound runtime, without uv, whether the tool
+# holds the selected bundle. -Replace accepts another selection.
+function Confirm-Selection([string]$Python, [string]$Tools, [switch]$Replace) {
+    $previousPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        # A Python that fails to start sets no exit code, so the gate starts closed.
+        $global:LASTEXITCODE = 1
+        $null = & $Python -I -S -B $installerHelper selection $archive $bundle $Repository $engineCommit `
+            $engineRef $Tools 2>$null
+        $codeExit = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previousPreference }
+    if ($codeExit -eq 0 -or ($Replace -and $codeExit -eq 2)) { return }
+    if ($codeExit -eq 2) { Fail 'Another Site Ops selection is installed. Use -Replace after review.' }
+    if ($codeExit -eq 4) { Fail 'The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.' }
+    if ($codeExit -eq 5) { Fail 'The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall siteops after review and retry.' }
+    Fail 'The bundle or installed payload failed validation.'
+}
+function Select-ManagedPython([string]$Uv, [string]$Directory, $Bound, [string]$Target) {
+    # A new installation uses the pinned runtime. An existing Site Ops tool keeps its bound runtime,
+    # or moves to $Target. uv provisions a runtime when it is absent.
+    $pinned = '3.14.10'
+    if ($Bound -and -not $Target) { return $Bound.Python }
+    $version = if ($Bound) { $Target } else { $pinned }
+    $concrete = Join-Path $Directory "cpython-$version-windows-x86_64-none"
+    $selected = @(Get-ManagedPythonCandidates $Directory | Where-Object { $_.Version -ceq $version }) |
+        Select-Object -First 1
     if (-not $selected) {
-        $selected = $records | Where-Object { $_.Version -ceq $pinned } | Select-Object -First 1
-    }
-    if (-not $selected) {
-        $concrete = Join-Path $Directory "cpython-$pinned-windows-x86_64-none"
         if (Test-Path -LiteralPath $concrete) {
             Fail 'The uv-managed Python installation is incomplete. Inspect it before repair.'
         }
-        Stage "Provisioning uv-managed CPython $pinned without command aliases or registry changes."
-        $null = Invoke-Uv $Uv @('python', 'install', $pinned, '--no-bin', '--no-registry') -Runtime $pinned
+        Stage "Provisioning uv-managed CPython $version without command aliases or registry changes."
+        $arguments = @('python', 'install', $version, '--no-bin', '--no-registry')
+        if ($Bound) {
+            $outcome = Invoke-Uv $Uv $arguments -Runtime $version -KeepRuntime
+            if (-not $outcome.Ok) {
+                Stage "Keep: CPython $($Bound.Version) for the existing Site Ops installation."
+                Stage $outcome.Failure
+                return $Bound.Python
+            }
+        } else {
+            $null = Invoke-Uv $Uv $arguments -Runtime $version
+        }
         $matches = @(Get-ManagedPythonCandidates $Directory | Where-Object {
-            $_.Version -ceq $pinned -and
+            $_.Version -ceq $version -and
             [string]::Equals($_.Python, (Join-Path $concrete 'python.exe'), [StringComparison]::OrdinalIgnoreCase)
         })
         if ($matches.Count -ne 1) { Fail 'The selected uv-managed Python is unavailable.' }
         $selected = $matches[0]
     }
-    $python = $selected.Python
-    Require-PrivateDataRoot (Split-Path -Parent $python) -Managed
-    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-        Fail 'The uv-managed Python installation is incomplete. Inspect it before repair.'
-    }
-    Require-PrivateRuntimeTree (Split-Path -Parent $python) $Directory $python
-    $parts = $selected.Version.Split('.')
-    if ((Read-PythonIdentity $python) -cne "cpython $($parts[0]) $($parts[1]) $($parts[2]) True $python") {
-        Fail 'The selected concrete uv-managed Python differs from the installed runtime.'
-    }
-    return $python
+    Require-ManagedRuntime $Directory $selected.Version $selected.Python
+    if ($Bound) { Stage "Moving the existing Site Ops installation from CPython $($Bound.Version) to $version." }
+    return $selected.Python
 }
 function Select-GitHubCli() {
     $path = Native 'gh.exe'
@@ -1186,8 +1255,8 @@ if ($SourceCommit) {
 } else {
     Stage "Release: $Release from $Repository. The source commit will be discovered."
 }
-Stage 'Uses the installed GitHub CLI, checksum-pinned uv 0.12.20, and uv-managed Python.'
-Stage 'A new installation uses CPython 3.14.7. An existing Site Ops installation keeps its runtime.'
+Stage 'Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python.'
+Stage 'A new installation uses CPython 3.14.10. An existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime if that release cannot be installed.'
 Stage 'Existing uv and Python installations are not upgraded. No account is signed in.'
 if (Test-ElevatedToken) {
     Stage 'This terminal is elevated. Site Ops installs for the current user and needs no administrator rights.'
@@ -1412,13 +1481,25 @@ try {
             Fail 'The exposed command belongs to another installation. Remove it with its original manager.'
         }
     }
-    $python = Select-ManagedPython $uv $pythonDirectory $toolDirectory
-    if (Test-Path -LiteralPath $toolHome) {
+    # The existing tool and its runtime are admitted before the helper reads them or any download.
+    $bound = Select-BoundRuntime $pythonDirectory $toolDirectory
+    if ($bound) {
         Require-PrivateRuntimeTree $toolHome $toolDirectory (Join-Path $toolHome 'Scripts\python.exe')
+        $exposedTarget = Join-Path $toolHome 'Scripts\siteops.exe'
+        if ((Test-Path -LiteralPath $expectedCommand) -and (Test-Path -LiteralPath $exposedTarget -PathType Leaf) -and
+            (Get-FileHash -LiteralPath $expectedCommand -Algorithm SHA256).Hash -cne
+                (Get-FileHash -LiteralPath $exposedTarget -Algorithm SHA256).Hash) {
+            Fail 'The exposed command belongs to another installation. Remove it with its original manager.'
+        }
     }
+    $target = if ($bound) { Get-RuntimePatch $bound.Minor } else { $null }
+    $moving = $bound -and $target -and [version]$target -gt [version]$bound.Version
+    if ($moving) { Confirm-Selection $bound.Python $toolDirectory -Replace:$Replace }
+    $python = Select-ManagedPython $uv $pythonDirectory $bound $(if ($moving) { $target } else { $null })
+    $earlier = if ($bound -and $python -cne $bound.Python) { $bound.Home } else { '-' }
     $mode = if ($Replace) { 'replace' } else { 'install' }
     $installed = Check-Payload @($mode, $archive, $bundle, $Repository, $engineCommit,
-        $engineRef, $uv, $toolDirectory, $commandDirectory)
+        $engineRef, $uv, $toolDirectory, $commandDirectory, $earlier)
     $version = $installed.version
     if ($engineVersion -and $version -cne $engineVersion) {
         Fail 'The installed version differs from the signed content selection.'

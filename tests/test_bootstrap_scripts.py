@@ -21,7 +21,12 @@ from tests.bootstrap_discovery_helpers import (
     reference,
     run_bootstrap,
 )
-from tests.native_uv_consumers import MANAGED_PYTHON, PREVIOUS_PYTHON
+from tests.native_uv_consumers import (
+    MANAGED_PYTHON,
+    MOVED_PYTHON,
+    PREVIOUS_PYTHON,
+    PUBLISHED_PYTHON,
+)
 from tests.shell_helpers import bash_path, required_bash
 from tests.verification_helpers import verified_observation
 from tests.yaml_documents import cached_safe_load
@@ -759,14 +764,17 @@ def test_windows_bootstrap_checks_managed_executables_before_running_them():
     assert powershell.index("Require-PrivateExecutablePath $available (Split-Path -Parent $available) -Optional") < (
         powershell.index("Stage 'Keep: the other uv installation unchanged.")
     )
-    runtime = powershell.split("function Select-ManagedPython(", 1)[1].split("\n}\n", 1)[0]
-    assert runtime.index("Require-PrivateRuntimeTree (Split-Path -Parent $python) $Directory $python") < (
-        runtime.index("Read-PythonIdentity $python")
+    admission = powershell.split("function Require-ManagedRuntime(", 1)[1].split("\n}\n", 1)[0]
+    assert admission.index("Require-PrivateRuntimeTree (Split-Path -Parent $Python) $Directory $Python") < (
+        admission.index("Read-PythonIdentity $Python")
     )
-    assert "python', 'list'" not in runtime
-    assert powershell.index("Require-PrivateRuntimeTree $toolHome $toolDirectory") < powershell.index(
-        "$installed = Check-Payload @($mode",
-    )
+    assert "python', 'list'" not in powershell
+    flow = powershell.split("    $uv = Select-Uv $data $download $curl\n", 1)[1]
+    steps = [
+        "$bound = Select-BoundRuntime", "Require-PrivateRuntimeTree $toolHome $toolDirectory",
+        "Confirm-Selection $bound.Python", "$python = Select-ManagedPython", "$installed = Check-Payload @($mode",
+    ]
+    assert [flow.index(step) for step in steps] == sorted(flow.index(step) for step in steps)
     assert "Join-Path $toolHome 'Scripts\\siteops.exe'" in powershell
     assert "$validatedTarget" not in powershell
     # The admitted command runs by its exact path, never through a PATH lookup.
@@ -776,18 +784,21 @@ def test_windows_bootstrap_checks_managed_executables_before_running_them():
     )
 
 
-# Each surface that names the managed CPython the bootstraps provision. Test fixtures
-# also name the runtime that existing v1.0.0b7 installations keep.
+# The patch release a rerun moves each supported CPython minor version to. 3.10 has none.
+RUNTIME_PATCHES = {"3.11": MOVED_PYTHON, "3.12": "3.12.16", "3.13": "3.13.18", "3.14": MANAGED_PYTHON}
+# The managed CPython releases each surface names. The bootstraps provision the pinned one.
+# Test fixtures also name the patch release a rerun moves to and the runtime of existing
+# v1.0.0b7 installations. The published setup action keeps the runtime of its uv pin.
 RUNTIME_SURFACES = {
-    "scripts/bootstrap/siteops-bootstrap.sh": set(),
-    "scripts/bootstrap/siteops-bootstrap.ps1": set(),
-    "scripts/render-siteops-release.py": set(),
-    ".github/workflows/ci.yaml": {PREVIOUS_PYTHON},
-    ".github/actions/setup-published-siteops/action.yaml": set(),
-    "docs/install-siteops.md": set(),
-    "docs/e2e-testing.md": set(),
-    "tests/fixtures/prepare-native-uv.sh": {PREVIOUS_PYTHON},
-    "tests/fixtures/bootstrap-harness.sh": {PREVIOUS_PYTHON},
+    "scripts/bootstrap/siteops-bootstrap.sh": set(RUNTIME_PATCHES.values()),
+    "scripts/bootstrap/siteops-bootstrap.ps1": set(RUNTIME_PATCHES.values()),
+    "scripts/render-siteops-release.py": {MANAGED_PYTHON},
+    ".github/workflows/ci.yaml": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON},
+    ".github/actions/setup-published-siteops/action.yaml": {PUBLISHED_PYTHON},
+    "docs/install-siteops.md": {MANAGED_PYTHON, PREVIOUS_PYTHON},
+    "docs/e2e-testing.md": {PUBLISHED_PYTHON},
+    "tests/fixtures/prepare-native-uv.sh": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON, PUBLISHED_PYTHON},
+    "tests/fixtures/bootstrap-harness.sh": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON},
 }
 
 
@@ -795,7 +806,7 @@ RUNTIME_SURFACES = {
 def test_every_runtime_surface_names_the_bootstrap_python(surface):
     text = (ROOT / surface).read_text(encoding="utf-8")
     found = set(re.findall(r"(?<![0-9.])3\.1[0-9]\.[0-9]+(?![0-9.])", text))
-    assert found == {MANAGED_PYTHON} | RUNTIME_SURFACES[surface]
+    assert found == RUNTIME_SURFACES[surface]
 
 
 def test_windows_bootstrap_compares_names_ordinally():
@@ -959,7 +970,7 @@ def test_windows_bootstrap_rejects_untrusted_selected_executable_path(tmp_path, 
 
     if kind == "uv":
         shared = root / "tools"
-        executable = shared / "uv" / "0.12.20" / "uv.exe"
+        executable = shared / "uv" / "0.13.14" / "uv.exe"
         executable.parent.mkdir(parents=True)
         rights = "(OI)(CI)M"
     else:
@@ -998,7 +1009,7 @@ def test_windows_bootstrap_accepts_private_selected_executable_path(tmp_path, ki
     initial = _windows_tool_probe(_windows_private_root_wrapper(tmp_path), root, local_appdata)
     assert initial.returncode == 0, initial.stdout + initial.stderr
     if kind == "uv":
-        executable = root / "tools" / "uv" / "0.12.20" / "uv.exe"
+        executable = root / "tools" / "uv" / "0.13.14" / "uv.exe"
         private_root = root
     else:
         private_root = local_appdata / "uv" / "python"
@@ -1781,3 +1792,23 @@ def test_powershell_preview_requires_github_cli_without_installing_it(tmp_path):
     assert "".join(message.split()) in "".join(result.stderr.split())
     assert "Preview only" not in result.stdout
     assert not (tmp_path / "state").exists()
+
+
+def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
+    powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
+    bash = (SCRIPTS / "siteops-bootstrap.sh").read_text(encoding="utf-8")
+    windows = powershell.split("function Get-RuntimePatch(", 1)[1].split("\n}\n", 1)[0]
+    linux = bash.split("runtime_patch() {", 1)[1].split("\n}\n", 1)[0]
+    assert dict(re.findall(r"'(3\.\d+)' \{ return '(3\.\d+\.\d+)' \}", windows)) == RUNTIME_PATCHES
+    assert dict(re.findall(r"(3\.\d+)\) printf '(3\.\d+\.\d+)\\n' ;;", linux)) == RUNTIME_PATCHES
+    # A new installation uses the patch release that a rerun moves its minor version to.
+    assert RUNTIME_PATCHES[MANAGED_PYTHON.rpartition(".")[0]] == MANAGED_PYTHON
+    for message in (
+        "Keep: CPython ", " for the existing Site Ops installation.",
+        "Moving the existing Site Ops installation from CPython ",
+        "The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall "
+        "siteops after review and retry.",
+        "An existing Site Ops installation moves to the newest supported patch release of its CPython minor "
+        "version, and keeps its runtime if that release cannot be installed.",
+    ):
+        assert message in powershell and message in bash, message

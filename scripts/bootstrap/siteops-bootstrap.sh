@@ -143,8 +143,8 @@ admit_file() {
   admitted="$file"
 }
 pinned_uv() {
-  [[ "$(stat -c %s -- "$1")" == 50437584 &&
-     "$(sha256sum < "$1" | cut -d ' ' -f 1)" == b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246 ]]
+  [[ "$(stat -c %s -- "$1")" == 39917176 &&
+     "$(sha256sum < "$1" | cut -d ' ' -f 1)" == aa35db9db8270dfef02f15dd2d48fe54cfae0330e0ce96c1b20176fb8fcf5ad0 ]]
 }
 run_uv() {
   env "${uv_unset[@]}" UV_CACHE_DIR="$staging/uv-cache" \
@@ -169,7 +169,7 @@ select_uv() {
     fi
     stage "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy."
   fi
-  admit_directory "$data/tools/uv/0.12.20" private ||
+  admit_directory "$data/tools/uv/0.13.14" private ||
     fail "The native uv tooling cache must be private. Inspect it before repair."
   tooling="$admitted"
   cached="$tooling/uv"
@@ -178,13 +178,13 @@ select_uv() {
       admit_file "$cached" private && pinned_uv "$cached" ||
       fail "The retained native uv copy differs from the selected release. Inspect it before repair."
   else
-    stage "Downloading pinned native uv 0.12.20."
+    stage "Downloading pinned native uv 0.13.14."
     curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-      --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 19827214 -o "$staging/uv.tar.gz" \
-      https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-unknown-linux-gnu.tar.gz ||
+      --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 17687260 -o "$staging/uv.tar.gz" \
+      https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz ||
       fail "The native uv archive could not be downloaded."
-    [[ "$(stat -c %s -- "$staging/uv.tar.gz")" == 19827214 &&
-       "$(sha256sum < "$staging/uv.tar.gz" | cut -d ' ' -f 1)" == 6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f ]] ||
+    [[ "$(stat -c %s -- "$staging/uv.tar.gz")" == 17687260 &&
+       "$(sha256sum < "$staging/uv.tar.gz" | cut -d ' ' -f 1)" == 7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595 ]] ||
       fail "The native uv archive differs from the selected release."
     tar -xzOf "$staging/uv.tar.gz" uv-x86_64-unknown-linux-gnu/uv > "$staging/uv" 2>/dev/null &&
       pinned_uv "$staging/uv" || fail "The native uv executable differs from the selected release."
@@ -194,13 +194,14 @@ select_uv() {
   fi
   uv="$cached"
 }
-# Make the pinned copy available for ordinary maintenance when no uv exists.
+# Make the pinned copy available for ordinary maintenance when no uv exists. Anything already at the
+# maintenance location stays as it is and never runs.
 expose_uv() {
   local maintenance="$bin/uv"
   [[ -z "$path_uv" ]] || return 0
   if [[ -e "$maintenance" || -L "$maintenance" ]]; then
-    admit_file "$maintenance" && pinned_uv "$maintenance" ||
-      fail "An unrelated uv command occupies the native maintenance location. Inspect it before installation."
+    { admit_file "$maintenance" && pinned_uv "$maintenance"; } ||
+      stage "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy."
     return 0
   fi
   (set -C; cat -- "$uv" > "$maintenance") && chmod 0755 -- "$maintenance" &&
@@ -224,76 +225,127 @@ admit_runtime_tree() {
       fail "The uv-managed Python links outside its concrete installation."
   done < <(find "$concrete" -type l -print0)
 }
+runtime_patch() {
+  # The newest supported patch release of each CPython minor version that a rerun moves to.
+  case "$1" in
+    3.11) printf '3.11.18\n' ;;
+    3.12) printf '3.12.16\n' ;;
+    3.13) printf '3.13.18\n' ;;
+    3.14) printf '3.14.10\n' ;;
+    *) return 1 ;;
+  esac
+}
+# Runs uv python install and keeps at most 64 KiB of its report for runtime_failure.
+install_runtime() {
+  run_uv python install "$1" --no-bin --no-registry 2>&1 > /dev/null |
+    { head -c 65536 > "$staging/python-install"; cat > /dev/null; }
+}
 # uv's report can name the runtime source, so it only selects one of these messages.
-provision_runtime() {
-  local version="$1" report="$staging/python-install" line download=false
+runtime_failure() {
+  local version="$1" line download=false
   local remedy="Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime with uv python install $version --no-bin --no-registry, then retry."
-  run_uv python install "$version" --no-bin --no-registry 2>&1 > /dev/null |
-    { head -c 65536 > "$report"; cat > /dev/null; } && return 0
-  if [[ -f "$report" ]]; then
+  if [[ -f "$staging/python-install" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
       case "$line" in
         *"Hash mismatch for \`cpython-$version-linux-x86_64-gnu\`"*)
-          fail "The downloaded CPython $version archive did not match its expected digest and was not used. Check the runtime source, mirror or proxy that served it, including UV_PYTHON_INSTALL_MIRROR if it is set." ;;
+          printf '%s\n' "The downloaded CPython $version archive did not match its expected digest and was not used. Check the runtime source, mirror or proxy that served it, including UV_PYTHON_INSTALL_MIRROR if it is set."
+          return 0 ;;
         *"Failed to download "*) download=true ;;
       esac
-    done < "$report"
+    done < "$staging/python-install"
   fi
   if $download; then
-    fail "CPython $version could not be downloaded. Its runtime source, mirror or proxy could not be reached or refused the request. $remedy"
+    printf '%s\n' "CPython $version could not be downloaded. Its runtime source, mirror or proxy could not be reached or refused the request. $remedy"
+  else
+    printf '%s\n' "CPython $version could not be provisioned through uv. $remedy"
   fi
-  fail "CPython $version could not be provisioned through uv. $remedy"
+}
+provision_runtime() {
+  install_runtime "$1" || fail "$(runtime_failure "$1")"
+}
+# Admit a concrete runtime, then run its interpreter once to check its identity.
+admit_runtime() {
+  local version="$1" minor="${1%.*}" identity
+  admit_runtime_tree "$pydir/cpython-$version-linux-x86_64-gnu" "$minor"
+  admitted_python="$pydir/cpython-$version-linux-x86_64-gnu/bin/python$minor"
+  identity="$("$admitted_python" -I -S -B -c 'import sys; print(sys.implementation.name, *sys.version_info[:3], sys.maxsize > 2**32, sys._base_executable)' 2>/dev/null)" ||
+    identity=""
+  [[ "$identity" == "cpython ${version//./ } True $admitted_python" ]] ||
+    fail "The selected concrete uv-managed Python differs from the installed runtime."
 }
 # Select a concrete key without uv discovery, which runs every listed interpreter.
-# An existing Site Ops tool keeps its bound runtime. A new installation uses the
-# pinned runtime, and uv provisions it when it is absent.
+# An existing Site Ops tool starts from its bound runtime, admitted before it runs. A new
+# installation uses the pinned runtime, and uv provisions it when it is absent.
 select_runtime() {
-  local selected="" existing="" home="" line minor identity
-  local pinned=3.14.7
+  local line
+  local pinned=3.14.10
   local key='^cpython-(3\.(1[0-4])\.(0|[1-9][0-9]{0,2}))-linux-x86_64-gnu$'
+  bound_version=""
+  bound_home=""
   if [[ -e "$tools/siteops" || -L "$tools/siteops" ]]; then
     admit_file "$tools/siteops/pyvenv.cfg" && (( $(stat -c %s -- "$admitted") <= 65536 )) ||
       fail "The current Site Ops tool needs inspection. Use uv tool uninstall siteops after review."
     while IFS= read -r line || [[ -n "$line" ]]; do
       case "$line" in
-        "version_info = "*) existing="${line#version_info = }" ;;
-        "home = "*) home="${line#home = }" ;;
+        "version_info = "*) bound_version="${line#version_info = }" ;;
+        "home = "*) bound_home="${line#home = }" ;;
       esac
     done < "$tools/siteops/pyvenv.cfg"
-    if [[ "cpython-$existing-linux-x86_64-gnu" =~ $key &&
-          "$home" == "$pydir/cpython-$existing-linux-x86_64-gnu/bin" &&
-          -e "$pydir/cpython-$existing-linux-x86_64-gnu" ]]; then
-      selected="$existing"
-    else
+    [[ "cpython-$bound_version-linux-x86_64-gnu" =~ $key &&
+       "$bound_home" == "$pydir/cpython-$bound_version-linux-x86_64-gnu/bin" &&
+       -e "$pydir/cpython-$bound_version-linux-x86_64-gnu" ]] ||
       fail "The existing Site Ops runtime is not an available uv-managed Python. Inspect it or run uv tool uninstall siteops after review, then retry."
-    fi
+    admit_bound_runtime
+    admit_runtime "$bound_version"
+    python="$admitted_python"
+    return 0
   fi
-  if [[ -z "$selected" ]]; then
-    selected="$pinned"
-    if [[ ! -e "$pydir/cpython-$pinned-linux-x86_64-gnu" && ! -L "$pydir/cpython-$pinned-linux-x86_64-gnu" ]]; then
-      stage "Provisioning uv-managed CPython $pinned without command aliases."
-      provision_runtime "$pinned"
-    fi
+  if [[ ! -e "$pydir/cpython-$pinned-linux-x86_64-gnu" && ! -L "$pydir/cpython-$pinned-linux-x86_64-gnu" ]]; then
+    stage "Provisioning uv-managed CPython $pinned without command aliases."
+    provision_runtime "$pinned"
   fi
-  minor="${selected%.*}"
-  admit_runtime_tree "$pydir/cpython-$selected-linux-x86_64-gnu" "$minor"
-  python="$pydir/cpython-$selected-linux-x86_64-gnu/bin/python$minor"
-  identity="$("$python" -I -S -B -c 'import sys; print(sys.implementation.name, *sys.version_info[:3], sys.maxsize > 2**32, sys._base_executable)' 2>/dev/null)" ||
-    identity=""
-  [[ "$identity" == "cpython ${selected//./ } True $python" ]] ||
-    fail "The selected concrete uv-managed Python differs from the installed runtime."
+  admit_runtime "$pinned"
+  python="$admitted_python"
 }
-# Native replacement queries the current tool interpreter before reinstalling.
+# uv runs the tool's own interpreter before it rebuilds the tool, so it must be the bound runtime.
 admit_bound_runtime() {
-  local bound="" layout='^(cpython-3\.(1[0-4])\.(0|[1-9][0-9]{0,2})-linux-x86_64-gnu)/bin/python3\.(1[0-4])$'
-  [[ -e "$tools/siteops" || -L "$tools/siteops" ]] || return 0
+  local bound=""
   bound="$(readlink -e -- "$tools/siteops/bin/python")" || bound=""
-  if [[ -n "$bound" && "$bound" == "$pydir"/* && "${bound#"$pydir"/}" =~ $layout &&
-        "${BASH_REMATCH[2]}" == "${BASH_REMATCH[4]}" ]]; then
-    admit_runtime_tree "$pydir/${BASH_REMATCH[1]}" "3.${BASH_REMATCH[2]}"
-  elif [[ -z "$bound" ]] || ! admit_file "$bound"; then
+  [[ -n "$bound" && "$bound" == "$pydir/cpython-$bound_version-linux-x86_64-gnu/bin/python${bound_version%.*}" ]] ||
     fail "The current Site Ops tool uses an unsafe runtime. Inspect it before using uv tool uninstall siteops."
+}
+# Move an existing installation to the newest supported patch release of its minor version, upward
+# only, after the helper confirms the selection on the bound runtime. A failed provision keeps it.
+select_move() {
+  local target status=0
+  earlier=-
+  [[ -n "$bound_version" ]] && target="$(runtime_patch "${bound_version%.*}")" || return 0
+  (( 10#${target##*.} > 10#${bound_version##*.} )) || return 0
+  "$python" -I -S -B "$installer_helper" selection "$archive" "$bundle" "$repository" "$engine_commit" \
+    "$engine_ref" "$tools" > /dev/null 2>&1 || status=$?
+  case "$status" in
+    0) ;;
+    2) $replace || fail "Another Site Ops selection is installed. Use --replace after review." ;;
+    4) fail "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops." ;;
+    5) fail "The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall siteops after review and retry." ;;
+    *) fail "The bundle or installed payload failed validation." ;;
+  esac
+  if [[ -e "$bin/siteops" || -L "$bin/siteops" ]] &&
+     ! [[ -L "$bin/siteops" && "$(readlink -- "$bin/siteops")" == "$tools/siteops/bin/siteops" ]]; then
+    fail "The exposed command belongs to another installation. Remove it with its original manager."
   fi
+  if [[ ! -e "$pydir/cpython-$target-linux-x86_64-gnu" && ! -L "$pydir/cpython-$target-linux-x86_64-gnu" ]]; then
+    stage "Provisioning uv-managed CPython $target without command aliases."
+    if ! install_runtime "$target"; then
+      stage "Keep: CPython $bound_version for the existing Site Ops installation."
+      stage "$(runtime_failure "$target")"
+      return 0
+    fi
+  fi
+  admit_runtime "$target"
+  stage "Moving the existing Site Ops installation from CPython $bound_version to $target."
+  python="$admitted_python"
+  earlier="$bound_home"
 }
 
 verify_release_asset() {
@@ -408,7 +460,6 @@ prepare_runtime() {
   if [[ ( -e "$bin/siteops" || -L "$bin/siteops" ) && ! -e "$tools/siteops" && ! -L "$tools/siteops" ]]; then
     fail "The exposed command belongs to another installation. Remove it with its original manager."
   fi
-  if $replace; then admit_bound_runtime; fi
   select_runtime
   runtime_prepared=true
 }
@@ -561,8 +612,8 @@ if [[ -n "$commit" ]]; then
 else
   stage "Release: $release from $repository. The source commit will be discovered."
 fi
-stage "Uses the installed GitHub CLI, checksum-pinned uv 0.12.20, and uv-managed Python."
-stage "A new installation uses CPython 3.14.7. An existing Site Ops installation keeps its runtime."
+stage "Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python."
+stage "A new installation uses CPython 3.14.10. An existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime if that release cannot be installed."
 stage "No administrator rights or OS packages are used. No account is signed in."
 stage "Existing uv and Python installations are not upgraded."
 stage "Managed Python downloads use uv's HTTPS runtime source or an approved HTTPS mirror."
@@ -766,16 +817,18 @@ installer_helper="$(extract_installer_helper)" ||
   fail "The authenticated installer helper could not be prepared."
 admit_file "$installer_helper" private ||
   fail "The authenticated installer helper could not be prepared."
+select_move
 mode=install
 if $replace; then mode=replace; fi
 helper_status=0
 check_payload "$mode" "$archive" "$bundle" "$repository" "$engine_commit" "$engine_ref" \
-  "$uv" "$tools" "$bin" > "$staging/installed.json" 2>/dev/null || helper_status=$?
+  "$uv" "$tools" "$bin" "$earlier" > "$staging/installed.json" 2>/dev/null || helper_status=$?
 case "$helper_status" in
   0) ;;
   2) fail "Another Site Ops selection is installed. Use --replace after review." ;;
   3) fail "The exposed command belongs to another installation. Remove it with its original manager." ;;
   4) fail "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops." ;;
+  5) fail "The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall siteops after review and retry." ;;
   *) fail "The bundle or installed payload failed validation." ;;
 esac
 (( $(wc -c < "$staging/installed.json") <= 4096 )) ||

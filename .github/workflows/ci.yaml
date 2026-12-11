@@ -173,8 +173,12 @@ jobs:
           {
             echo "SITEOPS_TEST_UV=$fixtures/native/uv"
             echo "SITEOPS_TEST_UV_ARCHIVE=$fixtures/uv.tar.gz"
+            echo "SITEOPS_TEST_UV_PREVIOUS=$fixtures/native-previous/uv"
+            echo "SITEOPS_TEST_UV_PREVIOUS_ARCHIVE=$fixtures/uv-previous.tar.gz"
             echo "SITEOPS_TEST_UV_PYTHON_ARCHIVE=$fixtures/cpython.tar.gz"
+            echo "SITEOPS_TEST_UV_MOVED_PYTHON_ARCHIVE=$fixtures/cpython-moved.tar.gz"
             echo "SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE=$fixtures/cpython-previous.tar.gz"
+            echo "SITEOPS_TEST_UV_PUBLISHED_PYTHON_ARCHIVE=$fixtures/cpython-published.tar.gz"
             echo "SITEOPS_REQUIRE_LINUX_UV=1"
           } >> "$GITHUB_ENV"
 
@@ -278,8 +282,12 @@ jobs:
           {
             echo "SITEOPS_TEST_UV=$fixtures/native/uv"
             echo "SITEOPS_TEST_UV_ARCHIVE=$fixtures/uv.tar.gz"
+            echo "SITEOPS_TEST_UV_PREVIOUS=$fixtures/native-previous/uv"
+            echo "SITEOPS_TEST_UV_PREVIOUS_ARCHIVE=$fixtures/uv-previous.tar.gz"
             echo "SITEOPS_TEST_UV_PYTHON_ARCHIVE=$fixtures/cpython.tar.gz"
+            echo "SITEOPS_TEST_UV_MOVED_PYTHON_ARCHIVE=$fixtures/cpython-moved.tar.gz"
             echo "SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE=$fixtures/cpython-previous.tar.gz"
+            echo "SITEOPS_TEST_UV_PUBLISHED_PYTHON_ARCHIVE=$fixtures/cpython-published.tar.gz"
             echo "SITEOPS_REQUIRE_LINUX_UV=1"
           } >> "$GITHUB_ENV"
 
@@ -365,38 +373,55 @@ jobs:
           $fixtures = Join-Path $parent 'uv-fixtures'
           if (Test-Path -LiteralPath $fixtures) { throw 'The uv fixture area must be fresh.' }
           New-Item -ItemType Directory -Path $fixtures -ErrorAction Stop | Out-Null
-          $archive = Join-Path $fixtures 'uv-windows.zip'
-          & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
-              --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 18039150 `
-              --output $archive 'https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-pc-windows-msvc.zip'
-          if ($LASTEXITCODE -ne 0 -or
-              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne
-                  '95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06') {
-              throw 'The native uv fixture archive could not be verified.'
+          # The pinned uv, and the uv that v1.0.0b7 bootstraps used, for existing installation coverage.
+          $releases = @(
+              @{ Name = 'native'; Version = '0.13.14'; Size = 16057989
+                 Digest = '6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113' },
+              @{ Name = 'native-previous'; Version = '0.12.20'; Size = 18039150
+                 Digest = '95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06' }
+          )
+          foreach ($release in $releases) {
+              $archive = Join-Path $fixtures "$($release.Name).zip"
+              & curl.exe -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+                  --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize $release.Size --output $archive `
+                  "https://github.com/astral-sh/uv/releases/download/$($release.Version)/uv-x86_64-pc-windows-msvc.zip"
+              if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $archive).Length -ne $release.Size -or
+                  (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $release.Digest) {
+                  throw 'The native uv fixture archive could not be verified.'
+              }
+              Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $fixtures $release.Name)
           }
-          $native = Join-Path $fixtures 'native'
-          Expand-Archive -LiteralPath $archive -DestinationPath $native
-          $uv = Join-Path $native 'uv.exe'
+          $uv = Join-Path $fixtures 'native\uv.exe'
+          $previousUv = Join-Path $fixtures 'native-previous\uv.exe'
           Get-ChildItem Env: | Where-Object { $_.Name -like 'UV_*' -or $_.Name -like 'PYTHON*' } |
               ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null) }
           $env:UV_PYTHON_INSTALL_DIR = Join-Path $fixtures 'python'
           $env:UV_TOOL_DIR = Join-Path $fixtures 'tools'
           $env:UV_TOOL_BIN_DIR = Join-Path $fixtures 'bin'
           $env:UV_CACHE_DIR = Join-Path $fixtures 'cache'
+          $runtimeLog = Join-Path $fixtures 'runtime.log'
           $previousPreference = $ErrorActionPreference
           try {
               $ErrorActionPreference = 'Continue'
-              & $uv python install 3.14.7 3.11.16 --no-bin --no-registry --no-config --system-certs --no-progress `
-                  > (Join-Path $fixtures 'runtime.log') 2>&1
+              # The runtime v1.0.0b7 bootstraps installed, provisioned by the uv they used.
+              & $previousUv python install 3.11.16 --no-bin --no-registry --no-config --system-certs --no-progress `
+                  > $runtimeLog 2>&1
               $runtimeExit = $LASTEXITCODE
+              if ($runtimeExit -eq 0) {
+                  # The pinned runtime, and the patch release a rerun moves a 3.11 installation to.
+                  & $uv python install 3.14.10 3.11.18 --no-bin --no-registry --no-config --system-certs --no-progress `
+                      >> $runtimeLog 2>&1
+                  $runtimeExit = $LASTEXITCODE
+              }
           } finally { $ErrorActionPreference = $previousPreference }
-          # The second runtime is the one v1.0.0b7 bootstraps installed, for existing installation coverage.
-          if ($runtimeExit -ne 0 -or @('3.14.7', '3.11.16' | Where-Object { -not (Test-Path -LiteralPath (
+          if ($runtimeExit -ne 0 -or @('3.14.10', '3.11.18', '3.11.16' | Where-Object { -not (Test-Path -LiteralPath (
               Join-Path $env:UV_PYTHON_INSTALL_DIR "cpython-$_-windows-x86_64-none\python.exe"
           ) -PathType Leaf) }).Count) { throw 'The qualified uv-managed runtime fixture is unavailable.' }
           $settings = @(
               "SITEOPS_TEST_UV=$uv",
-              "SITEOPS_TEST_UV_ARCHIVE=$archive",
+              "SITEOPS_TEST_UV_ARCHIVE=$(Join-Path $fixtures 'native.zip')",
+              "SITEOPS_TEST_UV_PREVIOUS=$previousUv",
+              "SITEOPS_TEST_UV_PREVIOUS_ARCHIVE=$(Join-Path $fixtures 'native-previous.zip')",
               "SITEOPS_TEST_UV_PYTHON_DIR=$env:UV_PYTHON_INSTALL_DIR",
               'SITEOPS_REQUIRE_WINDOWS_UV=1'
           )

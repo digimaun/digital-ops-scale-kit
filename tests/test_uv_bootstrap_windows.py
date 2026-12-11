@@ -1,6 +1,7 @@
 """Native Windows admission for shared uv storage and prerequisite tools."""
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -13,14 +14,26 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
+from siteops.process_supervision import _CREATE_SUSPENDED, WindowsJob
 from tests.native_bundle import bundle_factory as bundle_factory
 from tests.native_bundle import publish_assets
-from tests.native_uv_consumers import MANAGED_PYTHON, MANAGED_PYTHON_MINOR, PREVIOUS_PYTHON
+from tests.native_uv_consumers import (
+    MANAGED_PYTHON,
+    MANAGED_PYTHON_MINOR,
+    MOVED_PYTHON,
+    PREVIOUS_PYTHON,
+    native_uv,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.ps1"
 MANAGED_KEY = f"cpython-{MANAGED_PYTHON}-windows-x86_64-none"
 PREVIOUS_KEY = f"cpython-{PREVIOUS_PYTHON}-windows-x86_64-none"
+MOVED_KEY = f"cpython-{MOVED_PYTHON}-windows-x86_64-none"
+_INCOMPLETE_TOOL = (
+    "The Site Ops tool is incomplete. Close every running siteops command, then use "
+    "uv tool uninstall siteops after review and retry."
+)
 # A later patch of the pinned minor, which a new installation still does not select.
 NEWER_PYTHON = f"{MANAGED_PYTHON_MINOR}.{int(MANAGED_PYTHON.rpartition('.')[2]) + 2}"
 LIBRARY = f"python{MANAGED_PYTHON_MINOR.replace('.', '')}.dll"
@@ -58,10 +71,23 @@ def _runtime_functions(*names):
         name
         for name in (
             "Get-ManagedPythonCandidates", "Require-PrivateRuntimeTree", "Get-RuntimeFailure", "Read-PythonIdentity",
+            "Require-ManagedRuntime", "Get-RuntimePatch", "Select-BoundRuntime", "Confirm-Selection",
         )
         if f"function {name}(" in source
     )
     return _functions(*names, *helpers)
+
+
+def _runtime_choice():
+    """The production runtime choice in Install-SiteOps as one function, for tests of a rerun without a move."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    lines = [line for line in source.splitlines() if line.startswith(("    $target = if ($bound)", "    $moving = "))]
+    assert len(lines) == 2, "The production runtime choice is missing."
+    return (
+        "function Select-TestRuntime([string]$Uv, [string]$Directory, [string]$Tools) {\n"
+        "    $bound = Select-BoundRuntime $Directory $Tools\n" + "\n".join(lines) + "\n"
+        "    return Select-ManagedPython $Uv $Directory $bound $(if ($moving) { $target } else { $null })\n}\n"
+    )
 
 
 def _shell(name):
@@ -176,7 +202,7 @@ def test_native_uv_invocation_isolates_policy_and_restores_caller_settings(
         "if defined UV_CONFIG_FILE exit /b 9\n"
         'if not "%UV_TOOL_DIR%"=="%TEST_TOOL_DIR%" exit /b 9\n'
         'echo ran>"%TEST_MARKER%"\n'
-        "echo uv 0.12.20 fixture\nexit /b 0\n",
+        "echo uv 0.13.14 fixture\nexit /b 0\n",
         encoding="ascii",
     )
     wrapper = tmp_path / "invoke.ps1"
@@ -764,8 +790,8 @@ def test_windows_install_uses_the_authenticated_helper_and_native_uv():
     source = SCRIPT.read_text(encoding="utf-8")
     assert "function Select-Uv(" in source
     assert "function Select-ManagedPython(" in source
-    assert "95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06" in source
-    assert "a0d2742d49564a32488753b02e76276e7b5ef1b1ea8cf30bcbf06ee28f60cd73" in source
+    assert "6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113" in source
+    assert "36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e" in source
     assert "Check-Payload @($mode, $archive, $bundle" in source
     assert source.index("attestation verify") < source.index(
         "$installerHelper = Get-InstallerHelper"
@@ -784,20 +810,37 @@ def test_windows_install_admits_storage_and_runtime_before_execution():
     assert "Ensure-UvStorage $commandDirectory" in source
     assert "Ensure-UvStorage $pythonDirectory" in source
     runtime_selection = source.split("function Select-ManagedPython(", 1)[1].split("\n}\n", 1)[0]
-    assert runtime_selection.index(
-        "Require-PrivateRuntimeTree (Split-Path -Parent $python) $Directory $python"
-    ) < runtime_selection.index("Read-PythonIdentity $python")
-    assert "'python', 'list'" not in runtime_selection
-    assert source.index(
-        "Require-PrivateRuntimeTree $toolHome $toolDirectory"
-    ) < source.index("$installed = Check-Payload")
+    admission = source.split("function Require-ManagedRuntime(", 1)[1].split("\n}\n", 1)[0]
+    order = [
+        "Require-PrivateDataRoot (Split-Path -Parent $Python) -Managed",
+        "Test-Path -LiteralPath $Python -PathType Leaf",
+        "Require-PrivateRuntimeTree (Split-Path -Parent $Python) $Directory $Python",
+        "Read-PythonIdentity $Python",
+    ]
+    assert [admission.index(step) for step in order] == sorted(admission.index(step) for step in order)
+    # Every managed interpreter runs first through that admission, and only there.
+    assert source.count("Read-PythonIdentity $") == 1
+    bound = source.split("function Select-BoundRuntime(", 1)[1].split("\n}\n", 1)[0]
+    for body in (bound, runtime_selection):
+        assert "Require-ManagedRuntime $Directory" in body
+        assert "& $" not in body and "Read-PythonIdentity" not in body
+    assert "'python', 'list'" not in source
+    flow = source.split("    $uv = Select-Uv $data $download $curl\n", 1)[1]
+    steps = [
+        "$bound = Select-BoundRuntime $pythonDirectory $toolDirectory",
+        "Require-PrivateRuntimeTree $toolHome $toolDirectory",
+        "Confirm-Selection $bound.Python $toolDirectory -Replace:$Replace",
+        "$python = Select-ManagedPython $uv $pythonDirectory $bound",
+        "$installed = Check-Payload",
+    ]
+    assert [flow.index(step) for step in steps] == sorted(flow.index(step) for step in steps)
     # The command is spelled only in the remedy that a provisioning failure names.
     assert source.count("uv python install") == source.count(
         "prepare the runtime with uv python install $Version --no-bin --no-registry"
     ) == 1
     assert "'--no-bin', '--no-registry'" in source
     assert f"$pinned = '{MANAGED_PYTHON}'" in runtime_selection
-    assert '"cpython-$pinned-windows-x86_64-none"' in runtime_selection
+    assert '"cpython-$version-windows-x86_64-none"' in runtime_selection
 
 
 def test_windows_retained_proof_and_archive_paths_are_admitted_before_verification():
@@ -855,18 +898,22 @@ Assert-PinnedUv $target $env:TEST_HOME
     assert expected in (result.stdout if not tamper else result.stderr)
 
 
+_OTHER_UV = "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy."
+
+
+# Anything already at the maintenance location stays as it is, never runs and is never selected.
 @pytest.mark.parametrize(
-    ("available", "conflict", "expected"),
+    ("occupant", "expected"),
     [
-        (True, False, "Keep: the other uv installation unchanged"),
-        (False, False, "MAINTENANCE_EXPOSED"),
-        (False, True, "retained native uv executable differs"),
+        pytest.param(occupant, expected, id=occupant) for occupant, expected in (
+            ("path", _OTHER_UV), ("empty", "MAINTENANCE_EXPOSED"), ("other", _OTHER_UV),
+            ("pinned", "MAINTENANCE_KEPT"), ("link", _OTHER_UV), ("dangling", _OTHER_UV),
+        )
     ],
 )
 def test_native_uv_selection_preserves_other_tools_and_exposes_only_when_absent(
     tmp_path,
-    available,
-    conflict,
+    occupant,
     expected,
 ):
     executable, archive = _native_fixture()
@@ -889,7 +936,7 @@ function Native([string]$name) {
 $env:USERPROFILE = $env:TEST_PROFILE
 $data = Join-Path $env:TEST_HOME 'siteops'
 Require-PrivateDataRoot $data
-$cache = Join-Path $data 'tools\\uv\\0.12.20'
+$cache = Join-Path $data 'tools\\uv\\0.13.14'
 Ensure-UvStorage $cache
 Copy-Item -LiteralPath $env:TEST_ARCHIVE -Destination (Join-Path $cache 'uv-windows.zip')
 Copy-Item -LiteralPath $env:TEST_QUALIFIED -Destination (Join-Path $cache 'uv.exe')
@@ -899,24 +946,37 @@ $exposed = Join-Path $env:USERPROFILE '.local\\bin\\uv.exe'
 if ($env:TEST_EXISTING -and (Test-Path -LiteralPath $exposed)) {
     throw 'Another uv was replaced.'
 }
-if (-not $env:TEST_EXISTING -and -not $env:TEST_CONFLICT) {
+if ($env:TEST_OCCUPANT -ceq 'empty') {
     Assert-PinnedUv $exposed (Split-Path -Parent $exposed)
     'MAINTENANCE_EXPOSED'
 }
+if ($env:TEST_OCCUPANT -ceq 'pinned') { 'MAINTENANCE_KEPT' }
 """,
         encoding="utf-8",
     )
     profile = tmp_path / "profile"
     profile.mkdir()
     existing = ""
-    if available:
+    if occupant == "path":
         existing = tmp_path / "existing" / "uv.exe"
         existing.parent.mkdir()
         shutil.copy2(shutil.which("where.exe"), existing)
-    if conflict:
-        maintenance = profile / ".local" / "bin" / "uv.exe"
+    maintenance = profile / ".local" / "bin" / "uv.exe"
+    target = executable if occupant == "link" else tmp_path / "missing" / "uv.exe"
+    if occupant in {"other", "pinned", "link", "dangling"}:
         maintenance.parent.mkdir(parents=True)
-        shutil.copy2(shutil.which("where.exe"), maintenance)
+    if occupant == "other":
+        maintenance.write_bytes(b"another tool; never execute this marker")
+    elif occupant == "pinned":
+        shutil.copy2(executable, maintenance)
+    elif occupant in {"link", "dangling"}:
+        try:
+            maintenance.symlink_to(target)
+        except OSError as error:
+            if error.winerror == 1314 and os.environ.get("SITEOPS_REQUIRE_WINDOWS_SYMLINK_REJECTION") != "1":
+                pytest.skip("This host cannot create the required file link.")
+            raise
+    before = maintenance.read_bytes() if occupant in {"other", "pinned"} else None
     result = _run(
         wrapper,
         tmp_path,
@@ -925,14 +985,18 @@ if (-not $env:TEST_EXISTING -and -not $env:TEST_CONFLICT) {
         TEST_ARCHIVE=archive,
         TEST_QUALIFIED=executable,
         TEST_EXISTING=existing,
-        TEST_CONFLICT="1" if conflict else "",
+        TEST_OCCUPANT=occupant,
     )
-    assert (result.returncode == 0) is (not conflict), result.stdout + result.stderr
-    assert expected in (result.stderr if conflict else result.stdout)
-    if available:
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert expected in result.stdout
+    if occupant == "pinned":
+        assert _OTHER_UV not in result.stdout
+    if occupant == "path":
         assert existing.read_bytes() == Path(shutil.which("where.exe")).read_bytes()
-    if conflict:
-        assert maintenance.read_bytes() == Path(shutil.which("where.exe")).read_bytes()
+    if before is not None:
+        assert maintenance.read_bytes() == before
+    if occupant in {"link", "dangling"}:
+        assert maintenance.is_symlink() and Path(os.readlink(maintenance)) == target
 
 
 @pytest.mark.parametrize("ambient", ["writable", "writable-qualified", "file-link"])
@@ -951,7 +1015,7 @@ function Native([string]$name) { return $env:TEST_AMBIENT }
 function Stage([string]$message) { Write-Host $message }
 $data = Join-Path $env:TEST_HOME 'siteops'
 Require-PrivateDataRoot $data
-$cache = Join-Path $data 'tools\\uv\\0.12.20'
+$cache = Join-Path $data 'tools\\uv\\0.13.14'
 Ensure-UvStorage $cache
 Copy-Item -LiteralPath $env:TEST_ARCHIVE -Destination (Join-Path $cache 'uv-windows.zip')
 Copy-Item -LiteralPath $env:TEST_QUALIFIED -Destination (Join-Path $cache 'uv.exe')
@@ -1037,10 +1101,11 @@ def test_native_runtime_selection_ignores_unrelated_candidate(tmp_path, existing
         _runtime_functions(
             "Require-PrivateDataRoot", "Require-PrivateExecutablePath", "Select-ManagedPython",
         )
+        + _runtime_choice()
         + """
 function Stage([string]$message) { }
 function Invoke-Uv { throw 'Unselected uv operation.' }
-$python = Select-ManagedPython 'unused' $env:TEST_MANAGED $env:TEST_TOOLS
+$python = Select-TestRuntime 'unused' $env:TEST_MANAGED $env:TEST_TOOLS
 if ($python -cne $env:TEST_SELECTED) { throw 'Wrong runtime selected.' }
 'SAFE_RUNTIME_SELECTED'
 """,
@@ -1079,10 +1144,11 @@ def test_native_runtime_selection_refuses_unsafe_selected_candidate(tmp_path):
         _runtime_functions(
             "Require-PrivateDataRoot", "Require-PrivateExecutablePath", "Select-ManagedPython",
         )
+        + _runtime_choice()
         + """
 function Stage([string]$message) { }
 function Invoke-Uv { throw 'Unselected uv operation.' }
-Select-ManagedPython 'unused' $env:TEST_MANAGED $env:TEST_TOOLS
+Select-TestRuntime 'unused' $env:TEST_MANAGED $env:TEST_TOOLS
 """,
         encoding="utf-8",
     )
@@ -1112,10 +1178,11 @@ def test_native_managed_runtime_uses_concrete_patch_path_and_existing_binding(tm
             "Invoke-Uv",
             "Select-ManagedPython",
         )
+        + _runtime_choice()
         + """
 function Stage([string]$message) { }
 $env:UV_PYTHON_INSTALL_DIR = $env:TEST_PYTHON_DIR
-$python = Select-ManagedPython $env:TEST_UV $env:TEST_PYTHON_DIR $env:TEST_TOOLS
+$python = Select-TestRuntime $env:TEST_UV $env:TEST_PYTHON_DIR $env:TEST_TOOLS
 if ($python -cne $env:TEST_CONCRETE) { throw 'The minor alias was selected.' }
 'CONCRETE_PYTHON_ACCEPTED'
 """,
@@ -1147,6 +1214,7 @@ if ($python -cne $env:TEST_CONCRETE) { throw 'The minor alias was selected.' }
         (2, "Use -Replace"),
         (3, "exposed command belongs"),
         (4, "unrecognized Python startup"),
+        (5, _INCOMPLETE_TOOL),
     ],
 )
 def test_native_fresh_archive_helper_runs_with_isolated_python_and_maps_exit(
@@ -1168,6 +1236,7 @@ def test_native_fresh_archive_helper_runs_with_isolated_python_and_maps_exit(
     wrapper = tmp_path / "install.ps1"
     wrapper.write_text(
         _functions("Require-PrivateExecutablePath", "Get-InstallerHelper", "Check-Payload")
+        + _REPORTED_FAIL
         + """
 $python = $env:TEST_PYTHON
 $installerHelper = Get-InstallerHelper $env:TEST_ARCHIVE $env:TEST_HOME
@@ -1193,7 +1262,7 @@ if ($installed.version -cne '1.0.0') { throw 'Wrong helper result.' }
         TEST_REPLACE="1",
     )
     assert (result.returncode == 0) is (exit_code == 0), result.stdout + result.stderr
-    assert expected in (result.stdout if exit_code == 0 else result.stderr)
+    assert expected in result.stdout
     assert json.loads(invocation.read_text(encoding="utf-8"))[0] == "replace"
 
 
@@ -1289,7 +1358,7 @@ function Stage([string]$message) { }
 function Native([string]$name) { return $null }
 function ControlledCurl {
     if ($args[0] -cne '-q') { throw 'A curl configuration file must not change the download.' }
-    if ($args[-1] -cne 'https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-pc-windows-msvc.zip') {
+    if ($args[-1] -cne 'https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-pc-windows-msvc.zip') {
         throw 'Unexpected download target.'
     }
     $index = [array]::IndexOf($args, '--output')
@@ -1343,7 +1412,7 @@ function Invoke-Uv([string]$tool, [string[]]$arguments) {
     return '[]'
 }
 function Stage([string]$message) { }
-Select-ManagedPython 'unused' $env:TEST_PYTHON_DIR $env:TEST_TOOLS
+Select-ManagedPython 'unused' $env:TEST_PYTHON_DIR $null $null
 """,
         encoding="utf-8",
     )
@@ -1351,7 +1420,6 @@ Select-ManagedPython 'unused' $env:TEST_PYTHON_DIR $env:TEST_TOOLS
         wrapper,
         tmp_path,
         TEST_PYTHON_DIR=directory,
-        TEST_TOOLS=tmp_path / "tools",
     )
     assert result.returncode != 0
     assert "uv-managed Python installation is incomplete" in result.stderr
@@ -1369,6 +1437,7 @@ def test_existing_siteops_runtime_wins_over_the_default_managed_patch(tmp_path, 
         concrete = python_directory / f"cpython-{version}-windows-x86_64-none"
         concrete.mkdir(parents=True)
         shutil.copy2(shutil.which("where.exe"), concrete / "python.exe")
+    home = ""
     if existing:
         # A home spelled with U+00AD names another folder, so it binds no available runtime.
         home = {
@@ -1382,55 +1451,49 @@ def test_existing_siteops_runtime_wins_over_the_default_managed_patch(tmp_path, 
             f"version_info = {PREVIOUS_PYTHON}\nhome = {home}\n",
             encoding="utf-8",
         )
-    source = SCRIPT.read_text(encoding="utf-8")
-    selection = source.split("function Select-ManagedPython(", 1)[1].split(
-        "    $python = $selected.Python",
-        1,
-    )[0]
     wrapper = tmp_path / "binding.ps1"
     wrapper.write_text(
-        _runtime_functions("Require-PrivateDataRoot", "Require-PrivateExecutablePath")
+        _runtime_functions("Require-PrivateDataRoot", "Require-PrivateExecutablePath", "Select-ManagedPython")
         + "\n"
         + _REPORTED_FAIL
         + "function Invoke-Uv { throw 'Unexpected uv inventory execution.' }\n"
         + "function Stage([string]$message) { }\n"
-        + "function Select-ManagedPython("
-        + selection
+        # Admission runs the interpreter, so this test records the runtime it would admit.
+        + "function Require-ManagedRuntime([string]$Directory, [string]$Version, [string]$Python) {\n"
+        + "    Write-Host \"ADMIT $Version $Python\"\n}\n"
         + """
-$expected = Join-Path $Directory ('cpython-' + $env:TEST_EXPECTED + '-windows-x86_64-none\\python.exe')
-if ($selected.Version -cne $env:TEST_EXPECTED -or $selected.Python -cne $expected) {
-    throw 'The selected managed runtime differs from the expected concrete patch.'
+$bound = Select-BoundRuntime $env:TEST_PYTHON_DIR $env:TEST_TOOLS
+if ($bound) {
+    Write-Host "BOUND $($bound.Version) $($bound.Minor) $($bound.Home)"
+} else {
+    $null = Select-ManagedPython 'unused' $env:TEST_PYTHON_DIR $null $null
 }
-}
-Select-ManagedPython 'unused' $env:TEST_PYTHON_DIR $env:TEST_TOOLS
 'EXISTING_RUNTIME_REUSED'
 """,
         encoding="utf-8",
     )
-    result = _run(
-        wrapper,
-        tmp_path,
-        TEST_PYTHON_DIR=python_directory,
-        TEST_TOOLS=tools,
-        TEST_EXPECTED=PREVIOUS_PYTHON if existing else MANAGED_PYTHON,
-    )
+    result = _run(wrapper, tmp_path, TEST_PYTHON_DIR=python_directory, TEST_TOOLS=tools)
     if existing == "soft-hyphen":
         assert result.returncode == 1, result.stdout + result.stderr
         assert (
             "FAIL: The existing Site Ops runtime is not an available uv-managed Python."
             in result.stdout
         )
+        assert "ADMIT" not in result.stdout
         return
     assert result.returncode == 0, result.stdout + result.stderr
     assert "EXISTING_RUNTIME_REUSED" in result.stdout
+    version = PREVIOUS_PYTHON if existing else MANAGED_PYTHON
+    expected = python_directory / f"cpython-{version}-windows-x86_64-none" / "python.exe"
+    assert result.stdout.count("ADMIT ") == 1
+    assert f"ADMIT {version} {expected}" in result.stdout
+    if existing:
+        # The helper compares the home that pyvenv.cfg records, so it is returned as written.
+        assert f"BOUND {PREVIOUS_PYTHON} {PREVIOUS_PYTHON.rpartition('.')[0]} {home}" in result.stdout
 
 
 @pytest.mark.parametrize("older", [(), ("3.10.20", PREVIOUS_PYTHON)], ids=["none", "older-runtimes"])
 def test_absent_managed_python_is_provisioned_without_aliases_or_registry(tmp_path, older):
-    source = SCRIPT.read_text(encoding="utf-8")
-    selection = source.split("function Select-ManagedPython(", 1)[1].split(
-        "    $python = $selected.Python", 1
-    )[0]
     # A new installation never reuses another runtime that uv already manages.
     for version in older:
         concrete = tmp_path / "python" / f"cpython-{version}-windows-x86_64-none"
@@ -1439,12 +1502,12 @@ def test_absent_managed_python_is_provisioned_without_aliases_or_registry(tmp_pa
         (concrete / "operator-file").write_text("unchanged", encoding="ascii")
     wrapper = tmp_path / "provision.ps1"
     wrapper.write_text(
-        _runtime_functions("Require-PrivateDataRoot", "Require-PrivateExecutablePath")
+        _runtime_functions("Require-PrivateDataRoot", "Require-PrivateExecutablePath", "Select-ManagedPython")
         + """
-function Stage([string]$message) { }
-function Invoke-Uv([string]$tool, [string[]]$arguments) {
+function Stage([string]$message) { Write-Host $message }
+function Invoke-Uv([string]$tool, [string[]]$arguments, [string]$Runtime) {
     if ($arguments -contains 'install') {
-        if ($arguments -cnotcontains $env:TEST_PINNED -or
+        if ($arguments -cnotcontains $env:TEST_PINNED -or $Runtime -cne $env:TEST_PINNED -or
             $arguments -cnotcontains '--no-bin' -or
             $arguments -cnotcontains '--no-registry') { throw 'Unsafe runtime provisioning.' }
         $concrete = Join-Path $env:TEST_PYTHON_DIR ('cpython-' + $env:TEST_PINNED + '-windows-x86_64-none')
@@ -1455,16 +1518,14 @@ function Invoke-Uv([string]$tool, [string[]]$arguments) {
     }
     throw 'Unexpected uv inventory execution.'
 }
-"""
-        + "function Select-ManagedPython("
-        + selection
-        + """
-if ($selected.Version -cne $env:TEST_PINNED -or
-    $selected.Python -cne (Join-Path $Directory ('cpython-' + $env:TEST_PINNED + '-windows-x86_64-none\\python.exe'))) {
+# Admission runs the interpreter, so this test records the runtime it would admit.
+function Require-ManagedRuntime([string]$Directory, [string]$Version, [string]$Python) {
+    Write-Host "ADMIT $Version $Python"
+}
+$python = Select-ManagedPython 'unused' $env:TEST_PYTHON_DIR $null $null
+if ($python -cne (Join-Path $env:TEST_PYTHON_DIR ('cpython-' + $env:TEST_PINNED + '-windows-x86_64-none\\python.exe'))) {
     throw 'The concrete runtime was not selected.'
 }
-}
-Select-ManagedPython 'unused' $env:TEST_PYTHON_DIR $env:TEST_TOOLS
 'PROVISION_ACCEPTED'
 """,
         encoding="utf-8",
@@ -1474,13 +1535,14 @@ Select-ManagedPython 'unused' $env:TEST_PYTHON_DIR $env:TEST_TOOLS
         wrapper,
         tmp_path,
         TEST_PYTHON_DIR=tmp_path / "python",
-        TEST_TOOLS=tmp_path / "tools",
         TEST_DUMMY_PYTHON=shutil.which("where.exe"),
         TEST_MARKER=marker,
         TEST_PINNED=MANAGED_PYTHON,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PROVISION_ACCEPTED" in result.stdout
+    assert f"Provisioning uv-managed CPython {MANAGED_PYTHON} without command aliases" in result.stdout
+    assert f"ADMIT {MANAGED_PYTHON} " in result.stdout and "Moving" not in result.stdout
     assert marker.read_text(encoding="ascii") == "provisioned"
     for version in older:
         concrete = tmp_path / "python" / f"cpython-{version}-windows-x86_64-none"
@@ -1558,7 +1620,7 @@ def test_native_runtime_provisioning_failure_names_its_cause(tmp_path, shell, re
         + "\n"
         + _REPORTED_FAIL
         + "function Stage([string]$message) { }\n"
-        + "Select-ManagedPython $env:TEST_UV $env:TEST_PYTHON_DIR $env:TEST_TOOLS\n'PROVISIONED'\n",
+        + "Select-ManagedPython $env:TEST_UV $env:TEST_PYTHON_DIR $null $null\n'PROVISIONED'\n",
         encoding="utf-8",
     )
     result = _run(
@@ -1630,8 +1692,8 @@ $env:UV_TOOL_DIR = $env:TEST_UNSAFE
         )
 
 
-def _production_install_wrapper(wrapper: Path, *, pinned: str = MANAGED_PYTHON) -> Path:
-    """Write the production install block with fixture inputs and an optional earlier pin."""
+def _production_install_wrapper(wrapper: Path, *, pinned: str = MANAGED_PYTHON, reported: bool = False) -> Path:
+    """Write the production install block with fixture inputs, an optional earlier pin and failures on stdout."""
     source = SCRIPT.read_text(encoding="utf-8")
     install = source.split("    $installerHelper = Get-InstallerHelper $archive $download $engineVersion\n", 1)[
         1
@@ -1655,6 +1717,7 @@ def _production_install_wrapper(wrapper: Path, *, pinned: str = MANAGED_PYTHON) 
     assert functions.count(current) == 1
     wrapper.write_text(
         functions.replace(current, f"    $pinned = '{pinned}'\n")
+        + (_REPORTED_FAIL if reported else "")
         + """
 function Native([string]$name) {
     if ($name -ceq 'uv.exe') { return $env:TEST_UV }
@@ -1750,46 +1813,196 @@ def test_native_production_install_block_executes_the_actual_verified_helper(
     assert package.read_bytes() != damaged
 
 
-def test_native_previous_runtime_installation_keeps_its_binding_beside_the_pin(
-    bundle_factory,
-    tmp_path,
-):
+# The selection that the production install wrapper verifies.
+_SEED_REPOSITORY = "example/publisher"
+_SEED_COMMIT = "a" * 40
+_SEED_REF = "refs/heads/main"
+
+
+def _seed_previous_installation(archive: Path, storage: Path, managed: Path, data: Path) -> Path:
+    """Install as a v1.0.0b7 bootstrap did: the helper on CPython 3.11.16 with uv 0.12.20."""
+    previous_uv = native_uv(previous=True)
+    bundle = data / "bundles" / hashlib.sha256(archive.read_bytes()).hexdigest()
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    staging = storage / "seed"
+    for directory in (storage / "tools", storage / "bin", staging):
+        directory.mkdir(parents=True, exist_ok=True)
+    helper = staging / "siteops-install.py"
+    with zipfile.ZipFile(archive) as package:
+        helper.write_bytes(package.read("siteops-install.py"))
+    environment = {
+        key: value for key, value in os.environ.items() if not key.upper().startswith(("UV_", "PYTHON"))
+    }
+    environment.update(UV_CACHE_DIR=str(staging / "cache"))
+    result = subprocess.run(
+        [str(managed / PREVIOUS_KEY / "python.exe"), "-I", "-S", "-B", str(helper), "install", str(archive),
+         str(bundle), _SEED_REPOSITORY, _SEED_COMMIT, _SEED_REF, str(previous_uv), str(storage / "tools"), str(storage / "bin")],
+        env=environment, capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    tool = storage / "tools" / "siteops"
+    assert _runtime_binding(tool) == (PREVIOUS_PYTHON, managed / PREVIOUS_KEY)
+    assert "uv = 0.12.20" in (tool / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
+    return tool
+
+
+def _creator(tool: Path) -> tuple[list[str], list[str]]:
+    lines = (tool / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
+    hooks = sorted(path.name for path in (tool / "Lib" / "site-packages").glob("_virtualenv.*"))
+    return [line for line in lines if line.startswith("uv = ")], hooks
+
+
+def _moved(previous: str = PREVIOUS_PYTHON) -> str:
+    return f"Moving the existing Site Ops installation from CPython {previous} to {MOVED_PYTHON}."
+
+
+def test_native_rerun_moves_a_previous_installation_to_the_newest_patch_release(bundle_factory, tmp_path):
     executable, _ = _native_fixture()
-    managed = _managed_fixture(PREVIOUS_KEY)
+    managed = _managed_fixture(PREVIOUS_KEY, MOVED_KEY)
+    root, manifest = bundle_factory(1)
+    archive, _ = publish_assets(root, manifest, tmp_path / "first")
+    current = _production_install_wrapper(tmp_path / "current.ps1", reported=True)
+    storage = tmp_path / "existing"
+    data = tmp_path / "siteops"
+    tool = _seed_previous_installation(archive, storage, managed, data)
+
+    def install(label):
+        result = _run(
+            current, tmp_path, TEST_UV=executable, TEST_DATA=data, UV_PYTHON_INSTALL_DIR=managed,
+            TEST_ARCHIVE=archive, TEST_DOWNLOAD=tmp_path / f"download-{label}",
+            UV_TOOL_DIR=storage / "tools", UV_TOOL_BIN_DIR=storage / "bin", TEST_REPLACE="",
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "PRODUCTION_INSTALL_ACCEPTED" in result.stdout
+        # The target runtime is already present, so it is admitted and reused without a download.
+        assert "Provisioning uv-managed CPython" not in result.stdout
+        return result
+
+    moved = install("move")
+    assert _moved() in moved.stdout
+    assert _runtime_binding(tool) == (MOVED_PYTHON, managed / MOVED_KEY)
+    assert _creator(tool) == (["uv = 0.13.14"], [])
+    observed = subprocess.run(
+        [str(storage / "bin" / "siteops.exe"), "--version"], capture_output=True, text=True, timeout=30, check=True,
+    )
+    assert observed.stdout.strip() == f"siteops {manifest.version}"
+    configuration = tool / "pyvenv.cfg"
+    before = (configuration.read_bytes(), configuration.stat().st_mtime_ns)
+    repeated = install("repeat")
+    assert "Moving" not in repeated.stdout
+    assert (configuration.read_bytes(), configuration.stat().st_mtime_ns) == before
+
+
+def test_native_move_waits_for_the_selection_and_replace(bundle_factory, tmp_path):
+    executable, _ = _native_fixture()
+    managed = _managed_fixture(PREVIOUS_KEY, MOVED_KEY)
     first_root, first_manifest = bundle_factory(1)
     second_root, second_manifest = bundle_factory(2)
     first, _ = publish_assets(first_root, first_manifest, tmp_path / "first")
     second, _ = publish_assets(second_root, second_manifest, tmp_path / "second")
-    # The v1.0.0b7 bootstrap pinned the previous runtime. Its installation is real.
-    previous = _production_install_wrapper(tmp_path / "previous.ps1", pinned=PREVIOUS_PYTHON)
-    current = _production_install_wrapper(tmp_path / "current.ps1")
-    existing = tmp_path / "existing"
-    fresh = tmp_path / "fresh"
-    shared = dict(TEST_UV=executable, TEST_DATA=tmp_path / "siteops", UV_PYTHON_INSTALL_DIR=managed)
+    current = _production_install_wrapper(tmp_path / "current.ps1", reported=True)
+    storage = tmp_path / "existing"
+    data = tmp_path / "siteops"
+    tool = _seed_previous_installation(first, storage, managed, data)
+    configuration = (tool / "pyvenv.cfg").read_bytes()
 
-    def install(wrapper, storage, archive, label, replace=""):
-        result = _run(
-            wrapper, tmp_path, **shared, TEST_ARCHIVE=archive, TEST_DOWNLOAD=tmp_path / f"download-{label}",
+    def install(label, replace):
+        return _run(
+            current, tmp_path, TEST_UV=executable, TEST_DATA=data, UV_PYTHON_INSTALL_DIR=managed,
+            TEST_ARCHIVE=second, TEST_DOWNLOAD=tmp_path / f"download-{label}",
             UV_TOOL_DIR=storage / "tools", UV_TOOL_BIN_DIR=storage / "bin", TEST_REPLACE=replace,
         )
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert "PRODUCTION_INSTALL_ACCEPTED" in result.stdout
-        assert "Provisioning uv-managed CPython" not in result.stdout
-        return subprocess.run(
-            [str(storage / "bin" / "siteops.exe"), "--version"],
-            capture_output=True, text=True, timeout=30, check=True,
-        ).stdout.strip()
 
-    assert install(previous, existing, first, "previous") == f"siteops {first_manifest.version}"
-    tool = existing / "tools" / "siteops"
-    assert _runtime_binding(tool) == (PREVIOUS_PYTHON, managed / PREVIOUS_KEY)
-    configuration = (tool / "pyvenv.cfg").read_bytes()
-    assert install(current, existing, first, "repeat") == f"siteops {first_manifest.version}"
+    refused = install("other", "")
+    assert refused.returncode != 0
+    assert "FAIL: Another Site Ops selection is installed. Use -Replace after review." in refused.stdout
+    assert "Moving" not in refused.stdout and "Provisioning" not in refused.stdout
     assert (tool / "pyvenv.cfg").read_bytes() == configuration
-    assert install(current, existing, second, "replace", "1") == f"siteops {second_manifest.version}"
-    assert _runtime_binding(tool) == (PREVIOUS_PYTHON, managed / PREVIOUS_KEY)
-    assert install(current, fresh, first, "fresh") == f"siteops {first_manifest.version}"
-    assert _runtime_binding(fresh / "tools" / "siteops") == (MANAGED_PYTHON, managed / MANAGED_KEY)
+    replaced = install("replace", "1")
+    assert replaced.returncode == 0, replaced.stdout + replaced.stderr
+    assert _moved() in replaced.stdout
+    assert _runtime_binding(tool) == (MOVED_PYTHON, managed / MOVED_KEY)
+    observed = subprocess.run(
+        [str(storage / "bin" / "siteops.exe"), "--version"], capture_output=True, text=True, timeout=30, check=True,
+    )
+    assert observed.stdout.strip() == f"siteops {second_manifest.version}"
+
+
+def test_native_move_keeps_the_runtime_when_its_patch_release_cannot_be_downloaded(bundle_factory, tmp_path):
+    executable, _ = _native_fixture()
+    fixture = _managed_fixture(PREVIOUS_KEY)
+    # Only the bound runtime is present, so the move needs a download.
+    managed = tmp_path / "python"
+    managed.mkdir()
+    shutil.copytree(fixture / PREVIOUS_KEY, managed / PREVIOUS_KEY)
+    root, manifest = bundle_factory(1)
+    archive, _ = publish_assets(root, manifest, tmp_path / "first")
+    current = _production_install_wrapper(tmp_path / "current.ps1", reported=True)
+    storage = tmp_path / "existing"
+    data = tmp_path / "siteops"
+    tool = _seed_previous_installation(archive, storage, managed, data)
+    configuration = (tool / "pyvenv.cfg").read_bytes()
+    result = _run(
+        current, tmp_path, TEST_UV=executable, TEST_DATA=data, UV_PYTHON_INSTALL_DIR=managed,
+        UV_PYTHON_INSTALL_MIRROR="https://127.0.0.1:9", TEST_ARCHIVE=archive,
+        TEST_DOWNLOAD=tmp_path / "download-keep", UV_TOOL_DIR=storage / "tools", UV_TOOL_BIN_DIR=storage / "bin",
+        TEST_REPLACE="",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PRODUCTION_INSTALL_ACCEPTED" in result.stdout
+    output = " ".join(result.stdout.split())
+    assert f"Keep: CPython {PREVIOUS_PYTHON} for the existing Site Ops installation." in output
+    assert f"CPython {MOVED_PYTHON} could not be downloaded." in output
+    assert "Moving" not in output and "127.0.0.1" not in output
+    assert (tool / "pyvenv.cfg").read_bytes() == configuration
+    assert not (managed / MOVED_KEY).exists()
+
+
+def test_native_move_while_the_tool_runs_fails_closed_with_the_uninstall_remedy(bundle_factory, tmp_path):
+    executable, _ = _native_fixture()
+    managed = _managed_fixture(PREVIOUS_KEY, MOVED_KEY)
+    root, manifest = bundle_factory(1)
+    archive, _ = publish_assets(root, manifest, tmp_path / "first")
+    current = _production_install_wrapper(tmp_path / "current.ps1", reported=True)
+    storage = tmp_path / "existing"
+    data = tmp_path / "siteops"
+    tool = _seed_previous_installation(archive, storage, managed, data)
+    settings = dict(
+        TEST_UV=executable, TEST_DATA=data, UV_PYTHON_INSTALL_DIR=managed, TEST_ARCHIVE=archive,
+        UV_TOOL_DIR=storage / "tools", UV_TOOL_BIN_DIR=storage / "bin", TEST_REPLACE="",
+    )
+    # A running interpreter from the tool holds its files open, as a running siteops command does.
+    job = WindowsJob()
+    running = subprocess.Popen(
+        [str(tool / "Scripts" / "python.exe"), "-c", "import time; time.sleep(300)"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=_CREATE_SUSPENDED,
+    )
+    try:
+        job.assign_and_resume(running)
+        time.sleep(2)
+        locked = _run(current, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-locked")
+    finally:
+        job.stop(running)
+        job.close()
+    assert locked.returncode != 0
+    assert f"FAIL: {_INCOMPLETE_TOOL}" in locked.stdout
+    assert "PRODUCTION_INSTALL_ACCEPTED" not in locked.stdout and "Keep: CPython" not in locked.stdout
+    # The next run reports the tool that the stopped change left, before any uv change.
+    leftover = _run(current, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-leftover")
+    assert leftover.returncode != 0
+    assert (f"FAIL: {_INCOMPLETE_TOOL}" in leftover.stdout
+            or "Use uv tool uninstall siteops after review." in leftover.stdout), leftover.stdout
+    # The remedy works: native removal, then a fresh installation.
+    environment = {key: value for key, value in os.environ.items() if not key.upper().startswith(("UV_", "PYTHON"))}
+    environment.update(UV_TOOL_DIR=str(storage / "tools"), UV_TOOL_BIN_DIR=str(storage / "bin"))
+    subprocess.run(
+        [str(executable), "tool", "uninstall", "siteops", "--no-config"],
+        env=environment, capture_output=True, text=True, timeout=60, check=True,
+    )
+    fresh = _run(current, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-fresh")
+    assert fresh.returncode == 0, fresh.stdout + fresh.stderr
+    assert _runtime_binding(tool) == (MANAGED_PYTHON, managed / MANAGED_KEY)
 
 
 @pytest.mark.parametrize(
@@ -1849,7 +2062,7 @@ function Invoke-Uv([string]$tool, [string[]]$arguments) {
     }
     throw 'Unexpected uv operation.'
 }
-Select-ManagedPython 'unused' $env:TEST_MANAGED $env:TEST_TOOLS
+Select-ManagedPython 'unused' $env:TEST_MANAGED $null $null
 """,
         encoding="utf-8",
     )
@@ -1881,10 +2094,14 @@ Select-ManagedPython 'unused' $env:TEST_MANAGED $env:TEST_TOOLS
             )
 
 
-@pytest.mark.parametrize("previous", ["external", "writable-interpreter", "writable-library", "safe"])
-def test_native_replacement_admits_previous_tool_before_uv(tmp_path, previous):
-    managed = _managed_fixture()
-    concrete = managed / MANAGED_KEY
+@pytest.mark.parametrize("bound", [MANAGED_PYTHON, PREVIOUS_PYTHON], ids=["current", "moving"])
+@pytest.mark.parametrize(
+    "previous", ["external", "writable-interpreter", "writable-library", "other-command", "safe"],
+)
+def test_native_replacement_admits_previous_tool_before_uv(tmp_path, previous, bound):
+    bound_key = f"cpython-{bound}-windows-x86_64-none"
+    managed = _managed_fixture(PREVIOUS_KEY, MOVED_KEY)
+    concrete = managed / bound_key
     tool_directory = tmp_path / "tools"
     tool = tool_directory / "siteops"
     scripts = tool / "Scripts"
@@ -1893,9 +2110,15 @@ def test_native_replacement_admits_previous_tool_before_uv(tmp_path, previous):
     shutil.copy2(shutil.which("where.exe"), interpreter)
     library = scripts / LIBRARY
     library.write_bytes(b"synthetic library")
+    # The exposed command must be the tool's own copy before anything reads or changes the tool.
+    command = tmp_path / "bin" / "siteops.exe"
+    if previous == "other-command":
+        shutil.copy2(shutil.which("where.exe"), scripts / "siteops.exe")
+        command.parent.mkdir()
+        command.write_bytes(b"another installation's command")
     home = concrete if previous != "external" else tmp_path / "external"
     (tool / "pyvenv.cfg").write_text(
-        f"version_info = {MANAGED_PYTHON}\nhome = {home}\n", encoding="utf-8"
+        f"version_info = {bound}\nhome = {home}\n", encoding="utf-8"
     )
     unsafe = {
         "writable-interpreter": interpreter,
@@ -1910,7 +2133,7 @@ def test_native_replacement_admits_previous_tool_before_uv(tmp_path, previous):
             timeout=20,
         )
     source = SCRIPT.read_text(encoding="utf-8")
-    callsite = source.split("    $python = Select-ManagedPython $uv $pythonDirectory", 1)[1].split(
+    callsite = source.split("    $bound = Select-BoundRuntime $pythonDirectory $toolDirectory\n", 1)[1].split(
         "    $version = $installed.version", 1
     )[0]
     wrapper = tmp_path / "replacement.ps1"
@@ -1919,53 +2142,69 @@ def test_native_replacement_admits_previous_tool_before_uv(tmp_path, previous):
             "Require-PrivateDataRoot", "Require-PrivateExecutablePath", "Select-ManagedPython"
         )
         + """
-function Stage([string]$message) { }
-function Invoke-Uv([string]$tool, [string[]]$arguments) {
-    if ($arguments -contains 'list') { return $env:TEST_RECORD }
-    throw 'Unexpected uv operation.'
+function Stage([string]$message) { Write-Host $message }
+function Invoke-Uv { throw 'Unexpected uv operation.' }
+function Confirm-Selection([string]$Python, [string]$Tools, [switch]$Replace) {
+    [IO.File]::WriteAllText($env:TEST_GATE, "$Python|$Replace")
 }
 function Check-Payload([string[]]$arguments) {
-    [IO.File]::WriteAllText($env:TEST_MARKER, 'native install reached')
+    [IO.File]::WriteAllText($env:TEST_MARKER, ($arguments -join '|'))
     return [pscustomobject]@{ version = '1.0.0'; wheel = 'wheels/siteops-1.0.0.whl' }
 }
 $uv = 'unused'
 $pythonDirectory = $env:TEST_MANAGED
 $toolDirectory = $env:TEST_TOOLS
 $toolHome = Join-Path $toolDirectory 'siteops'
+$expectedCommand = $env:TEST_COMMAND
 $Replace = $true
 $archive = 'unused'
 $bundle = 'unused'
 $Repository = 'example/publisher'
-$SourceCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-$SourceRef = 'refs/heads/main'
+$engineCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+$engineRef = 'refs/heads/main'
+    $bound = Select-BoundRuntime $pythonDirectory $toolDirectory
 """
-        + "    $python = Select-ManagedPython $uv $pythonDirectory"
         + callsite
         + "\n'REPLACEMENT_ACCEPTED'\n",
         encoding="utf-8",
     )
-    record = RUNTIME_RECORD
     marker = tmp_path / "native-install"
+    gate = tmp_path / "selection-gate"
     try:
         result = _run(
             wrapper,
             tmp_path,
             TEST_MANAGED=managed,
             TEST_TOOLS=tool_directory,
-            TEST_RECORD=json.dumps([record]),
             TEST_MARKER=marker,
+            TEST_GATE=gate,
+            TEST_COMMAND=command,
         )
         if previous == "safe":
             assert result.returncode == 0, result.stdout + result.stderr
-            assert marker.read_text(encoding="ascii") == "native install reached"
+            arguments = marker.read_text(encoding="utf-8").split("|")
+            if bound == PREVIOUS_PYTHON:
+                assert gate.read_text(encoding="utf-8") == f"{concrete / 'python.exe'}|True"
+                assert (
+                    f"Moving the existing Site Ops installation from CPython {PREVIOUS_PYTHON} to {MOVED_PYTHON}."
+                    in result.stdout
+                )
+                assert arguments[-1] == str(home)
+            else:
+                assert not gate.exists() and "Moving" not in result.stdout
+                assert arguments[-1] == "-"
         else:
+            # The tool and its runtime are refused before the selection gate and before uv.
             assert result.returncode != 0
-            expected = (
-                "not an available uv-managed Python" if previous == "external"
-                else "TOOL_ACL" if previous == "writable-interpreter" else "RUNTIME_ACL"
-            )
+            expected = {
+                "external": "not an available uv-managed Python",
+                "writable-interpreter": "TOOL_ACL",
+                "writable-library": "RUNTIME_ACL",
+                "other-command": "The exposed command belongs to another installation.",
+            }[previous]
             assert expected in result.stderr
-            assert not marker.exists()
+            assert not marker.exists() and not gate.exists()
+            assert "Moving" not in result.stdout and "Provisioning" not in result.stdout
     finally:
         if unsafe:
             subprocess.run(
@@ -1977,13 +2216,14 @@ $SourceRef = 'refs/heads/main'
             )
 
 
-@pytest.mark.parametrize(("override", "tamper"), [(False, False), (True, False), (True, True)])
-def test_native_maintenance_copy_is_reused_only_when_pinned(tmp_path, override, tamper):
+# The selected uv is the pinned tooling copy, whatever occupies an explicit maintenance location.
+@pytest.mark.parametrize("tamper", [False, True])
+def test_native_maintenance_copy_is_never_selected(tmp_path, tamper):
     executable, archive = _native_fixture()
     data = tmp_path / "siteops"
     profile = tmp_path / "profile"
     profile.mkdir()
-    bin_directory = tmp_path / "override-bin" if override else profile / ".local" / "bin"
+    bin_directory = tmp_path / "override-bin"
     bin_directory.mkdir(parents=True)
     maintenance = bin_directory / "uv.exe"
     shutil.copy2(shutil.which("where.exe") if tamper else executable, maintenance)
@@ -1999,33 +2239,30 @@ function Stage([string]$message) { Write-Host $message }
 $env:USERPROFILE = $env:TEST_PROFILE
 $data = $env:TEST_DATA
 Require-PrivateDataRoot $data
-$cache = Join-Path $data 'tools\\uv\\0.12.20'
+$cache = Join-Path $data 'tools\\uv\\0.13.14'
 Ensure-UvStorage $cache
 Copy-Item -LiteralPath $env:TEST_ARCHIVE -Destination (Join-Path $cache 'uv-windows.zip')
 Copy-Item -LiteralPath $env:TEST_QUALIFIED -Destination (Join-Path $cache 'uv.exe')
 $selected = Select-Uv $data $env:TEST_DATA $null
-if ($selected -cne $env:TEST_MAINTENANCE) { throw 'Wrong maintenance command selected.' }
-'MAINTENANCE_REUSED'
+if ($selected -cne (Join-Path $cache 'uv.exe')) { throw 'The maintenance command was selected.' }
+'PINNED_CACHE_SELECTED'
 """,
         encoding="utf-8",
     )
+    before = maintenance.read_bytes()
     result = _run(
         wrapper,
         tmp_path,
         TEST_PROFILE=profile,
         TEST_DATA=data,
-        TEST_MAINTENANCE=maintenance,
         TEST_ARCHIVE=archive,
         TEST_QUALIFIED=executable,
-        **({"UV_TOOL_BIN_DIR": bin_directory} if override else {}),
+        UV_TOOL_BIN_DIR=bin_directory,
     )
-    if tamper:
-        assert result.returncode != 0
-        assert "retained native uv executable differs" in result.stderr
-        assert maintenance.read_bytes() == Path(shutil.which("where.exe")).read_bytes()
-    else:
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert "MAINTENANCE_REUSED" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PINNED_CACHE_SELECTED" in result.stdout
+    assert (_OTHER_UV in result.stdout) is tamper
+    assert maintenance.read_bytes() == before
 
 
 def test_native_first_exposure_honors_explicit_uv_tool_bin_dir(tmp_path):
@@ -2046,12 +2283,12 @@ function Stage([string]$message) { Write-Host $message }
 $env:USERPROFILE = $env:TEST_PROFILE
 $data = $env:TEST_DATA
 Require-PrivateDataRoot $data
-$cache = Join-Path $data 'tools\\uv\\0.12.20'
+$cache = Join-Path $data 'tools\\uv\\0.13.14'
 Ensure-UvStorage $cache
 Copy-Item -LiteralPath $env:TEST_ARCHIVE -Destination (Join-Path $cache 'uv-windows.zip')
 Copy-Item -LiteralPath $env:TEST_QUALIFIED -Destination (Join-Path $cache 'uv.exe')
 $selected = Select-Uv $data $env:TEST_DATA $null
-if ($selected -cne (Join-Path $data 'tools\\uv\\0.12.20\\uv.exe')) {
+if ($selected -cne (Join-Path $data 'tools\\uv\\0.13.14\\uv.exe')) {
     throw 'Wrong native uv selected.'
 }
 'EXPOSURE_ACCEPTED'
@@ -2347,7 +2584,7 @@ if ($env:TEST_OCCUPIED) { Require-PrivateDataRoot $cache }
 
 
 # The stubs model the saved user PATH as its registry kind and raw text. The uv stub
-# writes the way uv 0.12.20 does: it prepends the raw text and always saves REG_EXPAND_SZ.
+# writes the way uv 0.12.20 through 0.13.14 does: it prepends the raw text and always saves REG_EXPAND_SZ.
 _PATH_STUBS = r"""
 function Stage([string]$message) { Write-Host "STAGE $message" }
 $script:userPath = $env:TEST_USER_PATH
@@ -2412,7 +2649,7 @@ def _shown(text):
         # Command discovery skips these spellings, and uv adds the directory when its text is absent.
         ("soft-hyphen", "ExpandString", "C:\\Tools;{soft_hyphen}", "prepend", "added", 1),
         ("byte-order-mark", "String", "C:\\Tools;{byte_order_mark}", "prepend", "added", 1),
-        # uv 0.12.20 treats the directory as present when its text appears anywhere in the value.
+        # uv treats the directory as present when its text appears anywhere in the value.
         ("substring", "ExpandString", "{directory}2", "unchanged", "unchanged", 1),
         ("substring-plain-text", "String", "C:\\Tools;{directory}2", "unchanged", "unchanged", 1),
         ("quoted", "String", 'C:\\Tools;"{directory}"', "unchanged", "unchanged", 1),
@@ -3109,3 +3346,352 @@ def test_native_manual_path_steps_run_as_printed(tmp_path, folder, tool):
     )
     assert applied.returncode == 0, applied.stdout + applied.stderr
     assert "STEPS_RUN" in applied.stdout
+
+
+def _gate_wrapper(tmp_path: Path) -> Path:
+    wrapper = tmp_path / "gate.ps1"
+    wrapper.write_text(
+        _functions("Confirm-Selection")
+        + _REPORTED_FAIL
+        + """
+$installerHelper = $env:TEST_HELPER
+$archive = $env:TEST_ARCHIVE
+$bundle = $env:TEST_BUNDLE
+$Repository = 'example/publisher'
+$engineCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+$engineRef = 'refs/heads/main'
+# A Python that fails to start must not pass on an earlier command's exit code.
+$global:LASTEXITCODE = 0
+Confirm-Selection $env:TEST_PYTHON $env:TEST_TOOLS -Replace:($env:TEST_REPLACE -eq '1')
+'GATE_PASSED'
+""",
+        encoding="utf-8",
+    )
+    return wrapper
+
+
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+@pytest.mark.parametrize(("code", "replace", "expected"), [
+    pytest.param(0, False, None, id="same"),
+    pytest.param(2, False, "Another Site Ops selection is installed. Use -Replace after review.", id="other"),
+    pytest.param(2, True, None, id="other-replace"),
+    pytest.param(4, False, "The tool has unrecognized Python startup files.", id="startup"),
+    pytest.param(4, True, "The tool has unrecognized Python startup files.", id="startup-replace"),
+    pytest.param(5, True, _INCOMPLETE_TOOL, id="incomplete-replace"),
+    # An older helper refuses the selection operation, so it never reaches uv.
+    pytest.param(1, True, "The bundle or installed payload failed validation.", id="older-helper-replace"),
+    # Both editions stop on an interpreter that cannot start, so the gate never passes on an older exit code.
+    pytest.param("launch", False, "", id="launch-failure"),
+])
+def test_windows_selection_gate_reads_the_tool_before_any_download(tmp_path, shell, code, replace, expected):
+    program = _shell(shell)
+    helper = tmp_path / "helper.py"
+    helper.write_text(
+        "import json, os, sys\n"
+        "open(os.environ['TEST_RECORD'], 'w').write(json.dumps(sys.argv[1:]))\n"
+        "print('HELPER_STDOUT')\n"
+        f"raise SystemExit({0 if code == 'launch' else code})\n",
+        encoding="utf-8",
+    )
+    python = tmp_path / "missing" / "python.exe" if code == "launch" else Path(sys.executable)
+    record = tmp_path / "record.json"
+    result = _run(
+        _gate_wrapper(tmp_path), tmp_path, program=program, TEST_HELPER=helper, TEST_PYTHON=python,
+        TEST_TOOLS=tmp_path / "tools", TEST_ARCHIVE=tmp_path / "siteops-install.zip",
+        TEST_BUNDLE=tmp_path / "bundle", TEST_RECORD=record, TEST_REPLACE="1" if replace else "",
+    )
+    assert "HELPER_STDOUT" not in result.stdout + result.stderr
+    if expected is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "GATE_PASSED" in result.stdout
+    elif code == "launch":
+        assert result.returncode != 0 and "GATE_PASSED" not in result.stdout
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert f"FAIL: {expected}" in result.stdout
+        assert "GATE_PASSED" not in result.stdout
+    if code != "launch":
+        assert json.loads(record.read_text(encoding="utf-8")) == [
+            "selection", str(tmp_path / "siteops-install.zip"), str(tmp_path / "bundle"),
+            "example/publisher", "a" * 40, "refs/heads/main", str(tmp_path / "tools"),
+        ]
+
+
+def test_windows_move_is_upward_to_the_table_patch_only(tmp_path):
+    source = SCRIPT.read_text(encoding="utf-8")
+    lines = [line for line in source.splitlines() if line.startswith(("    $target = if ($bound)", "    $moving = "))]
+    assert len(lines) == 2
+    wrapper = tmp_path / "upward.ps1"
+    wrapper.write_text(
+        _functions("Get-RuntimePatch")
+        + """
+foreach ($version in $env:TEST_VERSIONS.Split(',')) {
+    $bound = [pscustomobject]@{ Version = $version; Minor = ($version.Split('.')[0..1] -join '.') }
+"""
+        + "\n".join(lines)
+        + """
+    Write-Host "$version $([bool]$moving) $target"
+}
+""",
+        encoding="utf-8",
+    )
+    cases = {
+        "3.11.9": "True 3.11.18", "3.11.16": "True 3.11.18", "3.11.18": "False 3.11.18",
+        "3.12.1": "True 3.12.16", "3.13.18": "False 3.13.18", "3.14.7": "True 3.14.10",
+        "3.14.11": "False 3.14.10", "3.10.20": "False ",
+    }
+    result = _run(wrapper, tmp_path, TEST_VERSIONS=",".join(cases))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [f"{version} {outcome}" for version, outcome in cases.items()]
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("absent", "NO_TOOL"),
+    ("dangling", "ROOT_DATA"),
+    ("missing-configuration", "The current Site Ops tool needs inspection. Use uv tool uninstall siteops after review."),
+    ("directory-configuration", "The current Site Ops tool needs inspection. Use uv tool uninstall siteops after review."),
+    ("oversized", "The current Site Ops runtime configuration exceeds its byte limit."),
+    ("unknown-version", "The current Site Ops runtime configuration needs inspection."),
+    ("other-home", "The existing Site Ops runtime is not an available uv-managed Python."),
+])
+def test_windows_bound_runtime_is_read_and_admitted_before_it_runs(tmp_path, case, expected):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    managed = tmp_path / "managed"
+    previous = managed / PREVIOUS_KEY
+    previous.mkdir(parents=True)
+    shutil.copy2(shutil.which("where.exe"), previous / "python.exe")
+    tool = tools / "siteops"
+    if case == "dangling":
+        target = tmp_path / "removed"
+        target.mkdir()
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(tool), str(target)], capture_output=True, check=True)
+        target.rmdir()
+    elif case != "absent":
+        tool.mkdir()
+        configuration = tool / "pyvenv.cfg"
+        if case == "directory-configuration":
+            configuration.mkdir()
+        elif case != "missing-configuration":
+            version = "3.9.18" if case == "unknown-version" else PREVIOUS_PYTHON
+            home = tmp_path / "elsewhere" if case == "other-home" else previous
+            padding = "# x\n" * 20000 if case == "oversized" else ""
+            configuration.write_text(f"{padding}version_info = {version}\nhome = {home}\n", encoding="utf-8")
+    wrapper = tmp_path / "bound.ps1"
+    wrapper.write_text(
+        _runtime_functions("Require-PrivateDataRoot", "Require-PrivateExecutablePath")
+        + _REPORTED_FAIL
+        + """
+function Require-ManagedRuntime([string]$Directory, [string]$Version, [string]$Python) {
+    [IO.File]::WriteAllText($env:TEST_MARKER, 'admitted')
+}
+$bound = Select-BoundRuntime $env:TEST_MANAGED $env:TEST_TOOLS
+if (-not $bound) { 'NO_TOOL' }
+""",
+        encoding="utf-8",
+    )
+    marker = tmp_path / "admitted"
+    try:
+        result = _run(wrapper, tmp_path, TEST_MANAGED=managed, TEST_TOOLS=tools, TEST_MARKER=marker)
+    finally:
+        if case == "dangling":
+            tool.rmdir()
+    if case == "absent":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "NO_TOOL" in result.stdout
+        return
+    assert result.returncode != 0
+    assert expected in result.stdout + result.stderr
+    assert "NO_TOOL" not in result.stdout
+    assert not marker.exists()
+
+
+_MOVED_REMEDY = (
+    "Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime "
+    f"with uv python install {MOVED_PYTHON} --no-bin --no-registry, then retry."
+)
+
+
+def _move_wrapper(tmp_path: Path) -> Path:
+    wrapper = tmp_path / "move.ps1"
+    wrapper.write_text(
+        _runtime_functions(
+            "Require-PrivateDataRoot", "Require-PrivateExecutablePath", "Invoke-Uv", "Select-ManagedPython",
+        )
+        + _REPORTED_FAIL
+        + """
+function Stage([string]$message) { Write-Host "STAGE $message" }
+$bound = [pscustomobject]@{
+    Version = $env:TEST_BOUND; Minor = '3.11'; Home = $env:TEST_BOUND_HOME
+    Python = (Join-Path $env:TEST_BOUND_HOME 'python.exe')
+}
+$python = Select-ManagedPython $env:TEST_UV $env:TEST_PYTHON_DIR $bound $env:TEST_TARGET
+Write-Host "SELECTED $python"
+""",
+        encoding="utf-8",
+    )
+    return wrapper
+
+
+def _uv_double(tmp_path: Path, script: str) -> Path:
+    uv = tmp_path / "uv.cmd"
+    uv.write_text("@echo off\r\necho called>\"%TEST_UV_CALLED%\"\r\n" + script, encoding="ascii")
+    return uv
+
+
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+@pytest.mark.parametrize(("report", "code", "expected"), [
+    pytest.param(
+        f"Downloading {MOVED_KEY} (download) (21.3MiB)\nerror: Failed to install {MOVED_KEY}\n"
+        f"  cause: Hash mismatch for `{MOVED_KEY}`\n\n         Expected:\n         {'b' * 64}\n",
+        1,
+        f"The downloaded CPython {MOVED_PYTHON} archive did not match its expected digest and was not used. "
+        "Check the runtime source, mirror or proxy that served it, including UV_PYTHON_INSTALL_MIRROR if it is set.",
+        id="digest",
+    ),
+    pytest.param(
+        f"error: Failed to install {MOVED_KEY}\n"
+        "  cause: Failed to download https://private.example.invalid/python/cpython.tar.gz\n",
+        2,
+        f"CPython {MOVED_PYTHON} could not be downloaded. Its runtime source, mirror or proxy could not be "
+        f"reached or refused the request. {_MOVED_REMEDY}",
+        id="unreachable",
+    ),
+    pytest.param("", 2, f"CPython {MOVED_PYTHON} could not be provisioned through uv. {_MOVED_REMEDY}", id="silent"),
+    pytest.param(
+        "x" * 70000 + "\n  cause: Failed to download https://private.example.invalid/python/cpython.tar.gz\n",
+        1,
+        f"CPython {MOVED_PYTHON} could not be provisioned through uv. {_MOVED_REMEDY}",
+        id="beyond-bound",
+    ),
+])
+def test_windows_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path, shell, report, code, expected):
+    program = _shell(shell)
+    directory = tmp_path / "python"
+    bound_home = directory / PREVIOUS_KEY
+    bound_home.mkdir(parents=True)
+    (tmp_path / "report.txt").write_text(report, encoding="utf-8")
+    uv = _uv_double(tmp_path, f'type "%TEST_REPORT%" 1>&2\r\nexit /b {code}\r\n')
+    result = _run(
+        _move_wrapper(tmp_path), tmp_path, program=program, TEST_UV=uv, TEST_UV_CALLED=tmp_path / "called",
+        TEST_REPORT=tmp_path / "report.txt", TEST_PYTHON_DIR=directory, TEST_BOUND=PREVIOUS_PYTHON,
+        TEST_BOUND_HOME=bound_home, TEST_TARGET=MOVED_PYTHON,
+        UV_PYTHON_INSTALL_MIRROR="https://private.example.invalid/python",
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    lines = [" ".join(line.split()) for line in result.stdout.splitlines()]
+    assert lines == [
+        f"STAGE Provisioning uv-managed CPython {MOVED_PYTHON} without command aliases or registry changes.",
+        f"STAGE Keep: CPython {PREVIOUS_PYTHON} for the existing Site Ops installation.",
+        f"STAGE {expected}",
+        f"SELECTED {bound_home / 'python.exe'}",
+    ]
+    for detail in ("private.example.invalid", "b" * 64, "cause:"):
+        assert detail not in output
+    assert not (directory / MOVED_KEY).exists()
+
+
+@pytest.mark.parametrize("setting", [
+    {"UV_INSECURE_HOST": "127.0.0.1"},
+    {"UV_PYTHON_DOWNLOADS_JSON_URL": "https://127.0.0.1:9/catalog.json"},
+    {"UV_INSECURE_NO_ZIP_VALIDATION": "1"},
+    {"UV_PYTHON_INSTALL_MIRROR": "http://127.0.0.1:9/python"},
+], ids=["insecure-host", "catalog", "zip-validation", "http-mirror"])
+def test_windows_move_keeps_no_runtime_after_a_policy_refusal(tmp_path, setting):
+    directory = tmp_path / "python"
+    bound_home = directory / PREVIOUS_KEY
+    bound_home.mkdir(parents=True)
+    called = tmp_path / "called"
+    uv = _uv_double(tmp_path, "exit /b 2\r\n")
+    wrapper = _move_wrapper(tmp_path)
+    # _run removes UV_* settings, so the wrapper sets the refused one itself.
+    name, value = next(iter(setting.items()))
+    wrapper.write_text(f"$env:{name} = '{value}'\n" + wrapper.read_text(encoding="utf-8"), encoding="utf-8")
+    result = _run(
+        wrapper, tmp_path, TEST_UV=uv, TEST_UV_CALLED=called, TEST_PYTHON_DIR=directory,
+        TEST_BOUND=PREVIOUS_PYTHON, TEST_BOUND_HOME=bound_home, TEST_TARGET=MOVED_PYTHON,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "FAIL: " in result.stdout
+    assert "Keep:" not in result.stdout and "SELECTED" not in result.stdout
+    assert not called.exists()
+
+
+@pytest.mark.parametrize(("output", "expected"), [
+    ("stdout", "FAIL: The selected uv-managed Python is unavailable."),
+    ("oversized", "FAIL: The uv observation exceeds its byte limit."),
+])
+def test_windows_move_keeps_a_runtime_only_after_a_failed_install(tmp_path, output, expected):
+    directory = tmp_path / "python"
+    bound_home = directory / PREVIOUS_KEY
+    bound_home.mkdir(parents=True)
+    lines = tmp_path / "lines.txt"
+    lines.write_text(("y" * 1023 + "\n") * (1 if output == "stdout" else 1100), encoding="ascii")
+    uv = _uv_double(tmp_path, 'type "%TEST_LINES%"\r\nexit /b 0\r\n')
+    result = _run(
+        _move_wrapper(tmp_path), tmp_path, TEST_UV=uv, TEST_UV_CALLED=tmp_path / "called", TEST_LINES=lines,
+        TEST_PYTHON_DIR=directory, TEST_BOUND=PREVIOUS_PYTHON, TEST_BOUND_HOME=bound_home,
+        TEST_TARGET=MOVED_PYTHON,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert expected in result.stdout
+    assert "Keep:" not in result.stdout and "Moving" not in result.stdout
+
+
+@pytest.mark.parametrize("target", ["present", "incomplete", "junction"])
+def test_windows_move_reuses_only_an_admitted_target(tmp_path, target):
+    fixture = _managed_fixture(PREVIOUS_KEY, MOVED_KEY) if target != "incomplete" else None
+    if target == "present":
+        directory = fixture
+    else:
+        directory = tmp_path / "python"
+        (directory / PREVIOUS_KEY).mkdir(parents=True)
+        if target == "incomplete":
+            (directory / MOVED_KEY).mkdir()
+            (directory / MOVED_KEY / "operator-file").write_text("unchanged", encoding="ascii")
+        else:
+            subprocess.run(
+                ["cmd.exe", "/c", "mklink", "/J", str(directory / MOVED_KEY), str(fixture / MOVED_KEY)],
+                capture_output=True, check=True,
+            )
+    called = tmp_path / "called"
+    uv = _uv_double(tmp_path, "exit /b 2\r\n")
+    try:
+        result = _run(
+            _move_wrapper(tmp_path), tmp_path, TEST_UV=uv, TEST_UV_CALLED=called, TEST_PYTHON_DIR=directory,
+            TEST_BOUND=PREVIOUS_PYTHON, TEST_BOUND_HOME=directory / PREVIOUS_KEY, TEST_TARGET=MOVED_PYTHON,
+        )
+    finally:
+        if target == "junction":
+            (directory / MOVED_KEY).rmdir()
+    assert not called.exists()
+    assert "Provisioning" not in result.stdout and "Keep:" not in result.stdout
+    if target == "present":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines() == [
+            f"STAGE Moving the existing Site Ops installation from CPython {PREVIOUS_PYTHON} to {MOVED_PYTHON}.",
+            f"SELECTED {directory / MOVED_KEY / 'python.exe'}",
+        ]
+        return
+    assert result.returncode != 0
+    assert "Moving" not in result.stdout and "SELECTED" not in result.stdout
+    if target == "incomplete":
+        assert "FAIL: The uv-managed Python installation is incomplete." in result.stdout
+        assert (directory / MOVED_KEY / "operator-file").read_text(encoding="ascii") == "unchanged"
+
+
+def test_windows_kept_runtime_needs_its_version(tmp_path):
+    called = tmp_path / "called"
+    uv = _uv_double(tmp_path, "exit /b 2\r\n")
+    wrapper = tmp_path / "keep.ps1"
+    wrapper.write_text(
+        _runtime_functions("Invoke-Uv")
+        + _REPORTED_FAIL
+        + "$null = Invoke-Uv $env:TEST_UV @('python', 'install', '3.11.18') -KeepRuntime\n'RETURNED'\n",
+        encoding="utf-8",
+    )
+    result = _run(wrapper, tmp_path, TEST_UV=uv, TEST_UV_CALLED=called)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "FAIL: A kept runtime needs its CPython version." in result.stdout
+    assert "RETURNED" not in result.stdout and not called.exists()

@@ -1,6 +1,9 @@
 """Native uv consumption retains independent bundle and installed payload checks."""
 
+import ast
 import builtins
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -202,7 +205,7 @@ def native_state(tmp_path):
         [str(uv), "--version"], env=environment, capture_output=True, text=True, timeout=20,
     )
     assert version.returncode == 0
-    assert version.stdout.startswith("uv 0.12.20 "), version.stdout
+    assert version.stdout.startswith("uv 0.13.14 "), version.stdout
     for name in ("tools", "bin"):
         (home / name).mkdir(parents=True)
     return Path(uv), home, environment
@@ -221,7 +224,7 @@ def test_required_native_uv_fixture_fails_before_execution(tmp_path, monkeypatch
     monkeypatch.setattr(
         subprocess, "run", lambda *args, **kwargs: pytest.fail("Unadmitted uv was executed."),
     )
-    with pytest.raises(pytest.fail.Exception, match="qualified native uv 0.12.20"):
+    with pytest.raises(pytest.fail.Exception, match="qualified native uv 0.13.14"):
         native_state.__wrapped__(tmp_path)
 
 
@@ -244,7 +247,9 @@ def native_installation(bundle, tmp_path, native_state):
     return root, manifest, home, arguments, environment
 
 
-@pytest.mark.parametrize("fault", ["none", "application", "dependency", "metadata", "pth", "runtime"])
+@pytest.mark.parametrize(
+    "fault", ["none", "application", "dependency", "metadata", "pth", "runtime", "creator"],
+)
 def test_installed_bytes_are_checked_before_running_the_command(native_installation, fault):
     root, manifest, home, _, environment = native_installation
     tool = home / "tools" / "siteops"
@@ -263,6 +268,13 @@ def test_installed_bytes_are_checked_before_running_the_command(native_installat
         config.write_text(config.read_text().replace(
             "include-system-site-packages = false", "include-system-site-packages = true",
         ))
+    elif fault == "creator":
+        # Only the qualified uv versions record a known set of startup files, so a tool from
+        # another uv is refused even when its files match no startup file at all.
+        config = tool / "pyvenv.cfg"
+        config.write_text(re.sub(r"(?m)^uv = .*$", "uv = 0.13.13", config.read_text()))
+        for name in ("_virtualenv.pth", "_virtualenv.py"):
+            (packages / name).unlink(missing_ok=True)
     verify = getattr(distribution, "verify_installed_payload", None)
     assert callable(verify), "Installed bytes need an independent check before application execution."
     if fault != "none":
@@ -302,7 +314,7 @@ def test_installed_bytes_are_checked_before_running_the_command(native_installat
     )
 
 
-def _install(bundle, state, *, replace=False):
+def _install(bundle, state, *, replace=False, earlier_home=None):
     root, manifest, archive = bundle
     uv, home, environment = state
     install = getattr(distribution, "install_verified_bundle", None)
@@ -317,6 +329,7 @@ def _install(bundle, state, *, replace=False):
         source_sha=manifest.source_sha,
         source_ref=manifest.source_ref,
         replace=replace,
+        earlier_home=earlier_home,
         environment=environment,
     )
 
@@ -531,6 +544,345 @@ def test_native_repair_refuses_unknown_startup_files_before_uv(bundle, native_st
         _install(bundle, native_state, replace=True)
     assert not marker.exists()
     assert (packages / "extra.pth").exists()
+
+
+def _packages(tool):
+    python = f"{sys.version_info.major}.{sys.version_info.minor}"
+    return tool / ("Lib/site-packages" if os.name == "nt" else f"lib/python{python}/site-packages")
+
+
+def _helper_subprocess(run):
+    """The helper's view of subprocess with another run, leaving the shared module unchanged."""
+    return SimpleNamespace(**{**vars(subprocess), "run": run})
+
+
+def _synthetic_tool(tools, *, home, wheel, creator="0.13.14", startup=None, configuration=None):
+    """A tool environment in the shape a qualified uv records, written without running uv."""
+    tool = tools / "siteops"
+    metadata = _packages(tool) / "siteops-1.0.dist-info"
+    metadata.mkdir(parents=True)
+    lines = [
+        f"home = {home}", "include-system-site-packages = false",
+        "version_info = {}.{}.{}".format(*sys.version_info[:3]),
+    ]
+    if creator is not None:
+        lines.append(f"uv = {creator}")
+    (tool / "pyvenv.cfg").write_text("\n".join(configuration or lines) + "\n", encoding="utf-8")
+    (tool / "uv-receipt.toml").write_text("[tool]\n", encoding="utf-8")
+    (metadata / "direct_url.json").write_text(
+        json.dumps({"url": Path(wheel).absolute().as_uri()}), encoding="utf-8",
+    )
+    for name, content in (startup or {}).items():
+        (_packages(tool) / name).write_bytes(content)
+    return tool
+
+
+@pytest.fixture
+def synthetic_state(bundle, tmp_path, monkeypatch):
+    """Storage and a stand-in uv for checks that must finish before uv runs."""
+    root, manifest, _ = bundle
+    home = tmp_path / "synthetic"
+    for name in ("tools", "bin"):
+        (home / name).mkdir(parents=True)
+    uv = home / "uv.exe"
+    uv.write_bytes(b"never executed")
+    calls = []
+
+    def run(arguments, **kwargs):
+        calls.append(arguments)
+        pytest.fail("uv ran before the checks finished.")
+
+    # Only the helper's subprocess name changes, never the shared module that pytest uses too.
+    monkeypatch.setattr(distribution, "subprocess", _helper_subprocess(run))
+    return SimpleNamespace(
+        state=(uv, home, {}), tools=home / "tools", wheel=root / manifest.application_wheel,
+        selected=Path(sys._base_executable).parent, earlier=home / "earlier-runtime", calls=calls,
+    )
+
+
+# The bytes uv 0.12.20 writes into _virtualenv.pth.
+_PTH_0_12_20 = b"import _virtualenv"
+
+
+@pytest.mark.parametrize(("creator", "startup"), [
+    ("0.12.20", {"_virtualenv.pth": _PTH_0_12_20, "_virtualenv.py": b"# a stand-in for the creator's module\n"}),
+    ("0.13.14", {}),
+])
+def test_helper_accepts_each_qualified_creator_shape(bundle, synthetic_state, monkeypatch, creator, startup):
+    root, manifest, _ = bundle
+    module = startup.get("_virtualenv.py")
+    if module:
+        monkeypatch.setitem(
+            distribution._UV_CREATORS["0.12.20"], "_virtualenv.py", hashlib.sha256(module).hexdigest(),
+        )
+    tool = _synthetic_tool(
+        synthetic_state.tools, home=synthetic_state.selected, wheel=synthetic_state.wheel,
+        creator=creator, startup=startup,
+    )
+    assert distribution._uv_matches_selection(tool, root, manifest) is True
+
+
+@pytest.mark.parametrize("creator", ["0.13.13", "0.12.19", None, "duplicate"])
+def test_helper_refuses_an_unknown_creator_before_uv(bundle, synthetic_state, creator):
+    root, manifest, _ = bundle
+    configuration = None
+    if creator == "duplicate":
+        configuration = [f"home = {synthetic_state.selected}", "uv = 0.13.14", "uv = 0.13.14"]
+    tool = _synthetic_tool(
+        synthetic_state.tools, home=synthetic_state.selected, wheel=synthetic_state.wheel,
+        creator=creator, configuration=configuration,
+    )
+    for check in (
+        lambda: distribution._uv_matches_selection(tool, root, manifest),
+        lambda: distribution.verify_installed_payload(
+            root, manifest, tool, python="{}.{}".format(*sys.version_info[:2]),
+            platform="windows-x86_64" if os.name == "nt" else "linux-x86_64",
+        ),
+        lambda: _install(bundle, synthetic_state.state, replace=True),
+    ):
+        with pytest.raises(distribution.DistributionError) as refused:
+            check()
+        assert not isinstance(refused.value, distribution.InstallationError)
+    assert synthetic_state.calls == []
+
+
+@pytest.mark.parametrize(("creator", "startup"), [
+    # A uv that writes no startup files leaves no room for one named like another creator's.
+    pytest.param("0.13.14", {"_virtualenv.pth": _PTH_0_12_20}, id="planted-pth"),
+    pytest.param("0.13.14", {"_virtualenv.py": b"import os\n"}, id="planted-module"),
+    pytest.param("0.12.20", {"_virtualenv.pth": b"import _virtualenv; import os", "_virtualenv.py": b""},
+                 id="changed-pth"),
+    pytest.param("0.13.14", {"extra.pth": b"import os\n"}, id="extra-pth"),
+    pytest.param("0.13.14", {"sitecustomize.py": b""}, id="sitecustomize"),
+    pytest.param("0.13.14", {"usercustomize.py": b""}, id="usercustomize"),
+])
+def test_helper_refuses_startup_files_the_creator_does_not_write_before_uv(
+    bundle, synthetic_state, creator, startup,
+):
+    tool = _synthetic_tool(
+        synthetic_state.tools, home=synthetic_state.selected, wheel=synthetic_state.wheel,
+        creator=creator, startup=startup,
+    )
+    for replace in (False, True):
+        with pytest.raises(distribution.InstallationError, match="unrecognized Python startup files") as refused:
+            _install(bundle, synthetic_state.state, replace=replace)
+        assert refused.value.exit_code == 4
+    assert synthetic_state.calls == []
+    assert all((_packages(tool) / name).exists() for name in startup)
+
+
+@pytest.mark.parametrize(("values", "earlier"), [
+    (["uv", "tools", "bin"], None),
+    (["uv", "tools", "bin", "-"], None),
+    (["uv", "tools", "bin", "earlier"], "earlier"),
+    (["uv", "tools"], "refused"),
+    (["uv", "tools", "bin", "earlier", "extra"], "refused"),
+])
+@pytest.mark.parametrize("mode", ["install", "replace"])
+def test_helper_takes_three_or_four_installation_values(bundle, tmp_path, monkeypatch, capsys, mode, values, earlier):
+    root, manifest, archive = bundle
+    paths = [value if value == "-" else str(tmp_path / value) for value in values]
+    recorded = []
+
+    def record(*args, **kwargs):
+        recorded.append(kwargs)
+        return manifest
+
+    monkeypatch.setattr(distribution, "install_verified_bundle", record)
+    monkeypatch.setattr(sys, "argv", [
+        "siteops-install.py", mode, str(archive), str(root),
+        manifest.repository, manifest.source_sha, manifest.source_ref, *paths,
+    ])
+    if earlier == "refused":
+        with pytest.raises(SystemExit, match="failed validation"):
+            distribution.main()
+        assert recorded == []
+        return
+    distribution.main()
+    assert json.loads(capsys.readouterr().out)["version"] == manifest.version
+    assert recorded[0]["replace"] is (mode == "replace")
+    assert recorded[0]["earlier_home"] == (None if earlier is None else tmp_path / earlier)
+
+
+@pytest.mark.parametrize("earlier", ["relative", "selected"])
+def test_helper_refuses_an_unusable_earlier_home(bundle, synthetic_state, earlier):
+    selected = Path("earlier-runtime") if earlier == "relative" else synthetic_state.selected
+    with pytest.raises(distribution.DistributionError, match="earlier runtime"):
+        _install(bundle, synthetic_state.state, earlier_home=selected)
+    assert synthetic_state.calls == []
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_helper_refuses_a_binding_to_neither_runtime_before_uv(bundle, synthetic_state, replace):
+    _synthetic_tool(
+        synthetic_state.tools, home=synthetic_state.tools.parent / "third-runtime",
+        wheel=synthetic_state.wheel,
+    )
+    with pytest.raises(distribution.InstallationError, match="installed runtime differs"):
+        _install(bundle, synthetic_state.state, replace=replace, earlier_home=synthetic_state.earlier)
+    assert synthetic_state.calls == []
+
+
+def test_helper_refuses_another_selection_on_the_earlier_runtime_without_replace(bundle, synthetic_state):
+    _synthetic_tool(
+        synthetic_state.tools, home=synthetic_state.earlier,
+        wheel=synthetic_state.tools.parent / "other-selection.whl",
+    )
+    with pytest.raises(distribution.InstallationError, match="replace") as refused:
+        _install(bundle, synthetic_state.state, earlier_home=synthetic_state.earlier)
+    assert refused.value.exit_code == 2
+    assert synthetic_state.calls == []
+
+
+def test_helper_rebuilds_on_the_selected_runtime_when_bound_to_the_earlier_one(
+    bundle, synthetic_state, monkeypatch,
+):
+    tool = _synthetic_tool(synthetic_state.tools, home=synthetic_state.earlier, wheel=synthetic_state.wheel)
+    calls = []
+    monkeypatch.setattr(distribution, "subprocess", _helper_subprocess(
+        lambda arguments, **kwargs: calls.append(arguments) or subprocess.CompletedProcess(arguments, 0),
+    ))
+    # A uv that leaves the earlier binding in place does not complete the move.
+    with pytest.raises(distribution.InstallationError, match="installed runtime differs"):
+        _install(bundle, synthetic_state.state, earlier_home=synthetic_state.earlier)
+    assert len(calls) == 1
+    assert "--reinstall" in calls[0]
+    assert calls[0][calls[0].index("--python") + 1] == sys._base_executable
+    assert f"home = {synthetic_state.earlier}" in (tool / "pyvenv.cfg").read_text(encoding="utf-8")
+
+
+def _bind_to_earlier(tool: Path, earlier: Path) -> None:
+    """Bind the tool to an earlier runtime, as a tool built on that runtime is."""
+    configuration = tool / "pyvenv.cfg"
+    configuration.write_text("\n".join(
+        f"home = {earlier}" if line.startswith("home =") else line
+        for line in configuration.read_text(encoding="utf-8").splitlines()
+    ) + "\n", encoding="utf-8")
+    # On POSIX the environment's interpreters are links to the runtime, and uv reads them first.
+    if os.name != "nt":
+        for link in (tool / "bin").glob("python*"):
+            if link.is_symlink():
+                link.unlink()
+                link.symlink_to(earlier / "python3")
+
+
+def test_native_move_rebuilds_a_tool_bound_to_the_earlier_runtime(bundle, native_state, monkeypatch):
+    _, manifest, _ = bundle
+    _install(bundle, native_state)
+    _, home, environment = native_state
+    earlier = home / "earlier-runtime"
+    _bind_to_earlier(home / "tools" / "siteops", earlier)
+    assert _install(bundle, native_state, earlier_home=earlier).version == manifest.version
+    assert distribution._uv_runtime_binding(home / "tools" / "siteops") is False
+    command = home / "bin" / ("siteops.exe" if os.name == "nt" else "siteops")
+    observed = subprocess.run(
+        [str(command), "--version"], env=environment, capture_output=True, text=True, timeout=30,
+    )
+    assert observed.returncode == 0 and observed.stdout.strip() == f"siteops {manifest.version}"
+    # Bound to the selected runtime, the same selection is verified without uv.
+    with monkeypatch.context() as patch:
+        patch.setattr(distribution, "subprocess", _helper_subprocess(
+            lambda *args, **kwargs: pytest.fail("A verified installation reached uv."),
+        ))
+        assert _install(bundle, native_state, earlier_home=earlier).version == manifest.version
+
+
+def test_native_pinned_uv_moves_a_tool_that_the_previous_uv_created(bundle, native_state):
+    _, manifest, _ = bundle
+    _, home, environment = native_state
+    _install(bundle, (native_uv(previous=True), home, environment))
+    tool = home / "tools" / "siteops"
+    configuration = tool / "pyvenv.cfg"
+
+    def creator():
+        lines = configuration.read_text(encoding="utf-8").splitlines()
+        hooks = sorted(path.name for path in _packages(tool).glob("_virtualenv.*"))
+        return [line for line in lines if line.startswith("uv = ")], hooks
+
+    assert creator() == (["uv = 0.12.20"], ["_virtualenv.pth", "_virtualenv.py"])
+    # The pinned uv verifies the same selection on the same runtime without rebuilding it.
+    assert _install(bundle, native_state).version == manifest.version
+    assert creator() == (["uv = 0.12.20"], ["_virtualenv.pth", "_virtualenv.py"])
+    earlier = home / "earlier-runtime"
+    _bind_to_earlier(tool, earlier)
+    assert _install(bundle, native_state, earlier_home=earlier).version == manifest.version
+    assert creator() == (["uv = 0.13.14"], [])
+    command = home / "bin" / ("siteops.exe" if os.name == "nt" else "siteops")
+    observed = subprocess.run(
+        [str(command), "--version"], env=environment, capture_output=True, text=True, timeout=30,
+    )
+    assert observed.returncode == 0 and observed.stdout.strip() == f"siteops {manifest.version}"
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("same", 0), ("other", 2), ("startup", 4), ("missing", 5), ("partial", 5),
+    ("relative", "failed validation"), ("count", "failed validation"),
+])
+def test_helper_selection_check_reports_the_installed_selection_without_uv(
+    bundle, synthetic_state, monkeypatch, capsys, case, expected,
+):
+    root, manifest, archive = bundle
+    if case != "missing":
+        _synthetic_tool(
+            synthetic_state.tools, home=synthetic_state.earlier,
+            wheel=synthetic_state.tools.parent / "other.whl" if case == "other" else synthetic_state.wheel,
+            startup={"extra.pth": b""} if case == "startup" else None,
+        )
+    if case == "partial":
+        # A uv change stopped by a running command can leave the tool without its packages.
+        shutil.rmtree(_packages(synthetic_state.tools / "siteops"))
+    tools = "tools" if case == "relative" else str(synthetic_state.tools)
+    values = [tools, "extra"] if case == "count" else [tools]
+    monkeypatch.setattr(sys, "argv", [
+        "siteops-install.py", "selection", str(archive), str(root),
+        manifest.repository, manifest.source_sha, manifest.source_ref, *values,
+    ])
+    if expected == 0:
+        distribution.main()
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            distribution.main()
+        if isinstance(expected, int):
+            assert stopped.value.code == expected
+        else:
+            assert expected in str(stopped.value.code)
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert ("Use --replace" in output.err) is (case == "other")
+    assert ("uv tool uninstall siteops after review and retry" in output.err) is (expected == 5)
+    assert synthetic_state.calls == []
+
+
+@pytest.mark.parametrize("stage", ["command", "packages", "uv"])
+@pytest.mark.parametrize("replace", [False, True])
+def test_helper_reports_an_incomplete_tool_with_the_uninstall_remedy(
+    bundle, synthetic_state, monkeypatch, stage, replace,
+):
+    tool = _synthetic_tool(synthetic_state.tools, home=synthetic_state.earlier, wheel=synthetic_state.wheel)
+    if stage == "command":
+        # The exposed command remains while the tool's own copy is gone.
+        command = synthetic_state.tools.parent / "bin" / ("siteops.exe" if os.name == "nt" else "siteops")
+        command.write_bytes(b"exposed command")
+    elif stage == "packages":
+        shutil.rmtree(_packages(tool))
+    else:
+        calls = []
+        monkeypatch.setattr(distribution, "subprocess", _helper_subprocess(
+            lambda arguments, **kwargs: calls.append(arguments) or subprocess.CompletedProcess(arguments, 2),
+        ))
+    with pytest.raises(distribution.InstallationError, match="uv tool uninstall siteops after review") as refused:
+        _install(bundle, synthetic_state.state, replace=replace, earlier_home=synthetic_state.earlier)
+    assert refused.value.exit_code == 5
+    if stage != "uv":
+        assert synthetic_state.calls == []
+    else:
+        assert len(calls) == 1
+
+
+def test_helper_parses_with_python_3_10_grammar():
+    # The selection check runs on the runtime a tool is bound to, which can still be CPython 3.10.
+    source = (SCRIPTS / "siteops_distribution.py").read_text(encoding="utf-8")
+    ast.parse(source, feature_version=(3, 10))
 
 
 def test_verified_install_ignores_package_policy_overrides(bundle, native_state):

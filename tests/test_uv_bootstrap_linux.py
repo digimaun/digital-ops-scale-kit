@@ -18,10 +18,13 @@ from tests import native_bundle
 from tests.native_bundle import bundle_factory as bundle_factory
 from tests.native_bundle import publish_assets
 from tests.native_uv_consumers import (
+    LINUX_MOVED_PYTHON_SHA256,
     LINUX_PREVIOUS_PYTHON_SHA256,
+    LINUX_PREVIOUS_UV_ARCHIVE_SHA256,
     LINUX_PYTHON_SHA256,
     LINUX_UV_ARCHIVE_SHA256,
     MANAGED_PYTHON,
+    MOVED_PYTHON,
     PREVIOUS_PYTHON,
     _unavailable,
 )
@@ -63,7 +66,7 @@ def main():
 
 
 @pytest.fixture(scope="module")
-def native_inputs() -> dict[str, Path]:
+def native_inputs(tmp_path_factory) -> dict[str, Path]:
     """Return the pinned uv archive and the exact managed CPython archive."""
     selected = {}
     for name, digest in (
@@ -80,25 +83,39 @@ def native_inputs() -> dict[str, Path]:
     for tool in ("openssl", "python3", "tar"):
         if shutil.which(tool) is None:
             _unavailable(f"The Linux bootstrap harness needs {tool}.")
-    # uv verifies a downloaded runtime against the digest built into the pinned uv.
-    embedded = _embedded_python_digest(selected["SITEOPS_TEST_UV_ARCHIVE"])
-    if embedded != LINUX_PYTHON_SHA256:
+    # uv verifies a downloaded runtime against the digest it records for the build its download list
+    # names, so the fixture archive must be that build.
+    url = _pinned_python_url(selected["SITEOPS_TEST_UV_ARCHIVE"], tmp_path_factory.mktemp("pinned-uv"))
+    build = f"/cpython-{MANAGED_PYTHON}%2B{PYTHON_BUILD}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+    if url is None or not url.endswith(build):
         pytest.fail(
-            f"The pinned uv expects CPython {MANAGED_PYTHON} digest {embedded}, not the fixture "
-            "digest. Update the runtime fixture pins with the uv pin.",
+            f"The pinned uv downloads CPython {MANAGED_PYTHON} from {url}, not the fixture build. "
+            "Update the runtime fixture pins with the uv pin.",
         )
     return selected
 
 
-def _embedded_python_digest(uv_archive: Path) -> str | None:
-    """Read the pinned runtime's entry from the download list built into uv."""
+# The python-build-standalone release of the pinned runtime fixtures.
+PYTHON_BUILD = "20261201"
+
+
+def _pinned_python_url(uv_archive: Path, directory: Path) -> str | None:
+    """Return the download that the pinned uv's built-in list names for the pinned runtime."""
+    executable = directory / "uv"
     with tarfile.open(uv_archive, "r:gz") as archive:
-        executable = archive.extractfile("uv-x86_64-unknown-linux-gnu/uv").read()
-    key = f'"cpython-{MANAGED_PYTHON}-linux-x86_64-gnu":'.encode("ascii")
-    if executable.count(key) != 1:
+        executable.write_bytes(archive.extractfile("uv-x86_64-unknown-linux-gnu/uv").read())
+    executable.chmod(0o700)
+    result = subprocess.run(
+        [str(executable), "python", "list", f"cpython-{MANAGED_PYTHON}-linux-x86_64-gnu", "--all-platforms",
+         "--only-downloads", "--output-format", "json", "--no-config", "--offline"],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(directory), "UV_CACHE_DIR": str(directory / "cache")},
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    try:
+        entries = json.loads(result.stdout) if result.returncode == 0 else []
+    except ValueError:
         return None
-    entry = re.compile(rb"\{(?:[^{}]|\{[^{}]*\})*\}").match(executable, executable.index(key) + len(key))
-    return json.loads(entry.group()).get("sha256") if entry else None
+    return entries[0].get("url") if len(entries) == 1 and isinstance(entries[0], dict) else None
 
 
 @pytest.fixture
@@ -164,27 +181,30 @@ def test_linux_bootstrap_installs_through_native_uv_and_the_shipped_helper(
 
 
 @pytest.fixture(scope="module")
-def previous_archive() -> Path:
-    """Return the CPython archive that v1.0.0b7 bootstraps installed."""
-    value = os.environ.get("SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE")
-    path = Path(value) if value else None
-    if (path is None or not path.is_file()
-            or hashlib.sha256(path.read_bytes()).hexdigest() != LINUX_PREVIOUS_PYTHON_SHA256):
-        _unavailable("SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE must name the previous pinned Linux archive.")
-    return path
+def previous_archives() -> dict[str, str]:
+    """Return the uv and CPython archives that v1.0.0b7 bootstraps installed."""
+    selected = {}
+    for name, digest, setting in (
+        ("SITEOPS_TEST_UV_PREVIOUS_ARCHIVE", LINUX_PREVIOUS_UV_ARCHIVE_SHA256, "TEST_PREVIOUS_UV_ARCHIVE"),
+        ("SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE", LINUX_PREVIOUS_PYTHON_SHA256, "TEST_PREVIOUS_PYTHON_ARCHIVE"),
+        ("SITEOPS_TEST_UV_MOVED_PYTHON_ARCHIVE", LINUX_MOVED_PYTHON_SHA256, "TEST_MOVED_PYTHON_ARCHIVE"),
+    ):
+        value = os.environ.get(name)
+        path = Path(value) if value else None
+        if path is None or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            _unavailable(f"{name} must name the previous pinned Linux archive.")
+        selected[setting] = str(path)
+    return selected
 
 
 @linux_only
-def test_linux_existing_installation_keeps_its_runtime_beside_the_pinned_one(
+def test_linux_existing_installation_moves_to_the_newest_patch_release(
     tmp_path,
     published,
     native_inputs,
-    previous_archive,
+    previous_archives,
 ):
-    _harness(
-        tmp_path, "previous", SCRIPT, published, native_inputs,
-        TEST_PREVIOUS_PYTHON_ARCHIVE=str(previous_archive),
-    )
+    _harness(tmp_path, "previous", SCRIPT, published, native_inputs, **previous_archives)
 
 
 @linux_only
@@ -218,7 +238,8 @@ def _select_runtime(tmp_path: Path, run_uv: str) -> subprocess.CompletedProcess[
     text = SCRIPT.read_text(encoding="utf-8")
     functions = []
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file",
-                 "admit_runtime_tree", "provision_runtime", "select_runtime"):
+                 "admit_runtime_tree", "install_runtime", "runtime_failure", "provision_runtime",
+                 "admit_runtime", "admit_bound_runtime", "select_runtime"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
@@ -265,14 +286,19 @@ def test_linux_new_installation_uses_only_the_pinned_runtime(tmp_path, present, 
     _fake_runtime(source, MANAGED_PYTHON, tmp_path)
     tools.mkdir(mode=0o700)
     if bound:
+        # Each directory is created with its mode, which a 0002 login umask would otherwise widen.
         tool = tools / "siteops"
         tool.mkdir(mode=0o700)
+        (tool / "bin").mkdir(mode=0o700)
         configuration = tool / "pyvenv.cfg"
         configuration.write_text(
             f"home = {pydir}/cpython-{bound}-linux-x86_64-gnu/bin\nversion_info = {bound}\n",
             encoding="utf-8",
         )
         configuration.chmod(0o600)
+        (tool / "bin" / "python").symlink_to(
+            pydir / f"cpython-{bound}-linux-x86_64-gnu" / "bin" / f"python{bound.rpartition('.')[0]}",
+        )
     # The download source holds only the pinned runtime.
     result = _select_runtime(tmp_path, r"""
 run_uv() {
@@ -402,13 +428,223 @@ def test_linux_bootstrap_admits_uv_storage_and_runtime_before_execution():
     assert "python list" not in source
     runtime = re.search(r"(?ms)^prepare_runtime\(\) \{.*?^\}", source).group()
     assert runtime.index('admit_directory "${!name}" shared') < runtime.index("\n  select_uv\n")
-    assert runtime.index("\n  if $replace; then admit_bound_runtime; fi\n") < runtime.index(
-        "\n  select_runtime\n",
-    )
+    assert runtime.index("\n  select_uv\n") < runtime.index("\n  select_runtime\n")
     assert source.index("\nprepare_runtime\n") < source.index(
         'installer_helper="$(extract_installer_helper)"',
     )
-    selection = source.split("select_runtime() {", 1)[1].split("\n}\n", 1)[0]
-    assert selection.index('admit_runtime_tree "$pydir/cpython-$selected') < selection.index(
-        'identity="$("$python" -I -S -B',
+    admission = source.split("admit_runtime() {", 1)[1].split("\n}\n", 1)[0]
+    assert admission.index('admit_runtime_tree "$pydir/cpython-$version') < admission.index(
+        'identity="$("$admitted_python" -I -S -B',
     )
+    # Every managed interpreter runs first through that admission, and only there.
+    assert source.count('-c \'import sys; print(sys.implementation.name') == 1
+    selection = source.split("select_runtime() {", 1)[1].split("\n}\n", 1)[0]
+    steps = ['"home = "*)', "admit_bound_runtime\n", 'admit_runtime "$bound_version"']
+    assert [selection.index(step) for step in steps] == sorted(selection.index(step) for step in steps)
+    main = source.split('installer_helper="$(extract_installer_helper)"', 1)[1]
+    assert main.index('admit_file "$installer_helper" private') < main.index("\nselect_move\n") < main.index(
+        "\ncheck_payload ",
+    )
+    # A rebuild that uv did not finish stops with the uninstall remedy, as the gate does.
+    outcomes = main.split('case "$helper_status" in', 1)[1].split("\nesac\n", 1)[0]
+    assert '5) fail "The Site Ops tool is incomplete. Close every running siteops command' in outcomes
+    move = source.split("select_move() {", 1)[1].split("\n}\n", 1)[0]
+    steps = ["selection", 'readlink -- "$bin/siteops"', "install_runtime", 'admit_runtime "$target"', "Moving"]
+    assert [move.index(step) for step in steps] == sorted(move.index(step) for step in steps)
+
+
+def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool = False, install: str = "ok",
+                 present: bool = False, exposed: str = "own") -> subprocess.CompletedProcess[str]:
+    """Run the production move with a helper double, a uv double and fixture runtimes."""
+    tmp_path.chmod(0o700)
+    pydir = tmp_path / "python"
+    tools = tmp_path / "tools"
+    target = {"3.10": None, "3.11": MOVED_PYTHON, "3.12": "3.12.16", "3.13": "3.13.18", "3.14": MANAGED_PYTHON}[
+        bound.rpartition(".")[0]
+    ]
+    _fake_runtime(pydir, bound, tmp_path)
+    if target:
+        _fake_runtime(tmp_path / "source", target, tmp_path)
+        if present:
+            _fake_runtime(pydir, target, tmp_path)
+    (tools / "siteops" / "bin").mkdir(parents=True, mode=0o700)
+    (tmp_path / "bin").mkdir(mode=0o700)
+    if exposed == "own":
+        (tmp_path / "bin" / "siteops").symlink_to(tools / "siteops" / "bin" / "siteops")
+    elif exposed == "other":
+        (tmp_path / "bin" / "siteops").symlink_to(tmp_path / "elsewhere" / "siteops")
+    helper = tmp_path / "selection"
+    helper.write_text(
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{tmp_path}/selection.args"\nexit {status}\n', encoding="utf-8",
+    )
+    helper.chmod(0o755)
+    (tmp_path / "report").write_text(
+        f"error: Failed to install cpython-{target}-linux-x86_64-gnu\n"
+        "  cause: Failed to download https://private-source-detail.invalid/cpython.tar.gz\n",
+        encoding="utf-8",
+    )
+    source = SCRIPT.read_text(encoding="utf-8")
+    functions = []
+    for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "admit_runtime_tree",
+                 "runtime_patch", "install_runtime", "runtime_failure", "admit_runtime", "select_move"):
+        found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
+        assert found, f"The production {name} function is missing."
+        functions.append(found.group(0))
+    script = tmp_path / "move.sh"
+    script.write_text(
+        'set -euo pipefail\numask 077\nuid="$(id -u)"\nprivate_gid=""\n'
+        + "\n".join(functions)
+        + r"""
+fail() { printf 'FAIL: %s\n' "$1"; exit 1; }
+stage() { printf 'STAGE: %s\n' "$1"; }
+run_uv() {
+  printf '%s\n' "$*" >> "$TEST_ROOT/uv.log"
+  if [[ "$TEST_INSTALL" == ok ]]; then cp -R -- "$TEST_ROOT/source/cpython-$3-linux-x86_64-gnu" "$pydir/"
+  else cat -- "$TEST_ROOT/report" >&2; return 2; fi
+}
+pydir="$TEST_ROOT/python"
+tools="$TEST_ROOT/tools"
+bin="$TEST_ROOT/bin"
+staging="$TEST_ROOT/staging"
+mkdir -m 0700 "$staging"
+bound_version="$TEST_BOUND"
+bound_home="$pydir/cpython-$TEST_BOUND-linux-x86_64-gnu/bin"
+python="$bound_home/python${TEST_BOUND%.*}"
+installer_helper=helper.py
+archive="$TEST_ROOT/siteops-install.zip"
+bundle="$TEST_ROOT/bundle"
+repository=example/publisher
+engine_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+engine_ref=refs/heads/main
+replace="$TEST_REPLACE"
+# The helper runs on the bound runtime, here a double that reports the selection status.
+python="$TEST_ROOT/selection"
+select_move
+printf 'EARLIER %s\nPYTHON %s\n' "$earlier" "$python"
+""",
+        encoding="utf-8",
+    )
+    return subprocess.run(
+        ["bash", str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "TEST_ROOT": str(tmp_path), "TEST_BOUND": bound, "TEST_INSTALL": install,
+             "TEST_REPLACE": "true" if replace else "false"},
+    )
+
+
+@linux_only
+@pytest.mark.parametrize(("bound", "moved"), [
+    pytest.param(PREVIOUS_PYTHON, MOVED_PYTHON, id="previous"),
+    # Patch releases compare as numbers, so 9 is older than 18.
+    pytest.param("3.11.9", MOVED_PYTHON, id="numeric"),
+    pytest.param(MOVED_PYTHON, None, id="current"),
+    pytest.param("3.14.11", None, id="newer"),
+    pytest.param("3.10.20", None, id="no-row"),
+])
+def test_linux_move_is_upward_to_the_table_patch_only(tmp_path, bound, moved):
+    result = _select_move(tmp_path, bound)
+    assert result.returncode == 0, result.stdout + result.stderr
+    if moved is None:
+        assert result.stdout.splitlines() == ["EARLIER -", f"PYTHON {tmp_path}/selection"]
+        assert not (tmp_path / "selection.args").exists() and not (tmp_path / "uv.log").exists()
+        return
+    minor = moved.rpartition(".")[0]
+    assert result.stdout.splitlines() == [
+        f"STAGE: Provisioning uv-managed CPython {moved} without command aliases.",
+        f"STAGE: Moving the existing Site Ops installation from CPython {bound} to {moved}.",
+        f"EARLIER {tmp_path}/python/cpython-{bound}-linux-x86_64-gnu/bin",
+        f"PYTHON {tmp_path}/python/cpython-{moved}-linux-x86_64-gnu/bin/python{minor}",
+    ]
+    assert (tmp_path / "selection.args").read_text(encoding="utf-8").splitlines() == [
+        "-I", "-S", "-B", "helper.py", "selection", f"{tmp_path}/siteops-install.zip", f"{tmp_path}/bundle",
+        "example/publisher", "a" * 40, "refs/heads/main", f"{tmp_path}/tools",
+    ]
+    assert (tmp_path / "uv.log").read_text(encoding="utf-8") == f"python install {moved} --no-bin --no-registry\n"
+    assert {path.name for path in tmp_path.glob("ran-*")} == {f"ran-{moved}"}
+
+
+@linux_only
+@pytest.mark.parametrize(("status", "replace", "expected"), [
+    pytest.param(2, False, "FAIL: Another Site Ops selection is installed. Use --replace after review.", id="other"),
+    pytest.param(2, True, None, id="other-replace"),
+    pytest.param(4, True, "FAIL: The tool has unrecognized Python startup files.", id="startup-replace"),
+    pytest.param(5, True, "FAIL: The Site Ops tool is incomplete.", id="incomplete-replace"),
+    # An older helper refuses the selection operation, so it never reaches uv.
+    pytest.param(1, True, "FAIL: The bundle or installed payload failed validation.", id="older-helper-replace"),
+])
+def test_linux_move_waits_for_the_selection_before_any_download(tmp_path, status, replace, expected):
+    result = _select_move(tmp_path, PREVIOUS_PYTHON, status=status, replace=replace)
+    if expected is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"STAGE: Moving the existing Site Ops installation from CPython {PREVIOUS_PYTHON} to {MOVED_PYTHON}." in (
+            result.stdout
+        )
+        return
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1].startswith(expected)
+    assert "Provisioning" not in result.stdout and "Moving" not in result.stdout
+    assert not (tmp_path / "uv.log").exists() and not list(tmp_path.glob("ran-*"))
+
+
+@linux_only
+def test_linux_move_refuses_another_exposed_command_before_any_download(tmp_path):
+    result = _select_move(tmp_path, PREVIOUS_PYTHON, exposed="other")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == (
+        "FAIL: The exposed command belongs to another installation. Remove it with its original manager."
+    )
+    assert not (tmp_path / "uv.log").exists()
+
+
+@linux_only
+def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path):
+    result = _select_move(tmp_path, PREVIOUS_PYTHON, install="fail")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [
+        f"STAGE: Provisioning uv-managed CPython {MOVED_PYTHON} without command aliases.",
+        f"STAGE: Keep: CPython {PREVIOUS_PYTHON} for the existing Site Ops installation.",
+        f"STAGE: CPython {MOVED_PYTHON} could not be downloaded. Its runtime source, mirror or proxy could not be "
+        "reached or refused the request. Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, "
+        f"or prepare the runtime with uv python install {MOVED_PYTHON} --no-bin --no-registry, then retry.",
+        "EARLIER -",
+        f"PYTHON {tmp_path}/selection",
+    ]
+    assert "private-source-detail" not in result.stdout + result.stderr
+    assert not list(tmp_path.glob("ran-*"))
+
+
+@linux_only
+def test_linux_move_reuses_a_present_target_after_admission(tmp_path):
+    result = _select_move(tmp_path, PREVIOUS_PYTHON, present=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[0] == (
+        f"STAGE: Moving the existing Site Ops installation from CPython {PREVIOUS_PYTHON} to {MOVED_PYTHON}."
+    )
+    assert not (tmp_path / "uv.log").exists()
+
+
+@linux_only
+def test_linux_bound_interpreter_must_be_the_runtime_the_tool_records(tmp_path):
+    tmp_path.chmod(0o700)
+    pydir = tmp_path / "python"
+    _fake_runtime(pydir, PREVIOUS_PYTHON, tmp_path)
+    # A planted interpreter outside uv's Python directory, which the tool's bin/python names.
+    _fake_runtime(tmp_path / "outside", PREVIOUS_PYTHON, tmp_path)
+    (tmp_path / "ran-3.11.16").unlink(missing_ok=True)
+    tool = tmp_path / "tools" / "siteops"
+    for directory in (tool.parent, tool, tool / "bin"):
+        directory.mkdir(mode=0o700)
+    configuration = tool / "pyvenv.cfg"
+    configuration.write_text(
+        f"home = {pydir}/cpython-{PREVIOUS_PYTHON}-linux-x86_64-gnu/bin\nversion_info = {PREVIOUS_PYTHON}\n",
+        encoding="utf-8",
+    )
+    configuration.chmod(0o600)
+    (tool / "bin" / "python").symlink_to(
+        tmp_path / "outside" / f"cpython-{PREVIOUS_PYTHON}-linux-x86_64-gnu" / "bin" / "python3.11",
+    )
+    result = _select_runtime(tmp_path, 'run_uv() { printf "%s\\n" "$*" >> "$TEST_ROOT/uv.log"; }\n')
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == (
+        "FAIL: The current Site Ops tool uses an unsafe runtime. Inspect it before using uv tool uninstall siteops."
+    )
+    assert not list(tmp_path.glob("ran-*")) and not (tmp_path / "uv.log").exists()

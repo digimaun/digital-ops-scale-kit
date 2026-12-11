@@ -151,6 +151,15 @@ When the user's next message agrees, run the same last command again with
 `--replace` or `-Replace`. With that option, the installer reinstalls Site
 Ops even when the release matches, which also repairs it.
 
+If the installer printed a line that starts with `Keep: CPython`, the
+installation succeeded on its existing runtime because a newer patch release
+could not be installed. Show the user that line and the next one, which names
+the cause and its remedy.
+
+If the installer stops with `The Site Ops tool is incomplete.`, ask the user
+to close every running `siteops` command. Run `uv tool uninstall siteops` and
+the last command again only with their agreement.
+
 If the installer stops with any other error, show it and use the
 [installation problems guide](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/install-siteops.md#common-problems).
 Do not retry with different options without asking.

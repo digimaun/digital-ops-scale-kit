@@ -23,12 +23,15 @@ cleanup() {
 trap cleanup EXIT
 die() { printf 'Bootstrap harness: %s\n' "$1" >&2; exit 1; }
 real_python="$(command -v python3)"
-uv_url=https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-unknown-linux-gnu.tar.gz
-uv_sha=b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246
-python_version=3.14.7
+uv_url=https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz
+uv_sha=aa35db9db8270dfef02f15dd2d48fe54cfae0330e0ce96c1b20176fb8fcf5ad0
+python_version=3.14.10
 python_minor="${python_version%.*}"
-# The v1.0.0b7 bootstrap pinned this runtime, so its installations are bound to it.
+# The v1.0.0b7 bootstrap pinned this runtime and uv 0.12.20, so its installations are bound to it.
 previous_version=3.11.16
+# A rerun moves those installations to this patch release of the same minor version.
+moved_version=3.11.18
+previous_uv_sha=b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246
 first=(--release siteops/v1.0.0b1 --source-commit "$(printf 'a%.0s' {1..40})" --yes)
 second=(--release siteops/v1.0.0b2 --source-commit "$(printf 'b%.0s' {1..40})" --yes)
 first_version=1.0.0b1+build.1.1.gaaaaaaaaaaaa
@@ -102,9 +105,12 @@ case "$target" in
     printf 'opaque proof\n' > "$output" ;;
   "$release/siteops%2Fv1.0.0b"[12]/siteops-install.zip.attestation.jsonl)
     printf 'opaque proof\n' > "$output" ;;
-  https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-unknown-linux-gnu.tar.gz)
+  https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz)
     cp -- "$TEST_UV_ARCHIVE" "$output"
     if [[ "${TEST_TAMPER_UV:-0}" == 1 ]]; then printf 'x' >> "$output"; fi ;;
+  https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-unknown-linux-gnu.tar.gz)
+    [[ -f "${TEST_PREVIOUS_UV_ARCHIVE:-}" ]] || exit 22
+    cp -- "$TEST_PREVIOUS_UV_ARCHIVE" "$output" ;;
   *) echo "curl $target" >> "$TEST_LOGS/rejected"; exit 99 ;;
 esac
 SH
@@ -136,7 +142,7 @@ printf 'import pathlib\npathlib.Path(%s).touch()\n' "'$root/inject-ran'" > "$roo
 cp "$root/inject/sitecustomize.py" "$root/inject/siteops/__init__.py"
 
 tls="$root/tls"
-mkdir -p "$tls" "$root/mirror/20260924"
+mkdir -p "$tls" "$root/mirror/20261201" "$root/mirror/20260924"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=siteops-harness-authority \
   -keyout "$tls/ca.key" -out "$tls/ca.pem" -addext basicConstraints=critical,CA:TRUE \
   -addext keyUsage=critical,keyCertSign > /dev/null 2>&1
@@ -147,7 +153,7 @@ printf 'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage
 openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" \
   -CAcreateserial -days 1 -extfile "$tls/extensions" -out "$tls/server.pem" > /dev/null 2>&1
 cp -- "$TEST_PYTHON_ARCHIVE" \
-  "$root/mirror/20260924/cpython-$python_version+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+  "$root/mirror/20261201/cpython-$python_version+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
 "$real_python" -I - "$tls" "$root/mirror" "$logs/mirror" <<'PY' &
 import functools
 import http.server
@@ -198,7 +204,7 @@ fresh_home() {
   bootstrap_path="$doubles:$system"
 }
 reference_root="$root/references"
-if [[ "$scenario" == content ]]; then
+if [[ "$scenario" == content || "$scenario" == previous ]]; then
   [[ -f "${TEST_REFERENCED_ARCHIVE:-}" ]] || die "The referenced engine fixture is required."
   "$real_python" -I - "$reference_root" "$TEST_BUNDLE_ARCHIVE" "$TEST_REFERENCED_ARCHIVE" <<'PY'
 import hashlib
@@ -241,7 +247,8 @@ run_bootstrap() {
     TEST_BUNDLE_ARCHIVE="$TEST_BUNDLE_ARCHIVE" TEST_REPLACEMENT_ARCHIVE="$TEST_REPLACEMENT_ARCHIVE" \
     TEST_REFERENCED_ARCHIVE="${TEST_REFERENCED_ARCHIVE:-}" TEST_REFERENCE_ROOT="$reference_root" \
     TEST_REFERENCE_VERIFY="${reference_verify:-true}" TEST_NO_REFERENCE="${no_reference:-0}" \
-    TEST_UV_ARCHIVE="$TEST_UV_ARCHIVE" TEST_VERIFY="${verify:-true}" \
+    TEST_UV_ARCHIVE="$TEST_UV_ARCHIVE" TEST_PREVIOUS_UV_ARCHIVE="${TEST_PREVIOUS_UV_ARCHIVE:-}" \
+    TEST_VERIFY="${verify:-true}" \
     TEST_OLD_GH="${old_gh:-0}" TEST_TAMPER_UV="${tamper_uv:-0}" TEST_GETENT="${getent_mode:-}" "${extra[@]}" \
     bash "$bootstrap" --repository example/publisher "$@" > "$logs/$label.out" 2>&1
 }
@@ -385,12 +392,12 @@ scenario_root() {
   local private
   fresh_home root
   mkdir -p "$root/shared/data"
-  planted "$root/shared/data/siteops/tools/uv/0.12.20/uv" "$root/planted-ran"
+  planted "$root/shared/data/siteops/tools/uv/0.13.14/uv" "$root/planted-ran"
   chmod 0777 "$root/shared"
   extra=(XDG_DATA_HOME="$root/shared/data")
   refuses shared-root "private Site Ops data root" "${first[@]}"
   private="$root/private-data"
-  planted "$private/siteops/tools/uv/0.12.20/uv" "$root/planted-ran"
+  planted "$private/siteops/tools/uv/0.13.14/uv" "$root/planted-ran"
   ln -s "$private" "$root/linked-data"
   extra=(XDG_DATA_HOME="$root/linked-data")
   refuses linked-root "private Site Ops data root" "${first[@]}"
@@ -498,7 +505,7 @@ scenario_policy() {
   no_uv_download "Rejected uv policy"
   extra=()
   tamper_uv=1 refuses tampered-uv "The native uv archive differs from the selected release." "${first[@]}"
-  [[ ! -e "$data/tools/uv/0.12.20/uv" && ! -e "$bin/uv" && ! -e "$tools" && ! -s "$logs/mirror" ]] ||
+  [[ ! -e "$data/tools/uv/0.13.14/uv" && ! -e "$bin/uv" && ! -e "$tools" && ! -s "$logs/mirror" ]] ||
     die "A tampered uv archive was retained or executed."
 
   # Ambient uv and Python settings are removed rather than trusted.
@@ -535,7 +542,7 @@ scenario_tools() {
   succeeds other "${first[@]}"
   grep -qF "Keep: the other uv installation unchanged." "$logs/other.out" ||
     die "Another uv was not preserved."
-  [[ ! -e "$root/other-ran" && ! -e "$bin/uv" && -x "$data/tools/uv/0.12.20/uv" ]] ||
+  [[ ! -e "$root/other-ran" && ! -e "$bin/uv" && -x "$data/tools/uv/0.13.14/uv" ]] ||
     die "Another uv was executed or shadowed."
 
   fresh_home tools-open
@@ -548,11 +555,36 @@ scenario_tools() {
   grep -qF "Keep: the other uv installation unchanged." "$logs/open-qualified.out" ||
     die "A qualified uv in a writable directory was selected."
 
+  # Anything already at the maintenance location stays as it is and never runs.
   fresh_home tools-occupied
   planted "$bin/uv" "$root/occupied-ran"
-  refuses occupied "An unrelated uv command occupies the native maintenance location." "${first[@]}"
-  [[ ! -e "$root/occupied-ran" && ! -e "$tools/siteops" ]] ||
+  cp -- "$bin/uv" "$root/occupant"
+  succeeds occupied "${first[@]}"
+  grep -qF "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy." "$logs/occupied.out" ||
+    die "An occupied maintenance location was not reported."
+  [[ ! -e "$root/occupied-ran" ]] && cmp -s -- "$bin/uv" "$root/occupant" ||
     die "An unrelated maintenance uv was executed or replaced."
+  [[ "$(installed_version "$bin")" == "siteops $first_version" && -x "$data/tools/uv/0.13.14/uv" ]] ||
+    die "An occupied maintenance location stopped the installation."
+  fresh_home tools-occupied-link
+  planted "$root/link-target/uv" "$root/link-ran"
+  cp -- "$root/link-target/uv" "$root/link-occupant"
+  mkdir -p "$bin"
+  ln -s "$root/link-target/uv" "$bin/uv"
+  succeeds occupied-link "${first[@]}"
+  grep -qF "Keep: the other uv installation unchanged." "$logs/occupied-link.out" ||
+    die "A linked maintenance location was not reported."
+  [[ ! -e "$root/link-ran" && "$(readlink "$bin/uv")" == "$root/link-target/uv" ]] &&
+    cmp -s -- "$root/link-target/uv" "$root/link-occupant" ||
+    die "A linked maintenance uv was executed or replaced."
+  fresh_home tools-occupied-pinned
+  mkdir -p "$bin"
+  cp -- "$root/seed/uv" "$bin/uv"
+  chmod 0755 "$bin/uv"
+  succeeds occupied-pinned "${first[@]}"
+  ! grep -qF "Keep: the other uv installation unchanged." "$logs/occupied-pinned.out" ||
+    die "The pinned maintenance uv was reported as another installation."
+  [[ "$(sha256sum < "$bin/uv" | cut -d ' ' -f 1)" == "$uv_sha" ]] || die "The pinned maintenance uv changed."
 }
 scenario_runtime() {
   local concrete mirrored mislabeled
@@ -572,9 +604,14 @@ scenario_runtime() {
   chmod 0777 "$root/open-runtime"
   ln -sfn "$root/open-runtime/bin/python$python_minor" "$tools/siteops/bin/python"
   sed -i "s#^home = .*#home = $root/open-runtime/bin#" "$tools/siteops/pyvenv.cfg"
-  refuses bound-replace "The current Site Ops tool uses an unsafe runtime." "${first[@]}" --replace
+  refuses bound-replace "Inspect it or run uv tool uninstall siteops after review" "${first[@]}" --replace
   refuses bound-install "Inspect it or run uv tool uninstall siteops after review" "${first[@]}"
-  [[ ! -e "$root/bound-ran" ]] || die "An unadmitted tool runtime was executed."
+  # The recorded runtime is valid, but the tool's interpreter is planted outside uv's Python directory.
+  cp "$logs/original-pyvenv.cfg" "$tools/siteops/pyvenv.cfg"
+  mirrored="$(count "$logs/mirror")"
+  refuses planted-interpreter "The current Site Ops tool uses an unsafe runtime." "${first[@]}"
+  [[ ! -e "$root/bound-ran" && "$(count "$logs/mirror")" == "$mirrored" ]] ||
+    die "An unadmitted tool runtime was executed or a runtime was provisioned."
 
   fresh_home runtime-unsafe
   concrete="$pydir/cpython-$python_version-linux-x86_64-gnu"
@@ -601,7 +638,9 @@ scenario_runtime() {
   seed_runtime "$root/mislabeled"
   mislabeled="$python_minor.$(( ${python_version##*.} - 1 ))"
   mv -- "$root/mislabeled/cpython-$python_version-linux-x86_64-gnu" "$pydir/cpython-$mislabeled-linux-x86_64-gnu"
-  mkdir -p -m 0700 "$tools/siteops"
+  mkdir -p -m 0700 "$tools/siteops" "$tools/siteops/bin"
+  # The tool links to that runtime, as uv links it, so the runtime's own identity refuses the binding.
+  ln -s -- "$pydir/cpython-$mislabeled-linux-x86_64-gnu/bin/python$python_minor" "$tools/siteops/bin/python"
   printf 'home = %s\nversion_info = %s\n' "$pydir/cpython-$mislabeled-linux-x86_64-gnu/bin" "$mislabeled" \
     > "$tools/siteops/pyvenv.cfg"
   mirrored="$(count "$logs/mirror")"
@@ -618,51 +657,96 @@ uninstall() {
     > "$logs/$1.out" 2>&1 || die "Stock uv could not remove Site Ops."
 }
 scenario_previous() {
-  local configuration
-  [[ -f "${TEST_PREVIOUS_PYTHON_ARCHIVE:-}" ]] || die "The previous runtime archive is required."
+  local configuration identity mirrored mirror_path
+  [[ -f "${TEST_PREVIOUS_PYTHON_ARCHIVE:-}" && -f "${TEST_PREVIOUS_UV_ARCHIVE:-}" &&
+     -f "${TEST_MOVED_PYTHON_ARCHIVE:-}" ]] || die "The previous uv and the previous and moved runtime archives are required."
   cp -- "$TEST_PREVIOUS_PYTHON_ARCHIVE" \
     "$root/mirror/20260924/cpython-$previous_version+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-  # The emulated v1.0.0b7 bootstrap differs only by its pin, as the released one does.
-  sed "s/^  local pinned=$python_version\$/  local pinned=$previous_version/" "$bootstrap" \
-    > "$root/previous-bootstrap.sh"
-  grep -qxF "  local pinned=$previous_version" "$root/previous-bootstrap.sh" ||
+  mirror_path="$root/mirror/20261201/cpython-$moved_version+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+  # The emulated v1.0.0b7 bootstrap differs by its uv and runtime pins, as the released one does.
+  sed -e "s/^  local pinned=$python_version\$/  local pinned=$previous_version/" \
+    -e "s/0\.13\.14/0.12.20/g; s/$uv_sha/$previous_uv_sha/; s/\b39917176\b/50437584/" \
+    -e "s/\b17687260\b/19827214/g" \
+    -e "s/7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595/6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f/" \
+    "$bootstrap" > "$root/previous-bootstrap.sh"
+  grep -qxF "  local pinned=$previous_version" "$root/previous-bootstrap.sh" &&
+    [[ "$(grep -c "$previous_uv_sha\|50437584\|19827214\|6590717592ace991" "$root/previous-bootstrap.sh")" == 5 ]] &&
+    ! grep -q "0\.13\.14\|$uv_sha\|39917176\|17687260\|7102a7a8" "$root/previous-bootstrap.sh" ||
     die "The previous bootstrap could not be emulated."
   fresh_home previous
   bootstrap="$root/previous-bootstrap.sh" succeeds previous-install "${first[@]}"
-  [[ "$(count "$logs/mirror")" == 1 ]] && binding "$previous_version" ||
-    die "The previous bootstrap did not install on its own runtime."
-
-  # A new installation provisions the pinned runtime rather than reuse an older one.
-  uninstall previous-uninstall
-  succeeds new-beside-previous "${first[@]}"
-  [[ "$(count "$logs/mirror")" == 2 ]] && binding "$python_version" ||
-    die "A new installation did not provision and select the pinned runtime."
-  [[ -x "$pydir/cpython-$previous_version-linux-x86_64-gnu/bin/python${previous_version%.*}" ]] ||
-    die "A new installation changed the previous runtime."
-
-  # An existing installation keeps its runtime while the pinned one is present.
-  uninstall new-uninstall
-  bootstrap="$root/previous-bootstrap.sh" succeeds previous-again "${first[@]}"
-  binding "$previous_version" || die "The previous bootstrap did not reuse its own runtime."
+  [[ "$(count "$logs/mirror")" == 1 ]] && binding "$previous_version" &&
+    grep -qxF "uv = 0.12.20" "$tools/siteops/pyvenv.cfg" &&
+    [[ "$(sha256sum < "$bin/uv" | cut -d ' ' -f 1)" == "$previous_uv_sha" ]] ||
+    die "The previous bootstrap did not install on its own uv and runtime."
   configuration="$(sha256sum < "$tools/siteops/pyvenv.cfg")"
-  succeeds previous-repeat "${first[@]}"
-  [[ "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" ]] ||
-    die "Repeat installation changed the existing runtime binding."
-  succeeds previous-replace "${second[@]}" --replace
-  [[ "$(installed_version "$bin")" == "siteops $second_version" ]] && binding "$previous_version" ||
-    die "Replacement did not keep the existing runtime."
-  [[ "$(count "$logs/mirror")" == 2 ]] || die "An existing installation provisioned another runtime."
 
-  # Once that installation is removed, the next one uses the pinned runtime without a download.
+  # Another selection waits for --replace, before any download or move.
+  refuses other-selection "Another Site Ops selection is installed. Use --replace after review." "${second[@]}"
+  ! grep -qF "Moving" "$logs/other-selection.out" && [[ "$(count "$logs/mirror")" == 1 ]] ||
+    die "Another selection moved or provisioned a runtime before --replace."
+  # Unreachable and tampered runtime sources keep the installation on its runtime.
+  extra=(UV_PYTHON_INSTALL_MIRROR=https://127.0.0.1:9)
+  succeeds keep-unreachable "${first[@]}"
+  extra=()
+  grep -qF "Keep: CPython $previous_version for the existing Site Ops installation." "$logs/keep-unreachable.out" &&
+    grep -qF "CPython $moved_version could not be downloaded." "$logs/keep-unreachable.out" &&
+    [[ "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" ]] ||
+    die "An unreachable runtime source did not keep the installation."
+  cp -- "$TEST_PREVIOUS_PYTHON_ARCHIVE" "$mirror_path"
+  succeeds keep-tampered "${first[@]}"
+  grep -qF "Keep: CPython $previous_version for the existing Site Ops installation." "$logs/keep-tampered.out" &&
+    grep -qF "The downloaded CPython $moved_version archive did not match its expected digest" "$logs/keep-tampered.out" &&
+    [[ "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" &&
+       ! -e "$pydir/cpython-$moved_version-linux-x86_64-gnu" ]] ||
+    die "A tampered runtime did not keep the installation."
+  ! grep -qE '127\.0\.0\.1|[0-9a-f]{64}|cause:' "$logs/keep-unreachable.out" "$logs/keep-tampered.out" ||
+    die "Runtime source details were printed."
+  extra=(UV_PYTHON_INSTALL_MIRROR=http://127.0.0.1:9/python)
+  refuses http-mirror "Select an approved HTTPS Python runtime mirror." "${first[@]}"
+  extra=()
+
+  # The move rebuilds the tool with the pinned uv on the newest patch release of its minor version.
+  cp -- "$TEST_MOVED_PYTHON_ARCHIVE" "$mirror_path"
+  mirrored="$(count "$logs/mirror")"
+  succeeds move "${first[@]}"
+  grep -qF "Moving the existing Site Ops installation from CPython $previous_version to $moved_version." "$logs/move.out" &&
+    binding "$moved_version" && grep -qxF "uv = 0.13.14" "$tools/siteops/pyvenv.cfg" &&
+    [[ -z "$(find "$tools/siteops" -name '_virtualenv*' -print -quit)" &&
+       "$(count "$logs/mirror")" == "$((mirrored + 1))" &&
+       "$(installed_version "$bin")" == "siteops $first_version" ]] ||
+    die "A rerun did not move the installation to the newest patch release."
+  [[ -x "$pydir/cpython-$previous_version-linux-x86_64-gnu/bin/python${previous_version%.*}" ]] ||
+    die "The move removed the earlier runtime."
+  configuration="$(sha256sum < "$tools/siteops/pyvenv.cfg")"
+  identity="$(stat -c %i "$tools/siteops/pyvenv.cfg")"
+  succeeds move-repeat "${first[@]}"
+  ! grep -qF "Moving" "$logs/move-repeat.out" &&
+    [[ "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" &&
+       "$(stat -c %i "$tools/siteops/pyvenv.cfg")" == "$identity" ]] ||
+    die "A second rerun changed the moved installation."
+  succeeds moved-replace "${second[@]}" --replace
+  [[ "$(installed_version "$bin")" == "siteops $second_version" ]] && binding "$moved_version" ||
+    die "Replacement did not keep the moved runtime."
+
+  # A content release selects its engine on the bound runtime, then moves it.
+  fresh_home previous-content
+  bootstrap="$root/previous-bootstrap.sh" succeeds previous-content-install "${first[@]}"
+  binding "$previous_version" || die "The previous bootstrap did not install for the content release."
+  succeeds content-move --content-release v1.0.0b7 --source-commit "$(printf 'a%.0s' {1..40})" --yes
+  grep -qF "Moving the existing Site Ops installation from CPython $previous_version to $moved_version." \
+    "$logs/content-move.out" && binding "$moved_version" ||
+    die "A content release did not move the existing installation."
+
+  # Once that installation is removed, the next one uses the pinned runtime.
   uninstall previous-final-uninstall
   succeeds new-after-previous "${first[@]}"
-  [[ "$(count "$logs/mirror")" == 2 ]] && binding "$python_version" ||
-    die "A new installation beside the previous runtime did not use the pinned one."
+  binding "$python_version" || die "A new installation did not use the pinned runtime."
 }
 # A refused runtime download names its cause. The pinned uv carries the runtime's digest, so
 # a mirror cannot substitute other bytes.
 scenario_digest() {
-  local archive="$root/mirror/20260924/cpython-$python_version+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+  local archive="$root/mirror/20261201/cpython-$python_version+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
   fresh_home digest
   "$real_python" -I - "$TEST_PYTHON_ARCHIVE" "$archive" "python/bin/python$python_minor" \
     "$root/tampered-ran" "$python_version" <<'PY' || die "The tampered runtime archive could not be prepared."

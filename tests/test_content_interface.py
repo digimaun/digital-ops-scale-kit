@@ -321,6 +321,20 @@ def test_deploy_reports_a_package_interface_failure_as_a_run_result_for_typed_an
     assert "Error:" not in captured.err
 
 
+def test_browse_and_index_do_not_read_the_interface(root, monkeypatch, capsys):
+    def outcomes():
+        results = []
+        for command in (("browse", "--output", "json"), ("index", "--public", "--check")):
+            code = _cli(monkeypatch, "-w", str(root), *command)
+            results.append((code, capsys.readouterr().out))
+        return results
+
+    expected = outcomes()
+    (root / "contracts" / "content-interface.yaml").write_text("features: 7\n", encoding="utf-8")
+    assert outcomes() == expected
+    assert expected[0][0] == 0
+
+
 def test_the_engine_supports_the_package_feature():
     assert CONTENT_INTERFACE_FEATURE == "content-interface/v1" and CONTENT_INTERFACE_FEATURE in SUPPORTED_FEATURES
 
@@ -359,6 +373,13 @@ def test_a_package_without_an_interface_records_no_interface_feature(tmp_path):
     snapshot = _snapshot(tmp_path)
     shutil.rmtree(snapshot / "workspace" / "contracts")
     assert CONTENT_INTERFACE_FEATURE not in _build(snapshot, tmp_path / "widget.zip").metadata.required_features
+
+
+def test_a_package_whose_workspace_is_its_root_records_the_feature(tmp_path):
+    snapshot = tmp_path / "snapshot"
+    shutil.copytree(FIXTURE, snapshot)
+    inspection = _build(snapshot, tmp_path / "widget.zip", workspace=".")
+    assert CONTENT_INTERFACE_FEATURE in inspection.metadata.required_features
 
 
 def test_the_producer_refuses_an_invalid_interface_before_any_template_compiles(tmp_path):
@@ -405,23 +426,25 @@ def test_the_release_declaration_must_list_the_feature(tmp_path):
     _build(_snapshot(tmp_path / "listed"), tmp_path / "listed.zip", require_features=listed.require_listed_features)
 
 
-def _document(paths, features=("manifest/v1", package.COMPILED_TEMPLATE_FEATURE)):
+def _document(paths, features=("manifest/v1", package.COMPILED_TEMPLATE_FEATURE), workspace="workspace"):
     records = tuple(PayloadFile(path, "0" * 64, 1) for path in paths)
     return package.WorkspacePackage(
-        "example", "1", "revision", "workspace", ">=1.0.0b1,<2", features, records,
-        package.workspace_tree_digest(records, "workspace"), (),
+        "example", "1", "revision", workspace, ">=1.0.0b1,<2", features, records,
+        package.workspace_tree_digest(records, workspace), (),
     ).document()
 
 
-def test_a_package_carrying_an_interface_must_require_the_feature():
-    carrying = ("workspace/contracts/content-interface.yaml", "workspace/manifests/widget.yaml")
+@pytest.mark.parametrize("workspace", ["workspace", "."])
+def test_a_package_carrying_an_interface_must_require_the_feature(workspace):
+    prefix = "" if workspace == "." else workspace + "/"
+    carrying = (f"{prefix}contracts/content-interface.yaml", f"{prefix}manifests/widget.yaml")
     with pytest.raises(ArtifactError, match="content-interface/v1"):
-        package.WorkspacePackage.from_document(_document(carrying))
+        package.WorkspacePackage.from_document(_document(carrying, workspace=workspace))
     accepted = package.WorkspacePackage.from_document(_document(
-        carrying, ("manifest/v1", package.COMPILED_TEMPLATE_FEATURE, CONTENT_INTERFACE_FEATURE),
+        carrying, ("manifest/v1", package.COMPILED_TEMPLATE_FEATURE, CONTENT_INTERFACE_FEATURE), workspace,
     ))
     assert CONTENT_INTERFACE_FEATURE in accepted.required_features
-    package.WorkspacePackage.from_document(_document(("workspace/manifests/widget.yaml",)))
+    package.WorkspacePackage.from_document(_document((f"{prefix}manifests/widget.yaml",), workspace=workspace))
 
 
 @pytest.mark.parametrize("path", ["workspace/contracts/Content-Interface.yaml", "workspace/CONTRACTS/content-interface.yaml"])

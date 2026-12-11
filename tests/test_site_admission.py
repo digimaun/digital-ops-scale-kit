@@ -1,5 +1,6 @@
 """Site admission: renamed settings, listed values, the feature ratchet and the admitted Site's handoff."""
 
+import argparse
 import copy
 import itertools
 import json
@@ -8,6 +9,8 @@ import shutil
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import yaml
@@ -609,3 +612,58 @@ def test_answers_refused_under_their_new_name_are_refused_before_saving(root, tm
         "The Site written with each renamed setting under its new name would be refused. Site 'plant-a' sets "
         f"parameters.{VAULT} to a string. It takes a boolean."
     ) in " ".join(capsys.readouterr().err.split())
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_for_each_reads_a_renamed_property_through_its_old_name(root):
+    _interface(root, {"properties.sets": "none"}, [("properties.oldSets", "properties.sets")])
+    _write(root / "parameters" / "sets" / "one.yaml", {"widgetSize": 2})
+    manifest = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    manifest["parameters"] = [{"path": "parameters/sets/{{ item }}.yaml", "forEach": "{{ site.properties.oldSets }}"}]
+    _write(root / "manifests" / "widget.yaml", manifest)
+    _write(root / "sites" / "plant-a.yaml", _site(properties={"oldSets": ["one"]}))
+    result = Orchestrator(root).build_plan(root / "manifests" / "widget.yaml", intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _parameters(result.plan) == {"widgetSize": 2}
+
+
+def test_a_site_that_renamed_a_setting_does_not_share_resolved_parameters_with_one_that_did_not(root):
+    _write(root / "parameters" / "common.yaml", {"widgetName": f"grant-{{{{ site.parameters.{OLD} }}}}"})
+    manifest = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    manifest["parameters"] = ["parameters/common.yaml"]
+    _write(root / "manifests" / "widget.yaml", manifest)
+    orchestrator = Orchestrator(root)
+    manifest = orchestrator.load_manifest(root / "manifests" / "widget.yaml")
+
+    def admitted(parameters):
+        return orchestrator.admitted_site(Site(
+            "plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
+            parameters=parameters, required_features=(FEATURE,),
+        ))
+
+    renamed, native = admitted({OLD: True}), admitted({VAULT: True})
+    assert renamed.parameters == native.parameters
+    assert orchestrator._resolve_manifest_parameters(manifest, renamed)[0] == {"widgetName": "grant-True"}
+    # The Site that never used the old name has nothing for the reference to read.
+    assert orchestrator._resolve_manifest_parameters(manifest, native)[0] == {
+        "widgetName": f"grant-{{{{ site.parameters.{OLD} }}}}",
+    }
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_answers_that_read_a_resource_gain_the_feature_through_the_orchestrator(root, monkeypatch):
+    class Reader:
+        identity = SimpleNamespace(name="fake", version="1")
+
+    contract = MagicMock()
+    contract.resource_fields.return_value = []
+    contract.build_site.return_value = Site(
+        "plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", parameters={ALL: True},
+    )
+    monkeypatch.setattr(cli, "new_arm_reader", Reader)
+    arguments = argparse.Namespace(command="plan", input_file=None, input_values=["x=y"], read_resources=False)
+    site, reads = cli._resolve_typed_site(
+        contract, arguments, manifest_path=root / "manifests" / "widget.yaml", orchestrator=Orchestrator(root),
+    )
+    assert (site.required_features, reads) == ((FEATURE,), {"provider": {"name": "fake", "version": "1"},
+                                                            "resourceCount": 0})

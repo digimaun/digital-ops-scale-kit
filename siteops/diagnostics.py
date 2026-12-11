@@ -299,6 +299,9 @@ _RESOURCE_SUMMARIES = {
     "not-logged-in": "The current Azure CLI session is not signed in.",
     "subscription-missing": "The subscription is not visible to the current Azure account.",
     "cancelled": "The resource read was cancelled.",
+    "throttled": "Azure throttled the resource read.",
+    "server-error": "Azure reported a server error for the resource read.",
+    "tls-verification-disabled": "Azure CLI TLS certificate verification is turned off.",
     "failed": "The resource read failed.",
     "subscription-mismatch": "The resource conflicts with the Site subscription.",
     "resource-group-mismatch": "The resource conflicts with the required resource group.",
@@ -315,6 +318,12 @@ _RESOURCE_GUIDANCE = {
     "subscription-missing": (
         "The subscription is not visible to the account signed in to Azure CLI. "
         "Use an identity with read access to the required subscription."
+    ),
+    "throttled": "The read changed nothing. Wait a few minutes, then read the declared resource again.",
+    "server-error": "The read changed nothing. Read the declared resource again later.",
+    "tls-verification-disabled": (
+        "Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, then read the declared resource again. Behind a "
+        "proxy that inspects TLS, set REQUESTS_CA_BUNDLE to a bundle that holds the proxy's certificate."
     ),
     "nothing-to-read": (
         "Supply a declared resource ID with `--input` or `--input-file`, or omit `--read-resources`."

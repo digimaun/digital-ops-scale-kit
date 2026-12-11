@@ -49,8 +49,12 @@ _ERROR_TEXT = MappingProxyType(
             "run `az login` with an account that can access the subscription."
         ),
         "CANCELLED": "The ARM resource read was cancelled.",
-        "THROTTLED": "Azure throttled the ARM resource read. Wait, then retry.",
-        "SERVER_ERROR": "Azure reported a server error for the ARM resource read. Retry later.",
+        "THROTTLED": (
+            "Azure throttled the ARM resource read, which changed nothing. Wait a few minutes, then retry."
+        ),
+        "SERVER_ERROR": (
+            "Azure reported a server error for the ARM resource read, which changed nothing. Try again later."
+        ),
         "TLS_VERIFICATION_DISABLED": (
             "Site Ops does not read Azure while AZURE_CLI_DISABLE_CONNECTION_VERIFICATION is set, "
             "because Azure CLI then skips TLS certificate verification. Unset it. Behind a proxy "

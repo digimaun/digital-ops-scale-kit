@@ -13,7 +13,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from siteops import __version__, arm_resources, arm_resources_azure_cli, process_supervision
+from siteops import (
+    __version__,
+    arm_resources,
+    arm_resources_azure_cli,
+    azure_cli_errors,
+    process_supervision,
+)
 from siteops.arm_resources import (
     ArmResourceError,
     ArmResourceObservation,
@@ -2163,3 +2169,149 @@ def test_filters_match_every_field_ignoring_ascii_case_only():
     for invalid in ({}, {"name": 1}):
         with pytest.raises(ValueError):
             arm_resources.filter_items(items, invalid)
+
+
+# Azure CLI 2.70.0 and 2.94.1 wrote these, byte for byte, for a failed `az rest`
+# call against a loopback server answering each status, with an ARM error body
+# unless noted.
+def rest_form(reason, code=None, body=None):
+    text = body if body is not None else json.dumps({"error": {"code": code, "message": "Synthetic message."}})
+    return f"ERROR: {reason}({text})\n".encode() if text else f"ERROR: {reason}\n".encode()
+
+
+REST_FORMS = [
+    pytest.param(rest_form("Bad Request", "InvalidParameter"), "FAILED", id="400"),
+    pytest.param(rest_form("Unauthorized", "AuthenticationFailed"), "FAILED", id="401"),
+    pytest.param(
+        rest_form("Unauthorized", "InvalidAuthenticationToken")
+        + b"Interactive authentication is needed. Please run:\naz logout\naz login\n",
+        "NOT_LOGGED_IN", id="401-with-challenge",
+    ),
+    pytest.param(rest_form("Forbidden", "AuthorizationFailed"), "FORBIDDEN", id="403"),
+    pytest.param(rest_form("Not Found", "ResourceNotFound"), "NOT_FOUND", id="404"),
+    pytest.param(rest_form("Not Found", "ResourceGroupNotFound"), "NOT_FOUND", id="404-group"),
+    pytest.param(rest_form("Conflict", "Conflict"), "FAILED", id="409"),
+    pytest.param(rest_form("Too Many Requests", "TooManyRequests"), "THROTTLED", id="429"),
+    pytest.param(rest_form("Too Many Requests", "SubscriptionRequestsThrottled"), "THROTTLED", id="429-subscription"),
+    pytest.param(rest_form("Internal Server Error", "InternalServerError"), "SERVER_ERROR", id="500"),
+    pytest.param(
+        rest_form("Internal Server Error", body=json.dumps(
+            {"error": {"code": "InternalServerError", "message": "The resource was not found in a cache."}},
+        )),
+        "SERVER_ERROR", id="500-saying-not-found",
+    ),
+    pytest.param(rest_form("Bad Gateway", "BadGateway"), "SERVER_ERROR", id="502"),
+    pytest.param(rest_form("Service Unavailable", "ServiceUnavailable"), "SERVER_ERROR", id="503"),
+    pytest.param(rest_form("Gateway Timeout", "GatewayTimeout"), "SERVER_ERROR", id="504"),
+    pytest.param(rest_form("Internal Server Error", body="<html>Synthetic failure.</html>"), "SERVER_ERROR",
+                 id="500-not-json"),
+    pytest.param(rest_form("", "ServiceUnavailable"), "SERVER_ERROR", id="503-without-reason"),
+    pytest.param(rest_form("Bad Gateway", body=""), "SERVER_ERROR", id="502-without-body"),
+    pytest.param(
+        b"ERROR: The command failed with an unexpected error. Here is the traceback:\n"
+        b"ERROR: HTTPConnectionPool(host='127.0.0.1', port=<port>): Max retries exceeded with url: /x "
+        b"(Caused by NewConnectionError(\"Failed to establish a new connection\"))\nTraceback (most recent call last):\n",
+        "FAILED", id="connection-refused",
+    ),
+    pytest.param(
+        b"ERROR: HTTPSConnectionPool(host='127.0.0.1', port=<port>): Max retries exceeded with url: /x "
+        b"(Caused by SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify "
+        b"failed: self-signed certificate (_ssl.c:1085)')))\nCertificate verification failed. This typically "
+        b"happens when using Azure CLI behind a proxy that intercepts traffic with a self-signed certificate.\n",
+        "FAILED", id="untrusted-certificate",
+    ),
+]
+
+
+# What both versions wrote for `az resource show`, through the handler that reports an Azure SDK error.
+def sdk_form(code, message="Synthetic message."):
+    return f"ERROR: ({code}) {message}\nCode: {code}\nMessage: {message}\n".encode()
+
+
+SDK_FORMS = [
+    pytest.param(sdk_form("AuthorizationFailed"), "FORBIDDEN", id="403"),
+    pytest.param(sdk_form("ResourceNotFound"), "NOT_FOUND", id="404"),
+    pytest.param(sdk_form("ResourceGroupNotFound"), "NOT_FOUND", id="404-group"),
+    pytest.param(sdk_form("TooManyRequests"), "THROTTLED", id="429"),
+    pytest.param(sdk_form("SubscriptionRequestsThrottled"), "THROTTLED", id="429-subscription"),
+    pytest.param(sdk_form("InternalServerError"), "SERVER_ERROR", id="500"),
+    pytest.param(sdk_form("InternalServerError", "The resource was not found in a cache."), "SERVER_ERROR",
+                 id="500-saying-not-found"),
+    pytest.param(sdk_form("BadGateway"), "SERVER_ERROR", id="502"),
+    pytest.param(sdk_form("ServiceUnavailable"), "SERVER_ERROR", id="503"),
+    pytest.param(sdk_form("GatewayTimeout"), "SERVER_ERROR", id="504"),
+    pytest.param(b"ERROR: Operation returned an invalid status 'Internal Server Error'\n", "SERVER_ERROR",
+                 id="500-not-json"),
+]
+
+
+@pytest.mark.parametrize(("stderr", "code"), [*REST_FORMS, *SDK_FORMS])
+def test_each_recorded_azure_cli_failure_has_one_category(stderr, code):
+    assert azure_cli_errors.classify(stderr) == code
+
+
+@pytest.mark.parametrize(("stderr", "code"), SDK_FORMS)
+def test_a_failed_read_reports_its_category(controlled_process, stderr, code):
+    run, _, _, _ = controlled_process
+    run(FakeProcess(stderr=stderr, returncode=3 if code == "NOT_FOUND" else 1))
+    with pytest.raises(ArmResourceError) as error:
+        arm_resources_azure_cli.AzureCliArmReader().read(reference())
+    assert error.value.code == code
+    assert_safe(error, "Synthetic message.")
+
+
+@pytest.mark.parametrize(("stderr", "code"), REST_FORMS)
+def test_a_failed_list_call_reports_its_category(azure_cli, stderr, code):
+    azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, (1, b"", stderr))
+    with pytest.raises(ArmResourceError) as error:
+        list_extensions()
+    assert error.value.code == code and error.value.attempts == 2
+
+
+@pytest.mark.parametrize(("stderr", "code"), [
+    pytest.param(
+        b"ERROR: Too Many Requests(" + json.dumps({"error": {"code": "TooManyRequests"}}).encode() + b")\n",
+        "THROTTLED", id="429",
+    ),
+    pytest.param(b"ERROR: Service Unavailable\n", "SERVER_ERROR", id="503"),
+])
+def test_an_error_written_before_a_list_call_deadline_names_its_cause(controlled_process, monkeypatch, stderr, code):
+    run, _, _, _ = controlled_process
+    monkeypatch.setattr(arm_resources_azure_cli, "_CLI_TIMEOUT_SECONDS", 0.25)
+    process = run(FakeProcess(stderr=stderr, running=True))
+    process.stdin = io.BytesIO()
+    # The error is read before the clock can reach the deadline.
+    monkeypatch.setattr(process_supervision, "time", StepClock(lambda: process.stderr.closed))
+    with pytest.raises(ArmResourceError) as error:
+        list_extensions()
+    assert error.value.code == code and process.stopped
+
+
+@pytest.mark.parametrize(("value", "refused"), [
+    ("1", True), ("0", True), ("false", True), (" ", True), ("", False), (None, False),
+])
+def test_a_read_refuses_before_any_process_while_tls_verification_is_off(
+    controlled_process, monkeypatch, value, refused,
+):
+    run, calls, _, _ = controlled_process
+    monkeypatch.delenv("AZURE_CLI_DISABLE_CONNECTION_VERIFICATION", raising=False)
+    environment = {"PATH": "unchanged"}
+    if value is not None:
+        environment["AZURE_CLI_DISABLE_CONNECTION_VERIFICATION"] = value
+    built = []
+
+    def build():
+        built.append({**environment, "BUILT": str(len(built))})
+        return built[-1]
+
+    monkeypatch.setattr(arm_resources_azure_cli, "azure_cli_environment", build)
+    run(FakeProcess(response()))
+    if refused:
+        with pytest.raises(ArmResourceError) as error:
+            arm_resources_azure_cli.AzureCliArmReader().read(reference())
+        assert error.value.code == "TLS_VERIFICATION_DISABLED"
+        assert calls == []
+    else:
+        arm_resources_azure_cli.AzureCliArmReader().read(reference())
+        # The environment that was checked is the one Azure CLI gets.
+        assert len(built) == 1 and calls[0][1]["env"] == built[0]

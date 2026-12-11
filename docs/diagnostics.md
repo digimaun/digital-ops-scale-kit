@@ -373,6 +373,21 @@ read. Validation does not read Azure resources, so
 `inputs.resource.read-required` names that command, or
 `siteops inputs <manifest> --read-resources` to preview the Site.
 
+## inputs.resource.throttled
+## inputs.resource.server-error
+
+Azure throttled the read of a resource that an input names, or reported a
+server error for it. The read changed nothing, so run the command again after a
+few minutes. Azure CLI retries such a read itself, so when the condition
+persists the read can end as `inputs.resource.timeout` instead.
+
+## inputs.resource.tls-verification-disabled
+
+Site Ops reads no resource while `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION` is
+set, because Azure CLI then skips TLS certificate verification for any nonempty
+value. Unset it. Behind a proxy that inspects TLS, set `REQUESTS_CA_BUNDLE` to a
+certificate bundle that holds the proxy's certificate.
+
 ## Content source diagnostics
 
 These codes report a project, approved source or content cache problem that

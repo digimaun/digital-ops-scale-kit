@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
-from siteops import process_supervision
+from siteops import azure_cli_errors, process_supervision
 from siteops.arm_resources import (
     ArmResourceError,
     ArmResourceObservation,
@@ -48,50 +48,6 @@ _TLS_VARIABLE = "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION"
 # Azure CLI takes longer than this only to start, so a list starts no call with less left.
 _MIN_CALL_SECONDS = 1.0
 _VISIBLE_ASCII = re.compile(r"[!-~]+")
-_ERROR_CODES = (
-    (
-        # Azure CLI's local "Subscription '<id>' not found." includes the
-        # variant for an account that has tenant access only.
-        re.compile(
-            rb"SubscriptionNotFound|InvalidSubscriptionId|"
-            rb"subscription (?:'[^'\r\n]*' )?(?:was |is )?not found|"
-            rb"tenant-level account only",
-            re.IGNORECASE,
-        ),
-        "SUBSCRIPTION_MISSING",
-    ),
-    (
-        re.compile(
-            rb"az login|not logged in|not logged into|LoginRequired|"
-            rb"Please run ['\"]?az login",
-            re.IGNORECASE,
-        ),
-        "NOT_LOGGED_IN",
-    ),
-    (
-        re.compile(
-            rb"AuthorizationFailed|Forbidden|status code:\s*403|"
-            rb"does not have authorization",
-            re.IGNORECASE,
-        ),
-        "FORBIDDEN",
-    ),
-    (
-        re.compile(
-            rb"ResourceNotFound|ResourceGroupNotFound|status code:\s*404|"
-            rb"\bresource (?:was |is )?not found\b",
-            re.IGNORECASE,
-        ),
-        "NOT_FOUND",
-    ),
-)
-
-
-def _classify_cli_error(stderr: bytes) -> str:
-    for pattern, code in _ERROR_CODES:
-        if pattern.search(stderr):
-            return code
-    return "FAILED"
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -139,7 +95,7 @@ def _run_az(
         # The process tree has stopped. Azure CLI can write its error before
         # it exits, so a recognized error names the cause more accurately than
         # the deadline does.
-        code = _classify_cli_error(error.stderr or b"")
+        code = azure_cli_errors.classify(error.stderr or b"")
         raise ArmResourceError("TIMEOUT" if code == "FAILED" else code) from None
     except process_supervision.ProcessSupervisionError:
         raise ArmResourceError("FAILED") from None
@@ -152,7 +108,10 @@ class AzureCliArmReader:
     `az_path` is the absolute path of the Azure CLI to run, such as the one
     a plan bound. Without it, `az` comes from PATH for each call. A list
     reads the cloud's ARM origin once, when it first meets a `nextLink`, and
-    the reader keeps it for its later lists on any thread.
+    the reader keeps it for its later lists on any thread. A read or list
+    starts no process while the environment it gives Azure CLI sets
+    `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION`, which turns off TLS
+    certificate verification for any nonempty value.
     """
 
     identity = CapabilityProviderIdentity(
@@ -198,6 +157,9 @@ class AzureCliArmReader:
         )
         if parsed != ref:
             raise ArmResourceError("INVALID_ID")
+        environment = azure_cli_environment()
+        if _verification_disabled(environment):
+            raise ArmResourceError("TLS_VERIFICATION_DISABLED")
         tool = self._tool()
         argv = [
             tool,
@@ -213,9 +175,9 @@ class AzureCliArmReader:
             "json",
             "--only-show-errors",
         ]
-        return_code, stdout, stderr = _run_az(argv)
+        return_code, stdout, stderr = _run_az(argv, environment=environment)
         if return_code:
-            raise ArmResourceError(_classify_cli_error(stderr))
+            raise ArmResourceError(azure_cli_errors.classify(stderr))
         document = _json_document(stdout)
         if not isinstance(document, dict):
             raise ArmResourceError("INVALID_OBSERVATION")
@@ -238,15 +200,16 @@ class AzureCliArmReader:
         """List the children `request` names with `az rest`, and return them only once every page is read.
 
         The parent is read first, unless `verified_parent` is an earlier
-        observation of the same resource. Each call gets the definition's
-        per call bound or the time left. No call starts once
-        `stop_requested` is set, or with less than a second left before
-        `deadline` or the definition's own bound, which counts from this
-        call. Each request path reaches Azure CLI on stdin. A `nextLink` is
-        followed only within the cloud's ARM origin, the list's path and a
-        query of exactly `api-version` and the definition's continuation
-        parameter, whose value never repeats. Errors carry the number of
-        `az rest` calls the list started as `attempts`.
+        observation of the same resource. The list ends by the earlier of
+        `deadline`, a `time.monotonic()` value or None, and the definition's
+        own bound, which counts from this call. Each call gets the
+        definition's per call bound or the time left. No call starts once
+        `stop_requested` is set, or with less than a second left. Each
+        request path reaches Azure CLI on stdin. A `nextLink` is followed
+        only within the cloud's ARM origin, the list's path and a query of
+        exactly `api-version` and the definition's continuation parameter,
+        whose value never repeats. Errors carry the number of `az rest`
+        calls the list started as `attempts`.
         """
         listing: _Listing | None = None
         try:
@@ -444,5 +407,5 @@ class _Listing:
         self.bytes_left -= len(stdout)
         self.output_bytes += len(stdout)
         if return_code:
-            raise ArmResourceError(_classify_cli_error(stderr))
+            raise ArmResourceError(azure_cli_errors.classify(stderr))
         return _json_document(stdout)

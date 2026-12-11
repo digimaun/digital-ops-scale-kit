@@ -240,6 +240,18 @@ These need action only in uncommon cases.
   `%LOCALAPPDATA%\siteops\sources`. To keep such a source, delete its
   directory and repeat `siteops source enroll`. To pin such a project again,
   delete its `.siteops` directory and repeat `siteops project pin`.
+- `Site Ops does not read Azure while AZURE_CLI_DISABLE_CONNECTION_VERIFICATION is set`:
+  a read of a resource that an input names now stops while that variable
+  has a nonempty value, because Azure CLI then skips TLS certificate
+  verification. Unset it. Behind a proxy that inspects TLS, set
+  `REQUESTS_CA_BUNDLE` to a bundle that holds the proxy's certificate. The
+  code is
+  [`inputs.resource.tls-verification-disabled`](diagnostics.md#inputsresourcetls-verification-disabled).
+- `inputs.resource.throttled` and `inputs.resource.server-error`: a read of a
+  resource that an input names reports these codes when Azure throttles it
+  or reports a server error, in place of `inputs.resource.failed`. If your
+  automation matches `inputs.resource.failed`, match these too. See
+  [throttled reads](diagnostics.md#inputsresourcethrottled).
 - `Warning: new terminals run`: the PowerShell bootstrap now adds uv's
   command directory to your user PATH, and warns when another `siteops`
   would run first. Add `-NoModifyPath` to keep your saved PATH. See
@@ -996,7 +1008,7 @@ Find text from the message in the first column, then follow the link.
 | `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
-| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `CPython 3.14.7 could not be downloaded.`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `CPython 3.14.7 could not be downloaded.`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument`, `Cache paths need trusted ownership and access controls.`, `Site Ops does not read Azure while AZURE_CLI_DISABLE_CONNECTION_VERIFICATION is set`, `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |
 | `Azure CLI 2.70.0 or newer is required` or `A required local tool is unavailable` | v1.0.0b7 | [Azure CLI and local tools](#azure-cli-and-local-tools) |
 | `Noninteractive deployment requires --yes` | v1.0.0b7 | [Deployment confirmation](#deployment-confirmation) |

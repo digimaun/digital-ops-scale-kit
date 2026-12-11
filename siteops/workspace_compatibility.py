@@ -3,6 +3,7 @@
 
 """Validate the engine version range and the features shared by workspace authors and consumers."""
 
+import re
 import unicodedata
 from collections.abc import Iterable
 
@@ -24,6 +25,52 @@ SUPPORTED_FEATURES = frozenset({
 })
 MAX_REQUIRED_FEATURES = 64
 MAX_FEATURE_LENGTH = 128
+# An engine feature has no dot. A content feature adds a dotted namespace, so
+# content can never claim an engine feature and a refusal names the right remedy.
+ENGINE_FEATURE_PATTERN = re.compile(r"[a-z][a-z0-9-]*/v[1-9][0-9]*")
+CONTENT_FEATURE_PATTERN = re.compile(r"[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+/v[1-9][0-9]*")
+FEATURE_NAME_GUIDANCE = (
+    "Use lowercase names that start with a letter and end in a version, such as "
+    "step-reports/v1, with a dotted namespace for a content feature, such as "
+    "example.widget-control/v1."
+)
+
+
+def is_feature_name(value: object) -> bool:
+    """Whether a value is an engine or content feature name within the length limit."""
+    return isinstance(value, str) and len(value) <= MAX_FEATURE_LENGTH and bool(
+        ENGINE_FEATURE_PATTERN.fullmatch(value) or CONTENT_FEATURE_PATTERN.fullmatch(value)
+    )
+
+
+def is_content_feature(name: str) -> bool:
+    """Whether a valid feature name belongs to content rather than to the engine."""
+    return "." in name
+
+
+def site_feature_problem(features: object) -> str | None:
+    """Return why one Site file's `requiredFeatures` is malformed, or None when it is valid.
+
+    The list holds at most 64 unique engine or content feature names. A Site's
+    files together share the same bound, which the caller checks on the union.
+    """
+    if not isinstance(features, list):
+        return "must be a list of feature names"
+    if len(features) > MAX_REQUIRED_FEATURES:
+        return "lists more than 64 features"
+    if not all(is_feature_name(item) for item in features):
+        return "lists an invalid feature name"
+    if len(set(features)) != len(features):
+        return "lists a feature more than once"
+    return None
+
+
+def unsupported_engine_features(features: Iterable[str]) -> tuple[str, ...]:
+    """Return the engine features in a valid list that this engine lacks, in list order."""
+    return tuple(
+        feature for feature in features
+        if not is_content_feature(feature) and feature not in SUPPORTED_FEATURES
+    )
 
 
 def feature_inventory_problem(features: object) -> str | None:

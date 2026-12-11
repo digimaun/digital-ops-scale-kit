@@ -1118,8 +1118,10 @@ def _site_for_file(site: Site) -> dict[str, Any]:
         "apiVersion": "siteops/v1",
         "kind": "Site",
         "name": site.name,
-        "subscription": site.subscription,
     }
+    if site.required_features:
+        document["requiredFeatures"] = list(site.required_features)
+    document["subscription"] = site.subscription
     if site.resource_group:
         document["resourceGroup"] = site.resource_group
     document["location"] = site.location
@@ -2142,8 +2144,10 @@ def _site_document(site: Site) -> dict[str, Any]:
         "apiVersion": "siteops/v1",
         "kind": "Site",
         "name": site.name,
-        "subscription": site.subscription,
     }
+    if site.required_features:
+        resolved["requiredFeatures"] = list(site.required_features)
+    resolved["subscription"] = site.subscription
     if site.resource_group:
         resolved["resourceGroup"] = site.resource_group
     resolved["location"] = site.location
@@ -2367,6 +2371,10 @@ def cmd_sites(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
                 continue
 
         print(f"  {_content_text(site.name)}")
+        if site.required_features:
+            print(f"    requiredFeatures:{_origin_suffix(prov, 'requiredFeatures')}")
+            for feature in site.required_features:
+                print(f"      - {_yaml_value(feature)}")
         print(f"    subscription:   {_yaml_value(site.subscription)}{_origin_suffix(prov, 'subscription')}")
         if site.resource_group:
             print(

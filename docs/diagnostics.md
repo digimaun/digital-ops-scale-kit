@@ -45,10 +45,11 @@ does not name the key. See [duplicate keys](migrating.md#duplicate-keys).
 
 ## content.unknown-field
 
-Use a supported field in its correct container. A Site's operator metadata belongs
-in `labels` or `properties`. That advice does not apply to Manifest fields.
-Manifest fields, including step fields, are closed, so a field that a newer Site
-Ops engine added is refused rather than ignored. Unknown authored names are not published.
+Use a supported field in its correct container. Site and Manifest fields,
+including step fields, are closed, so a field that a newer Site Ops engine
+added is refused rather than ignored, and it needs that engine. Otherwise, a
+Site's operator metadata belongs in `labels` or `properties`. Unknown authored
+names are not published.
 See [Site fields](site-configuration.md#what-a-site-file-is-checked-against).
 
 ## content.site-selector-misplaced
@@ -62,6 +63,12 @@ deprecated Manifest alias. Renaming a Site field alone does not repair it.
 
 Use the type required by the configuration schema. Quote labels and other fields
 that must be text. See [Site fields](site-configuration.md#what-a-site-file-is-checked-against).
+
+A Site's `requiredFeatures` takes a list of feature names, at most 64 unique
+names across the Site's files. A name is lowercase, starts with a letter and
+ends in a version, such as `step-reports/v1`, with a dotted namespace for a
+content feature, such as `aio.role-assignment-control/v1`. Local output names
+the file. See [required features](site-configuration.md#required-features).
 
 ## content.required-value-empty
 
@@ -120,6 +127,22 @@ A Manifest, or a Manifest it includes, lists a `requiredFeatures` entry that
 this Site Ops engine does not support. Install the Site Ops engine that the
 content release names. The engine refuses each file before reading its steps,
 so nothing is deployed.
+
+## content.site-feature-unsupported
+
+A Site's `requiredFeatures` lists a feature that the selected content or the
+installed Site Ops engine does not provide. Nothing is deployed. Local output
+names the Site and the feature.
+
+- A content feature has a dot in its name, such as
+  `aio.role-assignment-control/v1`. Select a content release that provides it
+  with `siteops project pin` or `--source`.
+- An engine feature has no dot. Install the Site Ops engine that the content
+  release names. A Site that needs a newer engine fails to load, so a command
+  that loads every Site, such as one that selects Sites with `-l`, also
+  reports it when the Site is not selected.
+
+See [required features](site-configuration.md#required-features).
 
 ## content.step-type-unsupported
 

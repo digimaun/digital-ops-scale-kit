@@ -91,6 +91,7 @@ from siteops.models import (
     ParameterSource,
     SelectorParseError,
     Site,
+    SiteLayer,
     WaitStep,
     _normalize_site_identifier,
     _read_manifest_spec,
@@ -101,6 +102,8 @@ from siteops.models import (
     parse_selector,
     property_path_segments,
     read_property_path,
+    read_site_features,
+    without_site_features,
 )
 from siteops.planning import (
     STEP_OUTPUT_PATTERN,
@@ -176,6 +179,13 @@ from siteops.sanitize import (
     site_name_for_output,
 )
 from siteops.step_reports import publish_step_warnings
+from siteops.workspace_compatibility import (
+    FEATURE_NAME_GUIDANCE,
+    MAX_REQUIRED_FEATURES,
+    SUPPORTED_FEATURES,
+    is_content_feature,
+    is_feature_name,
+)
 from siteops.workspace_package import MaterializedPackageBinding
 
 logger = logging.getLogger(__name__)
@@ -1075,7 +1085,7 @@ class Orchestrator:
         # used only when no provenance dict is being recorded. With N
         # sites sharing one template, the template would otherwise be
         # parsed N times. Returns are deepcopied to keep callers safe.
-        self._inherited_data_cache: dict[Path, dict[str, Any]] = {}
+        self._inherited_data_cache: dict[Path, tuple[dict[str, Any], tuple[SiteLayer, ...]]] = {}
         self._extra_trusted_sites_dirs = self._normalize_extra_sites_dirs(
             extra_trusted_sites_dirs or []
         )
@@ -1672,13 +1682,53 @@ class Orchestrator:
             f"declared in {child_path}. Searched:\n  - {searched}"
         )
 
+    def _site_file_layer(self, data: Any, path: Path) -> tuple[Any, SiteLayer]:
+        """Check one Site file's features and return its data for the merge without them.
+
+        `requiredFeatures` is unioned across a Site's files rather than replaced
+        like other lists, so each file's list is read in that file's own shape
+        and the union is restored once every file has merged.
+        """
+        origin = self._origin_label(path)
+        features = read_site_features(data, origin, source=path)
+        layer = SiteLayer(origin, copy.deepcopy(data) if isinstance(data, dict) else {}, features, path)
+        return without_site_features(data), layer
+
+    def _attach_site_features(
+        self,
+        name: str,
+        merged: dict[str, Any],
+        layers: Iterable[SiteLayer],
+        prov: dict[str, str] | None,
+    ) -> dict[str, Any]:
+        """Restore the union of every file's `requiredFeatures` in the merged document's shape."""
+        layers = tuple(layers)
+        union = tuple(dict.fromkeys(feature for layer in layers for feature in layer.features))
+        if len(union) > MAX_REQUIRED_FEATURES:
+            raise ContentError(
+                f"Site '{name}' lists more than 64 features across its files. List at most 64 in total.",
+                code="content.invalid-type", subject="site", schema_field="requiredFeatures",
+            )
+        if not union:
+            return merged
+        if "spec" in merged:
+            # A malformed envelope is reported when the Site is built.
+            if not isinstance(merged["spec"], dict):
+                return merged
+            merged["spec"]["requiredFeatures"] = list(union)
+        else:
+            merged["requiredFeatures"] = list(union)
+        if prov is not None:
+            prov["requiredFeatures"] = ", ".join(layer.origin for layer in layers if layer.features)
+        return merged
+
     def _load_inherited_data(
         self,
         path: Path,
         seen: list[Path] | None = None,
         prov: dict[str, str] | None = None,
         sources: list[str] | None = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], tuple[SiteLayer, ...]]:
         """Load inherited site template with support for chained inheritance.
 
         Resolves the `inherits` field recursively, merging parent data first.
@@ -1699,11 +1749,13 @@ class Orchestrator:
                 bypasses the memo for the same reason `prov` does.
 
         Returns:
-            Merged data from inheritance chain (with metadata fields stripped)
+            Merged data from the inheritance chain, with metadata fields and
+            `requiredFeatures` stripped, and each file's layer in merge order.
 
         Raises:
             FileNotFoundError: If inherited file doesn't exist
-            ValueError: If circular inheritance is detected or kind is invalid
+            ValueError: If circular inheritance is detected, kind is invalid,
+                or a file's `requiredFeatures` is malformed or needs a later engine
         """
         if seen is None:
             seen = []
@@ -1715,11 +1767,13 @@ class Orchestrator:
             raise ValueError(f"Circular inheritance detected: {cycle_path}")
         seen.append(normalized)
 
-        # Cache hit returns a deep copy so callers may mutate freely.
+        # Cache hit returns a deep copy so callers may mutate freely. Layers
+        # are shared, since nothing changes them.
         # Skip cache when prov is supplied because each provenance call
         # mutates the caller's prov dict and is not idempotent.
         if prov is None and sources is None and normalized in self._inherited_data_cache:
-            return copy.deepcopy(self._inherited_data_cache[normalized])
+            cached, cached_layers = self._inherited_data_cache[normalized]
+            return copy.deepcopy(cached), cached_layers
 
         if not path.exists():
             raise FileNotFoundError(f"Inherited file not found: {path}")
@@ -1737,13 +1791,15 @@ class Orchestrator:
                 f"Cannot inherit from kind '{kind}' in {path}. "
                 f"Inherits parents must be SiteTemplate."
             )
+        data, layer = self._site_file_layer(data, path)
 
         # Handle chained inheritance
         if "inherits" in data:
             parent_path = self._resolve_inherits(path, data["inherits"])
-            parent_data = self._load_inherited_data(
+            parent_data, parent_layers = self._load_inherited_data(
                 parent_path, seen, prov=prov, sources=sources
             )
+            layers = (*parent_layers, layer)
             # Recorded after the parent, so the list reads in merge order.
             if sources is not None:
                 sources.append(self._origin_label(path))
@@ -1758,6 +1814,7 @@ class Orchestrator:
             else:
                 data = self._deep_merge(parent_data, child_data)
         else:
+            layers = (layer,)
             # Remove metadata fields from leaf template
             leaf_data = {k: v for k, v in data.items() if k not in ("kind", "apiVersion")}
             if sources is not None:
@@ -1771,17 +1828,17 @@ class Orchestrator:
                 data = leaf_data
 
         if prov is None and sources is None:
-            self._inherited_data_cache[normalized] = copy.deepcopy(data)
+            self._inherited_data_cache[normalized] = (copy.deepcopy(data), layers)
 
         logger.debug("Loaded inherited Site data." if is_redaction_enabled() else f"Loaded inherited data from: {path}")
-        return data
+        return data, layers
 
     def _load_site_data(
         self,
         name: str,
         prov: dict[str, str] | None = None,
         sources: list[str] | None = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], tuple[SiteLayer, ...]]:
         """Load and merge site data with inheritance and overlay support.
 
         Merge order (later overrides earlier):
@@ -1807,6 +1864,9 @@ class Orchestrator:
         not findable through any of the workspace indexes (built from the
         base file). Use `inherits:` or rename the base file instead.
 
+        `requiredFeatures` is the one list that every file adds to rather
+        than replaces, so a child cannot drop a feature its parent needs.
+
         Args:
             name: Site name (filename without extension).
             prov: Optional provenance dict. When supplied, every leaf key
@@ -1814,15 +1874,17 @@ class Orchestrator:
                 value won. The outer merge of inherited data uses plain
                 `_deep_merge` so attributions from the chain walk
                 survive (the inherited dict was already attributed
-                inside `_load_inherited_data`).
+                inside `_load_inherited_data`). `requiredFeatures` is
+                attributed to every file that lists a feature.
 
         Returns:
-            Merged site data dictionary.
+            Merged site data, and each file's layer in merge order.
 
         Raises:
             FileNotFoundError: If no trusted dir or sites.local/ has the file.
             ValueError: If inheritance creates a cycle, references invalid
-                kind, or an overlay tries to set `name`/`metadata.name`.
+                kind, an overlay tries to set `name`/`metadata.name`, or a
+                file's `requiredFeatures` is malformed or needs a later engine.
         """
         site_dirs = [
             *self._trusted_sites_dirs,
@@ -1830,6 +1892,7 @@ class Orchestrator:
         ]
 
         merged_data: dict[str, Any] = {}
+        layers: list[SiteLayer] = []
         found = False
         is_base_file = True  # First file found establishes the inheritance chain
 
@@ -1841,14 +1904,16 @@ class Orchestrator:
                         data = _normalize_null_site_mappings(
                             yamlio.load(f) or {}
                         )
+                    data, layer = self._site_file_layer(data, path)
 
                     # Process inheritance only on the first file found (the base)
                     if is_base_file and "inherits" in data:
                         inherits_path = self._resolve_inherits(path, data["inherits"])
                         # Initialize seen list with current file to detect self-reference
-                        inherited_data = self._load_inherited_data(
+                        inherited_data, inherited_layers = self._load_inherited_data(
                             inherits_path, seen=[path.resolve()], prov=prov, sources=sources
                         )
+                        layers.extend(inherited_layers)
                         # Merge inherited into the working dict WITHOUT
                         # re-attribution. The per-leaf provenance for
                         # inherited keys was already set during the chain
@@ -1896,6 +1961,7 @@ class Orchestrator:
                     # merge order: parents first, then this file, then overlays.
                     if sources is not None:
                         sources.append(self._origin_label(path))
+                    layers.append(layer)
 
                     if prov is not None:
                         merged_data = self._deep_merge_provenance(
@@ -1919,7 +1985,8 @@ class Orchestrator:
             where += " or sites.local/"
             raise FileNotFoundError(f"Site '{name}' not found in {where}")
 
-        return merged_data
+        merged_data = self._attach_site_features(name, merged_data, layers, prov)
+        return merged_data, tuple(layers)
 
     def _origin_label(self, path: Path) -> str:
         """Return a stable configuration-root-relative label for a Site source.
@@ -1998,7 +2065,7 @@ class Orchestrator:
         canonical_id = self._canonical_site_id(site_path)
         default_name = site_path.stem
         prov: dict[str, str] = {}
-        merged_data = self._load_site_data(canonical_id, prov=prov)
+        merged_data, _ = self._load_site_data(canonical_id, prov=prov)
         _validate_resource(merged_data, "Site", site_path)
         # Built from merged data, so validation covers a key an overlay
         # contributed as well as one the base file carries.
@@ -2120,7 +2187,7 @@ class Orchestrator:
             )
 
         # Load and merge site data (handles inheritance + local overlay)
-        merged_data = self._load_site_data(canonical_id)
+        merged_data, _ = self._load_site_data(canonical_id)
 
         # Validate merged data
         _validate_resource(merged_data, "Site", site_path)
@@ -3547,6 +3614,52 @@ class Orchestrator:
             f"CLI selector `-l {cli_selector}` matched no Sites. " + " ".join(parts)
         )
 
+    @staticmethod
+    def _site_feature_diagnostics(
+        site: Site, provided: frozenset[str],
+    ) -> tuple[ContentDiagnostic, ...]:
+        """Refuse each feature a Site needs that neither this engine nor the selected content provides.
+
+        Loading already refuses a malformed list and an engine feature this
+        engine lacks, naming the file. A Site built in Python reaches this
+        check without loading, so it repeats both.
+        """
+        diagnostics = []
+        # A list rather than a set, since a Site built in Python can hold a value that is not hashable.
+        features: list[Any] = []
+        for feature in site.required_features:
+            if feature not in features:
+                features.append(feature)
+        if len(features) > MAX_REQUIRED_FEATURES:
+            diagnostics.append(ContentDiagnostic(
+                "content.invalid-type", f"Site '{site.name}' lists more than 64 features. List at most 64.",
+                "site", "requiredFeatures",
+            ))
+        for feature in features:
+            if not is_feature_name(feature):
+                shown = repr(feature) if isinstance(feature, str) and len(feature) <= 160 else "of another type"
+                diagnostics.append(ContentDiagnostic(
+                    "content.invalid-type",
+                    f"Site '{site.name}' lists an invalid feature name, {shown}. {FEATURE_NAME_GUIDANCE}",
+                    "site", "requiredFeatures",
+                ))
+            elif is_content_feature(feature):
+                if feature not in provided:
+                    diagnostics.append(ContentDiagnostic(
+                        "content.site-feature-unsupported",
+                        f"Site '{site.name}' needs {feature}, which the selected content does not provide. "
+                        "Select a content release that provides it with `siteops project pin` or `--source`.",
+                        "site",
+                    ))
+            elif feature not in SUPPORTED_FEATURES:
+                diagnostics.append(ContentDiagnostic(
+                    "content.site-feature-unsupported",
+                    f"Site '{site.name}' needs {feature}, which this Site Ops engine does not provide. "
+                    "Install the Site Ops engine that the content release names.",
+                    "site",
+                ))
+        return tuple(diagnostics)
+
     def validate(
         self,
         manifest_path: Path,
@@ -3657,6 +3770,9 @@ class Orchestrator:
                 errors = errors.add(
                     "No Sites matched the specified criteria", code="plan.targeting.empty", subject="targeting",
                 )
+
+        for site in sites:
+            errors = errors.extend(self._site_feature_diagnostics(site, frozenset()))
 
         # Validate manifest-level parameter files
         if sites:

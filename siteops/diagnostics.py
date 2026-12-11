@@ -69,7 +69,8 @@ _SUBJECTS = frozenset({
 _MODEL_FIELDS = {
     "site": frozenset({
         "apiVersion", "kind", "name", "description", "inherits", "subscription",
-        "resourceGroup", "location", "labels", "properties", "parameters", "metadata", "spec",
+        "resourceGroup", "location", "labels", "properties", "parameters", "requiredFeatures",
+        "metadata", "spec",
     }),
     "manifest": frozenset({
         "apiVersion", "kind", "name", "description", "metadata", "spec", "sites",
@@ -142,6 +143,10 @@ _CONTENT = (
      "Use the supported document apiVersion and kind."),
     ("feature-unsupported", "A Manifest requires a Site Ops feature that this engine does not support.",
      "Install the Site Ops engine that the content release names."),
+    ("site-feature-unsupported", "A Site needs a feature that the selected content or engine does not provide.",
+     "For a content feature, whose name has a dot, select a content release that provides it with "
+     "`siteops project pin` or `--source`. For an engine feature, install the Site Ops engine that the "
+     "content release names."),
     ("step-type-unsupported", "A step names a type that this engine does not support.",
      "Use a supported step type, or omit type for a deployment step. Content written for a newer "
      "Site Ops engine needs that engine."),
@@ -150,7 +155,8 @@ _CONTENT = (
 )
 _ADDENDA = {
     "unknown-field": (
-        ("site", "Put operator metadata in labels or properties."),
+        ("site", "A field that a newer Site Ops engine added needs that engine. Otherwise, put operator metadata "
+                 "in labels or properties."),
         ("manifest", "A field that a newer Site Ops engine added needs that engine."),
     ),
     "site-selector-misplaced": (

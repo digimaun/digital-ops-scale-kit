@@ -26,8 +26,12 @@ from siteops import yamlio
 from siteops.diagnostics import ContentError, diagnostic_from_error, warn
 from siteops.sanitize import is_redaction_enabled
 from siteops.workspace_compatibility import (
+    FEATURE_NAME_GUIDANCE,
     STEP_REPORTS_FEATURE,
     feature_inventory_problem,
+    is_feature_name,
+    site_feature_problem,
+    unsupported_engine_features,
     unsupported_features,
 )
 
@@ -115,6 +119,7 @@ _SITE_FLAT_KNOWN_KEYS = {
     "labels",
     "properties",
     "parameters",
+    "requiredFeatures",
 }
 _SITE_NESTED_TOP_KEYS = {"apiVersion", "kind", "metadata", "spec"}
 _SITE_NESTED_METADATA_KEYS = {"name", "description", "labels"}
@@ -320,6 +325,74 @@ def validate_site_keys(data: dict, source: Path | str) -> None:
                         f"this label matches nothing. Quote the value.",
                         code="content.invalid-type", subject="site", schema_field="labels",
                     )
+
+
+def site_feature_label(source: Path | str) -> str:
+    """Name a single Site document in a local message: its path, or the Site it describes."""
+    return str(source) if isinstance(source, Path) else f"Site '{source}'"
+
+
+def read_site_features(
+    data: Any, label: str, *, source: Path | None = None,
+) -> tuple[str, ...]:
+    """Read and check one Site document's `requiredFeatures` in that document's own shape.
+
+    The flat shape carries the list at the top level and the envelope shape
+    under `spec`, which is the only place each shape reads it. Absent means
+    none. A malformed list, including a null one, is refused, and so is an
+    engine feature this engine lacks. That check runs before the unknown key
+    check, so a Site written for a later engine names the feature it needs.
+
+    Args:
+        data: One parsed Site or SiteTemplate document.
+        label: Names the document in a local message, such as its file.
+        source: The document's path, when it has one.
+
+    Returns:
+        The listed features in order.
+
+    Raises:
+        ContentError: The list is malformed or needs a later engine.
+    """
+    if not isinstance(data, dict):
+        return ()
+    container = data.get("spec") if "spec" in data else data
+    if not isinstance(container, dict) or "requiredFeatures" not in container:
+        return ()
+    features = container["requiredFeatures"]
+    problem = site_feature_problem(features)
+    if problem is not None:
+        if not isinstance(features, list):
+            detail = f"{label} sets requiredFeatures to {_value_kind(features)}. It takes a list of feature names."
+        elif problem == "lists an invalid feature name":
+            invalid = next(item for item in features if not is_feature_name(item))
+            shown = repr(invalid) if isinstance(invalid, str) and len(invalid) <= 160 else _value_kind(invalid)
+            detail = f"{label} lists an invalid feature name, {shown}. {FEATURE_NAME_GUIDANCE}"
+        elif problem == "lists a feature more than once":
+            detail = f"{label} lists a feature more than once. Remove the repeated name."
+        else:
+            detail = f"{label} {problem}. List at most 64."
+        raise ContentError(
+            detail, code="content.invalid-type", subject="site", schema_field="requiredFeatures", source=source,
+        )
+    unsupported = unsupported_engine_features(features)
+    if unsupported:
+        raise ContentError(
+            f"{label} needs {', '.join(unsupported)}, which this Site Ops engine does not provide. "
+            "Install the Site Ops engine that the content release names.",
+            code="content.site-feature-unsupported", subject="site", source=source,
+        )
+    return tuple(features)
+
+
+def _value_kind(value: Any) -> str:
+    """Describe a YAML value's type in a message, without repeating the value."""
+    if value is None:
+        return "null"
+    return {
+        bool: "a boolean", int: "a number", float: "a number", str: "a string",
+        list: "a list", dict: "a mapping",
+    }.get(type(value), f"a {type(value).__name__}")
 
 
 def _normalize_null_collections(instance: DataclassInstance) -> None:
@@ -1061,6 +1134,8 @@ class Site:
         labels: Key-value string pairs for filtering with selectors
         properties: Structured data for complex site-specific configuration
         parameters: Default parameters to include in all deployments to this site
+        required_features: Engine and content features the Site needs, unioned
+            across its files. Content that lacks one refuses the Site.
     """
 
     name: str
@@ -1070,10 +1145,12 @@ class Site:
     labels: dict[str, str] = field(default_factory=dict)
     properties: dict[str, Any] = field(default_factory=dict)
     parameters: dict[str, Any] = field(default_factory=dict)
+    required_features: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         """Hold the optional mappings to the types this class declares."""
         _normalize_null_collections(self)
+        self.required_features = tuple(self.required_features)
 
     def matches_selector(self, selector: dict[str, list[str]]) -> bool:
         """Check if site matches all selector criteria.
@@ -1195,8 +1272,12 @@ class Site:
 
         Raises:
             ValueError: A key is unknown, a required field is absent or empty,
-                or an open container is not a mapping.
+                an open container is not a mapping, or `requiredFeatures` is
+                malformed or needs a later engine.
         """
+        features = read_site_features(
+            data, site_feature_label(source), source=source if isinstance(source, Path) else None,
+        )
         validate_site_keys(data, source)
 
         if "spec" in data:
@@ -1224,6 +1305,7 @@ class Site:
             labels=labels,
             properties=spec.get("properties"),
             parameters=spec.get("parameters"),
+            required_features=features,
         )
 
     @property
@@ -1250,6 +1332,33 @@ class Site:
 
     def __repr__(self) -> str:
         return f"Site(name={self.name!r}, location={self.location!r})"
+
+
+@dataclass(frozen=True, eq=False)
+class SiteLayer:
+    """One file a Site merges, in merge order, with the label that names it.
+
+    `data` is the file's parsed mapping, which nothing may change. `features`
+    is the file's own `requiredFeatures`, already checked. `path` is the file,
+    when the layer has one.
+    """
+
+    origin: str
+    data: dict[str, Any]
+    features: tuple[str, ...] = ()
+    path: Path | None = None
+
+
+def without_site_features(data: Any) -> Any:
+    """Return a Site document without the `requiredFeatures` its shape reads, leaving the input unchanged."""
+    if not isinstance(data, dict):
+        return data
+    if "spec" in data:
+        spec = data.get("spec")
+        if isinstance(spec, dict) and "requiredFeatures" in spec:
+            return {**data, "spec": {key: value for key, value in spec.items() if key != "requiredFeatures"}}
+        return data
+    return {key: value for key, value in data.items() if key != "requiredFeatures"}
 
 
 @dataclass

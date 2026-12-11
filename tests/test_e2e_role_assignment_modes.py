@@ -8,15 +8,25 @@ warning that a Site with the earlier vault skip name gets on both CI platforms.
 
 import importlib.util
 import json
+import os
+import re
+import shlex
 import subprocess
+import sys
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
 
+from siteops.arm_resources import ArmResourceObservation
+from siteops.cli import main
 from siteops.orchestrator import Orchestrator
+from tests.actions_expressions import dispatch_inputs, evaluate, job_runs
 from tests.integration.helpers import roles
+from tests.test_consumer_compatibility import RELEASE, RELEASE_COMMIT
+from tests.test_published_e2e_workflow import _embedded_python, _outputs, _parse_inputs
 from tests.yaml_documents import cached_safe_load
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -287,6 +297,278 @@ def test_the_rendered_site_carries_the_mode_skip_and_its_feature(tmp_path, mode,
 def test_the_renderer_refuses_an_unknown_role_mode():
     with pytest.raises(RuntimeError, match="E2E_ROLE_ASSIGNMENT_MODE"):
         render_e2e_site.compute_defaults({**RENDER_ENV, "E2E_ROLE_ASSIGNMENT_MODE": "skip-some"})
+
+
+# --- Workflow inputs ---------------------------------------------------------------------------
+
+def test_a_run_without_the_input_stays_managed():
+    for changes in ({}, {"INPUT_ROLE_ASSIGNMENT_MODES": ""}, {"INPUT_ROLE_ASSIGNMENT_MODES": "managed"}):
+        result = _parse_inputs(**changes)
+        assert result.returncode == 0, result.stderr
+        outputs = _outputs(result)
+        assert outputs["role_assignment_mode"] == "managed"
+        assert outputs["pytest_paths"] == "tests/integration/"
+
+
+@pytest.mark.parametrize("mode,secret_sync,phases", [
+    ("skip-all", "enabled", SKIP_ALL_PHASES),
+    ("storage-existing", "disabled", ("aio-install",)),
+])
+def test_a_role_mode_selects_its_phases_after_its_own_module(mode, secret_sync, phases):
+    result = _parse_inputs(INPUT_ROLE_ASSIGNMENT_MODES=mode, INPUT_SECRET_SYNC_MODES=secret_sync)
+    assert result.returncode == 0, result.stderr
+    outputs = _outputs(result)
+    assert outputs["role_assignment_mode"] == mode
+    assert outputs["pytest_paths"].split() == [
+        "tests/integration/test_role_assignment_modes.py",
+        *(f"tests/integration/test_{phase.replace('-', '_')}_manifest.py" for phase in phases),
+    ]
+    assert json.loads(outputs["secret_sync_modes"]) == [secret_sync]
+
+
+@pytest.mark.parametrize("changes", [
+    {"INPUT_ROLE_ASSIGNMENT_MODES": "skip-all,storage-existing"},
+    {"INPUT_ROLE_ASSIGNMENT_MODES": "managed,skip-all"},
+    {"INPUT_ROLE_ASSIGNMENT_MODES": "skip-some"},
+])
+def test_a_run_selects_one_known_role_mode(changes):
+    result = _parse_inputs(**changes)
+    assert result.returncode != 0 and result.stdout == ""
+    assert "role-assignment-modes must select one of managed, skip-all or storage-existing." in result.stderr
+
+
+@pytest.mark.parametrize("mode,changes", [
+    ("skip-all", {"INPUT_SECRET_SYNC_MODES": "disabled"}),
+    ("skip-all", {"INPUT_SECRET_SYNC_MODES": "enabled,disabled"}),
+    ("storage-existing", {"INPUT_SECRET_SYNC_MODES": "enabled"}),
+    ("skip-all", {"INPUT_TESTS": "aio-install"}),
+    ("skip-all", {"INPUT_RELEASES": "2608,2609"}),
+    ("skip-all", {"INPUT_OPCUA_MODES": "Stable,Disabled"}),
+    ("skip-all", {"INPUT_UPGRADE_TO": "2610", "INPUT_RELEASES": "2609"}),
+    ("skip-all", {"INPUT_PUBLISHED_RELEASE": RELEASE, "INPUT_PUBLISHED_SOURCE_SHA": RELEASE_COMMIT}),
+    ("skip-all", {"INPUT_CANDIDATE_SET": "true"}),
+])
+def test_a_role_mode_refuses_a_run_it_cannot_check(mode, changes):
+    secret_sync = "enabled" if mode == "skip-all" else "disabled"
+    result = _parse_inputs(**{"INPUT_SECRET_SYNC_MODES": secret_sync, **changes, "INPUT_ROLE_ASSIGNMENT_MODES": mode})
+    assert result.returncode != 0 and result.stdout == ""
+    assert f"role-assignment-modes={mode} needs secret-sync-modes={secret_sync}" in result.stderr
+
+
+def test_the_input_is_documented_and_defaults_to_managed():
+    workflow = _workflow()
+    assert dispatch_inputs(workflow)["role-assignment-modes"] == "managed"
+    assert len(workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]) <= 25
+    guide = (ROOT / "docs" / "e2e-testing.md").read_text(encoding="utf-8")
+    assert "| `role-assignment-modes` | `managed` |" in guide
+    dispatches = []
+    for block in re.findall(r"```bash\n(.*?)```", guide, re.DOTALL):
+        tokens = shlex.split(block.replace("\\\n", " "))
+        if tokens[:4] != ["gh", "workflow", "run", "e2e-test.yaml"]:
+            continue
+        fields = dict(tokens[index + 1].split("=", 1) for index, token in enumerate(tokens) if token == "-f")
+        if "role-assignment-modes" in fields:
+            dispatches.append(fields)
+    assert sorted(fields["role-assignment-modes"] for fields in dispatches) == ["skip-all", "storage-existing"]
+    for fields in dispatches:
+        result = _parse_inputs(INPUT_RELEASES=fields["aio-releases"], INPUT_SECRET_SYNC_MODES=fields[
+            "secret-sync-modes"], INPUT_ROLE_ASSIGNMENT_MODES=fields["role-assignment-modes"])
+        assert result.returncode == 0, result.stderr
+
+
+# --- The e2e job -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode,suffix", [
+    ("managed", ""), (None, ""), ("skip-all", ", roles skip-all"), ("storage-existing", ", roles storage-existing"),
+])
+def test_the_cell_name_shows_a_role_mode_other_than_managed(mode, suffix):
+    outputs = {"candidate-mode": "false", **({"role-assignment-mode": mode} if mode else {})}
+    name = evaluate(_workflow()["jobs"]["e2e"]["name"], {
+        "needs": {"prep": {"outputs": outputs}},
+        "matrix": {"secret-sync-mode": "enabled", "aio-release": "2609", "opcua-mode": "Stable"},
+    })
+    assert name == f"e2e (2609, enabled{suffix})"
+
+
+@pytest.mark.parametrize("mode", ["managed", "skip-all", "storage-existing"])
+def test_the_skip_all_cell_saves_its_site_instead_of_rendering_it(mode):
+    job = _workflow()["jobs"]["e2e"]
+    assert job["env"]["E2E_ROLE_ASSIGNMENT_MODE"] == "${{ needs.prep.outputs.role-assignment-mode }}"
+    contexts = {"needs": {"prep": {"outputs": {"published-mode": "false"}}}, "env": {"E2E_ROLE_ASSIGNMENT_MODE": mode}}
+    rendered = evaluate(_step("e2e", "Render E2E site")["if"], contexts)
+    saved = evaluate(_step("e2e", "Save the guided Site without role assignments")["if"], contexts)
+    assert (rendered, saved) == ((False, True) if mode == "skip-all" else (True, False))
+    names = [step.get("name") or step.get("uses") for step in job["steps"]]
+    order = ["./.github/actions/setup-siteops", "Render E2E site", "Save the guided Site without role assignments",
+             "Run E2E integration tests"]
+    assert [names.index(name) for name in order] == sorted(names.index(name) for name in order)
+
+
+def _siteops_command(run: str, values: dict[str, str]) -> list[str]:
+    """The `siteops ... inputs` command of a step, with its shell variables replaced."""
+    joined = run.replace("\\\n", " ")
+    line = next(line for line in joined.splitlines() if "siteops -w" in line and " inputs " in line)
+    command = line[line.index("siteops -w"):].split(" > ", 1)[0].split("; then", 1)[0]
+    for name in sorted(values, key=len, reverse=True):
+        command = command.replace(f"${name}", values[name])
+    assert "$" not in command, command
+    return shlex.split(command)
+
+
+def _cluster_reader(cluster_id: str, reads: list):
+    class Reader:
+        identity = type("Identity", (), {"name": "azure-cli", "version": None})()
+
+        def read(self, ref, *, facts=frozenset()):
+            reads.append((ref.resource_id, facts))
+            return ArmResourceObservation(
+                cluster_id, "Microsoft.Kubernetes/connectedClusters", "eastus2", cluster_id.rsplit("/", 1)[1],
+                {fact: True for fact in facts},
+            )
+
+    return Reader()
+
+
+def _invoke(argv: list[str]) -> int:
+    with patch.object(sys, "argv", ["siteops", *argv]):
+        with pytest.raises(SystemExit) as stopped:
+            main()
+    return stopped.value.code
+
+
+def test_the_guided_save_writes_the_skip_all_site_the_cell_deploys(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+    run = _step("e2e", "Save the guided Site without role assignments")["run"]
+    site_name = "e2e-12345678-1-2609-sync-on"
+    cluster_id = f"{GROUP}/providers/Microsoft.Kubernetes/connectedClusters/{site_name}"
+    site = tmp_path / f"{site_name}.yaml"
+    command = _siteops_command(run, {
+        "E2E_SITE_NAME": site_name, "cluster_id": cluster_id, "E2E_AIO_RELEASE": "2609", "site": site.as_posix(),
+    })
+    assert command[:4] == ["siteops", "-w", "workspaces/iot-operations", "inputs"]
+    reads = []
+    with patch("siteops.cli.new_arm_reader", return_value=_cluster_reader(cluster_id, reads)):
+        assert _invoke(command[1:]) == 0
+    assert [resource for resource, _ in reads] == [cluster_id]
+    document = yaml.safe_load(site.read_text(encoding="utf-8"))
+    assert document["name"] == site_name and document["requiredFeatures"] == [FEATURE]
+    assert document["parameters"]["skipAllRoleAssignments"] is True
+    assert document["parameters"]["brokerConfig"] == {"memoryProfile": "Low"}
+    assert document["properties"]["deployOptions"]["enableSecretSync"] is True
+    assert (document["subscription"], document["resourceGroup"]) == (SUBSCRIPTION, "rg-Plant")
+    assert cluster_id not in capsys.readouterr().out
+    orchestrator = Orchestrator(WORKSPACE, extra_trusted_sites_dirs=[tmp_path])
+    loaded = orchestrator.load_site(site_name)
+    for manifest in ("manifests/aio-install/manifest.yaml", "manifests/secretsync/manifest.yaml",
+                     "samples/opc-ua-solution/manifest.yaml"):
+        assert orchestrator.validate(WORKSPACE / manifest, sites=[loaded]).diagnostics == (), manifest
+
+
+# --- The v1.0.0b7 rollback job -----------------------------------------------------------------
+
+@pytest.mark.parametrize("mode,runs", [("managed", False), ("skip-all", True), ("storage-existing", True)])
+def test_the_rollback_job_runs_for_each_role_mode_without_azure(mode, runs):
+    workflow = _workflow()
+    assert job_runs(workflow, "role-rollback", inputs=dispatch_inputs(workflow), needs={"prep": "success"},
+                    outputs={"prep": {"role-assignment-mode": mode}}) is runs
+    job = workflow["jobs"]["role-rollback"]
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    assert "environment" not in job
+    text = json.dumps(job)
+    assert "azure/login" not in text and "secrets." not in text and "create-k3s-cluster" not in text
+    assert (job["env"]["ROLLBACK_RELEASE"], job["env"]["ROLLBACK_SOURCE_SHA"]) == (RELEASE, RELEASE_COMMIT)
+    setup = next(step for step in job["steps"] if step.get("uses") == "./.github/actions/setup-published-siteops")
+    assert setup["with"]["release"] == "${{ env.ROLLBACK_RELEASE }}"
+    assert setup["with"]["source-sha"] == "${{ env.ROLLBACK_SOURCE_SHA }}"
+
+
+@pytest.mark.parametrize("mode,skip", [("skip-all", "skipAllRoleAssignments"),
+                                       ("storage-existing", "skipStorageRoleAssignment")])
+def test_the_rollback_site_lists_the_feature_beside_the_mode_skip(tmp_path, monkeypatch, mode, skip):
+    monkeypatch.chdir(ROOT)
+    run = _step("role-rollback", "Save a Site with the run's role skip")["run"]
+    assert f"{mode}) skip={skip} ;;" in run
+    site = tmp_path / "rollback" / "rollback-check.yaml"
+    site.parent.mkdir()
+    command = _siteops_command(run, {"skip": skip, "RUNNER_TEMP": tmp_path.as_posix()})
+    with patch("siteops.cli.new_arm_reader", side_effect=AssertionError("No Azure read")):
+        assert _invoke(command[1:]) == 0
+    document = yaml.safe_load(site.read_text(encoding="utf-8"))
+    assert document["requiredFeatures"] == [FEATURE]
+    assert document["parameters"][skip] is True
+
+
+def _refused(route: str, version: str) -> dict:
+    """A result shaped as v1.0.0b7 reports a Site with an unknown top-level key."""
+    first = "run.validation-failed" if route == "deploy" else "plan.validation-failed" if route == "plan" else (
+        "site.invalid")
+    result = {
+        "engine": {"version": version}, "status": "invalid",
+        "diagnostics": [{"code": first}, {"code": "content.unknown-field"}],
+    }
+    if route == "plan":
+        result["summary"] = {"operationCount": 0, "targetCount": 0}
+    else:
+        result["summary"] = {"operations": {"total": 0}}
+    return result
+
+
+def _check_refusals(tmp_path: Path, results: dict, statuses: dict | None = None) -> subprocess.CompletedProcess:
+    run = _step("role-rollback", "Refuse the Site on v1.0.0b7")["run"]
+    (checker,) = _embedded_python(run)
+    for route, result in results.items():
+        (tmp_path / f"rollback-{route}.json").write_text(json.dumps(result), encoding="utf-8")
+        (tmp_path / f"rollback-{route}.exit").write_text(f"{(statuses or {}).get(route, 1)}\n", encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-c", checker], capture_output=True, text=True, check=False,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "SITEOPS_E2E_ENGINE_VERSION": "1.0.0b1+build.7"},
+    )
+
+
+ROUTES = ("plan", "deploy", "site-file")
+
+
+def test_the_rollback_check_accepts_a_refusal_on_every_route(tmp_path):
+    result = _check_refusals(tmp_path, {route: _refused(route, "1.0.0b1+build.7") for route in ROUTES})
+    assert result.returncode == 0, result.stderr
+    assert "refused the Site on the configured and Site file routes" in result.stdout
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("change", [
+    "accepted", "other-code", "other-engine", "operations", "targets", "exit", "missing",
+])
+def test_the_rollback_check_fails_unless_v1_0_0b7_refused_before_any_operation(tmp_path, route, change):
+    results = {name: _refused(name, "1.0.0b1+build.7") for name in ROUTES}
+    statuses = {}
+    broken = results[route]
+    if change == "accepted":
+        broken["status"] = "planned" if route == "plan" else "succeeded"
+    elif change == "other-code":
+        broken["diagnostics"] = [{"code": "plan.targeting-empty"}]
+    elif change == "other-engine":
+        broken["engine"]["version"] = "1.0.0b8"
+    elif change == "operations":
+        broken["summary"] = {"operationCount": 3} if route == "plan" else {"operations": {"total": 3}}
+    elif change == "targets":
+        broken["sites"] = [{"target": "rollback-check"}]
+    elif change == "exit":
+        statuses[route] = 0
+    else:
+        del results[route]
+    result = _check_refusals(tmp_path, results, statuses)
+    assert result.returncode != 0
+    assert route in result.stderr
+
+
+def test_the_rollback_and_guided_steps_never_name_a_private_value_in_their_messages():
+    for job, name in (("e2e", "Save the guided Site without role assignments"),
+                      ("role-rollback", "Save a Site with the run's role skip"),
+                      ("role-rollback", "Refuse the Site on v1.0.0b7")):
+        run = _step(job, name)["run"]
+        for message in re.findall(r'echo "::error::([^"]*)"', run):
+            assert "$" not in message, message
 
 
 # --- The live checks, given recorded observations ----------------------------------------------

@@ -348,6 +348,48 @@ bodies or property values. A failure starts with its outcome:
 A failed deployment errors in the test fixture instead. Releases that send no
 oven telemetry skip this check, as they skip the MQTT telemetry check.
 
+### Check the role assignment modes
+
+AIO content assigns roles to the managed identities it uses, unless a Site
+skips them as [Deploy without role assignment
+rights](ci-cd-setup.md#deploy-without-role-assignment-rights) describes. The
+`role-assignment-modes` input selects how a source run treats those roles:
+
+| Mode | Secret Sync | What the run checks |
+|---|---|---|
+| `managed`, the default | Any | The content assigns each role under the name it has always given it, a `guid()` of the scope, the principal and the role. The `aio-install`, `enable-secretsync` and `opc-ua-solution` phases check each name, since another name makes a later deployment of an existing installation fail with `RoleAssignmentExists`. |
+| `skip-all` | `enabled` | The run saves its Site with `siteops inputs aio-install --input skipAllRoleAssignments=true --read-resources --save-site`, and the saved Site must list `aio.role-assignment-control/v1`. After `aio-install` and the OPC UA solution sample deploy, no role may be assigned at the schema registry's storage container, the schema registry, the Key Vault or the sample's Event Hubs namespace. The test harness then grants every role, as an administrator would. The `aio-install`, `enable-secretsync`, `sync-secrets` and `opc-ua-solution` phases run next and need those grants for AIO health, a secret delivered to the cluster, a schema write and telemetry that reaches the Event Hub. |
+| `storage-existing` | `disabled` | The Site sets `skipStorageRoleAssignment: true`, so the install assigns no role on the storage container. The harness grants Storage Blob Data Contributor there under another name and deploys the schema registry again with the skip. The deployment must succeed and leave that one assignment in place. The `aio-install` phase runs next. |
+
+A mode other than `managed` needs one AIO release, `opcua-modes=Stable` and
+an empty `tests` input, since it selects its own phases. It cannot run with
+`upgrade-to`, `published-release` or `candidate`. Such a run also starts a job
+with no cluster and no Azure sign-in. That job installs the published v1.0.0b7
+engine and workspace, the last release before the feature, and checks that
+they refuse a saved Site with the mode's skip before any operation, as a
+configured Site and through `--site-file`.
+
+```bash
+gh workflow run e2e-test.yaml \
+  -f aio-releases=2609 \
+  -f secret-sync-modes=enabled \
+  -f role-assignment-modes=skip-all
+```
+
+```bash
+gh workflow run e2e-test.yaml \
+  -f aio-releases=2609 \
+  -f secret-sync-modes=disabled \
+  -f role-assignment-modes=storage-existing
+```
+
+The harness grants each role to a service principal with the identity that
+runs the tests. These are the roles that the content assigns in the `managed`
+mode, so a condition that lets that identity deploy the OPC UA solution sample,
+as in [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles), allows them.
+The grants are on resources the run creates, and teardown removes them with
+those resources.
+
 ### Check a Windows runner before installer qualification
 
 Choose `scenario=windows-installer-preflight` in a separately approved
@@ -488,6 +530,7 @@ From the **Actions** tab, dispatch **E2E Tests** with the defaults to run one AI
 | `upgrade-first-hop` | empty | Set it when `aio-upgrade` should refuse `upgrade-to`. It names the AIO release that the refusal must name to upgrade to first. The upgrade phase then checks only that refusal. |
 | `secret-sync-modes` | `enabled` or `enabled,disabled` | Matrix modes for Secret Sync and workload identity. Use `enabled,disabled` with `tests=aio-upgrade` to qualify upgrade behavior with and without the OIDC profile. |
 | `opcua-modes` | `Stable` or `Stable,Disabled` | Source AIO runs only. `Disabled` requires explicit tests limited to `aio-install`, `enable-secretsync`, `sync-secrets` and `aio-upgrade`. Published and candidate acceptance runs require `Stable`. |
+| `role-assignment-modes` | `managed` | Source AIO runs only, one mode for each run. `skip-all` and `storage-existing` deploy without some of the content's role assignments, as [Check the role assignment modes](#check-the-role-assignment-modes) describes. |
 | `published-release` | empty or an exact tag | Empty keeps the integration suite that runs from the checkout source. A tag selects the bounded, verified published package mode below. |
 | `published-source-sha` | empty or a full commit | Required with `published-release`. Must be the exact commit targeted by the published tag. |
 | `published-journey` | `configured` | Applies only with `published-release`. `configured` deploys a configured Site, and `guided` deploys one guided Site. See below. |
@@ -758,6 +801,7 @@ Set the required variables. The renderer fills in defaults for the optional ones
 | `E2E_SUBSCRIPTION` | no | `az account show --query id -o tsv` |
 | `E2E_LOCATION` | no | `az group show -n $E2E_RESOURCE_GROUP --query location -o tsv` |
 | `E2E_ENABLE_SECRET_SYNC` | no | `true` |
+| `E2E_ROLE_ASSIGNMENT_MODE` | no | `managed`. `skip-all` or `storage-existing` adds that role skip and its feature to the Site. Run `tests/integration/test_role_assignment_modes.py` first, since it grants the roles the later phases need. |
 
 ### PowerShell (Windows)
 

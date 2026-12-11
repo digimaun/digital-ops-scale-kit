@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -48,6 +49,14 @@ _ERROR_TEXT = MappingProxyType(
             "run `az login` with an account that can access the subscription."
         ),
         "CANCELLED": "The ARM resource read was cancelled.",
+        "THROTTLED": "Azure throttled the ARM resource read. Wait, then retry.",
+        "SERVER_ERROR": "Azure reported a server error for the ARM resource read. Retry later.",
+        "TLS_VERIFICATION_DISABLED": (
+            "Site Ops does not read Azure while AZURE_CLI_DISABLE_CONNECTION_VERIFICATION is set, "
+            "because Azure CLI then skips TLS certificate verification. Unset it. Behind a proxy "
+            "that inspects TLS, set REQUESTS_CA_BUNDLE to a bundle that holds the proxy's certificate."
+        ),
+        "READ_INCOMPLETE": "The ARM resource list reached its limit before Azure returned every page.",
         "FAILED": "The ARM resource read failed.",
     }
 )
@@ -81,22 +90,31 @@ _REFERENCE_FIELDS = MappingProxyType({
 
 
 class ArmResourceError(ValueError):
-    """A stable error category whose text cannot contain untrusted values."""
+    """A stable error category whose text cannot contain untrusted values.
 
-    def __init__(self, code: str):
+    `attempts` counts the calls a list started against its budget before it
+    failed, so a caller can report them apart from what it read.
+    """
+
+    def __init__(self, code: str, *, attempts: int = 0):
         if code not in _ERROR_TEXT:
             raise ValueError("Unsupported ARM resource error code.")
         self.code = code
+        self.attempts = attempts
         super().__init__(_ERROR_TEXT[code])
 
 
-def _validated_parts(value: str, expected_type: str, api_version: str) -> re.Match[str]:
+def _validated_api_version(api_version: str) -> None:
     if not isinstance(api_version, str) or not (version := _API_VERSION.fullmatch(api_version)):
         raise ArmResourceError("INVALID_API_VERSION")
     try:
         date.fromisoformat(version.group("date"))
     except ValueError:
         raise ArmResourceError("INVALID_API_VERSION") from None
+
+
+def _validated_parts(value: str, expected_type: str, api_version: str) -> re.Match[str]:
+    _validated_api_version(api_version)
     if (
         not isinstance(expected_type, str)
         or len(expected_type) > 128
@@ -177,6 +195,209 @@ class ArmResourceReader(Protocol):
         self, ref: ArmResourceRef, *, facts: frozenset[str] = frozenset(),
         references: frozenset[str] = frozenset(),
     ) -> ArmResourceObservation: ...
+
+    def list_children(
+        self, request: ListRequest, *, deadline: float | None,
+        stop_requested: threading.Event | None = None,
+        verified_parent: ArmResourceObservation | None = None,
+    ) -> ListResult: ...
+
+
+_COLLECTION_PATH = re.compile(r"[A-Za-z][A-Za-z0-9.]*(?:/[A-Za-z][A-Za-z0-9.]*)*")
+_CHILD_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)+(?:/[A-Za-z][A-Za-z0-9]*)+")
+_CHILD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._()-]{0,259}", re.ASCII)
+_CONTINUATION = re.compile(r"\$?[A-Za-z][A-Za-z0-9]*")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def ascii_fold(value: str) -> str:
+    """Fold only ASCII letters, as ARM compares names and types."""
+    return value.translate(_ASCII_LOWER)
+
+
+@dataclass(frozen=True)
+class ListBudget:
+    """What one list may use: Azure calls, children, stdout bytes, seconds in all and per call."""
+
+    calls: int
+    children: int
+    output_bytes: int
+    seconds: float
+    call_seconds: float
+
+    def __post_init__(self) -> None:
+        # A list needs a call for the parent and at least one page.
+        if (
+            any(type(value) is not int for value in (self.calls, self.children, self.output_bytes))
+            or self.calls < 2 or self.children < 1 or self.output_bytes < 1
+            or not all(isinstance(value, (int, float)) and value > 0 for value in (self.seconds, self.call_seconds))
+        ):
+            raise ValueError("A list budget needs positive bounds and at least two calls.")
+
+
+@dataclass(frozen=True)
+class ListDefinition:
+    """One list the engine can read: a parent, the children under it, and how to project them.
+
+    The parent is a top level resource read at `parent_api_version`. Its
+    children live at `{parent ID}/{collection_path}` and are read at
+    `child_api_version`. The engine checks only what ARM guarantees for each
+    child: its ID, type and name. `project` owns every other check. It takes
+    one raw child and returns its closed item, or raises `ArmResourceError`
+    with `INVALID_OBSERVATION`, so nothing else of the child leaves the
+    adapter. `continuation` names the query parameter that a `nextLink`
+    carries beside `api-version`.
+    """
+
+    parent_type: str
+    parent_api_version: str
+    collection_path: str
+    child_type: str
+    child_api_version: str
+    project: Callable[[Mapping[str, object]], Mapping[str, object]] = field(repr=False)
+    budget: ListBudget
+    continuation: str
+
+    def __post_init__(self) -> None:
+        for version in (self.parent_api_version, self.child_api_version):
+            _validated_api_version(version)
+        if (
+            not isinstance(self.parent_type, str) or not _RESOURCE_TYPE.fullmatch(self.parent_type)
+            or not isinstance(self.child_type, str) or not _CHILD_TYPE.fullmatch(self.child_type)
+            or not isinstance(self.collection_path, str) or not _COLLECTION_PATH.fullmatch(self.collection_path)
+            or not callable(self.project) or not isinstance(self.budget, ListBudget)
+            or not isinstance(self.continuation, str) or not _CONTINUATION.fullmatch(self.continuation)
+        ):
+            raise ValueError("The list definition is invalid.")
+
+
+@dataclass(frozen=True)
+class ListRequest:
+    """A list of `definition`'s children under one parent, read at the definition's parent API."""
+
+    definition: ListDefinition
+    parent: ArmResourceRef
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.definition, ListDefinition) or not isinstance(self.parent, ArmResourceRef):
+            raise ArmResourceError("INVALID_ID")
+        if ascii_fold(self.parent.resource_type) != ascii_fold(self.definition.parent_type):
+            raise ArmResourceError("TYPE_MISMATCH")
+        if self.parent.api_version != self.definition.parent_api_version:
+            raise ArmResourceError("INVALID_API_VERSION")
+
+
+@dataclass(frozen=True)
+class ListResult:
+    """A complete list: the parent ID Azure returned and every projected child, sorted by ID.
+
+    `calls` counts the calls the list made against its budget, `pages` the
+    pages it read and `output_bytes` the output it read, including any
+    lookup the provider needed to follow a page.
+    """
+
+    parent_id: str = field(repr=False)
+    items: tuple[Mapping[str, object], ...] = field(repr=False)
+    calls: int
+    pages: int
+    output_bytes: int
+
+
+def filter_items(
+    items: tuple[Mapping[str, object], ...], filter: Mapping[str, str] | None,
+) -> tuple[Mapping[str, object], ...]:
+    """Keep the items whose every filtered field equals its literal, ignoring ASCII case only.
+
+    `None` keeps every item. An empty filter, or one with a value that is
+    not a string, raises `ValueError`.
+    """
+    if filter is None:
+        return tuple(items)
+    if (
+        not isinstance(filter, Mapping) or not filter
+        or not all(isinstance(name, str) and isinstance(value, str) for name, value in filter.items())
+    ):
+        raise ValueError("A filter needs at least one field and literal string values.")
+    wanted = {name: ascii_fold(value) for name, value in filter.items()}
+    return tuple(
+        item for item in items
+        if all(isinstance(item.get(name), str) and ascii_fold(item[name]) == value for name, value in wanted.items())
+    )
+
+
+_EXTENSION_FIELDS = ("version", "currentVersion", "releaseTrain", "provisioningState")
+
+
+def _project_cluster_extension(child: Mapping[str, object]) -> Mapping[str, object]:
+    """An Arc cluster extension's closed item: identity, type and version state, verbatim."""
+    properties = child.get("properties")
+    if not isinstance(properties, Mapping):
+        raise ArmResourceError("INVALID_OBSERVATION")
+    extension_type = properties.get("extensionType")
+    if not isinstance(extension_type, str) or not extension_type.strip():
+        raise ArmResourceError("INVALID_OBSERVATION")
+    item: dict[str, object] = {"id": child["id"], "name": child["name"], "extensionType": extension_type}
+    for name in _EXTENSION_FIELDS:
+        value = properties.get(name)
+        if value is not None and not isinstance(value, str):
+            raise ArmResourceError("INVALID_OBSERVATION")
+        item[name] = value
+    return MappingProxyType(item)
+
+
+# A cluster and its extensions, within five Azure calls (the cluster and four
+# pages), 64 extensions, 2 MiB of output, 120 seconds and 60 per call.
+ARC_CLUSTER_EXTENSIONS = ListDefinition(
+    parent_type="Microsoft.Kubernetes/connectedClusters",
+    parent_api_version="2026-05-01",
+    collection_path="providers/Microsoft.KubernetesConfiguration/extensions",
+    child_type="Microsoft.KubernetesConfiguration/extensions",
+    child_api_version="2023-05-01",
+    project=_project_cluster_extension,
+    budget=ListBudget(calls=5, children=64, output_bytes=2 * 1024 * 1024, seconds=120.0, call_seconds=60.0),
+    continuation="$skiptoken",
+)
+
+
+def project_list_page(
+    definition: ListDefinition, parent_id: str, document: object, seen: set[str],
+) -> tuple[list[tuple[str, Mapping[str, object]]], str | None]:
+    """Check one page of a list and project its children. Return each item with its sort key, and the `nextLink`.
+
+    A page is an object with a `value` array and a `nextLink` that is absent,
+    null or a string. Each child needs the definition's child type, a name
+    that is one ARM name segment and an ID of exactly
+    `{parent_id}/{collection_path}/{name}`, all compared ignoring ASCII case.
+    A child already in `seen` fails the list, and each new one joins it. The
+    sort key is the child's ID with ASCII case folded.
+    """
+    if not isinstance(definition, ListDefinition) or not isinstance(document, Mapping):
+        raise ArmResourceError("INVALID_OBSERVATION")
+    children, next_link = document.get("value"), document.get("nextLink")
+    if not isinstance(children, list) or (next_link is not None and not isinstance(next_link, str)):
+        raise ArmResourceError("INVALID_OBSERVATION")
+    prefix = ascii_fold(f"{parent_id}/{definition.collection_path}/")
+    child_type = ascii_fold(definition.child_type)
+    items = []
+    for child in children:
+        if not isinstance(child, Mapping):
+            raise ArmResourceError("INVALID_OBSERVATION")
+        child_id, kind, name = child.get("id"), child.get("type"), child.get("name")
+        if (
+            not isinstance(name, str) or not _CHILD_NAME.fullmatch(name)
+            or not isinstance(child_id, str) or ascii_fold(child_id) != prefix + ascii_fold(name)
+            or not isinstance(kind, str) or ascii_fold(kind) != child_type
+        ):
+            raise ArmResourceError("INVALID_OBSERVATION")
+        key = ascii_fold(child_id)
+        if key in seen:
+            raise ArmResourceError("INVALID_OBSERVATION")
+        seen.add(key)
+        item = definition.project(child)
+        if not isinstance(item, Mapping):
+            raise ArmResourceError("INVALID_OBSERVATION")
+        items.append((key, item))
+    return items, next_link
 
 
 def parse_arm_resource_id(value: str, *, expected_type: str, api_version: str) -> ArmResourceRef:

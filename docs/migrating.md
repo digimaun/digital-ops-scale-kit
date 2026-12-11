@@ -75,6 +75,7 @@ use Scale Kit.
 | If you... | Do this |
 |---|---|
 | Use Site Ops in any way | Install the v1.0.0b8 engine, and take workspace content, Azure Pipelines templates and helper scripts from the same release. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
+| Return to v1.0.0b7 with a Site that lists `requiredFeatures` | Use the v1.0.0b8 engine and content, or remove the field and the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or set `skipSchemaRegistryRoleAssignment`. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
@@ -98,6 +99,17 @@ naming `requiredFeatures`, or with
 `type must be string, boolean or azureResourceId`. Take the Azure Pipelines
 templates and their helper scripts, such as
 `scripts/render-siteops-output.py`, from the same release.
+
+```text
+Site 'plant-a' has unknown top-level key(s): `requiredFeatures`.
+Use a supported field in the correct container. Put operator metadata in labels or properties.
+```
+
+A Site that lists `requiredFeatures` needs the v1.0.0b8 engine. v1.0.0b7
+refuses it with the messages above, or with `has unknown spec key(s)` for a
+Site in the `metadata` and `spec` shape. The advice about operator metadata
+does not apply. Keep the field and use the v1.0.0b8 engine and content. To
+return to v1.0.0b7, remove the field and the settings that need it.
 
 ### Unknown step fields and types
 
@@ -989,7 +1001,7 @@ Find text from the message in the first column, then follow the link.
 
 | Message contains | Release | See |
 |---|---|---|
-| `This package requires unsupported Site Ops features.`, or `has unknown top-level key(s)` naming `requiredFeatures` | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
+| `This package requires unsupported Site Ops features.`, or `has unknown top-level key(s)` or `has unknown spec key(s)` naming `requiredFeatures` | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
 | `has unknown step`, `has unsupported type` or `to text, one of:` | v1.0.0b8 | [Unknown step fields and types](#unknown-step-fields-and-types) |
 | `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [Schema registry role](#schema-registry-role) |
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |

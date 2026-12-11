@@ -247,6 +247,12 @@ def test_an_invalid_interface_publishes_its_code(root, monkeypatch, capsys, comm
     )
 
 
+def test_an_invalid_interface_refuses_validation_that_selects_no_site(root):
+    (root / "contracts" / "content-interface.yaml").write_text("features: 7\n", encoding="utf-8")
+    result = Orchestrator(root).validate(root / "manifests" / "widget.yaml")
+    assert [(item.code, item.subject) for item in result.diagnostics] == [("content.invalid-type", "workspace")]
+
+
 def test_the_engine_supports_the_package_feature():
     assert CONTENT_INTERFACE_FEATURE == "content-interface/v1" and CONTENT_INTERFACE_FEATURE in SUPPORTED_FEATURES
 

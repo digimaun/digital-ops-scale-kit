@@ -147,6 +147,11 @@ _CONTENT = (
      "For a content feature, whose name has a dot, select a content release that provides it with "
      "`siteops project pin` or `--source`. For an engine feature, install the Site Ops engine that the "
      "content release names."),
+    ("site-feature-undeclared", "A Site uses a setting whose feature it does not declare.",
+     "Add the feature to the Site's `requiredFeatures`, so content that cannot honor the setting refuses the "
+     "Site. `siteops inputs <manifest> --save-site FILE` writes it into a new Site file."),
+    ("site-path-conflict", "A Site file sets one setting under both its old and new names.",
+     "Keep the new name and remove the old one in that file."),
     ("step-type-unsupported", "A step names a type that this engine does not support.",
      "Use a supported step type, or omit type for a deployment step. Content written for a newer "
      "Site Ops engine needs that engine."),
@@ -400,10 +405,14 @@ ARC_PROXY_STOP_FORCED = "warning.arc-proxy-stop-forced"
 ARC_PROXY_EXIT_UNCONFIRMED = "warning.arc-proxy-exit-unconfirmed"
 STEP_REPORTED = "warning.step-reported"
 STEP_REPORT_INVALID = "warning.step-report-invalid"
+SITE_PATH_RENAMED = "deprecation.site-path-renamed"
 _WARNINGS = (
     ("deprecation.manifest-site-selector", "manifest", "A Manifest uses the deprecated siteSelector field.",
      "Rename siteSelector to selector on the Manifest. Both spellings select the same Sites.\n"
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest file on stderr."),
+    (SITE_PATH_RENAMED, "site", "A Site uses a setting name that the selected content has renamed.",
+     "The old name still works. Use the new name in the file that the local output names.\n"
+     "Run `siteops -w <workspace> validate <manifest>` locally to see the Site file on stderr."),
     ("warning.manifest-site-repeated", "manifest", "A Manifest lists the same Site more than once.",
      "Remove the repeated Site name from sites. Site Ops deploys each Site once.\n"
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest and Site names on stderr."),

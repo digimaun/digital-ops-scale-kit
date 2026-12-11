@@ -1157,7 +1157,7 @@ def _resolve_typed_site(
     if not bound.resources:
         if getattr(args, "read_resources", False):
             raise ResourceReadError("nothing-to-read", "No active resource ID input was supplied.")
-        return contract.build_site(bound), None
+        return orchestrator.declare_needed_features(contract.build_site(bound)), None
     if getattr(args, "command", None) not in {"plan", "deploy"} and not getattr(args, "read_resources", False):
         if getattr(args, "command", None) == "validate":
             raise ResourceReadError(
@@ -1212,7 +1212,7 @@ def _resolve_typed_site(
                 f"Resource {_content_text(name)}: {_content_text(observations[name].resource_id)}",
                 file=sys.stderr,
             )
-    site = contract.build_site(bound, observations)
+    site = orchestrator.declare_needed_features(contract.build_site(bound, observations))
     return site, {
         "provider": {"name": reader.identity.name, "version": reader.identity.version},
         "resourceCount": len(observations),
@@ -1262,6 +1262,10 @@ def cmd_inputs(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
             )
             if errors.diagnostics:
                 raise ValueError("Site validation failed: " + "; ".join(errors.local_messages()))
+            # The preview and the saved file show the Site that plan and
+            # deploy use, with each renamed setting under its new name and
+            # every feature that the written names need.
+            resolved_site = orchestrator.declare_needed_features(orchestrator.admitted_site(resolved_site))
         description = contract.describe()
         preview: str | None = None
         if resolved_site is not None:

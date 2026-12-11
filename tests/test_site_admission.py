@@ -1,0 +1,403 @@
+"""Site admission: renamed settings, listed values, the feature ratchet and the admitted Site's handoff."""
+
+import copy
+import itertools
+import json
+import logging
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from siteops import cli
+from siteops.content_interface import parse_content_interface
+from siteops.diagnostics import REGISTRY, SITE_PATH_RENAMED, public_entry, recording_warnings
+from siteops.executor import DeploymentResult
+from siteops.guided_inputs import load_contract, load_direct_site
+from siteops.models import Manifest, ParameterSource, Site, SiteLayer
+from siteops.orchestrator import Orchestrator
+from siteops.planning import DeploymentOperation, LiteralValue, PlanIntent, PlanStatus
+from siteops.site_admission import admit_site
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests" / "fixtures" / "interface-workspace"
+FEATURE = "example.widget-control/v1"
+ALL, VAULT, OLD = "skipAllWidgetGrants", "skipVaultWidgetGrant", "skipWidgetGrant"
+INTERFACE = parse_content_interface(
+    yaml.safe_load((FIXTURE / "contracts" / "content-interface.yaml").read_text(encoding="utf-8"))
+)
+
+
+def _site(name="plant-a", **fields):
+    return {
+        "apiVersion": "siteops/v1", "kind": "Site", "name": name,
+        "subscription": "00000000-0000-0000-0000-000000000001", "resourceGroup": f"rg-{name}",
+        "location": "eastus", "labels": {"environment": "dev"}, **fields,
+    }
+
+
+def _write(path, document):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def root(tmp_path):
+    workspace = tmp_path / "workspace"
+    shutil.copytree(FIXTURE, workspace)
+    return workspace
+
+
+def _validate(root, selector=None, **options):
+    return Orchestrator(root).validate(root / "manifests" / "widget.yaml", selector, **options)
+
+
+def _codes(result):
+    return [diagnostic.code for diagnostic in result.diagnostics]
+
+
+# The design's guarantees, each as a fixed case.
+@pytest.mark.parametrize("parent,child,codes", [
+    pytest.param({}, {ALL: True}, ["content.site-feature-undeclared"], id="new skip without the feature"),
+    pytest.param({}, {ALL: True, "__features": [FEATURE]}, [], id="new skip with the feature"),
+    pytest.param({}, {ALL: False}, [], id="neutral value without the feature"),
+    pytest.param({OLD: True}, {VAULT: False}, ["content.site-feature-undeclared"], id="new name overrides old"),
+    pytest.param({OLD: True}, {VAULT: True}, [], id="both names skip"),
+    pytest.param({VAULT: True}, {OLD: True}, [], id="old name over a parent's new, same meaning"),
+    pytest.param({VAULT: True}, {OLD: False}, [], id="old false over a parent's new"),
+    pytest.param({VAULT: True}, {}, ["content.site-feature-undeclared"], id="parent's new skip"),
+    pytest.param({OLD: 0}, {VAULT: False}, ["content.site-feature-undeclared"], id="new false over old zero"),
+    pytest.param({}, {OLD: True}, [], id="old name only"),
+    pytest.param({}, {OLD: None}, [], id="old name null"),
+    pytest.param({}, {OLD: True, VAULT: True}, ["content.site-path-conflict"], id="both names in one file"),
+    pytest.param({}, {OLD: False, VAULT: True}, ["content.site-path-conflict"], id="both names differ"),
+])
+def test_the_guarantees_hold(root, parent, child, codes):
+    features = child.pop("__features", None)
+    _write(root / "sites" / "fleet.yaml", {"apiVersion": "siteops/v1", "kind": "SiteTemplate", "parameters": parent})
+    fields = {"inherits": "fleet.yaml", "parameters": child}
+    if features:
+        fields["requiredFeatures"] = features
+    _write(root / "sites" / "plant-a.yaml", _site(**fields))
+    assert _codes(_validate(root)) == codes
+
+
+def test_an_override_names_the_file_with_the_old_name(root):
+    _write(root / "sites" / "fleet.yaml", {"apiVersion": "siteops/v1", "kind": "SiteTemplate",
+                                           "parameters": {OLD: True}})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", parameters={VAULT: False}))
+    (diagnostic,) = _validate(root).diagnostics
+    assert diagnostic.private_detail == (
+        f"Site 'plant-a' sets parameters.{VAULT}, which overrides parameters.{OLD} from sites/fleet.yaml and needs "
+        f"{FEATURE}. Add {FEATURE} to the Site's requiredFeatures, so content that cannot honor the setting "
+        "refuses the Site."
+    )
+
+
+@pytest.mark.parametrize("value,phrase", [
+    (None, "to null. Remove it to inherit the value, or set true or false."),
+    ("false", "to a string. It takes a boolean. Write true or false without quotes."),
+    (0, "to a number. It takes a boolean. Write true or false without quotes."),
+])
+@pytest.mark.parametrize("layer", ["parent", "site", "overlay"])
+def test_a_listed_setting_takes_its_neutral_type_in_every_file(root, value, phrase, layer):
+    _write(root / "sites" / "fleet.yaml", {"apiVersion": "siteops/v1", "kind": "SiteTemplate", "parameters": {}})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", requiredFeatures=[FEATURE]))
+    target = {"parent": "sites/fleet.yaml", "site": "sites/plant-a.yaml", "overlay": "sites.local/plant-a.yaml"}[layer]
+    path = root / target
+    document = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    document.setdefault("parameters", {})[ALL] = value
+    _write(path, document)
+    if layer != "overlay":
+        _write(root / "sites.local" / "plant-a.yaml", {"parameters": {ALL: True}})
+    (diagnostic,) = _validate(root).diagnostics
+    assert (diagnostic.code, diagnostic.source_path) == ("content.invalid-type", path)
+    assert diagnostic.private_detail == f"{target} sets parameters.{ALL} {phrase}"
+
+
+@pytest.mark.parametrize("value", [None, "false", 0, "yes", [], {"a": 1}])
+def test_a_renamed_setting_keeps_its_released_meaning_for_every_value(root, value):
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: value}))
+    orchestrator = Orchestrator(root)
+    assert _codes(orchestrator.validate(root / "manifests" / "widget.yaml")) == []
+    admitted = orchestrator.admitted_site(orchestrator.load_site("plant-a"))
+    assert admitted.parameters == {VAULT: value}
+
+
+def test_an_unselected_site_neither_warns_nor_fails(root, caplog):
+    _write(root / "sites" / "plant-a.yaml", _site())
+    _write(root / "sites" / "plant-b.yaml", _site("plant-b", labels={"environment": "prod"},
+                                                   parameters={OLD: True, VAULT: True}))
+    _write(root / "sites" / "plant-c.yaml", _site("plant-c", labels={"environment": "prod"}, parameters={OLD: True}))
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        result = _validate(root, "environment=dev")
+    assert _codes(result) == []
+    assert "renamed" not in caplog.text
+
+
+def _executor():
+    class Executor:
+        def __init__(self):
+            self.deployments = []
+
+        def bind_tool_paths(self, *, azure_cli=None, kubectl=None):
+            pass
+
+        def deploy_resource_group(self, **kwargs):
+            self.deployments.append(kwargs)
+            return DeploymentResult(success=True, step_name=kwargs["step_name"], site_name=kwargs["site_name"],
+                                    deployment_name=kwargs["deployment_name"], outputs={})
+
+        def close(self):
+            pass
+
+    return Executor()
+
+
+def _parameters(plan, target=0):
+    (operation,) = plan.targets[target].operations
+    assert isinstance(operation.details, DeploymentOperation)
+    return {
+        entry.key.value: entry.value.value for entry in operation.details.parameters.entries
+        if isinstance(entry.key, LiteralValue)
+    }
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_each_selected_site_warns_once_on_validate_plan_and_deploy(root):
+    for name in ("plant-a", "plant-b"):
+        _write(root / "sites" / f"{name}.yaml", _site(name, parameters={OLD: True}))
+    manifest = root / "manifests" / "widget.yaml"
+
+    def occurrences(run):
+        with recording_warnings() as recorder:
+            run(Orchestrator(root, executor=executor))
+        return [(document["code"], document.get("occurrences", 1)) for document in recorder.documents()]
+
+    executor = _executor()
+    assert occurrences(lambda orchestrator: orchestrator.validate(manifest)) == [(SITE_PATH_RENAMED, 2)]
+    assert occurrences(
+        lambda orchestrator: orchestrator.build_plan(manifest, intent=PlanIntent.DESCRIBE)
+    ) == [(SITE_PATH_RENAMED, 2)]
+    assert occurrences(lambda orchestrator: orchestrator.deploy(manifest)) == [(SITE_PATH_RENAMED, 2)]
+    assert [sorted(deployment["parameters"]) for deployment in executor.deployments] == [[VAULT], [VAULT]]
+    assert all(deployment["parameters"][VAULT] is True for deployment in executor.deployments)
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_the_admitted_plan_carries_only_the_new_name(root):
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True, "widgetSize": 3}))
+    result = Orchestrator(root).build_plan(root / "manifests" / "widget.yaml", intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _parameters(result.plan) == {VAULT: True, "widgetSize": 3}
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_an_explicit_and_a_python_site_are_admitted_once(root, caplog):
+    path = _write(root.parent / "direct.yaml", _site(parameters={OLD: True}))
+    site = Site("python-site", "00000000-0000-0000-0000-000000000001", "rg", "eastus", parameters={OLD: True})
+    for candidate in (load_direct_site(path), site):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="siteops"):
+            result = Orchestrator(root).build_plan(
+                root / "manifests" / "widget.yaml", intent=PlanIntent.EXECUTABLE, sites=[candidate],
+            )
+        assert result.status is PlanStatus.PLANNED, result.diagnostics
+        assert _parameters(result.plan) == {VAULT: True}
+        warnings = [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()]
+        origin = str(path) if candidate is not site else "Site 'python-site'"
+        assert warnings == [
+            f"{origin} sets parameters.{OLD}, renamed parameters.{VAULT}. Both mean the same. Use the new name.",
+        ]
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_references_to_a_renamed_setting_resolve_through_its_replacement(root):
+    interface = yaml.safe_load((root / "contracts" / "content-interface.yaml").read_text(encoding="utf-8"))
+    interface["features"][0]["sitePaths"].update({"properties.widget.mode": "standard", "labels.widgetTier": "basic"})
+    interface["deprecatedSitePaths"] += [
+        {"path": "properties.widget.legacyMode", "replacement": "properties.widget.mode"},
+        {"path": "labels.tier", "replacement": "labels.widgetTier"},
+    ]
+    _write(root / "contracts" / "content-interface.yaml", interface)
+    _write(root / "parameters" / "gold.yaml", {
+        "widgetName": "{{ site.properties.widget.legacyMode }}-{{ site.labels.tier }}",
+        ALL: f"{{{{ site.parameters.{OLD} }}}}",
+    })
+    manifest = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    manifest["steps"][0].update({
+        "parameters": ["parameters/{{ site.labels.tier }}.yaml"],
+        "when": "{{ site.labels.tier == 'gold' }}",
+    })
+    _write(root / "manifests" / "widget.yaml", manifest)
+    _write(root / "sites" / "plant-a.yaml", _site(
+        labels={"environment": "dev", "tier": "gold"}, properties={"widget": {"legacyMode": "premium"}},
+        parameters={OLD: True},
+    ))
+    result = Orchestrator(root).build_plan(root / "manifests" / "widget.yaml", intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _parameters(result.plan) == {"widgetName": "premium-gold", ALL: True, VAULT: True}
+
+
+def test_composition_origins_compare_the_admitted_site_with_the_admitted_site(root):
+    _write(root / "parameters" / "sets" / "one.yaml", {"widgetSize": 2})
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True}, properties={"sets": ["one"]}))
+    orchestrator = Orchestrator(root)
+    site = orchestrator.admitted_site(orchestrator.load_site("plant-a"))
+    manifest = Manifest(name="widget", description="", sites=["plant-a"], steps=[], parameters=[
+        ParameterSource("parameters/sets/{{ item }}.yaml", "{{ site.properties.sets }}", ("sets",)),
+    ])
+    assert orchestrator._composition_source_origins(manifest, site) == {
+        Path("parameters/sets/one.yaml"): "sites/plant-a.yaml",
+    }
+
+
+def _inputs(monkeypatch, *arguments):
+    monkeypatch.setattr(sys, "argv", ["siteops", *arguments])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    return stopped.value.code
+
+
+ANSWERS = ["--input", "siteName=plant-a", "--input", "subscription=00000000-0000-0000-0000-000000000001",
+           "--input", "resourceGroup=rg-plant-a", "--input", "location=eastus"]
+
+
+@pytest.mark.parametrize("answers,saved", [
+    pytest.param([], {}, id="no skip"),
+    pytest.param([f"{ALL}=false"], {"parameters": {ALL: False}}, id="neutral skip"),
+    pytest.param([f"{ALL}=true"], {"requiredFeatures": [FEATURE], "parameters": {ALL: True}}, id="new skip"),
+    pytest.param([f"{OLD}=true"], {"requiredFeatures": [FEATURE], "parameters": {VAULT: True}}, id="old name"),
+])
+def test_a_saved_site_carries_the_admitted_names_and_the_features_it_needs(root, tmp_path, monkeypatch, capsys,
+                                                                           answers, saved):
+    destination = tmp_path / "saved.yaml"
+    inline = [token for answer in answers for token in ("--input", answer)]
+    assert _inputs(monkeypatch, "-w", str(root), "inputs", "manifests/widget.yaml", *ANSWERS, *inline,
+                   "--save-site", str(destination)) == 0
+    document = yaml.safe_load(destination.read_text(encoding="utf-8"))
+    expected = {"apiVersion": "siteops/v1", "kind": "Site", "name": "plant-a",
+                **({"requiredFeatures": saved["requiredFeatures"]} if "requiredFeatures" in saved else {}),
+                "subscription": "00000000-0000-0000-0000-000000000001", "resourceGroup": "rg-plant-a",
+                "location": "eastus", "labels": {"environment": "dev"},
+                **({"parameters": saved["parameters"]} if "parameters" in saved else {})}
+    assert document == expected and list(document) == list(expected)
+    assert _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml", "--site-file", str(destination)) == 0
+    capsys.readouterr()
+    assert _inputs(monkeypatch, "-w", str(root), "inputs", "manifests/widget.yaml", *ANSWERS, *inline,
+                   "--output", "json") == 0
+    preview = json.loads(capsys.readouterr().out)["resolution"]["site"]
+    assert preview.get("requiredFeatures") == saved.get("requiredFeatures")
+    assert preview.get("parameters", {}) == saved.get("parameters", {})
+
+
+def test_guided_answers_gain_the_feature_through_the_orchestrator(root):
+    contract = load_contract(root / "manifests" / "widget.yaml")
+    site = contract.resolve(inline=[*(value for value in ANSWERS if value != "--input"), f"{ALL}=true"])
+    orchestrator = Orchestrator(root)
+    assert _codes(orchestrator.validate(root / "manifests" / "widget.yaml", sites=[site])) == [
+        "content.site-feature-undeclared",
+    ]
+    declared = orchestrator.declare_needed_features(site)
+    assert declared.required_features == (FEATURE,)
+    assert _codes(orchestrator.validate(root / "manifests" / "widget.yaml", sites=[declared])) == []
+    assert orchestrator.declare_needed_features(declared) is declared
+
+
+@pytest.mark.parametrize("marker", ["TF_BUILD", "GITHUB_ACTIONS"])
+@pytest.mark.parametrize("case", ["conflict", "undeclared", "invalid", "renamed"])
+def test_published_admission_output_carries_registry_text_only(root, monkeypatch, capsys, marker, case):
+    monkeypatch.delenv("SITEOPS_REDACT_OUTPUT", raising=False)
+    monkeypatch.setenv(marker, "True")
+    parameters = {"conflict": {OLD: True, VAULT: True}, "undeclared": {ALL: True}, "invalid": {ALL: "FactoryBlue"},
+                  "renamed": {OLD: True}}[case]
+    _write(root / "sites" / "FactoryBlue.yaml", _site("FactoryBlue", parameters={**parameters, "PlantSecret": 1}))
+    code = _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml", "--output", "json")
+    captured = capsys.readouterr()
+    assert all(sentinel not in captured.out + captured.err for sentinel in ("FactoryBlue", "PlantSecret"))
+    document = json.loads(captured.out)
+    expected = {"conflict": "content.site-path-conflict", "undeclared": "content.site-feature-undeclared",
+                "invalid": "content.invalid-type", "renamed": SITE_PATH_RENAMED}[case]
+    (record,) = [item for item in document["diagnostics"] if item["code"] == expected]
+    entry = public_entry(REGISTRY[expected].member, "site")
+    assert (record["summary"], record["guidance"]) == (entry.summary, entry.guidance)
+    assert code == (0 if case == "renamed" else 1)
+    assert (record["severity"] == "warning") is (case == "renamed")
+
+
+def test_the_renamed_warning_points_to_a_command_that_shows_the_file():
+    guidance = public_entry(REGISTRY[SITE_PATH_RENAMED].member, "site").guidance
+    assert guidance.endswith("Run `siteops -w <workspace> validate <manifest>` locally to see the Site file on stderr.")
+
+
+# The ratchet against an independent oracle: every stack of up to three files,
+# each leaving out, enabling or disabling the new global skip, the new vault
+# skip and the vault skip's released name.
+_STATES = (None, True, False)
+
+
+def _stacks():
+    for depth in (1, 2, 3):
+        yield from itertools.product(itertools.product(_STATES, repeat=3), repeat=depth)
+
+
+def _grants(stack, *, new_content):
+    """Which grants each content creates. Older content reads only the released name."""
+    global_skip = vault_new = vault_old = None
+    for skip_all, vault, old in stack:
+        if skip_all is not None:
+            global_skip = skip_all
+        for value in (vault, old):
+            if value is not None:
+                vault_new = value
+        if old is not None:
+            vault_old = old
+    if not new_content:
+        return {"storage": True, "vault": not vault_old}
+    return {"storage": not global_skip, "vault": not (global_skip or vault_new)}
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_the_ratchet_demands_the_feature_exactly_when_older_content_differs(listed):
+    checked = conflicts = 0
+    for stack in _stacks():
+        layers = []
+        merged: dict = {}
+        for index, (skip_all, vault, old) in enumerate(stack):
+            parameters = {
+                key: value for key, value in ((ALL, skip_all), (VAULT, vault), (OLD, old)) if value is not None
+            }
+            layers.append(SiteLayer(f"file{index}", {"parameters": parameters}))
+            merged.update(parameters)
+        site = Site("plant", "sub", "rg", "eastus", parameters=copy.deepcopy(merged),
+                    required_features=(FEATURE,) if listed else (), _layers=tuple(layers))
+        admission = admit_site(site, INTERFACE, INTERFACE.feature_names)
+        codes = {diagnostic.code for diagnostic in admission.diagnostics}
+        if any(vault is not None and old is not None for _, vault, old in stack):
+            assert codes == {"content.site-path-conflict"}, stack
+            conflicts += 1
+            continue
+        differs = _grants(stack, new_content=True) != _grants(stack, new_content=False)
+        assert codes == ({"content.site-feature-undeclared"} if differs and not listed else set()), stack
+        assert (admission.needed == (FEATURE,)) is (differs and not listed), stack
+        if admission.site is not None:
+            assert OLD not in admission.site.parameters, stack
+            vaults = [value for _, vault, old in stack for value in (vault, old) if value is not None]
+            assert admission.site.parameters.get(VAULT) == (vaults[-1] if vaults else None), stack
+        checked += 1
+    assert (checked, conflicts) == (15 + 15**2 + 15**3, 27 + 27**2 + 27**3 - checked)
+
+
+def test_a_site_whose_values_changed_after_loading_is_read_as_one_layer(root):
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True}))
+    orchestrator = Orchestrator(root)
+    loaded = orchestrator.load_site("plant-a")
+    changed = copy.copy(loaded)
+    changed.parameters = {VAULT: True, OLD: True}
+    admission = admit_site(changed, INTERFACE, INTERFACE.feature_names)
+    assert [(item.code, item.private_detail.split(" sets")[0]) for item in admission.diagnostics] == [
+        ("content.site-path-conflict", "Site 'plant-a'"),
+    ]

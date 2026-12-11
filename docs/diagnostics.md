@@ -75,6 +75,11 @@ The same code refuses content whose
 `contracts/content-interface.yaml`, is invalid. Correct the document. Content
 with an invalid interface is refused, never read as having none.
 
+It also refuses a Site file that sets a setting the content interface lists to
+`null` or to another type than the setting takes. Local output names the file.
+Remove a `null` to inherit the value, or set the type the setting takes, such
+as `true` or `false` without quotes for a boolean.
+
 ## content.required-value-empty
 
 Give the required field a value. Remove an empty Site scalar when its value
@@ -149,6 +154,26 @@ names the Site and the feature.
 
 See [required features](site-configuration.md#required-features).
 
+## content.site-feature-undeclared
+
+A Site sets a setting that needs a content feature, and its `requiredFeatures`
+does not list that feature. Content without the feature ignores the setting,
+so a Site that relies on it lists the feature, and older content then refuses
+the Site rather than deploying without the setting. Local output names the
+Site, the setting and the feature. Add the feature to the Site's
+`requiredFeatures`. A Site saved with
+`siteops inputs <manifest> --save-site FILE` lists the features its answers
+need. A Site that sets a setting to the value it has when left out, such as
+`false` for a skip, needs no feature. See
+[required features](site-configuration.md#required-features).
+
+## content.site-path-conflict
+
+One Site file sets a setting under both its old and its new name, which is
+refused even when the values are equal. Local output names the file. Keep the
+new name and remove the old one in that file. See
+[renamed settings](content-interface.md#renamed-settings).
+
 ## content.step-type-unsupported
 
 A step's `type` is not one the installed Site Ops engine supports. Correct the
@@ -174,6 +199,16 @@ keeps its status and exit code. See [warnings in results](run-output.md#read-war
 Rename `siteSelector` to `selector` on the Manifest. Both spellings select the
 same Sites. A Manifest that declares both is rejected. Run `validate` locally
 to see the Manifest file in the command log on stderr.
+
+## deprecation.site-path-renamed
+
+A Site sets a setting under a name that the selected content has renamed. The
+old name still works and keeps its meaning: Site Ops carries the value under
+the new name, and a `{{ site.* }}` reference to the old name still reads it.
+Each selected Site warns once on `validate`, `plan` and `deploy`. Use the new
+name in the file that the local output names. Run `validate` locally to see
+the Site file in the command log on stderr. A file that sets both names is
+refused with [`content.site-path-conflict`](#contentsite-path-conflict).
 
 ## warning.manifest-site-repeated
 

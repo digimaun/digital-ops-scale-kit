@@ -14,10 +14,11 @@ Resources support K8s-style apiVersion/kind validation:
 - kind is validated if present, but optional
 """
 
+import copy
 import re
 import unicodedata
 from collections.abc import Callable, Iterable
-from dataclasses import MISSING, dataclass, field, fields
+from dataclasses import MISSING, dataclass, field, fields, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, TypeVar
@@ -1122,6 +1123,52 @@ class ParallelConfig:
         return f"max {self.sites}"
 
 
+# A Site path that a document does not set, distinct from a key set to null.
+SITE_VALUE_ABSENT = object()
+
+
+def site_containers(site: "Site") -> dict[str, Any]:
+    """Return a Site's labels, parameters and properties, keyed as Site paths start."""
+    return {"labels": site.labels, "parameters": site.parameters, "properties": site.properties}
+
+
+def read_site_value(containers: dict[str, Any], segments: tuple[str, ...]) -> Any:
+    """Read a Site path such as `parameters.a.b`, or `SITE_VALUE_ABSENT` when it is not set."""
+    node = containers.get(segments[0], SITE_VALUE_ABSENT)
+    for part in segments[1:]:
+        if not isinstance(node, dict) or part not in node:
+            return SITE_VALUE_ABSENT
+        node = node[part]
+    return node
+
+
+def write_site_value(containers: dict[str, Any], segments: tuple[str, ...], value: Any) -> bool:
+    """Set a Site path, adding missing mappings.
+
+    Returns False, and changes nothing, when a value that is not a mapping is in the way.
+    """
+    node = containers.get(segments[0])
+    for part in segments[1:-1]:
+        if not isinstance(node, dict):
+            return False
+        node = node.setdefault(part, {})
+    if not isinstance(node, dict):
+        return False
+    node[segments[-1]] = value
+    return True
+
+
+def remove_site_value(containers: dict[str, Any], segments: tuple[str, ...]) -> None:
+    """Remove a Site path when it is set."""
+    node = containers.get(segments[0])
+    for part in segments[1:-1]:
+        if not isinstance(node, dict):
+            return
+        node = node.get(part)
+    if isinstance(node, dict):
+        node.pop(segments[-1], None)
+
+
 @dataclass
 class Site:
     """Deployment target representing an Azure subscription/resource group.
@@ -1146,11 +1193,34 @@ class Site:
     properties: dict[str, Any] = field(default_factory=dict)
     parameters: dict[str, Any] = field(default_factory=dict)
     required_features: tuple[str, ...] = field(default_factory=tuple)
+    # Each file the Site merged, in merge order. Empty for a Site built in
+    # Python, which admission reads as one layer of its own values.
+    _layers: tuple["SiteLayer", ...] = field(default=(), compare=False, repr=False)
+    # Old and new segments of each setting admission renamed, so a reference
+    # to the old name still reads the value.
+    _renamed: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self) -> None:
         """Hold the optional mappings to the types this class declares."""
         _normalize_null_collections(self)
         self.required_features = tuple(self.required_features)
+
+    def reference_view(self) -> "Site":
+        """Return the Site that `{{ site.* }}` references and step conditions read.
+
+        Admission carries a renamed setting under its new name only, so the old
+        name never reaches a template parameter on its own. A reference to the
+        old name still reads the value, through its replacement.
+        """
+        if not self._renamed:
+            return self
+        containers = copy.deepcopy(site_containers(self))
+        for old, new in self._renamed:
+            value = read_site_value(containers, new)
+            if value is SITE_VALUE_ABSENT or read_site_value(containers, old) is not SITE_VALUE_ABSENT:
+                continue
+            write_site_value(containers, old, copy.deepcopy(value))
+        return replace(self, **containers, _renamed=())
 
     def matches_selector(self, selector: dict[str, list[str]]) -> bool:
         """Check if site matches all selector criteria.
@@ -1249,6 +1319,7 @@ class Site:
         *,
         source: Path | str,
         default_name: str,
+        layers: tuple["SiteLayer", ...] | None = None,
     ) -> "Site":
         """Build a site from already-parsed data in either shape.
 
@@ -1266,6 +1337,8 @@ class Site:
                 any inherit and overlay merge.
             source: Path or label naming the file to report in an error.
             default_name: Name to use when neither shape supplies one.
+            layers: Each file the data merged, in merge order. Without them,
+                the data is the Site's one layer.
 
         Returns:
             Site instance.
@@ -1295,6 +1368,11 @@ class Site:
 
         validate_site_required(spec, source)
 
+        if layers is None:
+            origin = str(source) if isinstance(source, Path) else f"Site '{name}'"
+            layers = (SiteLayer(
+                origin, copy.deepcopy(data), features, source if isinstance(source, Path) else None,
+            ),)
         # `None` reaching any of these is normalized by `__post_init__`, which
         # holds them to the types this class declares.
         return cls(
@@ -1306,6 +1384,7 @@ class Site:
             properties=spec.get("properties"),
             parameters=spec.get("parameters"),
             required_features=features,
+            _layers=tuple(layers),
         )
 
     @property
@@ -1798,6 +1877,7 @@ class Manifest:
         Returns:
             Resolved path string
         """
+        site = site.reference_view()
         result = param_path
         result = result.replace("{{ site.name }}", site.name)
         result = result.replace("{{ site.location }}", site.location)

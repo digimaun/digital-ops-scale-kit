@@ -52,6 +52,7 @@ from siteops.composition import (
 )
 from siteops.content_interface import ContentInterface, local_interface_path, read_content_interface
 from siteops.diagnostics import (
+    SITE_PATH_RENAMED,
     ContentDiagnostic,
     ContentError,
     DiagnosticCollector,
@@ -179,15 +180,12 @@ from siteops.sanitize import (
     scrub_site_for_output,
     site_name_for_output,
 )
+from siteops.site_admission import Admission, admit_site
 from siteops.step_reports import publish_step_warnings
 from siteops.workspace_compatibility import (
     CONTENT_INTERFACE_FEATURE,
     CONTENT_INTERFACE_PATH,
-    FEATURE_NAME_GUIDANCE,
     MAX_REQUIRED_FEATURES,
-    SUPPORTED_FEATURES,
-    is_content_feature,
-    is_feature_name,
 )
 from siteops.workspace_package import MaterializedPackageBinding, workspace_payload_path
 
@@ -235,6 +233,14 @@ def _freeze_cache_state(value: Any) -> Any:
 def _cache_state_digest(value: Any) -> str:
     frozen = repr(_freeze_cache_state(value)).encode("utf-8")
     return hashlib.sha256(frozen).hexdigest()
+
+
+def _site_state_digest(site: Site) -> str:
+    """Identify a Site by every value and file that admission reads."""
+    return _cache_state_digest((
+        site.name, site.subscription, site.resource_group, site.location, site.labels,
+        site.properties, site.parameters, site.required_features, site._layers, site._renamed,
+    ))
 
 
 # A template whose closing delimiter is intact but whose opening one is not,
@@ -1091,6 +1097,9 @@ class Orchestrator:
         self._inherited_data_cache: dict[Path, tuple[dict[str, Any], tuple[SiteLayer, ...]]] = {}
         self._content_interface: ContentInterface | None = None
         self._content_interface_lock = threading.Lock()
+        # Admission outcomes keyed by each Site's values and files.
+        self._admissions: dict[str, Admission] = {}
+        self._admission_lock = threading.Lock()
         self._extra_trusted_sites_dirs = self._normalize_extra_sites_dirs(
             extra_trusted_sites_dirs or []
         )
@@ -2105,12 +2114,12 @@ class Orchestrator:
         canonical_id = self._canonical_site_id(site_path)
         default_name = site_path.stem
         prov: dict[str, str] = {}
-        merged_data, _ = self._load_site_data(canonical_id, prov=prov)
+        merged_data, layers = self._load_site_data(canonical_id, prov=prov)
         _validate_resource(merged_data, "Site", site_path)
         # Built from merged data, so validation covers a key an overlay
         # contributed as well as one the base file carries.
         try:
-            site = Site.from_data(merged_data, source=name, default_name=default_name)
+            site = Site.from_data(merged_data, source=name, default_name=default_name, layers=layers)
         except ValueError as e:
             raise ContentError(
                 self._name_the_files_behind(canonical_id, str(e)),
@@ -2227,7 +2236,7 @@ class Orchestrator:
             )
 
         # Load and merge site data (handles inheritance + local overlay)
-        merged_data, _ = self._load_site_data(canonical_id)
+        merged_data, layers = self._load_site_data(canonical_id)
 
         # Validate merged data
         _validate_resource(merged_data, "Site", site_path)
@@ -2235,7 +2244,7 @@ class Orchestrator:
         # Built from merged data, so validation covers a key an overlay
         # contributed as well as one the base file carries.
         try:
-            site = Site.from_data(merged_data, source=name, default_name=default_name)
+            site = Site.from_data(merged_data, source=name, default_name=default_name, layers=layers)
         except ValueError as e:
             raise ContentError(
                 self._name_the_files_behind(canonical_id, str(e)),
@@ -2424,6 +2433,7 @@ class Orchestrator:
         Returns:
             Value with all site templates resolved
         """
+        site = site.reference_view()
         if isinstance(value, str):
             if OPTIONAL_LABEL_VALUE_PATTERN.search(value):
                 raise ValueError("Optional label references require a complete parameter mapping value.")
@@ -2772,7 +2782,7 @@ class Orchestrator:
 
         property_path = match.group(1)
         found, values = self._resolve_property_path_with_presence(
-            site.properties,
+            site.reference_view().properties,
             property_path,
         )
         if not found:
@@ -2877,6 +2887,8 @@ class Orchestrator:
                 "labels": site.labels,
                 "properties": site.properties,
                 "parameters": site.parameters,
+                # A renamed setting still resolves through its old name.
+                "renamed": site._renamed,
         }
         key = (
             manifest_key,
@@ -3244,6 +3256,7 @@ class Orchestrator:
         """
         if not condition:
             return True
+        site = site.reference_view()
         if isinstance(condition, AnyCondition):
             return any(
                 self._evaluate_condition(expression, site)
@@ -3654,51 +3667,60 @@ class Orchestrator:
             f"CLI selector `-l {cli_selector}` matched no Sites. " + " ".join(parts)
         )
 
-    @staticmethod
-    def _site_feature_diagnostics(
-        site: Site, provided: frozenset[str],
-    ) -> tuple[ContentDiagnostic, ...]:
-        """Refuse each feature a Site needs that neither this engine nor the selected content provides.
+    def _admit(self, site: Site) -> Admission:
+        """Admit one Site against the selected content, once for this orchestrator's life.
 
-        Loading already refuses a malformed list and an engine feature this
-        engine lacks, naming the file. A Site built in Python reaches this
-        check without loading, so it repeats both.
+        The outcome is cached by the Site's values and files, so a Site that
+        validation, planning and inputs each admit logs its renamed settings
+        once. An admitted Site admits to itself without a warning.
         """
-        diagnostics = []
-        # A list rather than a set, since a Site built in Python can hold a value that is not hashable.
-        features: list[Any] = []
-        for feature in site.required_features:
-            if feature not in features:
-                features.append(feature)
-        if len(features) > MAX_REQUIRED_FEATURES:
-            diagnostics.append(ContentDiagnostic(
-                "content.invalid-type", f"Site '{site.name}' lists more than 64 features. List at most 64.",
-                "site", "requiredFeatures",
-            ))
-        for feature in features:
-            if not is_feature_name(feature):
-                shown = repr(feature) if isinstance(feature, str) and len(feature) <= 160 else "of another type"
-                diagnostics.append(ContentDiagnostic(
-                    "content.invalid-type",
-                    f"Site '{site.name}' lists an invalid feature name, {shown}. {FEATURE_NAME_GUIDANCE}",
-                    "site", "requiredFeatures",
-                ))
-            elif is_content_feature(feature):
-                if feature not in provided:
-                    diagnostics.append(ContentDiagnostic(
-                        "content.site-feature-unsupported",
-                        f"Site '{site.name}' needs {feature}, which the selected content does not provide. "
-                        "Select a content release that provides it with `siteops project pin` or `--source`.",
-                        "site",
-                    ))
-            elif feature not in SUPPORTED_FEATURES:
-                diagnostics.append(ContentDiagnostic(
-                    "content.site-feature-unsupported",
-                    f"Site '{site.name}' needs {feature}, which this Site Ops engine does not provide. "
-                    "Install the Site Ops engine that the content release names.",
-                    "site",
-                ))
-        return tuple(diagnostics)
+        key = _site_state_digest(site)
+        with self._admission_lock:
+            cached = self._admissions.get(key)
+        if cached is not None:
+            return cached
+        interface = self.content_interface()
+        admission = admit_site(site, interface, interface.feature_names)
+        for message in admission.renamed:
+            warn(
+                logger, SITE_PATH_RENAMED,
+                "A Site uses a setting name that the selected content renamed. The old name still works."
+                if is_redaction_enabled() else message,
+            )
+        with self._admission_lock:
+            self._admissions[key] = admission
+            if admission.site is not None and admission.site is not site:
+                self._admissions[_site_state_digest(admission.site)] = Admission(admission.site)
+        return admission
+
+    def admitted_site(self, site: Site) -> Site:
+        """Return a Site as validation admits it, with each renamed setting under its new name.
+
+        Raises:
+            ContentError: The selected content refuses the Site. The error
+                carries the first diagnostic.
+        """
+        admission = self._admit(site)
+        if admission.site is None:
+            first = admission.diagnostics[0]
+            raise ContentError(first.private_detail, diagnostic=first)
+        return admission.site
+
+    def declare_needed_features(self, site: Site) -> Site:
+        """Add the features that a Site written from typed answers needs for the settings it sets.
+
+        The Site is read as one document of its own values, as a saved file
+        is read. A feature is added only when content without it would treat
+        one of those settings differently, which includes a renamed setting
+        that the Site carries under its new name. Validation still reports
+        every other problem.
+        """
+        interface = self.content_interface()
+        written = replace(site, _layers=(), _renamed=())
+        needed = admit_site(written, interface, interface.feature_names).needed
+        if not needed:
+            return site
+        return replace(site, required_features=(*site.required_features, *needed))
 
     def validate(
         self,
@@ -3811,8 +3833,12 @@ class Orchestrator:
                     "No Sites matched the specified criteria", code="plan.targeting.empty", subject="targeting",
                 )
 
+        admitted_sites = []
         for site in sites:
-            errors = errors.extend(self._site_feature_diagnostics(site, self.content_interface().feature_names))
+            admission = self._admit(site)
+            errors = errors.extend(admission.diagnostics)
+            admitted_sites.append(admission.site or site)
+        sites = admitted_sites
 
         # Validate manifest-level parameter files
         if sites:
@@ -4185,9 +4211,15 @@ class Orchestrator:
         manifest: Manifest,
         site: Site,
     ) -> dict[Path, str]:
-        """Map selected composition files to what chose them."""
+        """Map selected composition files to what chose them.
+
+        The configured Site is admitted before the comparison, as the plan's
+        Site was, so a renamed setting is not mistaken for a value supplied
+        at run time.
+        """
         try:
             loaded_site, provenance = self.load_site_with_provenance(site.name)
+            loaded_site = self._admit(loaded_site).site or loaded_site
             runtime_override = (
                 loaded_site.properties != site.properties
                 or loaded_site.parameters != site.parameters
@@ -5544,6 +5576,9 @@ class Orchestrator:
         )
         if errors.diagnostics:
             return self._invalid_preparation(errors.diagnostics, intent)
+        # Validation admitted each Site, so the plan reads the admitted values,
+        # with each renamed setting under its new name.
+        sites = [self._admit(site).site or site for site in sites]
         plan_steps = tuple(
             self._build_plan_step(step, sequence)
             for sequence, step in enumerate(manifest.steps, 1)

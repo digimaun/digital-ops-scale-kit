@@ -387,7 +387,11 @@ siteops --approved-source official --project ./factory plan aio-install -l name=
 ```
 
 The answer file in this example must resolve `siteName: plant-one` and
-its first cluster. The saved document is an ordinary Site. Site Ops does
+its first cluster. The saved document is an ordinary Site. When an answer
+sets a setting that needs a content feature, the saved Site lists that
+feature in `requiredFeatures`, so content that cannot honor the setting
+refuses the Site. A setting that the content renamed is saved under its new
+name. Site Ops does
 not overwrite an existing file. When saving into the selected project
 Site inventory, it checks the new name and path against configured Sites
 before writing. Files saved inside a configured Site directory need a

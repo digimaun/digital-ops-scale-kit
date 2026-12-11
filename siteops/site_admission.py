@@ -1,0 +1,268 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+"""Admit a Site against the selected content's interface before any operation.
+
+Admission checks the settings that the content lists or renamed, in each file
+of the Site, carries a renamed setting under its new name only, and requires
+the Site to list the feature of every listed setting that content without the
+feature would treat differently. The rules name no content. Their examples
+come from the interface document.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, replace
+from typing import Any
+
+from siteops.content_interface import ContentInterface, site_path_segments
+from siteops.diagnostics import ContentDiagnostic
+from siteops.models import (
+    SITE_VALUE_ABSENT,
+    Site,
+    SiteLayer,
+    read_site_value,
+    remove_site_value,
+    site_containers,
+    write_site_value,
+)
+from siteops.workspace_compatibility import (
+    FEATURE_NAME_GUIDANCE,
+    MAX_REQUIRED_FEATURES,
+    SUPPORTED_FEATURES,
+    is_content_feature,
+    is_feature_name,
+)
+
+_KINDS = {bool: ("a boolean", "true or false", "Write true or false without quotes."),
+          str: ("a string", "a string", "Quote the value."),
+          int: ("a whole number", "a whole number", "Write a whole number without quotes.")}
+
+
+@dataclass(frozen=True)
+class Admission:
+    """The outcome of admitting one Site.
+
+    `site` is the admitted Site, or None when a diagnostic refuses it.
+    `renamed` holds one local warning for each renamed setting the Site uses.
+    `needed` lists the features the Site must add for the settings it uses.
+    """
+
+    site: Site | None
+    diagnostics: tuple[ContentDiagnostic, ...] = ()
+    renamed: tuple[str, ...] = ()
+    needed: tuple[str, ...] = ()
+
+
+def feature_diagnostics(site: Site, provided: frozenset[str]) -> tuple[ContentDiagnostic, ...]:
+    """Refuse each feature a Site needs that neither this engine nor the selected content provides.
+
+    Loading already refuses a malformed list and an engine feature this
+    engine lacks, naming the file. A Site built in Python reaches this check
+    without loading, so it repeats both.
+    """
+    diagnostics = []
+    # A list rather than a set, since a Site built in Python can hold a value that is not hashable.
+    features: list[Any] = []
+    for feature in site.required_features:
+        if feature not in features:
+            features.append(feature)
+    if len(features) > MAX_REQUIRED_FEATURES:
+        diagnostics.append(ContentDiagnostic(
+            "content.invalid-type", f"Site '{site.name}' lists more than 64 features. List at most 64.",
+            "site", "requiredFeatures",
+        ))
+    for feature in features:
+        if not is_feature_name(feature):
+            shown = repr(feature) if isinstance(feature, str) and len(feature) <= 160 else "of another type"
+            diagnostics.append(ContentDiagnostic(
+                "content.invalid-type",
+                f"Site '{site.name}' lists an invalid feature name, {shown}. {FEATURE_NAME_GUIDANCE}",
+                "site", "requiredFeatures",
+            ))
+        elif is_content_feature(feature):
+            if feature not in provided:
+                diagnostics.append(ContentDiagnostic(
+                    "content.site-feature-unsupported",
+                    f"Site '{site.name}' needs {feature}, which the selected content does not provide. "
+                    "Select a content release that provides it with `siteops project pin` or `--source`.",
+                    "site",
+                ))
+        elif feature not in SUPPORTED_FEATURES:
+            diagnostics.append(ContentDiagnostic(
+                "content.site-feature-unsupported",
+                f"Site '{site.name}' needs {feature}, which this Site Ops engine does not provide. "
+                "Install the Site Ops engine that the content release names.",
+                "site",
+            ))
+    return tuple(diagnostics)
+
+
+def _containers(data: Any) -> dict[str, Any]:
+    """Return one file's labels, parameters and properties, read in that file's shape."""
+    if not isinstance(data, dict):
+        return {}
+    if "spec" in data:
+        spec = data["spec"] if isinstance(data["spec"], dict) else {}
+        metadata = data["metadata"] if isinstance(data.get("metadata"), dict) else {}
+        return {"labels": metadata.get("labels"), "parameters": spec.get("parameters"),
+                "properties": spec.get("properties")}
+    return {key: data.get(key) for key in ("labels", "parameters", "properties")}
+
+
+def _same(first: Any, second: Any) -> bool:
+    """Compare two values by type as well as value, so `true` never equals 1."""
+    return first is second or (type(first) is type(second) and first == second)
+
+
+def _layers(site: Site, paths: list[tuple[str, ...]]) -> tuple[SiteLayer, ...]:
+    """Return the layers that describe the Site's values for every path admission reads.
+
+    A Site built in Python, or one whose values a caller changed after it
+    loaded, is read as one layer of its own values, since its files no longer
+    say what it holds.
+    """
+    own = (SiteLayer(f"Site '{site.name}'", site_containers(site), site.required_features),)
+    if not site._layers:
+        return own
+    merged = site_containers(site)
+    for segments in paths:
+        last = SITE_VALUE_ABSENT
+        for layer in site._layers:
+            value = read_site_value(_containers(layer.data), segments)
+            if value is not SITE_VALUE_ABSENT:
+                last = value
+        if not _same(last, read_site_value(merged, segments)):
+            return own
+    return site._layers
+
+
+def _files(origins: list[str]) -> str:
+    return origins[0] if len(origins) == 1 else ", ".join(origins[:-1]) + " and " + origins[-1]
+
+
+def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]) -> Admission:
+    """Apply the content interface to one Site, in the order the rules depend on.
+
+    1. A file that sets a renamed setting under both names is refused, even
+       with equal values.
+    2. A listed setting set to null or to a type other than its neutral
+       value's is refused in the file that sets it. Renamed settings keep
+       their released meaning for every value, so neither check reads them.
+    3. For each renamed setting, the last file that writes either name gives
+       the value, and the admitted Site carries only the new name.
+    4. Every listed feature is an engine feature or one the content provides.
+    5. A listed setting whose value differs from what content without its
+       feature would use needs that feature. Content without it reads the
+       renamed setting as written and leaves the others at their neutral
+       values, so a Site that means the same to both stays usable on both.
+    """
+    diagnostics = list(feature_diagnostics(site, provided))
+    listed = interface.listed_paths
+    if not listed and not interface.renamed:
+        return Admission(None if diagnostics else site, tuple(diagnostics))
+    segments = {path: site_path_segments(path) for path in (*listed, *(item.path for item in interface.renamed))}
+    layers = _layers(site, list(segments.values()))
+
+    refused = False
+    for layer in layers:
+        containers = _containers(layer.data)
+        for item in interface.renamed:
+            if (
+                read_site_value(containers, segments[item.path]) is not SITE_VALUE_ABSENT
+                and read_site_value(containers, segments[item.replacement]) is not SITE_VALUE_ABSENT
+            ):
+                refused = True
+                diagnostics.append(ContentDiagnostic(
+                    "content.site-path-conflict",
+                    f"{layer.origin} sets {item.path} and {item.replacement}. Keep {item.replacement} and "
+                    f"remove {item.path} in that file.",
+                    "site", source_path=layer.path,
+                ))
+        for path, (_, neutral) in listed.items():
+            value = read_site_value(containers, segments[path])
+            if value is SITE_VALUE_ABSENT or type(value) is type(neutral):
+                continue
+            refused = True
+            name, phrase, remedy = _KINDS[type(neutral)]
+            detail = (
+                f"{layer.origin} sets {path} to null. Remove it to inherit the value, or set {phrase}."
+                if value is None else
+                f"{layer.origin} sets {path} to {_kind(value)}. It takes {name}. {remedy}"
+            )
+            diagnostics.append(ContentDiagnostic("content.invalid-type", detail, "site", source_path=layer.path))
+    if refused:
+        return Admission(None, tuple(diagnostics))
+
+    merged = site_containers(site)
+    admitted = copy.deepcopy(merged)
+    warnings = []
+    applied = []
+    for item in interface.renamed:
+        old, new = segments[item.path], segments[item.replacement]
+        writers = [
+            layer for layer in layers
+            if read_site_value(_containers(layer.data), old) is not SITE_VALUE_ABSENT
+            or read_site_value(_containers(layer.data), new) is not SITE_VALUE_ABSENT
+        ]
+        old_files = [
+            layer.origin for layer in layers
+            if read_site_value(_containers(layer.data), old) is not SITE_VALUE_ABSENT
+        ]
+        if not old_files:
+            continue
+        last = _containers(writers[-1].data)
+        value = read_site_value(last, old)
+        if value is SITE_VALUE_ABSENT:
+            value = read_site_value(last, new)
+        if not write_site_value(admitted, new, copy.deepcopy(value)):
+            continue
+        remove_site_value(admitted, old)
+        applied.append((old, new))
+        warnings.append(
+            f"{_files(old_files)} {'sets' if len(old_files) == 1 else 'set'} {item.path}, renamed "
+            f"{item.replacement}. Both mean the same. Use the new name."
+        )
+
+    replaced = {item.replacement: item.path for item in interface.renamed}
+    needed: list[str] = []
+    for path, (feature, neutral) in listed.items():
+        if feature in site.required_features:
+            continue
+        new_value = read_site_value(admitted, segments[path])
+        new_value = neutral if new_value is SITE_VALUE_ABSENT else new_value
+        old_path = replaced.get(path)
+        old_value = read_site_value(merged, segments[old_path]) if old_path else SITE_VALUE_ABSENT
+        if _same(new_value, neutral if old_value is SITE_VALUE_ABSENT else old_value):
+            continue
+        if feature not in needed:
+            needed.append(feature)
+        remedy = (
+            f"Add {feature} to the Site's requiredFeatures, so content that cannot honor the setting "
+            "refuses the Site."
+        )
+        if old_value is SITE_VALUE_ABSENT:
+            detail = f"Site '{site.name}' sets {path}, which needs {feature}. {remedy}"
+        else:
+            origin = [
+                layer.origin for layer in layers
+                if read_site_value(_containers(layer.data), segments[old_path]) is not SITE_VALUE_ABSENT
+            ][-1]
+            detail = (
+                f"Site '{site.name}' sets {path}, which overrides {old_path} from {origin} and needs "
+                f"{feature}. {remedy}"
+            )
+        diagnostics.append(ContentDiagnostic("content.site-feature-undeclared", detail, "site"))
+
+    admitted_site = site if not applied else replace(
+        site, labels=admitted["labels"], parameters=admitted["parameters"], properties=admitted["properties"],
+        _renamed=tuple(applied),
+    )
+    return Admission(None if diagnostics else admitted_site, tuple(diagnostics), tuple(warnings), tuple(needed))
+
+
+def _kind(value: Any) -> str:
+    return {
+        str: "a string", bool: "a boolean", int: "a number", float: "a number", list: "a list", dict: "a mapping",
+    }.get(type(value), f"a {type(value).__name__}")

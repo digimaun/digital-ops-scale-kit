@@ -27,6 +27,33 @@ ending in a version. `sitePaths` lists the Site settings that the feature adds,
 each with its neutral value, which is what the setting means when a Site leaves
 it out. A neutral value is a boolean, a string or an integer.
 
+A Site that sets a listed setting must list the feature when content without
+the feature would treat the Site differently. Content without the feature
+leaves each listed setting at its neutral value and reads a renamed setting
+under its old name, as written. So `skipAllWidgetGrants: true` needs the
+feature, while `skipAllWidgetGrants: false` does not. A Site that needs the
+feature and does not list it is refused with
+[`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
+Each file of a Site that sets a listed setting must give it the neutral
+value's type, and `null` is refused, so a file cannot silently clear a value
+its parent sets. Both are
+[`content.invalid-type`](diagnostics.md#contentinvalid-type), naming the file.
+
+## Renamed settings
+
+`deprecatedSitePaths` renames a Site setting. The old name keeps working with
+the meaning it had, for every value, and each Site that uses it warns once
+with
+[`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed).
+Across a Site's files, the last file that writes either name gives the value.
+Site Ops passes the value to templates under the new name only, and a
+`{{ site.* }}` reference or a step condition that names the old name still
+reads it. One file that sets both names is refused with
+[`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
+A Site whose new name overrides a different value under the old name needs the
+feature, as when a child sets `skipVaultWidgetGrant: false` over a parent's
+`skipWidgetGrant: true`, since older content reads only the old name.
+
 ## Rules
 
 - The fields shown above are the only ones accepted.

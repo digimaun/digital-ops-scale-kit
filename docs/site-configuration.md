@@ -443,6 +443,13 @@ its parent lists. Across all of a Site's files, the list holds at most 64
 unique names. `siteops sites` shows the list and, with `--show-sources`, the
 files that contribute to it.
 
+A Site that sets a setting the content lists must list its feature when
+content without the feature would treat the Site differently, and is refused
+otherwise. A Site saved with `siteops inputs <manifest> --save-site FILE`
+lists the features its answers need. The
+[content interface](content-interface.md) describes these settings and the
+Site settings content renamed.
+
 ### Templates in a parameter name
 
 Supported Site expressions resolve in a parameter **name** as well as a value,

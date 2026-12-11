@@ -96,6 +96,30 @@ def test_install_grants_use_the_template_scopes_principals_and_names():
                                                    roles.DEVICE_REGISTRY_ADMINISTRATOR)
 
 
+def _run(**operations):
+    """A run for one Site named plant, with each step's outputs."""
+    steps = tuple(
+        type("Operation", (), {"identity": type("Identity", (), {"step": step})(),
+                               "copy_outputs": lambda self, outputs=outputs: dict(outputs)})()
+        for step, outputs in operations.items()
+    )
+    return type("Result", (), {"sites": (type("Site", (), {"target": "plant", "operations": steps})(),)})()
+
+
+def test_the_sample_grant_takes_its_ids_from_the_extension_id_azure_reports():
+    # Azure names the group in its own case, which can differ from the Site's resourceGroup.
+    group = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/RG-PLANT"
+    extension = (f"{group}/providers/Microsoft.Kubernetes/connectedClusters/arc"
+                 "/providers/Microsoft.KubernetesConfiguration/extensions/azure-iot-operations-abc12")
+    install = _run(**{"aio-instance": {"aioExtension": {"id": extension, "identityPrincipalId": "principal"}}})
+    sample = _run(**{"opc-ua-solution": {"eventHub": {"name": "destinationeh", "namespace": "aio-eh-1"},
+                                         "resolvedExtensionName": "azure-iot-operations-abc12"}})
+    grant = roles.deployed_event_hubs_grant("plant", install, sample)
+    assert grant.scope == f"{group}/providers/Microsoft.EventHub/namespaces/aio-eh-1"
+    assert (grant.principal_id, grant.role_id) == ("principal", roles.EVENT_HUBS_DATA_SENDER)
+    assert grant.content_name == roles.arm_guid(grant.scope, extension, roles.EVENT_HUBS_DATA_SENDER)
+
+
 @pytest.mark.parametrize("parameters,kinds", [
     ({}, ["storage", "registry", "vault", "vault", "event-hubs"]),
     ({"skipAllRoleAssignments": False, "skipStorageRoleAssignment": False}, [
@@ -833,7 +857,7 @@ def test_each_check_requests_only_the_deployments_of_its_own_mode(monkeypatch, m
     live = _live_module()
     monkeypatch.setenv(roles.MODE_ENV, mode)
     checks = {
-        "skip-all stage": (lambda request: live._skip_all_stage(request, None), "skip-all",
+        "skip-all stage": (lambda request: live._skip_all_stage(request), "skip-all",
                            ["aio_install_result", "opc_ua_solution_result"]),
         "saved Site": (lambda request: live.TestSkipAllRoleAssignments()
                        .test_the_saved_site_lists_the_feature_beside_the_skip(request), "skip-all",

@@ -61,24 +61,23 @@ def _deployments(request: pytest.FixtureRequest, mode: str, *names: str) -> list
     return [request.getfixturevalue(name) for name in names]
 
 
-def _skip_all_stage(request: pytest.FixtureRequest, orchestrator) -> dict:
+def _skip_all_stage(request: pytest.FixtureRequest) -> dict:
     install, sample = _deployments(request, "skip-all", "aio_install_result", "opc_ua_solution_result")
     stage = {}
     for name in site_names(install):
-        site = orchestrator.load_site(name)
         grants = [
             *deployed_install_grants(install, name),
             *deployed_vault_grants(install, name),
-            deployed_event_hubs_grant(site, install, sample),
+            deployed_event_hubs_grant(name, install, sample),
         ]
         stage[name] = (grants, *grant_stage(grants))
     return stage
 
 
 @pytest.fixture(scope="module")
-def skip_all_stage(request, orchestrator):
+def skip_all_stage(request):
     """What each scope held after the deployments, and the outcome of each grant."""
-    return _skip_all_stage(request, orchestrator)
+    return _skip_all_stage(request)
 
 
 class TestSkipAllRoleAssignments:

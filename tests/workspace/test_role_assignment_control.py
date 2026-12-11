@@ -349,6 +349,9 @@ def test_the_setup_guide_names_every_skip_and_how_to_find_each_principal():
 # fixed group lets Bicep evaluate the same names, so the helper cannot drift from a template.
 GROUP = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-Plant"
 PRINCIPAL = "00000000-0000-0000-0000-0000000000aa"
+# The AIO extension's ID as aio-instance reports it. The sample names its own extension.
+EXTENSION = (f"{GROUP}/providers/Microsoft.Kubernetes/connectedClusters/arc"
+             "/providers/Microsoft.KubernetesConfiguration/extensions/azure-iot-operations-abc12")
 
 
 def _in_group(root: Path, name: str, template: str, parameters: dict) -> list[dict]:
@@ -394,7 +397,7 @@ def test_the_integration_helpers_name_each_assignment_as_the_templates_do(templa
     })
     namespace = next(item for item in resources if item["type"] == "Microsoft.EventHub/namespaces")
     sample = roles.event_hubs_grant(
-        *roles.sample_ids(SUBSCRIPTION, "rg-Plant", "arc", namespace["name"], "aio-extension"), PRINCIPAL,
+        *roles.sample_ids(EXTENSION, namespace["name"], "aio-extension"), PRINCIPAL,
     )
     assert namespace["id"] == sample.scope
     assert _names(resources) == {DATA_SENDER: sample.content_name}

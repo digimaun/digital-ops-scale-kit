@@ -316,7 +316,7 @@ class TestOpcUaSolutionRoleAssignment:
     ):
         checked = 0
         for name in site_names(opc_ua_solution_result):
-            grant = deployed_event_hubs_grant(orchestrator.load_site(name), aio_install_result, opc_ua_solution_result)
+            grant = deployed_event_hubs_grant(name, aio_install_result, opc_ua_solution_result)
             grants = content_grants([grant], admitted_parameters(orchestrator, name))
             assert_content_names(grants, name)
             checked += len(grants)

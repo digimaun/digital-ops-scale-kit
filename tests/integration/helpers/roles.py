@@ -17,7 +17,6 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from siteops.models import Site
 from siteops.orchestrator import Orchestrator
 from siteops.results import RunResult
 from siteops.sanitize import site_name_for_output
@@ -143,25 +142,28 @@ def deployed_vault_grants(result: RunResult, site_name: str) -> tuple[Grant, Gra
     )
 
 
-def deployed_event_hubs_grant(site: Site, install: RunResult, sample: RunResult) -> Grant:
-    """Built from the Site as the sample builds its own IDs, so the name matches the template's."""
-    step = find_step(sample, site.name, "opc-ua-solution")
-    extension = assert_output_exists(find_step(install, site.name, "aio-instance"), "aioExtension")
+def deployed_event_hubs_grant(site_name: str, install: RunResult, sample: RunResult) -> Grant:
+    """The sample's grant, with IDs in the casing Azure Resource Manager gave the AIO extension's ID.
+
+    The sample forms both IDs from the deployment's resource group as Azure Resource
+    Manager names it, which can differ in case from the Site's resourceGroup, and
+    `guid()` compares exact text.
+    """
+    step = find_step(sample, site_name, "opc-ua-solution")
+    extension = assert_output_exists(find_step(install, site_name, "aio-instance"), "aioExtension")
     return event_hubs_grant(
-        *sample_ids(site.subscription, site.resource_group, site.parameters["clusterName"],
-                    assert_output_exists(step, "eventHub")["namespace"],
+        *sample_ids(extension["id"], assert_output_exists(step, "eventHub")["namespace"],
                     assert_output_exists(step, "resolvedExtensionName")),
         extension["identityPrincipalId"],
     )
 
 
-def sample_ids(subscription: str, resource_group: str, cluster: str, namespace: str, extension: str) -> tuple[str, str]:
+def sample_ids(extension_id: str, namespace: str, extension: str) -> tuple[str, str]:
     """The OPC UA sample's Event Hubs namespace ID and AIO extension ID, as its template forms them."""
-    group = f"/subscriptions/{subscription}/resourceGroups/{resource_group}"
+    group = extension_id.split("/providers/", 1)[0]
     return (
         f"{group}/providers/Microsoft.EventHub/namespaces/{namespace}",
-        f"{group}/providers/Microsoft.Kubernetes/connectedClusters/{cluster}"
-        f"/providers/Microsoft.KubernetesConfiguration/extensions/{extension}",
+        f"{extension_id.rsplit('/', 1)[0]}/{extension}",
     )
 
 

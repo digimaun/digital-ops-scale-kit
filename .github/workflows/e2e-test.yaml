@@ -3214,6 +3214,7 @@ jobs:
   # that cannot honor its skip. Without a cluster or an Azure sign-in, v1.0.0b7,
   # the last release before the feature, receives the Site that guided inputs
   # save with the run's role skip, and must refuse it before any operation.
+  # The job installs the official release, so it runs from a fork too.
   role-rollback:
     name: Refuse a Site with a role skip on v1.0.0b7
     needs: prep
@@ -3224,6 +3225,7 @@ jobs:
       contents: read
       actions: read
     env:
+      ROLLBACK_REPOSITORY: Azure/digital-ops-scale-kit
       ROLLBACK_RELEASE: v1.0.0b7
       ROLLBACK_SOURCE_SHA: 19c8fefb1080f89eba31325449c77c4f00f93890
       E2E_ROLE_ASSIGNMENT_MODE: ${{ needs.prep.outputs.role-assignment-mode }}
@@ -3258,9 +3260,10 @@ jobs:
 
       - uses: ./.github/actions/setup-published-siteops
         with:
-          repository: ${{ github.repository }}
+          repository: ${{ env.ROLLBACK_REPOSITORY }}
           release: ${{ env.ROLLBACK_RELEASE }}
           source-sha: ${{ env.ROLLBACK_SOURCE_SHA }}
+          official-baseline: "true"
           github-token: ${{ github.token }}
           state: ${{ runner.temp }}/rollback-siteops
 
@@ -3281,7 +3284,7 @@ jobs:
           unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
           trust=(--trust-policy "$SITEOPS_E2E_POLICY" --trusted-root "$SITEOPS_E2E_TRUSTED_ROOT")
           if ! siteops "${trust[@]}" project pin "$project" \
-            --source "github:$GITHUB_REPOSITORY" --release "$ROLLBACK_RELEASE" \
+            --source "github:$ROLLBACK_REPOSITORY" --release "$ROLLBACK_RELEASE" \
             --release-workspace workspaces/iot-operations \
             > "$RUNNER_TEMP/rollback-pin.log" 2>&1; then
             echo "::error::The v1.0.0b7 workspace could not be pinned."

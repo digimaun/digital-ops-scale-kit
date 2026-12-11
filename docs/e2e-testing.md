@@ -364,10 +364,11 @@ rights](ci-cd-setup.md#deploy-without-role-assignment-rights) describes. The
 A mode other than `managed` needs one AIO release, `opcua-modes=Stable` and
 an empty `tests` input, since it selects its own phases. It cannot run with
 `upgrade-to`, `published-release` or `candidate`. Such a run also starts a job
-with no cluster and no Azure sign-in. That job installs the published v1.0.0b7
-engine and workspace, the last release before the feature, and checks that
-they refuse a saved Site with the mode's skip before any operation, as a
-configured Site and through `--site-file`.
+with no cluster and no Azure sign-in. That job installs the official v1.0.0b7
+engine and workspace from Azure/digital-ops-scale-kit, the last release before
+the feature, so it runs from a fork too. It checks that they refuse a saved
+Site with the mode's skip before any operation, as a configured Site and
+through `--site-file`.
 
 ```bash
 gh workflow run e2e-test.yaml \

@@ -478,9 +478,81 @@ def test_the_rollback_job_runs_for_each_role_mode_without_azure(mode, runs):
     text = json.dumps(job)
     assert "azure/login" not in text and "secrets." not in text and "create-k3s-cluster" not in text
     assert (job["env"]["ROLLBACK_RELEASE"], job["env"]["ROLLBACK_SOURCE_SHA"]) == (RELEASE, RELEASE_COMMIT)
+    assert job["env"]["ROLLBACK_REPOSITORY"] == OFFICIAL
     setup = next(step for step in job["steps"] if step.get("uses") == "./.github/actions/setup-published-siteops")
-    assert setup["with"]["release"] == "${{ env.ROLLBACK_RELEASE }}"
-    assert setup["with"]["source-sha"] == "${{ env.ROLLBACK_SOURCE_SHA }}"
+    assert setup["with"] == {
+        "repository": "${{ env.ROLLBACK_REPOSITORY }}", "release": "${{ env.ROLLBACK_RELEASE }}",
+        "source-sha": "${{ env.ROLLBACK_SOURCE_SHA }}", "official-baseline": "true",
+        "github-token": "${{ github.token }}", "state": "${{ runner.temp }}/rollback-siteops",
+    }
+    run = _step("role-rollback", "Refuse the Site on v1.0.0b7")["run"]
+    assert '--source "github:$ROLLBACK_REPOSITORY"' in run and "GITHUB_REPOSITORY" not in run
+
+
+OFFICIAL = "Azure/digital-ops-scale-kit"
+ACTION = ROOT / ".github" / "actions" / "setup-published-siteops" / "action.yaml"
+
+
+def _admit_release(tmp_path: Path, repository: str, current: str, release: str, sha: str, baseline: str):
+    """Run the published setup's first check, which runs before any network call."""
+    run = cached_safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"][-1]["run"]
+    check = _embedded_python(run)[0]
+    assert "OFFICIAL_BASELINE" in check
+    return subprocess.run(
+        [sys.executable, "-c", check, str(tmp_path / "state"), str(tmp_path), repository, current, release, sha,
+         baseline],
+        capture_output=True, text=True, check=False,
+    )
+
+
+@pytest.mark.parametrize("current", [OFFICIAL, "contoso/digital-ops-scale-kit"])
+def test_the_official_baseline_installs_from_any_repository(tmp_path, current):
+    result = _admit_release(tmp_path, OFFICIAL, current, RELEASE, RELEASE_COMMIT, "true")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "state").is_dir()
+
+
+@pytest.mark.parametrize("repository,release,sha", [
+    ("contoso/digital-ops-scale-kit", RELEASE, RELEASE_COMMIT),
+    (OFFICIAL.lower(), RELEASE, RELEASE_COMMIT),
+    (OFFICIAL, "v1.0.0b8", RELEASE_COMMIT),
+    (OFFICIAL, RELEASE, "0" * 40),
+])
+def test_the_official_baseline_refuses_any_other_repository_release_or_commit(tmp_path, repository, release, sha):
+    result = _admit_release(tmp_path, repository, "contoso/digital-ops-scale-kit", release, sha, "true")
+    assert result.returncode != 0 and not (tmp_path / "state").exists()
+    assert "The official baseline is v1.0.0b7 of Azure/digital-ops-scale-kit at its tagged commit." in result.stderr
+
+
+def test_without_the_opt_in_a_release_comes_from_the_current_repository_only(tmp_path):
+    result = _admit_release(tmp_path, OFFICIAL, "contoso/digital-ops-scale-kit", RELEASE, RELEASE_COMMIT, "false")
+    assert result.returncode != 0 and not (tmp_path / "state").exists()
+    assert "Published E2E can consume releases only from the current repository." in result.stderr
+    result = _admit_release(tmp_path, "contoso/digital-ops-scale-kit", "contoso/digital-ops-scale-kit", "v9", "a" * 40,
+                            "false")
+    assert result.returncode == 0, result.stderr
+    for index, value in enumerate(("TRUE", "yes", "")):
+        base = tmp_path / f"value-{index}"
+        base.mkdir()
+        result = _admit_release(base, OFFICIAL, OFFICIAL, RELEASE, RELEASE_COMMIT, value)
+        assert result.returncode != 0 and "official-baseline must be true or false." in result.stderr
+
+
+def test_only_the_rollback_job_opts_in_to_the_official_baseline():
+    """Published release runs stay locked to the current repository, since no dispatch input reaches the opt-in."""
+    uses = []
+    for path in sorted((ROOT / ".github").rglob("*.y*ml")):
+        document = cached_safe_load(path.read_text(encoding="utf-8"))
+        jobs = (document or {}).get("jobs") or {}
+        steps = [(job, step) for job, body in jobs.items() for step in body.get("steps") or []]
+        steps += [("action", step) for step in ((document or {}).get("runs") or {}).get("steps") or []]
+        uses += [(path.name, job, step.get("with") or {}) for job, step in steps
+                 if "setup-published-siteops" in str(step.get("uses", ""))]
+    assert [(name, job) for name, job, given in uses if "official-baseline" in given] == [
+        ("e2e-test.yaml", "role-rollback"),
+    ]
+    assert all(given.get("repository") == "${{ github.repository }}" for _, job, given in uses
+               if job != "role-rollback")
 
 
 @pytest.mark.parametrize("mode,skip", [("skip-all", "skipAllRoleAssignments"),

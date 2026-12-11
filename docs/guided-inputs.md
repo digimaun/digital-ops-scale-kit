@@ -148,6 +148,12 @@ identity and fails if that identity cannot access the cluster. Site Ops
 does not sign you in, change accounts or grant permissions. It reads
 again for the separate deploy invocation rather than treating a
 previous plan's observation as current.
+The read starts no Azure CLI process while
+`AZURE_CLI_DISABLE_CONNECTION_VERIFICATION` is set, because Azure CLI then
+skips TLS certificate verification. Azure CLI retries a read that Azure
+throttles or fails with a server error, so when that persists the read can
+end as [`inputs.resource.timeout`](diagnostics.md#inputsresourcetimeout)
+rather than [`inputs.resource.throttled`](diagnostics.md#inputsresourcethrottled).
 `--offline-content` on a pinned project restricts source content acquisition,
 not Azure resource reads or deployment. Direct `--source` instead requires
 online release resolution, even if its verified content is already cached.

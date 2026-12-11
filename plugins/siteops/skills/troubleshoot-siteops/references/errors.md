@@ -186,6 +186,9 @@ Fix, by code:
 | `subscription-missing` | Run `az account list`, or sign in with an account that can use the subscription. |
 | `tool-missing` | Install Azure CLI. |
 | `timeout` | Check network access to Azure, then retry. |
+| `throttled` | Azure throttled the read, which changed nothing. Wait a few minutes, then retry. |
+| `server-error` | Azure reported a server error, and the read changed nothing. Retry later. |
+| `tls-verification-disabled` | The user unsets `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION`. Behind a proxy that inspects TLS, the user sets `REQUESTS_CA_BUNDLE` to a bundle that holds the proxy's certificate. |
 
 ## Typed inputs
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -209,7 +210,8 @@ class AzureCliArmReader:
         only within the cloud's ARM origin, the list's path and a query of
         exactly `api-version` and the definition's continuation parameter,
         whose value never repeats. Errors carry the number of `az rest`
-        calls the list started as `attempts`.
+        calls the list started as `attempts`. A `deadline` that is not a
+        number, or is NaN, raises `ValueError`.
         """
         listing: _Listing | None = None
         try:
@@ -286,6 +288,8 @@ class _Listing:
     ) -> None:
         if not isinstance(request, ListRequest):
             raise ArmResourceError("INVALID_ID")
+        if deadline is not None and (type(deadline) not in (int, float) or math.isnan(deadline)):
+            raise ValueError("A list deadline is a time.monotonic() value or None.")
         self.reader, self.definition, self.parent = reader, request.definition, request.parent
         budget = self.definition.budget
         own = time.monotonic() + budget.seconds
@@ -329,6 +333,7 @@ class _Listing:
         definition, parent = self.definition, self.parent
         if (
             isinstance(verified, ArmResourceObservation)
+            and isinstance(verified.resource_id, str) and isinstance(verified.resource_type, str)
             and ascii_fold(verified.resource_id) == ascii_fold(parent.resource_id)
             and ascii_fold(verified.resource_type) == ascii_fold(definition.parent_type)
         ):

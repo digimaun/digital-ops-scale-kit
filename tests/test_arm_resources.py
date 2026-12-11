@@ -3,6 +3,7 @@
 import ctypes
 import io
 import json
+import math
 import os
 import subprocess
 import threading
@@ -1890,6 +1891,8 @@ def test_a_verified_parent_skips_the_cluster_read_but_not_the_page_bound(azure_c
         "Microsoft.HybridCompute/machines", "eastus", "cluster-1", {}), id="other-type"),
     pytest.param(ArmResourceObservation(RESOURCE_ID, "Microsoft.HybridCompute/machines", "eastus", "cluster-1", {}),
                  id="same-id-other-type"),
+    pytest.param(ArmResourceObservation(None, TYPE, "eastus", "cluster-1", {}), id="id-not-text"),
+    pytest.param(ArmResourceObservation(RESOURCE_ID, None, "eastus", "cluster-1", {}), id="type-not-text"),
 ])
 def test_a_verified_parent_of_another_resource_does_not_replace_the_cluster_read(azure_cli, verified):
     azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page())
@@ -2015,6 +2018,20 @@ def test_a_caller_deadline_before_the_list_bound_wins(azure_cli):
     with pytest.raises(ArmResourceError) as error:
         list_extensions(deadline=1000.9 + 9.2)
     assert error.value.code == "TIMEOUT" and len(azure_cli.calls) == 1
+
+
+@pytest.mark.parametrize("deadline", [math.nan, True, "1010"], ids=["nan", "bool", "text"])
+def test_a_deadline_that_is_not_a_time_starts_no_call(azure_cli, deadline):
+    with pytest.raises(ValueError) as error:
+        list_extensions(deadline=deadline)
+    # A caller's error, not a read's, which would be an ArmResourceError.
+    assert type(error.value) is ValueError and azure_cli.calls == []
+
+
+def test_an_endless_deadline_leaves_the_list_bound(azure_cli):
+    azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page())
+    assert list_extensions(deadline=math.inf).pages == 1
+    assert [call.timeout for call in azure_cli.calls] == [60, 60]
 
 
 def test_a_stop_request_starts_no_further_call(azure_cli):
@@ -2143,6 +2160,15 @@ def test_a_list_definition_is_closed(changes):
         replace(arm_resources.ARC_CLUSTER_EXTENSIONS, **changes)
     with pytest.raises(ValueError):
         arm_resources.ListBudget(calls=1, children=64, output_bytes=1, seconds=1, call_seconds=1)
+
+
+@pytest.mark.parametrize("bound", ["seconds", "call_seconds"])
+@pytest.mark.parametrize("value", [True, math.inf, math.nan, 0, "60"], ids=["bool", "inf", "nan", "zero", "text"])
+def test_a_list_budget_needs_a_finite_positive_number_of_seconds(bound, value):
+    bounds = {"calls": 5, "children": 64, "output_bytes": 1, "seconds": 120, "call_seconds": 60.5}
+    arm_resources.ListBudget(**bounds)
+    with pytest.raises(ValueError):
+        arm_resources.ListBudget(**{**bounds, bound: value})
 
 
 def test_list_calls_send_each_request_on_stdin_through_the_supervised_runner(controlled_process, monkeypatch):

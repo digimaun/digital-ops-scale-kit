@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 from collections.abc import Callable, Mapping
@@ -234,9 +235,12 @@ class ListBudget:
         if (
             any(type(value) is not int for value in (self.calls, self.children, self.output_bytes))
             or self.calls < 2 or self.children < 1 or self.output_bytes < 1
-            or not all(isinstance(value, (int, float)) and value > 0 for value in (self.seconds, self.call_seconds))
+            or not all(
+                type(value) in (int, float) and math.isfinite(value) and value > 0
+                for value in (self.seconds, self.call_seconds)
+            )
         ):
-            raise ValueError("A list budget needs positive bounds and at least two calls.")
+            raise ValueError("A list budget needs positive, finite bounds and at least two calls.")
 
 
 @dataclass(frozen=True)

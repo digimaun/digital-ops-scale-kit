@@ -137,7 +137,7 @@ Installation does not wait for the grants. They are used only when AIO writes sc
 | ---- | --------- | ----- |
 | Storage Blob Data Contributor | The schema registry's identity | The schema registry's storage container |
 | Azure Device Registry Administrator | The AIO extension's identity | The schema registry |
-| Key Vault Secrets User and Key Vault Reader | The Secret Sync managed identity | The Key Vault |
+| Key Vault Secrets User and Key Vault Reader | The Secret Sync managed identity | The Key Vault, only with Secret Sync |
 | Azure Event Hubs Data Sender | The AIO extension's identity | The OPC UA solution sample's Event Hubs namespace, only with that sample |
 
 Look up each principal and scope:
@@ -151,9 +151,14 @@ az storage account show --resource-group "<resource-group>" --name "<storage-acc
 az k8s-extension list --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --query "[?extensionType=='microsoft.iotoperations'].identity.principalId" -o tsv
 # The Secret Sync managed identity, named mi-aio-... unless the Site sets managedIdentityName
 az identity list --resource-group "<resource-group>" --query "[?starts_with(name, 'mi-aio-')].{name: name, principalId: principalId}"
+# The Key Vault that Secret Sync created, named kvaio... unless the Site sets keyVaultName.
+# With existingKeyVaultResourceId, that ID is the scope.
+az keyvault list --resource-group "<resource-group>" --query "[?starts_with(name, 'kvaio')].id" -o tsv
+# The OPC UA solution sample's Event Hubs namespace, named aio-eh-... unless the Site sets eventHubName
+az eventhubs namespace list --resource-group "<resource-group>" --query "[?starts_with(name, 'aio-eh-')].id" -o tsv
 ```
 
-Grant each role, with the container's scope as `<storage-account-ID>/blobServices/default/containers/<container>`, then confirm the grants:
+Grant each role with its ID from the table in [Assign Azure roles](#3-assign-azure-roles), or the sample's Azure Event Hubs Data Sender ID below it. The container's scope is `<storage-account-ID>/blobServices/default/containers/<container>`. Then confirm the grants:
 
 ```bash
 az role assignment create --assignee-object-id "<principal-ID>" --assignee-principal-type ServicePrincipal --role "<role-ID>" --scope "<scope>"

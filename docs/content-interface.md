@@ -44,8 +44,8 @@ files set under it. Both are
 ## Renamed settings
 
 `deprecatedSitePaths` renames a Site setting. The old name keeps working with
-the meaning it had, for every value, and each Site that uses it warns once
-with
+the meaning it had, for every value, and each Site warns once for each renamed
+setting it uses with
 [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed).
 Across a Site's files, the last value under either name that the merge keeps
 gives the value, so a file that clears a mapping with `null` also clears an

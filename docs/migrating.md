@@ -77,7 +77,7 @@ use Scale Kit.
 | Use Site Ops in any way | Install the v1.0.0b8 engine, and take workspace content, Azure Pipelines templates and helper scripts from the same release. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Return to v1.0.0b7 with a Site that lists `requiredFeatures` | Use the v1.0.0b8 engine and content, or remove the field and the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
-| Set `skipRoleAssignments` | Rename it `skipKeyVaultRoleAssignments`. The old name still works. See [Key Vault role skip](#key-vault-role-skip). |
+| Set `skipRoleAssignments` | Rename it `skipKeyVaultRoleAssignments`, and when it is `true`, add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`. The old name still works. See [Key Vault role skip](#key-vault-role-skip). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
 | Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. See [upgrade path check](#upgrade-path-check). |
@@ -137,7 +137,7 @@ engine.
 ### Key Vault role skip
 
 ```text
-sites/plant-a.yaml sets parameters.skipRoleAssignments, renamed parameters.skipKeyVaultRoleAssignments. Both mean the same. Use the new name.
+sites/plant-a.yaml sets parameters.skipRoleAssignments, renamed parameters.skipKeyVaultRoleAssignments. The old name still works. Use the new name, and add aio.role-assignment-control/v1 to the Site's requiredFeatures.
 Site 'plant-a' sets parameters.skipKeyVaultRoleAssignments, which needs aio.role-assignment-control/v1. Add aio.role-assignment-control/v1 to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site.
 Set skipKeyVaultRoleAssignments or skipRoleAssignments, not both with different values.
 ```

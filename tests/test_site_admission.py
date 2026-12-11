@@ -221,7 +221,8 @@ def test_an_explicit_and_a_python_site_are_admitted_once(root, caplog):
         warnings = [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()]
         origin = str(path) if candidate is not site else "Site 'python-site'"
         assert warnings == [
-            f"{origin} sets parameters.{OLD}, renamed parameters.{VAULT}. Both mean the same. Use the new name.",
+            f"{origin} sets parameters.{OLD}, renamed parameters.{VAULT}. The old name still works. Use the new "
+            f"name, and add {FEATURE} to the Site's requiredFeatures.",
         ]
 
 
@@ -567,8 +568,31 @@ def test_the_renamed_warning_names_every_file_with_the_old_name(root, caplog):
         assert _codes(_validate(root)) == []
     assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == [
         f"sites/fleet.yaml, sites/plant-a.yaml and sites.local/plant-a.yaml set parameters.{OLD}, renamed "
-        f"parameters.{VAULT}. Both mean the same. Use the new name.",
+        f"parameters.{VAULT}. The old name still works. Use the new name.",
     ]
+
+
+@pytest.mark.parametrize("value,features,advice", [
+    (True, [], f"Use the new name, and add {FEATURE} to the Site's requiredFeatures."),
+    (True, [FEATURE], "Use the new name."),
+    (False, [], "Use the new name."),
+    (None, [], "The new name takes true or false, so set true or false or remove the setting when you rename it."),
+    ("yes", [FEATURE], "The new name takes true or false, so set true or false or remove the setting when you "
+                       "rename it."),
+])
+def test_the_renamed_warning_says_what_renaming_the_value_takes(root, caplog, value, features, advice):
+    """Following the advice gives a Site that validation admits, as the old one was."""
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: value}, **(
+        {"requiredFeatures": features} if features else {})))
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        assert _codes(_validate(root)) == []
+    assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == [
+        f"sites/plant-a.yaml sets parameters.{OLD}, renamed parameters.{VAULT}. The old name still works. {advice}",
+    ]
+    if value is True:
+        # Either way the renamed Site lists the feature: the advice adds it, or the Site already did.
+        _write(root / "sites" / "plant-a.yaml", _site(parameters={VAULT: True}, requiredFeatures=[FEATURE]))
+        assert _codes(_validate(root)) == []
 
 
 @pytest.mark.parametrize("path,value,phrase", [

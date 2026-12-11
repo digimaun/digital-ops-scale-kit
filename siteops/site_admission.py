@@ -17,7 +17,7 @@ import copy
 from dataclasses import dataclass, replace
 from typing import Any
 
-from siteops.content_interface import ContentInterface, site_path_segments
+from siteops.content_interface import ContentInterface, RenamedSitePath, site_path_segments
 from siteops.diagnostics import ContentDiagnostic
 from siteops.models import (
     SITE_VALUE_ABSENT,
@@ -201,6 +201,31 @@ def _files(origins: list[str]) -> str:
     return origins[0] if len(origins) == 1 else ", ".join(origins[:-1]) + " and " + origins[-1]
 
 
+def _renamed_warning(
+    files: list[str], item: RenamedSitePath, value: Any, listing: tuple[str, Any] | None,
+    features: tuple[str, ...],
+) -> str:
+    """The local warning for a renamed setting, with what the rename itself takes.
+
+    The old name keeps its released meaning for any value, while the new name
+    takes the listed type and, for a value other than its neutral one, the
+    feature. Advice that renames the value as it stands would lead to a refusal.
+    """
+    text = (
+        f"{_files(files)} {'sets' if len(files) == 1 else 'set'} {item.path}, renamed {item.replacement}. "
+        "The old name still works."
+    )
+    if listing is None:
+        return f"{text} Use the new name."
+    feature, neutral = listing
+    if type(value) is not type(neutral):
+        phrase = _KINDS[type(neutral)][1]
+        return f"{text} The new name takes {phrase}, so set {phrase} or remove the setting when you rename it."
+    if _same(value, neutral) or feature in features:
+        return f"{text} Use the new name."
+    return f"{text} Use the new name, and add {feature} to the Site's requiredFeatures."
+
+
 def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]) -> Admission:
     """Apply the content interface to one Site, in the order the rules depend on.
 
@@ -290,10 +315,9 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
             _put(admitted, new, copy.deepcopy(read_site_value(merged, old)))
         remove_site_value(admitted, old)
         applied.append((old, new))
-        warnings.append(
-            f"{_files(old_files)} {'sets' if len(old_files) == 1 else 'set'} {item.path}, renamed "
-            f"{item.replacement}. Both mean the same. Use the new name."
-        )
+        warnings.append(_renamed_warning(
+            old_files, item, read_site_value(merged, old), listed.get(item.replacement), site.required_features,
+        ))
 
     replaced = {item.replacement: item.path for item in interface.renamed}
     needed: list[str] = []

@@ -209,8 +209,10 @@ old name still works and keeps its meaning: Site Ops carries the value under
 the new name, and a `{{ site.* }}` reference to the old name still reads it.
 Each selected Site warns once for each renamed setting it uses, on
 `validate`, `plan` and `deploy`. Use the new name in the file that the local
-output names. Run `validate` locally to see the Site file in the command log
-on stderr. A file that sets both names is refused with
+output names. When the local output also names a feature, add it to the
+Site's `requiredFeatures`, since the new name with that value needs it. Run
+`validate` locally to see the Site file in the command log on stderr. A file
+that sets both names is refused with
 [`content.site-path-conflict`](#contentsite-path-conflict).
 
 ## warning.manifest-site-repeated

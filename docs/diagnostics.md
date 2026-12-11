@@ -216,6 +216,17 @@ Remove the repeated name from the Manifest's `sites` list. Site Ops deploys each
 Site once. Run `validate` locally to see the Manifest and Site names in the
 command log on stderr.
 
+## warning.site-path-near-miss
+
+A Site sets a key that no template in the plan accepts, close to a setting
+that the selected content declares in its
+[content interface](content-interface.md): within two edits of its name, or
+different only in case or a trailing `s`. A misspelled setting is ignored, so
+correct the name. `plan` and `deploy` check once templates compile, and warn
+once for each Site and key. `validate` and `plan --describe` compile no
+templates and do not check. Run `plan` locally to see the Site, the key and
+the suggested name in the command log on stderr.
+
 ## warning.cleanup-incomplete
 
 Site Ops could not remove some of its temporary or staging files. The command

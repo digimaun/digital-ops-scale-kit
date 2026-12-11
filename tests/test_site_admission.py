@@ -309,15 +309,17 @@ def test_guided_answers_gain_the_feature_through_the_orchestrator(root):
 
 @pytest.mark.parametrize("marker", ["TF_BUILD", "GITHUB_ACTIONS"])
 @pytest.mark.parametrize("case", ["conflict", "undeclared", "invalid", "renamed"])
-def test_published_admission_output_carries_registry_text_only(root, monkeypatch, capsys, marker, case):
+def test_published_admission_output_carries_registry_text_only(root, monkeypatch, capsys, caplog, marker, case):
     monkeypatch.delenv("SITEOPS_REDACT_OUTPUT", raising=False)
     monkeypatch.setenv(marker, "True")
     parameters = {"conflict": {OLD: True, VAULT: True}, "undeclared": {ALL: True}, "invalid": {ALL: "FactoryBlue"},
                   "renamed": {OLD: True}}[case]
     _write(root / "sites" / "FactoryBlue.yaml", _site("FactoryBlue", parameters={**parameters, "PlantSecret": 1}))
-    code = _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml", "--output", "json")
+    with caplog.at_level(logging.INFO, logger="siteops"):
+        code = _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml", "--output", "json")
     captured = capsys.readouterr()
-    assert all(sentinel not in captured.out + captured.err for sentinel in ("FactoryBlue", "PlantSecret"))
+    published = captured.out + captured.err + caplog.text
+    assert all(sentinel not in published for sentinel in ("FactoryBlue", "PlantSecret"))
     document = json.loads(captured.out)
     expected = {"conflict": "content.site-path-conflict", "undeclared": "content.site-feature-undeclared",
                 "invalid": "content.invalid-type", "renamed": SITE_PATH_RENAMED}[case]

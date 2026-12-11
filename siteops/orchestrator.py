@@ -52,6 +52,7 @@ from siteops.composition import (
 )
 from siteops.content_interface import ContentInterface, local_interface_path, read_content_interface
 from siteops.diagnostics import (
+    SITE_PATH_NEAR_MISS,
     SITE_PATH_RENAMED,
     ContentDiagnostic,
     ContentError,
@@ -180,7 +181,7 @@ from siteops.sanitize import (
     scrub_site_for_output,
     site_name_for_output,
 )
-from siteops.site_admission import Admission, admit_site
+from siteops.site_admission import Admission, admit_site, site_near_misses
 from siteops.step_reports import publish_step_warnings
 from siteops.workspace_compatibility import (
     CONTENT_INTERFACE_FEATURE,
@@ -5108,6 +5109,40 @@ class Orchestrator:
             diagnostics,
         )
 
+    def _warn_site_near_misses(
+        self,
+        sites: list[Site],
+        targets: list[PreparedTarget],
+        operation_templates: dict[OperationIdentity, PreparedTemplateUnit | CompilationFailure],
+    ) -> None:
+        """Warn once for each Site key that looks like a misspelled setting the content declares.
+
+        A key that a template in the Site's plan accepts is quiet. A Site whose
+        executed deployment step did not compile is skipped, since the
+        parameters its templates accept are unknown.
+        """
+        interface = self.content_interface()
+        if not interface.listed_paths and not interface.renamed:
+            return
+        site_by_name = {site.name: site for site in sites}
+        for target in targets:
+            site = site_by_name.get(target.name)
+            units = [
+                operation_templates.get(operation.identity)
+                for operation in target.operations
+                if operation.disposition is PlanDisposition.EXECUTE
+                and isinstance(operation.details, DeploymentOperation)
+            ]
+            if site is None or not all(isinstance(unit, PreparedTemplateUnit) for unit in units):
+                continue
+            accepted = frozenset(name for unit in units for name in unit.parameter_names)
+            for message in site_near_misses(site, interface, accepted):
+                warn(
+                    logger, SITE_PATH_NEAR_MISS,
+                    "A Site setting that no template accepts is close to a setting the selected content declares."
+                    if is_redaction_enabled() else message,
+                )
+
     def _validate_plan_composition_coverage(
         self,
         manifest: Manifest,
@@ -5725,6 +5760,7 @@ class Orchestrator:
                 unavailable_capabilities,
             )
             diagnostics.extend(compilation_diagnostics)
+            self._warn_site_near_misses(sites, targets, operation_templates)
             targets, coverage_diagnostics = (
                 self._validate_plan_composition_coverage(
                     manifest,

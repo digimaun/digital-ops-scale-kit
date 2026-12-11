@@ -406,6 +406,7 @@ ARC_PROXY_EXIT_UNCONFIRMED = "warning.arc-proxy-exit-unconfirmed"
 STEP_REPORTED = "warning.step-reported"
 STEP_REPORT_INVALID = "warning.step-report-invalid"
 SITE_PATH_RENAMED = "deprecation.site-path-renamed"
+SITE_PATH_NEAR_MISS = "warning.site-path-near-miss"
 _WARNINGS = (
     ("deprecation.manifest-site-selector", "manifest", "A Manifest uses the deprecated siteSelector field.",
      "Rename siteSelector to selector on the Manifest. Both spellings select the same Sites.\n"
@@ -416,6 +417,10 @@ _WARNINGS = (
     ("warning.manifest-site-repeated", "manifest", "A Manifest lists the same Site more than once.",
      "Remove the repeated Site name from sites. Site Ops deploys each Site once.\n"
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest and Site names on stderr."),
+    (SITE_PATH_NEAR_MISS, "site",
+     "A Site setting that no template accepts is close to a setting the selected content declares.",
+     "Correct the name. A misspelled setting is ignored.\n"
+     "Run `siteops -w <workspace> plan <manifest>` locally to see the Site and the setting on stderr."),
     (CLEANUP_INCOMPLETE, None, "Site Ops could not remove some of its temporary or staging files.",
      "When no Site Ops command is running, remove the leftovers. They are usually in the Site Ops temporary "
      "directory, which is `SITEOPS_TEMP_DIR` or the system default, or in the cache's `staging` folder. A local "

@@ -6,8 +6,9 @@
 Admission checks the settings that the content lists or renamed, in each file
 of the Site, carries a renamed setting under its new name only, and requires
 the Site to list the feature of every listed setting that content without the
-feature would treat differently. The rules name no content. Their examples
-come from the interface document.
+feature would treat differently. Once templates compile, a Site key close to a
+declared setting warns as a likely misspelling. The rules name no content.
+Their examples come from the interface document.
 """
 
 from __future__ import annotations
@@ -266,3 +267,64 @@ def _kind(value: Any) -> str:
     return {
         str: "a string", bool: "a boolean", int: "a number", float: "a number", list: "a list", dict: "a mapping",
     }.get(type(value), f"a {type(value).__name__}")
+
+
+def _distance(first: str, second: str, limit: int) -> int:
+    """Return the edit distance between two names, or `limit + 1` once it exceeds `limit`."""
+    if abs(len(first) - len(second)) > limit or max(len(first), len(second)) > 256:
+        return limit + 1
+    previous = list(range(len(second) + 1))
+    for row, left in enumerate(first, 1):
+        current = [row]
+        for column, right in enumerate(second, 1):
+            current.append(min(
+                previous[column] + 1, current[column - 1] + 1, previous[column - 1] + (left != right),
+            ))
+        if min(current) > limit:
+            return limit + 1
+        previous = current
+    return previous[-1]
+
+
+def _near(key: str, name: str) -> bool:
+    folded, target = key.casefold(), name.casefold()
+    return folded in {target, target + "s"} or folded + "s" == target or _distance(key, name, 2) <= 2
+
+
+def site_near_misses(site: Site, interface: ContentInterface, accepted: frozenset[str]) -> tuple[str, ...]:
+    """Return one local warning for each Site key that looks like a misspelled declared setting.
+
+    A key warns when it sits in the same mapping as a listed or renamed
+    setting and is within edit distance 2 of its name, or differs from it
+    only in case or a trailing `s`. The declared names themselves are quiet,
+    and so is a top level parameter that a template in the plan accepts. A
+    key close to a renamed setting suggests the new name.
+    """
+    candidates: dict[tuple[str, ...], list[tuple[str, str]]] = {}
+    for path in interface.listed_paths:
+        segments = site_path_segments(path)
+        candidates.setdefault(segments[:-1], []).append((segments[-1], path))
+    for item in interface.renamed:
+        segments = site_path_segments(item.path)
+        candidates.setdefault(segments[:-1], []).append((segments[-1], item.replacement))
+    containers = site_containers(site)
+    messages = []
+    for container, names in candidates.items():
+        mapping = read_site_value(containers, container)
+        if not isinstance(mapping, dict):
+            continue
+        declared = {name for name, _ in names}
+        for key in mapping:
+            if not isinstance(key, str) or key in declared or (container == ("parameters",) and key in accepted):
+                continue
+            close = sorted((_distance(key, name, 64), suggestion) for name, suggestion in names if _near(key, name))
+            if not close:
+                continue
+            reason = (
+                "which no template accepts" if container == ("parameters",)
+                else "which the selected content does not declare"
+            )
+            messages.append(
+                f"Site '{site.name}' sets {'.'.join((*container, key))}, {reason}. Did you mean {close[0][1]}?"
+            )
+    return tuple(messages)

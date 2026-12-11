@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from siteops import cli, package_builder
+from siteops import artifacts, cli, content_interface, package_builder
 from siteops import workspace_package as package
 from siteops.artifacts import ArtifactError, PayloadFile
 from siteops.content_interface import (
@@ -179,7 +179,45 @@ def test_absent_means_no_features(root):
     assert local_interface_path(root) is None
     (root / "contracts").mkdir()
     assert local_interface_path(root) is None
+    (root / "contracts").rmdir()
+    (root / "contracts").write_text("", encoding="utf-8")
+    assert local_interface_path(root) is None
     assert read_content_interface(None) == EMPTY_INTERFACE
+
+
+def _as_link(monkeypatch, module, path):
+    """Make the engine read one node as a link, as a symbolic link or reparse point reads on any platform."""
+    inode = path.lstat().st_ino
+    original = module.is_link
+    monkeypatch.setattr(module, "is_link", lambda info: info.st_ino == inode or original(info))
+
+
+@pytest.mark.parametrize("target", ["directory", "broken"])
+def test_a_link_in_place_of_the_contracts_directory_is_refused(root, monkeypatch, target):
+    if target == "broken":
+        shutil.rmtree(root / "contracts")
+        (root / "contracts").write_text("", encoding="utf-8")
+    _as_link(monkeypatch, content_interface, root / "contracts")
+    with pytest.raises(ContentInterfaceError) as caught:
+        local_interface_path(root)
+    assert "contracts is a link. Use a directory inside the workspace" in str(caught.value)
+
+
+def test_a_linked_document_is_refused_without_being_read(root, monkeypatch):
+    path = root / "contracts" / "content-interface.yaml"
+    _as_link(monkeypatch, artifacts, path)
+    with pytest.raises(ContentInterfaceError) as caught:
+        read_content_interface(local_interface_path(root))
+    assert "must be a regular file that can be read, not a link" in str(caught.value)
+
+
+def test_unknown_fields_are_named_quoted_and_bounded():
+    document = {**VALID, **{f"extra{index}": 1 for index in range(6)}, "a\nb" + "x" * 80: 1}
+    with pytest.raises(ContentInterfaceError) as caught:
+        parse_content_interface(document)
+    shown = repr("a\nb" + "x" * 61 + "...")
+    assert f"it has unknown fields {shown}, 'extra0', 'extra1', 'extra2', 'extra3', 2 more." in str(caught.value)
+    assert "\n" not in str(caught.value)
 
 
 @pytest.mark.parametrize("directory,name", [("contracts", "Content-Interface.yaml"), ("Contracts", "content-interface.yaml")])

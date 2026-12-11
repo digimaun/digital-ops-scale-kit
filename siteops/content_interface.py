@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -21,6 +22,7 @@ from typing import Any, Mapping
 import yaml
 
 from siteops import yamlio
+from siteops.artifacts import ArtifactError, is_link, open_regular_file
 from siteops.diagnostics import ContentError
 from siteops.workspace_compatibility import (
     CONTENT_FEATURE_PATTERN,
@@ -120,6 +122,14 @@ def site_path_segments(value: Any) -> tuple[str, ...] | None:
     return segments
 
 
+def _shown_fields(fields: list[str]) -> str:
+    """Name at most five unknown fields, each quoted and shortened, since the document chooses them."""
+    shown = [repr(field if len(field) <= 64 else field[:64] + "...") for field in fields[:5]]
+    if len(fields) > 5:
+        shown.append(f"{len(fields) - 5} more")
+    return ", ".join(shown)
+
+
 def parse_content_interface(document: Any, source: Path | None = None) -> ContentInterface:
     """Check a parsed interface document against its closed schema.
 
@@ -130,7 +140,7 @@ def parse_content_interface(document: Any, source: Path | None = None) -> Conten
         raise _invalid("it must be a mapping with text keys", source)
     unknown = sorted(set(document) - _TOP_KEYS)
     if unknown:
-        raise _invalid(f"it has unknown fields {', '.join(unknown)}", source)
+        raise _invalid(f"it has unknown fields {_shown_fields(unknown)}", source)
     if document.get("apiVersion") != _API_VERSION or document.get("kind") != _KIND:
         raise _invalid(f"it must declare apiVersion {_API_VERSION} and kind {_KIND}", source)
     features = _bounded_list(document, "features", MAX_FEATURES, source)
@@ -228,10 +238,10 @@ def read_content_interface(path: Path | None) -> ContentInterface:
     if path is None:
         return EMPTY_INTERFACE
     try:
-        with open(path, "rb") as stream:
+        with open_regular_file(path) as stream:
             raw = stream.read(MAX_INTERFACE_BYTES + 1)
-    except OSError:
-        raise _invalid("it could not be read", path) from None
+    except (ArtifactError, OSError):
+        raise _invalid("it must be a regular file that can be read, not a link or a directory", path) from None
     if len(raw) > MAX_INTERFACE_BYTES:
         raise _invalid("it exceeds 256 KiB", path)
     try:
@@ -248,14 +258,21 @@ def local_interface_path(workspace: Path) -> Path | None:
 
     A file or directory whose name differs from the canonical one only in
     case is refused, since a file system that ignores case would read it
-    while a package build on another platform would leave it out.
+    while a package build on another platform would leave it out. A link in
+    place of the directory is refused too, even a broken one, so the document
+    is always read from inside the workspace.
     """
     directory_name, file_name = CONTENT_INTERFACE_PATH.split("/")
     found: Path | None = None
     try:
         directories = [entry for entry in os.listdir(workspace) if entry.casefold() == directory_name]
         for directory in directories:
-            if not (workspace / directory).is_dir():
+            info = (workspace / directory).lstat()
+            if is_link(info):
+                raise _invalid(
+                    f"{directory} is a link. Use a directory inside the workspace", workspace / directory,
+                )
+            if not stat.S_ISDIR(info.st_mode):
                 continue
             for entry in os.listdir(workspace / directory):
                 if entry.casefold() != file_name:

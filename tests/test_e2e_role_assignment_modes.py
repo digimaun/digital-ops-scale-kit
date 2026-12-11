@@ -248,6 +248,41 @@ def test_the_grant_stage_reads_every_scope_before_its_first_grant(monkeypatch):
     assert all(str(uuid.UUID(name)) == name for name in names)
 
 
+def test_a_grant_never_runs_past_its_budget(monkeypatch):
+    clock = _Clock()
+    calls = []
+
+    def run_az(args, *, timeout, **kwargs):
+        calls.append((clock.now, timeout))
+        clock.now += timeout
+        raise RuntimeError("Timed out waiting for the Azure CLI command to complete.")
+
+    monkeypatch.setattr(roles, "run_az", run_az)
+    grant = roles.Grant("storage", "label", "scope", "principal", roles.STORAGE_BLOB_DATA_CONTRIBUTOR, "content")
+    with pytest.raises(RuntimeError, match="Timed out"):
+        roles.assign(grant, "granted", budget_seconds=300, clock=clock, sleep=clock.sleep)
+    assert calls == [(0, 120), (135, 120), (270, 30)]
+    assert all(0 < timeout and start + timeout <= 300 for start, timeout in calls)
+
+
+@pytest.mark.parametrize("left,attempts", [(15, 1), (15.5, 2)])
+def test_a_grant_retries_only_when_time_is_left_after_the_wait(monkeypatch, left, attempts):
+    clock = _Clock()
+    calls = []
+
+    def run_az(args, *, timeout, **kwargs):
+        calls.append(timeout)
+        clock.now = 300 - left if len(calls) == 1 else 300
+        raise RuntimeError("az role failed (exit 1): PrincipalNotFound")
+
+    monkeypatch.setattr(roles, "run_az", run_az)
+    grant = roles.Grant("storage", "label", "scope", "principal", roles.STORAGE_BLOB_DATA_CONTRIBUTOR, "content")
+    with pytest.raises(RuntimeError, match="PrincipalNotFound"):
+        roles.assign(grant, "granted", budget_seconds=300, clock=clock, sleep=clock.sleep)
+    assert len(calls) == attempts
+    assert all(timeout > 0 for timeout in calls)
+
+
 @pytest.mark.parametrize("names,passes", [
     (["content"], True), (["CONTENT"], True), ([], False), (["other"], False), (["content", "other"], False),
 ])

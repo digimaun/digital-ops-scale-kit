@@ -52,28 +52,42 @@ def _require_mode(mode: str) -> None:
         pytest.skip(f"This check runs in the {mode} role assignment mode, and this run uses {current}.")
 
 
-@pytest.fixture(scope="module")
-def skip_all_stage(orchestrator, aio_install_result, opc_ua_solution_result):
-    """What each scope held after the deployments, and the outcome of each grant."""
-    _require_mode("skip-all")
+def _deployments(request: pytest.FixtureRequest, mode: str, *names: str) -> list:
+    """The deployment fixtures a check uses, requested only in the check's own mode.
+
+    A fixture named as a parameter would deploy before the mode is known, so a
+    run in another mode would deploy content it never checks.
+    """
+    _require_mode(mode)
+    return [request.getfixturevalue(name) for name in names]
+
+
+def _skip_all_stage(request: pytest.FixtureRequest, orchestrator) -> dict:
+    install, sample = _deployments(request, "skip-all", "aio_install_result", "opc_ua_solution_result")
     stage = {}
-    for name in site_names(aio_install_result):
+    for name in site_names(install):
         site = orchestrator.load_site(name)
         grants = [
-            *deployed_install_grants(aio_install_result, name),
-            *deployed_vault_grants(aio_install_result, name),
-            deployed_event_hubs_grant(site, aio_install_result, opc_ua_solution_result),
+            *deployed_install_grants(install, name),
+            *deployed_vault_grants(install, name),
+            deployed_event_hubs_grant(site, install, sample),
         ]
         stage[name] = (grants, *grant_stage(grants))
     return stage
 
 
+@pytest.fixture(scope="module")
+def skip_all_stage(request, orchestrator):
+    """What each scope held after the deployments, and the outcome of each grant."""
+    return _skip_all_stage(request, orchestrator)
+
+
 class TestSkipAllRoleAssignments:
     """A Site saved with `skipAllRoleAssignments=true` deploys without any role assignment."""
 
-    def test_the_saved_site_lists_the_feature_beside_the_skip(self, aio_install_result):
-        _require_mode("skip-all")
-        for name in site_names(aio_install_result):
+    def test_the_saved_site_lists_the_feature_beside_the_skip(self, request):
+        (install,) = _deployments(request, "skip-all", "aio_install_result")
+        for name in site_names(install):
             paths = [path for directory in _extra_sites_dirs() if (path := directory / f"{name}.yaml").is_file()]
             assert len(paths) == 1, f"Site '{site_name_for_output(name)}' has no single saved Site file."
             document = yaml.safe_load(paths[0].read_text(encoding="utf-8"))
@@ -102,16 +116,11 @@ class TestSkipAllRoleAssignments:
                 )
 
 
-@pytest.fixture(scope="module")
-def storage_existing_stage(orchestrator, selector, aio_install_result):
-    """Grant the storage role under another name, then redeploy the schema registry with the skip.
-
-    A failed grant is kept as its error, and the redeploy then does not run.
-    """
-    _require_mode("storage-existing")
+def _storage_existing_stage(request: pytest.FixtureRequest, orchestrator, selector) -> tuple:
+    (install,) = _deployments(request, "storage-existing", "aio_install_result")
     observed = {}
-    for name in site_names(aio_install_result):
-        grant = deployed_install_grants(aio_install_result, name)[0]
+    for name in site_names(install):
+        grant = deployed_install_grants(install, name)[0]
         before, granted = grant_stage([grant])
         observed[name] = (grant, matching(before[grant.scope], grant), granted[grant])
     if any(isinstance(assignment, RuntimeError) for _, _, assignment in observed.values()):
@@ -125,6 +134,15 @@ def storage_existing_stage(orchestrator, selector, aio_install_result):
     redeploy = orchestrator.deploy(manifest_path=INSTALL, manifest=manifest, sites=sites)
     after = {name: matching(assignments_at(grant.scope), grant) for name, (grant, _, _) in observed.items()}
     return observed, redeploy, after
+
+
+@pytest.fixture(scope="module")
+def storage_existing_stage(request, orchestrator, selector):
+    """Grant the storage role under another name, then redeploy the schema registry with the skip.
+
+    A failed grant is kept as its error, and the redeploy then does not run.
+    """
+    return _storage_existing_stage(request, orchestrator, selector)
 
 
 class TestStorageExistingRoleAssignment:

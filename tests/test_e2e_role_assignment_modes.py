@@ -6,6 +6,7 @@ roles, the Site renderer, the workflow's input checks, jobs and steps, and the
 warning that a Site with the earlier vault skip name gets on both CI platforms.
 """
 
+import ast
 import importlib.util
 import json
 import os
@@ -738,17 +739,67 @@ def test_the_saved_site_check_reads_the_file_in_the_extra_site_directory(tmp_pat
     monkeypatch.setenv(roles.MODE_ENV, "skip-all")
     monkeypatch.setenv("SITEOPS_EXTRA_SITES_DIRS", str(tmp_path))
     result = type("Result", (), {"sites": (type("Site", (), {"target": "plant"})(),)})()
+    request = _Request({"aio_install_result": result})
     document = {"requiredFeatures": [FEATURE], "parameters": {"skipAllRoleAssignments": True},
                 "properties": {"deployOptions": {"enableSecretSync": True}}}
     (tmp_path / "plant.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
-    live.test_the_saved_site_lists_the_feature_beside_the_skip(result)
+    live.test_the_saved_site_lists_the_feature_beside_the_skip(request)
     for broken in ({"requiredFeatures": []}, {"parameters": {"skipAllRoleAssignments": False}}):
         (tmp_path / "plant.yaml").write_text(yaml.safe_dump({**document, **broken}), encoding="utf-8")
         with pytest.raises(AssertionError):
-            live.test_the_saved_site_lists_the_feature_beside_the_skip(result)
+            live.test_the_saved_site_lists_the_feature_beside_the_skip(request)
     monkeypatch.setenv(roles.MODE_ENV, "managed")
     with pytest.raises(pytest.skip.Exception):
-        live.test_the_saved_site_lists_the_feature_beside_the_skip(result)
+        live.test_the_saved_site_lists_the_feature_beside_the_skip(request)
+
+
+class _Request:
+    """Records each fixture a check requests, and answers with a run that has no Site unless told otherwise."""
+
+    def __init__(self, values: dict | None = None):
+        self.names: list[str] = []
+        self.values = values or {}
+
+    def getfixturevalue(self, name: str):
+        self.names.append(name)
+        return self.values.get(name, type("Result", (), {"sites": ()})())
+
+
+@pytest.mark.parametrize("mode", ["managed", "skip-all", "storage-existing"])
+def test_each_check_requests_only_the_deployments_of_its_own_mode(monkeypatch, mode):
+    live = _live_module()
+    monkeypatch.setenv(roles.MODE_ENV, mode)
+    checks = {
+        "skip-all stage": (lambda request: live._skip_all_stage(request, None), "skip-all",
+                           ["aio_install_result", "opc_ua_solution_result"]),
+        "saved Site": (lambda request: live.TestSkipAllRoleAssignments()
+                       .test_the_saved_site_lists_the_feature_beside_the_skip(request), "skip-all",
+                       ["aio_install_result"]),
+        "storage-existing stage": (lambda request: live._storage_existing_stage(request, None, None),
+                                   "storage-existing", ["aio_install_result"]),
+    }
+    for check, (run, own, names) in checks.items():
+        request = _Request()
+        # A requested run without Sites stops the check at its first use of the run.
+        with pytest.raises((pytest.skip.Exception, AssertionError)):
+            run(request)
+        assert request.names == (names if mode == own else []), check
+
+
+def test_no_live_check_takes_a_deployment_as_a_parameter():
+    """pytest sets up a parameter's fixture before the body checks the mode, so that would deploy it."""
+    conftest = ast.parse((ROOT / "tests" / "integration" / "conftest.py").read_text(encoding="utf-8"))
+    deployments = {
+        node.name for node in conftest.body
+        if isinstance(node, ast.FunctionDef) and node.name.endswith(("_result", "_started_at"))
+    }
+    assert {"aio_install_result", "opc_ua_solution_result", "opc_ua_solution_started_at"} <= deployments
+    module = ast.parse(Path(_live_module().__file__).read_text(encoding="utf-8"))
+    parameters = {
+        argument.arg for node in ast.walk(module) if isinstance(node, ast.FunctionDef)
+        for argument in node.args.args
+    }
+    assert not parameters & deployments
 
 
 def _storage_stage(before, assignment, after_names, status="succeeded"):

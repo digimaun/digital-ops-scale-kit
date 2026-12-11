@@ -26,7 +26,6 @@ from siteops.models import (
     read_site_value,
     remove_site_value,
     site_containers,
-    write_site_value,
 )
 from siteops.workspace_compatibility import (
     FEATURE_NAME_GUIDANCE,
@@ -101,15 +100,20 @@ def feature_diagnostics(site: Site, provided: frozenset[str]) -> tuple[ContentDi
 
 
 def _containers(data: Any) -> dict[str, Any]:
-    """Return one file's labels, parameters and properties, read in that file's shape."""
+    """Return the labels, parameters and properties that one file sets, read in that file's shape.
+
+    A container the file leaves out is missing, so it neither sets nor clears anything.
+    """
     if not isinstance(data, dict):
         return {}
     if "spec" in data:
         spec = data["spec"] if isinstance(data["spec"], dict) else {}
         metadata = data["metadata"] if isinstance(data.get("metadata"), dict) else {}
-        return {"labels": metadata.get("labels"), "parameters": spec.get("parameters"),
-                "properties": spec.get("properties")}
-    return {key: data.get(key) for key in ("labels", "parameters", "properties")}
+        found = {key: spec[key] for key in ("parameters", "properties") if key in spec}
+        if "labels" in metadata:
+            found["labels"] = metadata["labels"]
+        return found
+    return {key: data[key] for key in ("labels", "parameters", "properties") if key in data}
 
 
 def _same(first: Any, second: Any) -> bool:
@@ -117,26 +121,69 @@ def _same(first: Any, second: Any) -> bool:
     return first is second or (type(first) is type(second) and first == second)
 
 
-def _layers(site: Site, paths: list[tuple[str, ...]]) -> tuple[SiteLayer, ...]:
-    """Return the layers that describe the Site's values for every path admission reads.
+def _merged(files: list[dict[str, Any]], segments: tuple[str, ...]) -> tuple[Any, int | None]:
+    """Return the value that merging the files in order leaves at a Site path, and the file that set it.
 
-    A Site built in Python, or one whose values a caller changed after it
-    loaded, is read as one layer of its own values, since its files no longer
-    say what it holds.
+    As in the Site merge, a file that sets a key above the path to anything
+    but a mapping, `null` included, removes what earlier files set under it.
     """
-    own = (SiteLayer(f"Site '{site.name}'", site_containers(site), site.required_features),)
-    if not site._layers:
-        return own
-    merged = site_containers(site)
-    for segments in paths:
-        last = SITE_VALUE_ABSENT
-        for layer in site._layers:
-            value = read_site_value(_containers(layer.data), segments)
-            if value is not SITE_VALUE_ABSENT:
-                last = value
-        if not _same(last, read_site_value(merged, segments)):
-            return own
-    return site._layers
+    value: Any = SITE_VALUE_ABSENT
+    writer: int | None = None
+    for index, containers in enumerate(files):
+        node: Any = containers
+        for depth, part in enumerate(segments, 1):
+            if part not in node:
+                break
+            node = node[part]
+            if depth == len(segments):
+                value, writer = node, index
+            elif not isinstance(node, dict):
+                value, writer = SITE_VALUE_ABSENT, None
+                break
+    return value, writer
+
+
+def _agrees(replayed: Any, actual: Any) -> bool:
+    """Whether a replayed value matches the Site's. Mappings merge, so only their kind is compared."""
+    if isinstance(replayed, dict) or isinstance(actual, dict):
+        return isinstance(replayed, dict) and isinstance(actual, dict)
+    return _same(replayed, actual)
+
+
+def _layers(
+    site: Site, paths: list[tuple[str, ...]],
+) -> tuple[tuple[SiteLayer, ...], list[dict[str, Any]]]:
+    """Return the layers that describe the Site's values for every path admission reads, with their containers.
+
+    Replaying the merge of the Site's files must give the Site's values at
+    each path and at each mapping above it. A Site built in Python, or one
+    whose values a caller changed after it loaded, is read as one layer of its
+    own values, since its files no longer say what it holds.
+    """
+    if site._layers:
+        files = [_containers(layer.data) for layer in site._layers]
+        merged = site_containers(site)
+        if all(
+            _agrees(_merged(files, segments[:depth])[0], read_site_value(merged, segments[:depth]))
+            for segments in paths for depth in range(2, len(segments) + 1)
+        ):
+            return site._layers, files
+    own = SiteLayer(f"Site '{site.name}'", site_containers(site), site.required_features)
+    return (own,), [_containers(own.data)]
+
+
+def _put(containers: dict[str, Any], segments: tuple[str, ...], value: Any) -> None:
+    """Set a Site path in admitted values, adding each missing mapping above it.
+
+    A `null` above the path cleared only what earlier files set under it, so
+    the value replaces it. Admission has refused any other value there.
+    """
+    node = containers
+    for part in segments[:-1]:
+        if not isinstance(node.get(part), dict):
+            node[part] = {}
+        node = node[part]
+    node[segments[-1]] = value
 
 
 def _files(origins: list[str]) -> str:
@@ -149,10 +196,14 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
     1. A file that sets a renamed setting under both names is refused, even
        with equal values.
     2. A listed setting set to null or to a type other than its neutral
-       value's is refused in the file that sets it. Renamed settings keep
-       their released meaning for every value, so neither check reads them.
-    3. For each renamed setting, the last file that writes either name gives
-       the value, and the admitted Site carries only the new name.
+       value's is refused in the file that sets it, and so is a key above a
+       listed setting set to anything but a mapping or null. Renamed settings
+       keep their released meaning for every value, so neither check reads
+       them.
+    3. For each renamed setting, the last file whose value survives the merge
+       under either name gives the value, and the admitted Site carries only
+       the new name. A file that clears a mapping clears what earlier files
+       set under it, as the merge does.
     4. Every listed feature is an engine feature or one the content provides.
     5. A listed setting whose value differs from what content without its
        feature would use needs that feature. Content without it reads the
@@ -164,11 +215,10 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
     if not listed and not interface.renamed:
         return Admission(None if diagnostics else site, tuple(diagnostics))
     segments = {path: site_path_segments(path) for path in (*listed, *(item.path for item in interface.renamed))}
-    layers = _layers(site, list(segments.values()))
+    layers, files = _layers(site, list(segments.values()))
 
     refused = False
-    for layer in layers:
-        containers = _containers(layer.data)
+    for layer, containers in zip(layers, files):
         for item in interface.renamed:
             if (
                 read_site_value(containers, segments[item.path]) is not SITE_VALUE_ABSENT
@@ -193,32 +243,40 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
                 f"{layer.origin} sets {path} to {_kind(value)}. It takes {name}. {remedy}"
             )
             diagnostics.append(ContentDiagnostic("content.invalid-type", detail, "site", source_path=layer.path))
+        blocked: set[tuple[str, ...]] = set()
+        for path in listed:
+            for depth in range(1, len(segments[path])):
+                above = segments[path][:depth]
+                value = read_site_value(containers, above)
+                if value is SITE_VALUE_ABSENT or value is None or isinstance(value, dict) or above in blocked:
+                    continue
+                refused = True
+                blocked.add(above)
+                diagnostics.append(ContentDiagnostic(
+                    "content.invalid-type",
+                    f"{layer.origin} sets {'.'.join(above)} to {_kind(value)}. It contains {path}, so it "
+                    "takes a mapping.",
+                    "site", source_path=layer.path,
+                ))
     if refused:
         return Admission(None, tuple(diagnostics))
 
     merged = site_containers(site)
     admitted = copy.deepcopy(merged)
+    writers = {path: _merged(files, path_segments)[1] for path, path_segments in segments.items()}
     warnings = []
     applied = []
     for item in interface.renamed:
         old, new = segments[item.path], segments[item.replacement]
-        writers = [
-            layer for layer in layers
-            if read_site_value(_containers(layer.data), old) is not SITE_VALUE_ABSENT
-            or read_site_value(_containers(layer.data), new) is not SITE_VALUE_ABSENT
-        ]
+        old_writer, new_writer = writers[item.path], writers[item.replacement]
+        if old_writer is None:
+            continue
         old_files = [
-            layer.origin for layer in layers
-            if read_site_value(_containers(layer.data), old) is not SITE_VALUE_ABSENT
+            layer.origin for layer, containers in zip(layers, files)
+            if read_site_value(containers, old) is not SITE_VALUE_ABSENT
         ]
-        if not old_files:
-            continue
-        last = _containers(writers[-1].data)
-        value = read_site_value(last, old)
-        if value is SITE_VALUE_ABSENT:
-            value = read_site_value(last, new)
-        if not write_site_value(admitted, new, copy.deepcopy(value)):
-            continue
+        if new_writer is None or new_writer < old_writer:
+            _put(admitted, new, copy.deepcopy(read_site_value(merged, old)))
         remove_site_value(admitted, old)
         applied.append((old, new))
         warnings.append(
@@ -246,13 +304,9 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
         if old_value is SITE_VALUE_ABSENT:
             detail = f"Site '{site.name}' sets {path}, which needs {feature}. {remedy}"
         else:
-            origin = [
-                layer.origin for layer in layers
-                if read_site_value(_containers(layer.data), segments[old_path]) is not SITE_VALUE_ABSENT
-            ][-1]
             detail = (
-                f"Site '{site.name}' sets {path}, which overrides {old_path} from {origin} and needs "
-                f"{feature}. {remedy}"
+                f"Site '{site.name}' sets {path}, which overrides {old_path} from "
+                f"{layers[writers[old_path]].origin} and needs {feature}. {remedy}"
             )
         diagnostics.append(ContentDiagnostic("content.site-feature-undeclared", detail, "site"))
 

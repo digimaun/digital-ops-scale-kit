@@ -76,9 +76,11 @@ The same code refuses content whose
 with an invalid interface is refused, never read as having none.
 
 It also refuses a Site file that sets a setting the content interface lists to
-`null` or to another type than the setting takes. Local output names the file.
-Remove a `null` to inherit the value, or set the type the setting takes, such
-as `true` or `false` without quotes for a boolean.
+`null` or to another type than the setting takes, or that sets a key above
+such a setting to a value other than a mapping or `null`. Local output names
+the file. Remove a `null` to inherit the value, or set the type the setting
+takes, such as `true` or `false` without quotes for a boolean, or a mapping
+above it.
 
 ## content.required-value-empty
 

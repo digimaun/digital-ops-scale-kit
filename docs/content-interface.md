@@ -36,7 +36,9 @@ feature and does not list it is refused with
 [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
 Each file of a Site that sets a listed setting must give it the neutral
 value's type, and `null` is refused, so a file cannot silently clear a value
-its parent sets. Both are
+its parent sets. A key above a listed setting, such as `widget` for
+`properties.widget.mode`, takes a mapping, or `null` to clear what earlier
+files set under it. Both are
 [`content.invalid-type`](diagnostics.md#contentinvalid-type), naming the file.
 
 ## Renamed settings
@@ -45,7 +47,9 @@ its parent sets. Both are
 the meaning it had, for every value, and each Site that uses it warns once
 with
 [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed).
-Across a Site's files, the last file that writes either name gives the value.
+Across a Site's files, the last value under either name that the merge keeps
+gives the value, so a file that clears a mapping with `null` also clears an
+old name that earlier files set under it.
 Site Ops passes the value to templates under the new name only, and a
 `{{ site.* }}` reference or a step condition that names the old name still
 reads it. One file that sets both names is refused with

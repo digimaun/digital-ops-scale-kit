@@ -403,3 +403,145 @@ def test_a_site_whose_values_changed_after_loading_is_read_as_one_layer(root):
     assert [(item.code, item.private_detail.split(" sets")[0]) for item in admission.diagnostics] == [
         ("content.site-path-conflict", "Site 'plant-a'"),
     ]
+
+
+BOX_OLD, BOX_NEW = "properties.oldBox.val", "properties.newBox.val"
+
+
+def _interface(root, listed=None, renamed=()):
+    """Add listed and renamed settings to the workspace's interface, and return the parsed interface."""
+    path = root / "contracts" / "content-interface.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["features"][0]["sitePaths"].update(listed or {})
+    document["deprecatedSitePaths"] += [{"path": old, "replacement": new} for old, new in renamed]
+    _write(path, document)
+    return parse_content_interface(document)
+
+
+def _fleet(root, **fields):
+    return _write(root / "sites" / "fleet.yaml", {"apiVersion": "siteops/v1", "kind": "SiteTemplate", **fields})
+
+
+def _admitted(root, name="plant-a"):
+    orchestrator = Orchestrator(root)
+    return orchestrator.admitted_site(orchestrator.load_site(name))
+
+
+@pytest.mark.parametrize("vault,codes", [(True, []), (False, ["content.site-feature-undeclared"])])
+def test_a_file_that_clears_a_mapping_clears_the_listed_settings_under_it(root, vault, codes):
+    _interface(root, {"properties.widget.mode": "standard"})
+    _fleet(root, properties={"widget": {"mode": "pro"}}, parameters={OLD: True})
+    _write(root / "sites" / "plant-a.yaml", _site(
+        inherits="fleet.yaml", properties={"widget": None}, parameters={VAULT: vault},
+    ))
+    result = _validate(root)
+    assert _codes(result) == codes
+    if codes:
+        assert f"overrides parameters.{OLD} from sites/fleet.yaml" in result.diagnostics[0].private_detail
+        return
+    admitted = _admitted(root)
+    assert (admitted.parameters, admitted.properties) == ({VAULT: True}, {"widget": None})
+
+
+def test_each_file_is_checked_even_when_a_later_file_clears_its_mapping(root):
+    _interface(root, {"properties.widget.mode": "standard"})
+    fleet = _fleet(root, properties={"widget": {"mode": "pro"}}, parameters={ALL: None})
+    _write(root / "sites" / "plant-a.yaml", _site(
+        inherits="fleet.yaml", requiredFeatures=[FEATURE], properties={"widget": None}, parameters={ALL: True},
+    ))
+    assert [(item.code, item.source_path, item.private_detail) for item in _validate(root).diagnostics] == [(
+        "content.invalid-type", fleet,
+        f"sites/fleet.yaml sets parameters.{ALL} to null. Remove it to inherit the value, or set true or false.",
+    )]
+
+
+@pytest.mark.parametrize("features", [[], [FEATURE]])
+def test_a_value_in_place_of_a_mapping_above_a_listed_setting_is_refused(root, features):
+    _interface(root, {BOX_NEW: "a"}, [(BOX_OLD, BOX_NEW)])
+    _fleet(root, properties={"oldBox": {"val": "custom"}})
+    site = _write(root / "sites" / "plant-a.yaml", _site(
+        inherits="fleet.yaml", properties={"newBox": "scalar"}, **({"requiredFeatures": features} if features else {}),
+    ))
+    assert [(item.code, item.source_path, item.private_detail) for item in _validate(root).diagnostics] == [(
+        "content.invalid-type", site,
+        f"sites/plant-a.yaml sets properties.newBox to a string. It contains {BOX_NEW}, so it takes a mapping.",
+    )]
+
+
+def test_one_value_above_several_listed_settings_is_refused_once(root):
+    _interface(root, {"properties.widget.mode": "standard", "properties.widget.size": 1})
+    _write(root / "sites" / "plant-a.yaml", _site(properties={"widget": [1]}))
+    assert [item.private_detail for item in _validate(root).diagnostics] == [
+        "sites/plant-a.yaml sets properties.widget to a list. It contains properties.widget.mode, so it takes a "
+        "mapping.",
+    ]
+
+
+def test_a_nested_setting_is_checked_in_the_file_that_sets_it(root):
+    _interface(root, {"properties.widget.mode": "standard", "properties.widget.size": 1})
+    fleet = _fleet(root, properties={"widget": {"mode": 5}})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", properties={"widget": {"size": 2}}))
+    assert [(item.source_path, item.private_detail) for item in _validate(root).diagnostics] == [
+        (fleet, "sites/fleet.yaml sets properties.widget.mode to a number. It takes a string. Quote the value."),
+    ]
+
+
+def test_a_cleared_mapping_does_not_bring_back_an_old_name(root, caplog):
+    _interface(root, {BOX_NEW: "a"}, [(BOX_OLD, BOX_NEW)])
+    _fleet(root, properties={"oldBox": {"val": "custom"}})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", properties={"oldBox": None}))
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        assert _codes(_validate(root)) == []
+        assert _admitted(root).properties == {"oldBox": None}
+    assert "renamed" not in caplog.text
+
+
+def test_a_null_above_the_new_name_keeps_the_renamed_value(root):
+    _interface(root, {BOX_NEW: "a"}, [(BOX_OLD, BOX_NEW)])
+    _fleet(root, properties={"oldBox": {"val": "custom"}})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", properties={"newBox": None}))
+    assert _codes(_validate(root)) == []
+    assert _admitted(root).properties == {"oldBox": {}, "newBox": {"val": "custom"}}
+
+
+def test_a_mapping_under_an_old_name_keeps_what_every_file_merged(root):
+    _fleet(root, parameters={OLD: {"a": 1}})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", parameters={OLD: {"b": 2}}))
+    assert _admitted(root).parameters == {VAULT: {"a": 1, "b": 2}}
+
+
+def test_a_caller_change_above_a_listed_setting_reads_the_site_as_one_layer(root):
+    interface = _interface(root, {BOX_NEW: "a"}, [(BOX_OLD, BOX_NEW)])
+    _write(root / "sites" / "plant-a.yaml", _site(properties={"oldBox": {"val": "custom"}}))
+    changed = copy.copy(Orchestrator(root).load_site("plant-a"))
+    changed.properties = {"oldBox": {"val": "custom"}, "newBox": "scalar"}
+    admission = admit_site(changed, interface, interface.feature_names)
+    assert [item.private_detail for item in admission.diagnostics] == [
+        f"Site 'plant-a' sets properties.newBox to a string. It contains {BOX_NEW}, so it takes a mapping.",
+    ]
+
+
+def test_the_renamed_warning_names_every_file_with_the_old_name(root, caplog):
+    _fleet(root, parameters={OLD: True})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", parameters={OLD: True}))
+    _write(root / "sites.local" / "plant-a.yaml", {"parameters": {OLD: False}})
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        assert _codes(_validate(root)) == []
+    assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == [
+        f"sites/fleet.yaml, sites/plant-a.yaml and sites.local/plant-a.yaml set parameters.{OLD}, renamed "
+        f"parameters.{VAULT}. Both mean the same. Use the new name.",
+    ]
+
+
+@pytest.mark.parametrize("path,value,phrase", [
+    ("mode", 5, "to a number. It takes a string. Quote the value."),
+    ("size", "big", "to a string. It takes a whole number. Write a whole number without quotes."),
+    ("size", True, "to a boolean. It takes a whole number. Write a whole number without quotes."),
+    ("size", 1.5, "to a number. It takes a whole number. Write a whole number without quotes."),
+])
+def test_a_listed_setting_names_the_type_its_neutral_value_takes(root, path, value, phrase):
+    _interface(root, {"properties.widget.mode": "standard", "properties.widget.size": 1})
+    _write(root / "sites" / "plant-a.yaml", _site(properties={"widget": {path: value}}))
+    assert [item.private_detail for item in _validate(root).diagnostics] == [
+        f"sites/plant-a.yaml sets properties.widget.{path} {phrase}",
+    ]

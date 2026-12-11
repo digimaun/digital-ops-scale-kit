@@ -497,6 +497,33 @@ def test_a_nested_setting_is_checked_in_the_file_that_sets_it(root):
     ]
 
 
+@pytest.mark.parametrize("cleared,parent,restored,detail", [
+    pytest.param("spec", {"spec": {"properties": {"widget": {"mode": 5}}}}, None,
+                 "properties.widget.mode to a number", id="spec"),
+    pytest.param("metadata", {"metadata": {"labels": {"widgetTier": 7}}}, {"metadata": {"labels": {"environment": "dev"}}},
+                 "labels.widgetTier to a number", id="metadata"),
+])
+def test_an_overlay_that_clears_spec_or_metadata_hides_no_parent_value(root, cleared, parent, restored, detail):
+    """An overlay that sets `spec` or `metadata` to null clears what earlier files set under it, and a later
+    overlay restores it. The parent's value no longer reaches the Site, and its file is still checked."""
+    _interface(root, {"properties.widget.mode": "standard", "labels.widgetTier": "basic"})
+    spec = {"subscription": "00000000-0000-0000-0000-000000000001", "resourceGroup": "rg-plant-a", "location": "eastus"}
+    fleet = _write(root / "sites" / "fleet.yaml", {"apiVersion": "siteops/v1", "kind": "SiteTemplate", **parent})
+    _write(root / "sites" / "plant-a.yaml", {
+        "apiVersion": "siteops/v1", "kind": "Site", "metadata": {"name": "plant-a", "labels": {"environment": "dev"}},
+        "inherits": "fleet.yaml", "spec": spec,
+    })
+    _write(root / "extra" / "plant-a.yaml", {cleared: None})
+    _write(root / "sites.local" / "plant-a.yaml", restored or {"spec": spec})
+    orchestrator = Orchestrator(root, extra_trusted_sites_dirs=[root / "extra"])
+    loaded = orchestrator.load_site("plant-a")
+    assert (loaded.properties, loaded.labels) == ({}, {"environment": "dev"})
+    assert [(item.code, item.source_path, item.private_detail) for item in
+            orchestrator.validate(root / "manifests" / "widget.yaml").diagnostics] == [(
+        "content.invalid-type", fleet, f"sites/fleet.yaml sets {detail}. It takes a string. Quote the value.",
+    )]
+
+
 def test_a_cleared_mapping_does_not_bring_back_an_old_name(root, caplog):
     _interface(root, {BOX_NEW: "a"}, [(BOX_OLD, BOX_NEW)])
     _fleet(root, properties={"oldBox": {"val": "custom"}})

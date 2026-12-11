@@ -102,16 +102,27 @@ def feature_diagnostics(site: Site, provided: frozenset[str]) -> tuple[ContentDi
 def _containers(data: Any) -> dict[str, Any]:
     """Return the labels, parameters and properties that one file sets, read in that file's shape.
 
-    A container the file leaves out is missing, so it neither sets nor clears anything.
+    A container the file leaves out is missing, so it neither sets nor clears anything. The merge
+    replaces a mapping that a later file sets to anything else, `null` included, so a nested file
+    whose `spec` or `metadata` is not a mapping clears the containers under it.
     """
     if not isinstance(data, dict):
         return {}
-    if "spec" in data:
-        spec = data["spec"] if isinstance(data["spec"], dict) else {}
-        metadata = data["metadata"] if isinstance(data.get("metadata"), dict) else {}
-        found = {key: spec[key] for key in ("parameters", "properties") if key in spec}
-        if "labels" in metadata:
-            found["labels"] = metadata["labels"]
+    # A file carries `spec` or `metadata` only in the nested shape, since loading refuses a Site that
+    # mixes the shapes, so an overlay that sets only one of them is still read in the nested shape.
+    if "spec" in data or "metadata" in data:
+        found: dict[str, Any] = {}
+        if "spec" in data:
+            for key in ("parameters", "properties"):
+                if not isinstance(data["spec"], dict):
+                    found[key] = None
+                elif key in data["spec"]:
+                    found[key] = data["spec"][key]
+        if "metadata" in data:
+            if not isinstance(data["metadata"], dict):
+                found["labels"] = None
+            elif "labels" in data["metadata"]:
+                found["labels"] = data["metadata"]["labels"]
         return found
     return {key: data[key] for key in ("labels", "parameters", "properties") if key in data}
 

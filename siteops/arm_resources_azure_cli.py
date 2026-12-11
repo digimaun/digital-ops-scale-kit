@@ -246,20 +246,22 @@ def _verification_disabled(environment: Mapping[str, str]) -> bool:
 
 
 def _payload(path: str) -> bytes:
-    """A request path for `az rest --url @-`: visible ASCII from `/`, without braces, within the input bound.
+    """A request path for `az rest --url @-`: visible ASCII from one `/`, within the input bound.
 
-    Azure CLI fills a `{subscriptionId}` placeholder in a URL, so braces never pass.
+    Azure CLI fills a `{subscriptionId}` placeholder in a URL, so braces never pass. It also takes a
+    URL that contains `://` anywhere as absolute and leaves the cloud's ARM origin off it, so a path
+    holds no `://`, and starts with one `/`.
     """
     if (
-        not path.startswith("/") or len(path) > process_supervision.INPUT_LIMIT_BYTES
-        or not _VISIBLE_ASCII.fullmatch(path) or "{" in path or "}" in path
+        not path.startswith("/") or path.startswith("//") or len(path) > process_supervision.INPUT_LIMIT_BYTES
+        or not _VISIBLE_ASCII.fullmatch(path) or "{" in path or "}" in path or "://" in path
     ):
         raise ArmResourceError("INVALID_OBSERVATION")
     return path.encode("ascii")
 
 
 def _https_origin(url: str) -> tuple[str, int]:
-    """The host and port of an `https` URL without user information or fragment."""
+    """The host and port of an `https` URL without user information or fragment, 443 when it names none."""
     if not isinstance(url, str) or not _VISIBLE_ASCII.fullmatch(url) or "#" in url:
         raise ArmResourceError("INVALID_OBSERVATION")
     parts = urlsplit(url)
@@ -267,9 +269,12 @@ def _https_origin(url: str) -> tuple[str, int]:
         port = parts.port
     except ValueError:
         raise ArmResourceError("INVALID_OBSERVATION") from None
-    if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None:
+    if (
+        parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None
+        or port == 0
+    ):
         raise ArmResourceError("INVALID_OBSERVATION")
-    return parts.hostname, port or 443
+    return parts.hostname, 443 if port is None else port
 
 
 class _Listing:

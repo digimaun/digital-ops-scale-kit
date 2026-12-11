@@ -1753,6 +1753,8 @@ def test_lists_on_parallel_site_threads_share_one_reader(azure_cli):
         pytest.param(next_link("t\tu"), id="tab"),
         pytest.param(next_link("t u"), id="space"),
         pytest.param(next_link("{subscriptionId}"), id="placeholder"),
+        pytest.param(next_link("x://y"), id="absolute-url-inside"),
+        pytest.param(next_link("t", origin="https://management.azure.com:0"), id="port-zero"),
         pytest.param(next_link("t\u00e9"), id="not-ascii"),
         pytest.param(next_link("t" * 8 * 1024), id="over-the-input-limit"),
         pytest.param("", id="empty"),
@@ -1768,6 +1770,31 @@ def test_a_next_link_outside_its_rules_fails_the_list(azure_cli, link):
     assert error.value.code == "INVALID_OBSERVATION" and error.value.attempts == 2
     assert [key for key in azure_cli.keys() if key != "cloud"] == [CLUSTER_PAYLOAD, FIRST_PAGE]
     assert_safe(error, RESOURCE_ID, link)
+
+
+# Azure CLI sends a URL that holds `://` anywhere as it is, without the cloud's ARM origin.
+@pytest.mark.parametrize("path", [
+    pytest.param("//elsewhere.example.invalid/x", id="protocol-relative"),
+    pytest.param("/x?next=https://elsewhere.example.invalid/x", id="absolute-url-inside"),
+])
+def test_a_request_path_azure_cli_would_send_elsewhere_is_refused(path):
+    with pytest.raises(ArmResourceError) as error:
+        arm_resources_azure_cli._payload(path)
+    assert error.value.code == "INVALID_OBSERVATION"
+
+
+@pytest.mark.parametrize(("url", "origin"), [
+    pytest.param("https://management.azure.com/", ("management.azure.com", 443), id="default-port"),
+    pytest.param("https://management.azure.com:8443/", ("management.azure.com", 8443), id="own-port"),
+    pytest.param("https://management.azure.com:0/", None, id="port-zero"),
+])
+def test_an_origin_keeps_its_port_and_port_zero_is_none(url, origin):
+    if origin is None:
+        with pytest.raises(ArmResourceError) as error:
+            arm_resources_azure_cli._https_origin(url)
+        assert error.value.code == "INVALID_OBSERVATION"
+    else:
+        assert arm_resources_azure_cli._https_origin(url) == origin
 
 
 def test_a_repeated_continuation_fails_the_list(azure_cli):
@@ -1786,6 +1813,7 @@ def test_a_repeated_continuation_fails_the_list(azure_cli):
         pytest.param((1, b"", b"ERROR: (AuthorizationFailed) denied"), "FORBIDDEN", id="denied"),
         pytest.param({"endpoints": {}}, "INVALID_OBSERVATION", id="no-endpoint"),
         pytest.param(cloud("http://management.azure.com"), "INVALID_OBSERVATION", id="http-endpoint"),
+        pytest.param(cloud("https://management.azure.com:0/"), "INVALID_OBSERVATION", id="port-zero-endpoint"),
         pytest.param((0, b"not json", b""), "INVALID_OBSERVATION", id="not-json"),
     ],
 )

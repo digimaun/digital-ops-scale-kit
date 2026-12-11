@@ -253,3 +253,128 @@ def test_content_names_need_exactly_one_assignment_under_the_content_name(monkey
     message = str(raised.value)
     assert grant.label in message and f"has {len(names)} assignments" in message
     assert all(private not in message for private in ("private-scope", "private-principal", "content'"))
+
+
+# --- Site renderer -----------------------------------------------------------------------------
+
+RENDER_ENV = {
+    "E2E_RESOURCE_GROUP": "rg-test", "E2E_CLUSTER_NAME": "cl-test", "E2E_AIO_RELEASE": "2609",
+    "E2E_SITE_NAME": "e2e-unit-test", "E2E_SUBSCRIPTION": SUBSCRIPTION, "E2E_LOCATION": "eastus2",
+    "E2E_ENABLE_SECRET_SYNC": "true", "E2E_OPCUA_MODE": "Stable",
+}
+
+
+@pytest.mark.parametrize("mode,skip", [
+    (None, None), ("managed", None), ("skip-all", "skipAllRoleAssignments"),
+    ("storage-existing", "skipStorageRoleAssignment"),
+])
+def test_the_rendered_site_carries_the_mode_skip_and_its_feature(tmp_path, mode, skip):
+    values = render_e2e_site.compute_defaults({**RENDER_ENV, **({"E2E_ROLE_ASSIGNMENT_MODE": mode} if mode else {})})
+    rendered = render_e2e_site.render(TEMPLATE, values)
+    document = yaml.safe_load(rendered)
+    skips = {key for key in document["parameters"] if key.startswith("skip")}
+    assert skips == ({skip} if skip else set())
+    assert document.get("requiredFeatures") == ([FEATURE] if skip else None)
+    (tmp_path / "e2e-unit-test.yaml").write_text(rendered, encoding="utf-8")
+    orchestrator = Orchestrator(WORKSPACE, extra_trusted_sites_dirs=[tmp_path])
+    site = orchestrator.load_site("e2e-unit-test")
+    result = orchestrator.validate(WORKSPACE / "manifests" / "aio-install" / "manifest.yaml", sites=[site])
+    assert result.diagnostics == ()
+    if skip:
+        assert site.parameters[skip] is True
+
+
+def test_the_renderer_refuses_an_unknown_role_mode():
+    with pytest.raises(RuntimeError, match="E2E_ROLE_ASSIGNMENT_MODE"):
+        render_e2e_site.compute_defaults({**RENDER_ENV, "E2E_ROLE_ASSIGNMENT_MODE": "skip-some"})
+
+
+# --- The live checks, given recorded observations ----------------------------------------------
+
+def _live_module():
+    from tests.integration import test_role_assignment_modes
+
+    return test_role_assignment_modes
+
+
+def _grants():
+    return [*roles.install_grants(*_install_outputs()), *roles.vault_grants("vault", "identity"),
+            roles.event_hubs_grant("namespace", "extension", "extension-principal")]
+
+
+def test_the_skip_all_zero_check_fails_on_any_assignment_at_any_scope():
+    live = _live_module().TestSkipAllRoleAssignments()
+    grants = _grants()
+    empty = {grant.scope: [] for grant in grants}
+    live.test_no_role_is_assigned_at_any_scope({"plant": (grants, empty, {})})
+    for grant in grants:
+        before = {**empty, grant.scope: [{"name": "made-by-content"}]}
+        with pytest.raises(AssertionError) as raised:
+            live.test_no_role_is_assigned_at_any_scope({"plant": (grants, before, {})})
+        assert grant.label in str(raised.value)
+
+
+def test_the_skip_all_grant_check_needs_only_the_stage_assignment(monkeypatch):
+    module = _live_module()
+    live = module.TestSkipAllRoleAssignments()
+    grants = _grants()
+    granted = {grant: str(uuid.uuid4()) for grant in grants}
+    listed = {grant.scope + grant.role_id: [{"name": granted[grant]}] for grant in grants}
+    monkeypatch.setattr(module, "wait_for_assignment", lambda grant: listed[grant.scope + grant.role_id])
+    live.test_the_grant_stage_assigns_every_role({"plant": (grants, {}, granted)})
+    listed[grants[1].scope + grants[1].role_id].append({"name": grants[1].content_name})
+    with pytest.raises(AssertionError, match="Expected only the stage's own"):
+        live.test_the_grant_stage_assigns_every_role({"plant": (grants, {}, granted)})
+    with pytest.raises(AssertionError, match="could not assign"):
+        live.test_the_grant_stage_assigns_every_role(
+            {"plant": (grants, {}, {**granted, grants[0]: RuntimeError("AuthorizationFailed")})})
+
+
+def test_the_saved_site_check_reads_the_file_in_the_extra_site_directory(tmp_path, monkeypatch):
+    live = _live_module().TestSkipAllRoleAssignments()
+    monkeypatch.setenv(roles.MODE_ENV, "skip-all")
+    monkeypatch.setenv("SITEOPS_EXTRA_SITES_DIRS", str(tmp_path))
+    result = type("Result", (), {"sites": (type("Site", (), {"target": "plant"})(),)})()
+    document = {"requiredFeatures": [FEATURE], "parameters": {"skipAllRoleAssignments": True},
+                "properties": {"deployOptions": {"enableSecretSync": True}}}
+    (tmp_path / "plant.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    live.test_the_saved_site_lists_the_feature_beside_the_skip(result)
+    for broken in ({"requiredFeatures": []}, {"parameters": {"skipAllRoleAssignments": False}}):
+        (tmp_path / "plant.yaml").write_text(yaml.safe_dump({**document, **broken}), encoding="utf-8")
+        with pytest.raises(AssertionError):
+            live.test_the_saved_site_lists_the_feature_beside_the_skip(result)
+    monkeypatch.setenv(roles.MODE_ENV, "managed")
+    with pytest.raises(pytest.skip.Exception):
+        live.test_the_saved_site_lists_the_feature_beside_the_skip(result)
+
+
+def _storage_stage(before, assignment, after_names, status="succeeded"):
+    from siteops.results import OperationStatus, RunStatus
+
+    grant = roles.install_grants(*_install_outputs())[0]
+    step = type("Step", (), {"identity": type("Identity", (), {"step": "schema-registry"})(),
+                             "status": OperationStatus(status)})()
+    site = type("Site", (), {"target": "plant", "operations": (step,)})()
+    redeploy = type("Result", (), {"status": RunStatus(status), "sites": (site,)})()
+    return {"plant": (grant, before, assignment)}, redeploy, {"plant": [{"name": name} for name in after_names]}
+
+
+def test_the_storage_existing_checks_need_one_assignment_under_another_name():
+    live = _live_module().TestStorageExistingRoleAssignment()
+    foreign = str(uuid.uuid4())
+    stage = _storage_stage([], foreign, [foreign])
+    live.test_the_skipped_install_assigned_no_storage_role(stage)
+    live.test_the_redeploy_with_the_skip_succeeds(stage)
+    live.test_only_the_assignment_under_another_name_remains(stage)
+    content = roles.install_grants(*_install_outputs())[0].content_name
+    with pytest.raises(AssertionError, match="despite skipStorageRoleAssignment"):
+        live.test_the_skipped_install_assigned_no_storage_role(_storage_stage([{"name": content}], foreign, [foreign]))
+    with pytest.raises(AssertionError):
+        live.test_the_redeploy_with_the_skip_succeeds(_storage_stage([], foreign, [foreign], status="failed"))
+    for names in ([], [foreign, content], [content]):
+        with pytest.raises(AssertionError, match="Expected only the one granted under another name"):
+            live.test_only_the_assignment_under_another_name_remains(_storage_stage([], foreign, names))
+    refused = _storage_stage([], RuntimeError("AuthorizationFailed"), [])
+    for check in (live.test_the_redeploy_with_the_skip_succeeds, live.test_only_the_assignment_under_another_name_remains):
+        with pytest.raises(AssertionError, match="granted under another name"):
+            check(refused)

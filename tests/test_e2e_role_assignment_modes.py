@@ -420,6 +420,20 @@ def test_a_role_mode_refuses_a_run_it_cannot_check(mode, changes):
     assert f"role-assignment-modes={mode} needs secret-sync-modes={secret_sync}" in result.stderr
 
 
+def test_the_guide_names_each_role_the_harness_assigns_to_the_test_identity():
+    """A constrained condition must list them, and only the guide tells an operator which they are."""
+    from tests.integration.helpers.eventhub import DATA_RECEIVER_ROLE_ID
+
+    secrets = (ROOT / "tests" / "integration" / "test_sync_secrets_manifest.py").read_text(encoding="utf-8")
+    assert '"--role", "Key Vault Secrets Officer",' in secrets
+    modes = (ROOT / "docs" / "e2e-testing.md").read_text(encoding="utf-8").split("\n## Modes\n", 1)[1]
+    modes = " ".join(modes.split("\n## ", 1)[0].split())
+    assert "Azure Event Hubs Data Receiver" in modes
+    assert "Key Vault Secrets Officer (`b86a8fe4-44ce-4948-aee5-eccb2c155cd7`)" in modes
+    guide = (ROOT / "docs" / "e2e-testing.md").read_text(encoding="utf-8")
+    assert f"`{DATA_RECEIVER_ROLE_ID}`" in guide
+
+
 def test_the_input_is_documented_and_defaults_to_managed():
     workflow = _workflow()
     assert dispatch_inputs(workflow)["role-assignment-modes"] == "managed"

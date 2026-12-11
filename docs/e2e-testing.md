@@ -388,8 +388,11 @@ The harness grants each role to a service principal with the identity that
 runs the tests. These are the roles that the content assigns in the `managed`
 mode, so a condition that lets that identity deploy the OPC UA solution sample,
 as in [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles), allows them.
-The grants are on resources the run creates, and teardown removes them with
-those resources.
+A `skip-all` run also runs the `sync-secrets` and `opc-ua-solution` phases,
+whose checks assign Key Vault Secrets Officer and Azure Event Hubs Data
+Receiver to that identity, as [Modes](#modes) describes. The harness's grants
+are on resources the run creates, and teardown removes them with those
+resources.
 
 ### Check a Windows runner before installer qualification
 
@@ -463,7 +466,7 @@ No Site file specific to Azure is committed. The E2E Site is rendered at run tim
 | ephemeral (default) | Workflow creates and deletes it for each run. | `Owner`, or `Contributor` plus constrained Role Based Access Control Administrator, at subscription level. | Routine CI validation, fully automated. |
 | persistent | Operator supplies an existing RG. Only resources created during the run are deleted (snapshot delta). The cluster itself is always a fresh k3s on the runner. | The same roles on the RG. | Restricted subscriptions where roles at subscription level are not acceptable. Matrices with several AIO releases are serialized in the shared RG. |
 
-AIO deployments assign roles, for example on the schema registry and Key Vault, so the SP needs role assignment rights as well as `Contributor`. [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) shows the condition that limits Role Based Access Control Administrator to those roles. The OPC UA solution phase also assigns Azure Event Hubs Data Sender to the AIO extension, and its [Event Hub check](#check-that-opc-ua-telemetry-reaches-the-event-hub) assigns Azure Event Hubs Data Receiver to the SP.
+AIO deployments assign roles, for example on the schema registry and Key Vault, so the SP needs role assignment rights as well as `Contributor`. [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) shows the condition that limits Role Based Access Control Administrator to those roles. The OPC UA solution phase also assigns Azure Event Hubs Data Sender to the AIO extension, and its [Event Hub check](#check-that-opc-ua-telemetry-reaches-the-event-hub) assigns Azure Event Hubs Data Receiver to the SP. The `sync-secrets` phase checks a secret that already exists in Key Vault, so it assigns Key Vault Secrets Officer (`b86a8fe4-44ce-4948-aee5-eccb2c155cd7`) on the run's vault to the SP and removes it afterward. If a condition limits the roles the SP can assign, add the ID of each role a phase assigns, Data Sender, Data Receiver and Key Vault Secrets Officer included, to both of its role lists.
 
 ## Prerequisites
 

@@ -1014,6 +1014,13 @@ def _write_failure_document(args: argparse.Namespace, error: Exception) -> None:
         _write_run_result(preparation_failure_result(failed), json_output=True, projection=projection)
 
 
+def _names_explicit_site(args: argparse.Namespace) -> bool:
+    """Whether the command names its Site with a Site file or typed answers."""
+    return bool(
+        getattr(args, "site_file", None) or getattr(args, "input_file", None) or getattr(args, "input_values", None)
+    )
+
+
 def _explicit_site(
     args: argparse.Namespace, manifest_path: Path, orchestrator: Orchestrator,
 ) -> Site | None:
@@ -1446,6 +1453,9 @@ def cmd_plan(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
         return 1
 
     selector = getattr(args, "selector", None)
+    if _names_explicit_site(args):
+        # Read first, so an invalid interface is refused as validation refuses it, not as an input failure.
+        orchestrator.content_interface()
     try:
         explicit_site = _explicit_site(args, manifest_path, orchestrator)
     except (OSError, ValueError, yaml.YAMLError) as error:
@@ -1783,6 +1793,16 @@ def cmd_deploy(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
         _write_run_result(result, json_output=json_output, projection=projection)
         return result.exit_code
 
+    if _names_explicit_site(args):
+        # Read first, so an invalid interface is refused as validation refuses it, not as an input failure.
+        try:
+            orchestrator.content_interface()
+        except ArtifactError as error:
+            if json_output and not _diagnosed(error):
+                raise
+            result = preparation_failure_result(_failure_plan(error, PlanIntent.EXECUTABLE))
+            _write_run_result(result, json_output=json_output, projection=projection)
+            return result.exit_code
     try:
         explicit_site = _explicit_site(args, manifest_path, orchestrator)
     except (OSError, ValueError, yaml.YAMLError) as error:

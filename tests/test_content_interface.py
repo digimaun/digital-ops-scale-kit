@@ -291,6 +291,36 @@ def test_an_invalid_interface_refuses_validation_that_selects_no_site(root):
     assert [(item.code, item.subject) for item in result.diagnostics] == [("content.invalid-type", "workspace")]
 
 
+ANSWERS = ["--input", "siteName=plant-a", "--input", "subscription=00000000-0000-0000-0000-000000000001",
+           "--input", "resourceGroup=rg-plant-a", "--input", "location=eastus"]
+
+
+@pytest.mark.parametrize("command", ["validate", "plan", "deploy"])
+@pytest.mark.parametrize("explicit", ["answers", "site-file"])
+def test_an_invalid_interface_is_the_only_diagnostic_for_an_explicit_site(root, monkeypatch, capsys, command,
+                                                                          explicit):
+    (root / "contracts" / "content-interface.yaml").write_text("features: 7\n", encoding="utf-8")
+    site = ["--site-file", str(_write(root.parent / "direct.yaml", {"kind": "Site"}))]
+    extra = ["--describe"] if command == "plan" else ["--yes"] if command == "deploy" else []
+    assert _cli(monkeypatch, "-w", str(root), command, "manifests/widget.yaml", *extra,
+                *(ANSWERS if explicit == "answers" else site), "--output", "json") == 1
+    document = json.loads(capsys.readouterr().out)
+    assert [(item["code"], item.get("subject")) for item in document["diagnostics"]] == [
+        ("content.invalid-type", "workspace"),
+    ]
+
+
+def test_deploy_reports_a_package_interface_failure_as_a_run_result_for_typed_answers(root, monkeypatch, capsys):
+    def refuse(self):
+        raise ArtifactError("The package's content interface could not be read.", code="workspace.invalid")
+
+    monkeypatch.setattr(Orchestrator, "content_interface", refuse)
+    assert _cli(monkeypatch, "-w", str(root), "deploy", "manifests/widget.yaml", "--yes", *ANSWERS) == 1
+    captured = capsys.readouterr()
+    assert "The package's content interface could not be read." in captured.out
+    assert "Error:" not in captured.err
+
+
 def test_the_engine_supports_the_package_feature():
     assert CONTENT_INTERFACE_FEATURE == "content-interface/v1" and CONTENT_INTERFACE_FEATURE in SUPPORTED_FEATURES
 

@@ -322,17 +322,34 @@ def test_deploy_reports_a_package_interface_failure_as_a_run_result_for_typed_an
 
 
 def test_browse_and_index_do_not_read_the_interface(root, monkeypatch, capsys):
+    """Content inspection and index generation never read the interface, so an invalid one changes neither,
+    while validation of the same workspace refuses it."""
+    _write(root / "manifests" / "widget.entry.yaml", {
+        "apiVersion": "siteops/v1alpha1", "kind": "DeploymentEntry", "role": "standalone", "category": "example",
+        "tags": ["widget"], "outcome": "A widget in the selected Site's resource group.",
+    })
+    assert _cli(monkeypatch, "-w", str(root), "index", "--public") == 0
+    generated = {path.name: path.read_bytes() for path in root.glob("siteops-index*.json")}
+    assert sorted(generated) == ["siteops-index.inputs.json", "siteops-index.json"]
+    assert json.loads(generated["siteops-index.json"])["entries"]
+    capsys.readouterr()
+
     def outcomes():
         results = []
-        for command in (("browse", "--output", "json"), ("index", "--public", "--check")):
+        for command in (("browse", "--output", "json"), ("index", "--public", "--check"), ("index", "--public")):
             code = _cli(monkeypatch, "-w", str(root), *command)
-            results.append((code, capsys.readouterr().out))
+            captured = capsys.readouterr()
+            results.append((code, captured.out, captured.err))
         return results
 
     expected = outcomes()
+    assert [code for code, _, _ in expected] == [0, 0, 0]
+    assert expected[1][1].startswith("Current index: 1 published manifests")
     (root / "contracts" / "content-interface.yaml").write_text("features: 7\n", encoding="utf-8")
     assert outcomes() == expected
-    assert expected[0][0] == 0
+    assert {path.name: path.read_bytes() for path in root.glob("siteops-index*.json")} == generated
+    assert _cli(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml") == 1
+    assert "The content interface contracts/content-interface.yaml is invalid" in capsys.readouterr().err
 
 
 def test_the_engine_supports_the_package_feature():

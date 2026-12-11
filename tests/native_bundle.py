@@ -22,7 +22,7 @@ BUILD_REQUIREMENTS = SCRIPTS / "siteops-build-requirements.txt"
 DEPENDENCY_NAME = "siteops-fixture-dependency"
 DEPENDENCY_VERSION = "1.0"
 BACKEND_WHEELHOUSE_VARIABLE = "SITEOPS_TEST_BACKEND_WHEELHOUSE"
-SUPPORTED_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
+SUPPORTED_PYTHONS = ("3.11", "3.12", "3.13", "3.14", "3.15")
 SUPPORTED_PLATFORMS = ("windows-x86_64", "linux-x86_64")
 NETWORK_BLOCK = {
     "HTTP_PROXY": "http://127.0.0.1:9",
@@ -74,6 +74,7 @@ def write_wheel(
     entry_point: str | None = None,
     requires: tuple[str, ...] = (),
     cli_source: str | None = None,
+    requires_python: str = ">=3.11",
 ) -> None:
     """Write a minimal, valid pure Python wheel for lifecycle coverage."""
     prefix = f"{name.replace('-', '_')}-{version}.dist-info"
@@ -86,7 +87,7 @@ def write_wheel(
         )).encode(),
         prefix + "/METADATA": (
             f"Metadata-Version: 2.3\nName: {name}\nVersion: {version}\n"
-            "Requires-Python: >=3.10\n"
+            f"Requires-Python: {requires_python}\n"
             + "".join(f"Requires-Dist: {value}\n" for value in requires)
         ).encode(),
         prefix + "/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
@@ -114,7 +115,8 @@ def bundle_factory(tmp_path, monkeypatch):
     sys.modules[spec.name] = builder
     spec.loader.exec_module(builder)
 
-    def create(number: int = 1, *, app: bool = True, version: str | None = None, source_sha: str = "a" * 40):
+    def create(number: int = 1, *, app: bool = True, version: str | None = None, source_sha: str = "a" * 40,
+               pythons: tuple[str, ...] = SUPPORTED_PYTHONS, requires_python: str = ">=3.11"):
         root = tmp_path / f"bundle {number}"
         (root / "wheels").mkdir(parents=True)
         base_version = version or "1.0.0b1"
@@ -131,12 +133,14 @@ def bundle_factory(tmp_path, monkeypatch):
             module="siteops",
             entry_point="siteops" if app else None,
             requires=(f"{DEPENDENCY_NAME}=={DEPENDENCY_VERSION}",),
+            requires_python=requires_python,
         )
         write_wheel(
             dependency,
             name=DEPENDENCY_NAME,
             version=DEPENDENCY_VERSION,
             module="siteops_fixture_dependency",
+            requires_python=requires_python,
         )
         wheels = (
             application.relative_to(root).as_posix(),
@@ -144,7 +148,7 @@ def bundle_factory(tmp_path, monkeypatch):
         )
         targets = tuple(
             BundleTarget(python=python, platform=platform, wheels=wheels)
-            for python in SUPPORTED_PYTHONS
+            for python in pythons
             for platform in SUPPORTED_PLATFORMS
         )
         builder._write_pylock(root, targets)

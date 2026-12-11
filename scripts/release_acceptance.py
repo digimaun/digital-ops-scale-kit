@@ -57,7 +57,7 @@ FLEET_JOBS = (
 INSTALLER_JOBS = ("Build bundle", "Attest bundle", "Assemble release")
 INSTALLER_CELLS = (
     *(f"Qualify bundle ({system}, Python {python})"
-      for system in ("ubuntu-24.04", "windows-2025") for python in ("3.10", "3.11", "3.12", "3.13", "3.14")),
+      for system in ("ubuntu-24.04", "windows-2025") for python in ("3.11", "3.12", "3.13", "3.14", "3.15")),
     "Qualify bundle (ubuntu-26.04, Python 3.14)",
     "Qualify bundle (windows-2025, Python 3.14, standard user)",
 )

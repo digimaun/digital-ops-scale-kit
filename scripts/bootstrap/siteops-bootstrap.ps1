@@ -315,19 +315,54 @@ function Get-InstallerHelper([string]$Archive, [string]$Directory, [string]$Expe
         return $helper
     } finally { $zip.Dispose() }
 }
-function Check-Payload([string[]]$Arguments) {
+# Runs the installer helper, which reads no bytecode beside its sources. Returns its exit code, its
+# output, and its own refusal on one line, at most 1 KiB of it without control characters.
+function Invoke-Helper([string]$Python, [string[]]$Arguments) {
     $previousPreference = $ErrorActionPreference
+    $report = [Text.StringBuilder]::new()
     try {
         $ErrorActionPreference = 'Continue'
-        $output = & $python -I -S -B $installerHelper @Arguments 2>$null
+        # A Python that fails to start sets no exit code, so the gate starts closed.
+        $global:LASTEXITCODE = 1
+        $output = @(& $Python -I -S -B -X "pycache_prefix=$download\pycache" $installerHelper @Arguments 2>&1 |
+            ForEach-Object {
+                if ($_ -isnot [Management.Automation.ErrorRecord]) { return $_ }
+                # Windows PowerShell reports an empty line as an exception type name, whose message is empty.
+                if ($report.Length -le 1024) { $null = $report.Append($_.Exception.Message).Append(' ') }
+            })
         $codeExit = $LASTEXITCODE
     } finally { $ErrorActionPreference = $previousPreference }
+    $failure = [regex]::Replace($report.ToString(), '[\s\x00-\x1F\x7F]+', ' ').Trim()
+    if ($failure.Length -gt 1024) { $failure = $failure.Substring(0, 1024) }
+    while ([Text.Encoding]::UTF8.GetByteCount($failure) -gt 1024) { $failure = $failure.Substring(0, $failure.Length - 1) }
+    if (-not $failure) { $failure = 'The bundle or installed payload failed validation.' }
+    return [pscustomobject]@{ Code = $codeExit; Output = $output; Failure = $failure }
+}
+# The command that removes this installation, with the uv this run admitted and the uv storage
+# settings it honored.
+function Get-RemovalCommand([string]$Uv) {
+    $command = "& '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Uv))' tool uninstall siteops"
+    foreach ($name in @('UV_TOOL_BIN_DIR', 'UV_TOOL_DIR')) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) {
+            $command = "`$env:$name = '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($value))'; " + $command
+        }
+    }
+    return $command
+}
+function Fail-IncompleteTool() {
+    Fail "The Site Ops tool in $toolHome is incomplete. Run $(Get-RemovalCommand $uv), then run this command again."
+}
+function Check-Payload([string[]]$Arguments) {
+    $run = Invoke-Helper $python $Arguments
+    $codeExit = $run.Code
     if ($codeExit -eq 2) { Fail 'Another Site Ops selection is installed. Use -Replace after review.' }
     if ($codeExit -eq 3) { Fail 'The exposed command belongs to another installation. Remove it with its original manager.' }
     if ($codeExit -eq 4) { Fail 'The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.' }
-    if ($codeExit -eq 5) { Fail 'The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall siteops after review and retry.' }
-    if ($codeExit -ne 0) { Fail 'The bundle or installed payload failed validation.' }
-    $text = $output -join "`n"
+    if ($codeExit -eq 5) { Fail-IncompleteTool }
+    if ($codeExit -eq 6) { Fail-Incomplete $bundle }
+    if ($codeExit -ne 0) { Fail $run.Failure }
+    $text = $run.Output -join "`n"
     if ([Text.Encoding]::UTF8.GetByteCount($text) -gt 4096) {
         Fail 'The installer helper returned oversized results.'
     }
@@ -681,6 +716,10 @@ function Require-PrivateExecutablePath([string]$Path, [string]$PrivateRoot, [swi
 function Require-PrivateRuntimeTree([string]$Root, [string]$Storage, [string]$Interpreter) {
     $null = Require-PrivateExecutablePath $Interpreter $Storage
     Require-PrivateDataRoot $Root -Managed
+    Require-PrivateDescendants $Root 'RUNTIME' 'A selected Python runtime'
+}
+# Every entry below $Root is a plain file or directory that only trusted accounts own and change.
+function Require-PrivateDescendants([string]$Root, [string]$Code, [string]$Subject) {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $trusted = @($sid, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4')
     $trustedOwners = $trusted + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
@@ -693,24 +732,24 @@ function Require-PrivateRuntimeTree([string]$Root, [string]$Storage, [string]$In
             foreach ($path in [IO.Directory]::EnumerateFileSystemEntries($directory.Path)) {
                 $count++
                 if ($count -gt 16384 -or $directory.Depth -ge 32) {
-                    Fail 'The selected Python runtime exceeds its safe traversal limits.'
+                    Fail "$Subject exceeds its safe traversal limits."
                 }
                 try {
                     $attributes = [IO.File]::GetAttributes($path)
                     if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
-                        Fail 'RUNTIME_TYPE: A selected Python runtime contains a redirected entry.'
+                        Fail "${Code}_TYPE: $Subject contains a redirected entry."
                     }
                     $isDirectory = ($attributes -band [IO.FileAttributes]::Directory) -ne 0
                     $acl = Read-NodeAcl $path -Directory:$isDirectory
                     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
                     $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
                 } catch [UnauthorizedAccessException] {
-                    Fail 'RUNTIME_ACL: A selected Python runtime cannot be inspected.'
+                    Fail "${Code}_ACL: $Subject cannot be inspected."
                 } catch [IO.IOException] {
-                    Fail 'RUNTIME_TYPE: A selected Python runtime cannot be inspected.'
+                    Fail "${Code}_TYPE: $Subject cannot be inspected."
                 }
                 if ($owner -notin $trustedOwners) {
-                    Fail 'RUNTIME_OWNER: A selected Python runtime has an untrusted owner.'
+                    Fail "${Code}_OWNER: $Subject has an untrusted owner."
                 }
                 foreach ($rule in $rules) {
                     if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -in $trusted -or
@@ -718,7 +757,7 @@ function Require-PrivateRuntimeTree([string]$Root, [string]$Storage, [string]$In
                         continue
                     }
                     if ([int]$rule.FileSystemRights -band 0x500D0156) {
-                        Fail 'RUNTIME_ACL: A selected Python runtime is writable by another user.'
+                        Fail "${Code}_ACL: $Subject is writable by another user."
                     }
                 }
                 if ($isDirectory) {
@@ -726,9 +765,9 @@ function Require-PrivateRuntimeTree([string]$Root, [string]$Storage, [string]$In
                 }
             }
         } catch [UnauthorizedAccessException] {
-            Fail 'RUNTIME_ACL: A selected Python runtime cannot be enumerated.'
+            Fail "${Code}_ACL: $Subject cannot be enumerated."
         } catch [IO.IOException] {
-            Fail 'RUNTIME_TYPE: A selected Python runtime cannot be enumerated.'
+            Fail "${Code}_TYPE: $Subject cannot be enumerated."
         }
     }
 }
@@ -770,6 +809,35 @@ function Assert-UvArchive([string]$Archive, [string]$Executable = '') {
         }
     } finally { $zip.Dispose() }
 }
+function Fail-Incomplete([string]$Path) {
+    Fail "Retained files in $Path are incomplete, which an interrupted earlier installation can leave. Remove that directory, then run this command again."
+}
+# An empty directory that an interrupted earlier run created holds nothing to keep.
+function Remove-EmptyDirectory([string]$Path) {
+    $node = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($node -and $node.PSIsContainer -and -not ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        -not (Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1)) {
+        [IO.Directory]::Delete($Path)
+    }
+}
+# Retained files are assembled in staging and published with one rename, so an interrupted run never
+# leaves a partial cache. A directory that is already there is never replaced. Returns whether the
+# files were retained.
+function Publish-Retained([string]$Target, [string]$Source, [string[]]$Names) {
+    Remove-EmptyDirectory $Target
+    if (Test-Path -LiteralPath $Target) { return $false }
+    $assembly = Join-Path $download ('retain-' + [guid]::NewGuid().ToString('N'))
+    Require-PrivateDataRoot $assembly
+    try {
+        foreach ($name in $Names) {
+            [IO.File]::Move((Join-Path $Source $name), (Join-Path $assembly $name))
+        }
+        [IO.Directory]::Move($assembly, $Target)
+    } catch [IO.IOException] {
+        return $false
+    }
+    return $true
+}
 function Assert-PinnedUv([string]$Executable, [string]$Root) {
     Require-PrivateExecutablePath $Executable $Root
     if ((Get-Item -LiteralPath $Executable -Force).Length -ne 33782064 -or
@@ -780,6 +848,7 @@ function Assert-PinnedUv([string]$Executable, [string]$Root) {
 }
 function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
     $available = Native 'uv.exe'
+    $script:UvOnPath = [bool]$available
     if ($available) {
         $admitted = $false
         try {
@@ -798,25 +867,15 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
             Stage 'Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy.'
         }
     }
-    if (-not $available) {
-        $commandHome = if ($env:UV_TOOL_BIN_DIR) {
-            $env:UV_TOOL_BIN_DIR
-        } else {
-            Join-Path $env:USERPROFILE '.local\bin'
-        }
-        Ensure-UvStorage $commandHome
-        $maintenance = Join-Path $commandHome 'uv.exe'
-    }
     $parent = Join-Path $Data 'tools\uv'
     Ensure-UvStorage $parent
     $cache = Join-Path $parent '0.13.14'
     $archive = Join-Path $cache 'uv-windows.zip'
     $uv = Join-Path $cache 'uv.exe'
+    Remove-EmptyDirectory $cache
     if (Test-Path -LiteralPath $cache) {
         Require-PrivateDataRoot $cache
-        if (@(Get-ChildItem -LiteralPath $cache -Force).Count -ne 2) {
-            Fail 'The native uv tooling cache has an unexpected inventory. Inspect it before repair.'
-        }
+        if (@(Get-ChildItem -LiteralPath $cache -Force).Count -ne 2) { Fail-Incomplete $cache }
         Require-PrivateExecutablePath $archive $cache
         Assert-UvArchive $archive
         Assert-PinnedUv $uv $cache
@@ -830,42 +889,58 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
         }
         Assert-UvArchive $incoming (Join-Path $Downloads 'uv.exe')
         Assert-PinnedUv (Join-Path $Downloads 'uv.exe') $Downloads
+        # The copy is assembled in staging and published with one rename.
+        $assembly = Join-Path $Downloads 'uv-tooling'
+        Require-PrivateDataRoot $assembly
+        try {
+            [IO.File]::Move($incoming, (Join-Path $assembly 'uv-windows.zip'))
+            [IO.File]::Move((Join-Path $Downloads 'uv.exe'), (Join-Path $assembly 'uv.exe'))
+            [IO.Directory]::Move($assembly, $cache)
+        } catch [IO.IOException] {
+            Fail 'The pinned uv tooling copy could not be retained.'
+        }
         Require-PrivateDataRoot $cache
-        Move-Item -LiteralPath $incoming -Destination $archive -ErrorAction Stop
-        Move-Item -LiteralPath (Join-Path $Downloads 'uv.exe') -Destination $uv -ErrorAction Stop
         Require-PrivateExecutablePath $archive $cache
         Assert-UvArchive $archive
         Assert-PinnedUv $uv $cache
     }
-    if (-not $available) {
-        # Anything already at the maintenance location, including a link, stays as it is and never runs.
-        $occupied = $true
-        try {
-            $null = [IO.File]::GetAttributes($maintenance)
-        } catch [IO.IOException] {
-            $occupied = $false
-        } catch [UnauthorizedAccessException] { }
-        if ($occupied) {
-            $identical = $false
-            try {
-                $identical = (Get-Item -LiteralPath $maintenance -Force).Length -eq 33782064 -and
-                    (Get-FileHash -LiteralPath $maintenance -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
-                        '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e'
-            } catch { }
-            if (-not $identical) {
-                Stage 'Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy.'
-            }
-        } else {
-            try {
-                [IO.File]::Copy($uv, $maintenance, $false)
-            } catch [IO.IOException] {
-                Fail 'The uv maintenance command could not be exposed.'
-            }
-            Assert-PinnedUv $maintenance $commandHome
-            Stage "uv maintenance directory: $commandHome. Add it to your PATH if needed."
-        }
-    }
     return $uv
+}
+# Makes the pinned copy available for ordinary maintenance in uv's command directory, as the Linux bootstrap
+# does, when no uv is on PATH. Anything already at the maintenance location, including a link, stays as it is
+# and never runs.
+function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
+    $maintenance = Join-Path $Directory 'uv.exe'
+    $occupied = $true
+    try {
+        $null = [IO.File]::GetAttributes($maintenance)
+    } catch [IO.IOException] {
+        $occupied = $false
+    } catch [UnauthorizedAccessException] { }
+    if ($occupied) {
+        $identical = $false
+        try {
+            $identical = (Get-Item -LiteralPath $maintenance -Force).Length -eq 33782064 -and
+                (Get-FileHash -LiteralPath $maintenance -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
+                    '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e'
+        } catch { }
+        if (-not $identical) {
+            Stage "uv maintenance command: $maintenance belongs to another installation and is unchanged. Use $Uv for uv tool uninstall siteops."
+        }
+        return
+    }
+    # A complete copy appears under its name with one move, which never replaces an existing file.
+    $incoming = Join-Path $Directory ('.siteops-uv-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::Copy($Uv, $incoming, $false)
+        [IO.File]::Move($incoming, $maintenance)
+    } catch [IO.IOException] {
+        Fail 'The uv maintenance command could not be exposed.'
+    } finally {
+        if ([IO.File]::Exists($incoming)) { [IO.File]::Delete($incoming) }
+    }
+    Assert-PinnedUv $maintenance $Directory
+    Stage "uv maintenance directory: $Directory. Add it to your PATH if needed."
 }
 function Get-ManagedPythonCandidates([string]$Directory) {
     Require-PrivateDataRoot $Directory -Managed
@@ -877,7 +952,7 @@ function Get-ManagedPythonCandidates([string]$Directory) {
                 Fail 'The uv-managed Python directory exceeds its safe inventory limit.'
             }
             $name = [IO.Path]::GetFileName($path)
-            if ($name -cnotmatch '^cpython-(3\.(?:10|11|12|13|14)\.[0-9]+)-windows-x86_64-none$') {
+            if ($name -cnotmatch '^cpython-(3\.(?:10|11|12|13|14|15)\.[0-9]+)-windows-x86_64-none$') {
                 continue
             }
             $version = $Matches[1]
@@ -909,10 +984,13 @@ function Read-PythonIdentity([string]$Python) {
 function Get-RuntimePatch([string]$Minor) {
     # The newest supported patch release of each CPython minor version that a rerun moves to.
     switch -CaseSensitive ($Minor) {
+        # Site Ops needs Python 3.11 or newer, so 3.10 moves to the pinned runtime.
+        '3.10' { return '3.14.10' }
         '3.11' { return '3.11.18' }
         '3.12' { return '3.12.16' }
         '3.13' { return '3.13.18' }
         '3.14' { return '3.14.10' }
+        '3.15' { return '3.15.2' }
     }
     return $null
 }
@@ -942,7 +1020,7 @@ function Select-BoundRuntime([string]$Directory, [string]$Tools) {
         Fail 'The current Site Ops runtime configuration exceeds its byte limit.'
     }
     $text = [IO.File]::ReadAllText($configuration)
-    $versionMatch = [regex]::Match($text, '(?m)^version_info\s*=\s*(3\.(?:10|11|12|13|14)\.[0-9]+)\s*$')
+    $versionMatch = [regex]::Match($text, '(?m)^version_info\s*=\s*(3\.(?:10|11|12|13|14|15)\.[0-9]+)\s*$')
     $homeMatch = [regex]::Match($text, '(?m)^home\s*=\s*(.+?)\s*$')
     if (-not $versionMatch.Success -or -not $homeMatch.Success) {
         Fail 'The current Site Ops runtime configuration needs inspection.'
@@ -965,20 +1043,14 @@ function Select-BoundRuntime([string]$Directory, [string]$Tools) {
 # Before any download, the helper reports on the bound runtime, without uv, whether the tool
 # holds the selected bundle. -Replace accepts another selection.
 function Confirm-Selection([string]$Python, [string]$Tools, [switch]$Replace) {
-    $previousPreference = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = 'Continue'
-        # A Python that fails to start sets no exit code, so the gate starts closed.
-        $global:LASTEXITCODE = 1
-        $null = & $Python -I -S -B $installerHelper selection $archive $bundle $Repository $engineCommit `
-            $engineRef $Tools 2>$null
-        $codeExit = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $previousPreference }
+    $run = Invoke-Helper $Python @('selection', $archive, $bundle, $Repository, $engineCommit, $engineRef, $Tools)
+    $codeExit = $run.Code
     if ($codeExit -eq 0 -or ($Replace -and $codeExit -eq 2)) { return }
     if ($codeExit -eq 2) { Fail 'Another Site Ops selection is installed. Use -Replace after review.' }
     if ($codeExit -eq 4) { Fail 'The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.' }
-    if ($codeExit -eq 5) { Fail 'The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall siteops after review and retry.' }
-    Fail 'The bundle or installed payload failed validation.'
+    if ($codeExit -eq 5) { Fail-IncompleteTool }
+    if ($codeExit -eq 6) { Fail-Incomplete $bundle }
+    Fail $run.Failure
 }
 function Select-ManagedPython([string]$Uv, [string]$Directory, $Bound, [string]$Target) {
     # A new installation uses the pinned runtime. An existing Site Ops tool keeps its bound runtime,
@@ -998,6 +1070,7 @@ function Select-ManagedPython([string]$Uv, [string]$Directory, $Bound, [string]$
         if ($Bound) {
             $outcome = Invoke-Uv $Uv $arguments -Runtime $version -KeepRuntime
             if (-not $outcome.Ok) {
+                if ($Bound.Minor -ceq '3.10') { Fail "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython $version. $($outcome.Failure)" }
                 Stage "Keep: CPython $($Bound.Version) for the existing Site Ops installation."
                 Stage $outcome.Failure
                 return $Bound.Python
@@ -1148,15 +1221,30 @@ function Save-CommandDirectory([string]$Uv, [string]$Directory) {
     }
     # uv saves the whole value as REG_EXPAND_SZ, so any %NAME% saved as plain text would start to expand.
     if ($Directory.Contains('%')) { return 'directory' }
+    # A ; would split the directory into two entries.
+    if ($Directory.Contains(';')) { return 'separator' }
     $before = Read-RawUserPath
     if ($null -eq $before) { return 'failed' }
     if ($before.Kind -ceq 'String' -and $before.Value.Contains('%')) { return 'literal' }
+    # New terminals must keep running every command that a user entry provides today.
+    $shadowed = Find-ShadowedCommand $Directory
+    if ($shadowed) {
+        $script:ShadowedCommand = $shadowed
+        return 'shadowed'
+    }
     # uv prepends the directory that uv tool dir --bin reports, keeping other entries and their order.
     try { $null = Invoke-Uv $Uv @('tool', 'update-shell') } catch { return 'failed' }
     $after = Read-RawUserPath
     if ($null -eq $after) { return 'failed' }
     # uv reports success without saving when the directory text appears inside any entry, such as a longer path.
-    if ($after.Kind -ceq $before.Kind -and $after.Value -ceq $before.Value) { return 'unchanged' }
+    if ($after.Kind -ceq $before.Kind -and $after.Value -ceq $before.Value) {
+        # Another process may have saved the directory meanwhile.
+        $saved = Read-SavedPath 'User'
+        if ($saved -and @($saved.Split(';') | Where-Object { Test-SameDirectory $_ $Directory -Qualified })) {
+            return 'present'
+        }
+        return 'unchanged'
+    }
     if ($after.Kind -cne 'ExpandString') { return 'failed' }
     $added = $after.Value
     if ($before.Value) {
@@ -1166,13 +1254,17 @@ function Save-CommandDirectory([string]$Uv, [string]$Directory) {
     if ($added.Contains(';') -or -not (Test-SameDirectory $added $Directory -Qualified)) { return 'failed' }
     return 'added'
 }
-# A new terminal searches the machine PATH entries before the user entries.
-function Find-EarlierSiteOps([string]$Directory) {
+# In each folder, PowerShell runs a .ps1 script before any file named by PATHEXT.
+function Get-CommandExtensions() {
     $extensions = @($env:PATHEXT -split ';' | Where-Object { $_ -cmatch '^\.[A-Za-z0-9]+$' })
     if (-not $extensions) { $extensions = @('.COM', '.EXE', '.BAT', '.CMD') }
-    # In each folder, PowerShell runs a siteops.ps1 script before any file named by PATHEXT.
-    $extensions = @('.PS1') + @($extensions | Where-Object { $_.ToUpperInvariant() -cne '.PS1' })
-    $installed = Get-FileIdentity ($Directory + '\siteops.exe')
+    return @('.PS1') + @($extensions | Where-Object { $_.ToUpperInvariant() -cne '.PS1' })
+}
+# Returns the file that a new terminal runs first for a command name, with the scope of the saved entry that
+# provides it, once for each way a PowerShell release searches the saved PATH. A new terminal searches the
+# machine entries before the user entries.
+function Find-SavedCommand([string]$Name) {
+    $extensions = Get-CommandExtensions
     # PowerShell 7.7 and later also search an entry with white space after it, so their terminals can find another
     # command first.
     foreach ($trimEnd in @($false, $true)) {
@@ -1180,20 +1272,55 @@ function Find-EarlierSiteOps([string]$Directory) {
             $saved = Read-SavedPath $scope
             if (-not $saved) { continue }
             foreach ($entry in $saved.Split(';')) {
-                # Only an entry that command discovery searches can run another command first.
+                # Only an entry that command discovery searches can run a command.
                 $folder = Get-SearchedFolder $entry -TrimEnd:$trimEnd
                 if (-not $folder -or -not [IO.Path]::IsPathRooted($folder)) { continue }
                 foreach ($extension in $extensions) {
                     try {
-                        $candidate = Join-Path $folder ('siteops' + $extension.ToLowerInvariant())
+                        $candidate = Join-Path $folder ($Name + $extension.ToLowerInvariant())
                         if (-not [IO.File]::Exists($candidate)) { continue }
                     } catch { continue }
-                    # The first command found decides. Another spelling of the command directory, or a link to it,
-                    # runs this installation, and a file without a known identity cannot be told apart from it.
-                    $found = Get-FileIdentity $candidate
-                    if ($installed -and $found -and $found -cne $installed) { return $candidate }
+                    [pscustomobject]@{ Path = $candidate; Scope = $scope }
                     break search
                 }
+            }
+        }
+    }
+}
+function Find-EarlierSiteOps([string]$Directory) {
+    $installed = Get-FileIdentity ($Directory + '\siteops.exe')
+    foreach ($first in @(Find-SavedCommand 'siteops')) {
+        # The first command found decides. Another spelling of the command directory, or a link to it, runs this
+        # installation, and a file without a known identity cannot be told apart from it.
+        $found = Get-FileIdentity $first.Path
+        if ($installed -and $found -and $found -cne $installed) { return $first.Path }
+    }
+    return $null
+}
+# Saving the command directory puts it after the machine entries and before every user entry. Returns the first
+# command in it, other than siteops, that would then replace the one a user entry provides today, as that name and
+# the file that runs today, or $null when saving it only adds commands. New terminals are meant to run this siteops.
+function Find-ShadowedCommand([string]$Directory) {
+    $extensions = Get-CommandExtensions
+    try {
+        $names = @([IO.Directory]::GetFiles($Directory) | Where-Object {
+            $extensions -ccontains [IO.Path]::GetExtension($_).ToUpperInvariant()
+        } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } | Sort-Object -Unique)
+    } catch {
+        return $null
+    }
+    foreach ($name in @($names | Where-Object { -not [string]::Equals($_, 'siteops', [StringComparison]::OrdinalIgnoreCase) })) {
+        $ours = $null
+        foreach ($extension in $extensions) {
+            $candidate = Join-Path $Directory ($name + $extension.ToLowerInvariant())
+            if ([IO.File]::Exists($candidate)) { $ours = Get-FileIdentity $candidate; break }
+        }
+        foreach ($first in @(Find-SavedCommand $name)) {
+            if ($first.Scope -cne 'User') { continue }
+            # A file without a known identity cannot be told apart from this directory's own.
+            $today = Get-FileIdentity $first.Path
+            if ($ours -and $today -and $today -cne $ours) {
+                return [pscustomobject]@{ Name = $name; Path = $first.Path }
             }
         }
     }
@@ -1304,21 +1431,42 @@ if (-not $Yes) {
 }
 
 Require-PrivateDataRoot $data
-$staging = Join-Path $data 'install-staging'
-Require-PrivateDataRoot $staging
-foreach ($entry in Get-ChildItem -LiteralPath $staging -Force) {
-    if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-24)) {
+# One installation runs at a time for this account. Windows releases the lock when this process ends,
+# however it ends.
+try {
+    $installLock = [IO.File]::Open((Join-Path $data 'install.lock'), [IO.FileMode]::OpenOrCreate,
+        [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+} catch {
+    $reason = $_.Exception
+    while ($reason.InnerException) { $reason = $reason.InnerException }
+    if ($reason -is [IO.IOException] -and ($reason.HResult -band 0xFFFF) -in @(32, 33)) {
+        Fail 'Another Site Ops installation is running for this account. Wait for it to finish, then run this command again.'
+    }
+    Fail "The installation lock in $data could not be opened. Inspect it before retrying."
+}
+$download = $null
+$callerTemp = @($env:TEMP, $env:TMP, $env:TMPDIR)
+try {
+    $staging = Join-Path $data 'install-staging'
+    Require-PrivateDataRoot $staging
+    # Under the lock, no other run uses staging, or the scratch that earlier helpers left beside the bundles.
+    $leftovers = @(Get-ChildItem -LiteralPath $staging -Force)
+    $bundles = Join-Path $data 'bundles'
+    $node = Get-Item -LiteralPath $bundles -Force -ErrorAction SilentlyContinue
+    if ($node -and $node.PSIsContainer -and -not ($node.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        $leftovers += @(Get-ChildItem -LiteralPath $bundles -Force | Where-Object {
+            $_.Name -clike 'uv-install-*' -or $_.Name -clike 'bundle-staging-*'
+        })
+    }
+    foreach ($entry in $leftovers) {
         # .NET deletes a link itself and never recurses through it.
         try {
             if ($entry.PSIsContainer) { [IO.Directory]::Delete($entry.FullName, $true) } else { [IO.File]::Delete($entry.FullName) }
         } catch [IO.IOException], [UnauthorizedAccessException] { }
     }
-}
-# Staging shares the cache volume, so retained downloads move into place without copying.
-$download = Join-Path $staging ([guid]::NewGuid().ToString('N'))
-Require-PrivateDataRoot $download
-$callerTemp = @($env:TEMP, $env:TMP, $env:TMPDIR)
-try {
+    # Staging shares the cache volume, so retained files move into place without copying.
+    $download = Join-Path $staging ([guid]::NewGuid().ToString('N'))
+    Require-PrivateDataRoot $download
     $temporary = Join-Path $download 'temp'
     Require-PrivateDataRoot $temporary
     $env:TEMP = $env:TMP = $env:TMPDIR = $temporary
@@ -1360,11 +1508,10 @@ try {
         Require-PrivateDataRoot $referenceRoot
         $referenceCache = Join-Path $referenceRoot $referenceId
         $referenceAssets = $referenceCache
+        Remove-EmptyDirectory $referenceCache
         if (Test-Path -LiteralPath $referenceCache) {
             Require-PrivateDataRoot $referenceCache
-            if (@(Get-ChildItem -LiteralPath $referenceCache -Force).Count -ne 2) {
-                Fail 'Retained engine reference bytes are incomplete. Inspect them before retrying.'
-            }
+            if (@(Get-ChildItem -LiteralPath $referenceCache -Force).Count -ne 2) { Fail-Incomplete $referenceCache }
             Stage "Rechecking the retained content release's engine selection."
         } elseif ($discoveryAssets) {
             $referenceDownload = $discoveryAssets
@@ -1409,14 +1556,14 @@ try {
     $cacheRoot = Join-Path $data 'install-downloads'
     Require-PrivateDataRoot $cacheRoot
     $assets = $download
+    Remove-EmptyDirectory $cache
     if (Test-Path -LiteralPath $cache) {
         Require-PrivateDataRoot $cache
         $node = Get-Item -LiteralPath $cache -Force
-        if (-not $node.PSIsContainer -or
-            ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
-            @(Get-ChildItem -LiteralPath $cache -Force).Count -ne 2) {
+        if (-not $node.PSIsContainer -or ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             Fail 'Retained release bytes have an unsupported path or inventory.'
         }
+        if (@(Get-ChildItem -LiteralPath $cache -Force).Count -ne 2) { Fail-Incomplete $cache }
         $assets = $cache
         Stage 'Rechecking the retained release without downloading its assets.'
     } elseif (-not $discoveryAssets -or $ContentRelease) {
@@ -1458,8 +1605,11 @@ try {
     $root = Join-Path $data 'bundles'
     Require-PrivateDataRoot $root
     $bundle = Join-Path $root $bundleId
-    # Create the retained bundle as the user. An elevated helper would otherwise assign it to Administrators.
+    # A missing bundle starts as an empty directory the user owns. The helper extracts into it as
+    # staging and publishes it with one rename, so an elevated helper never assigns it to Administrators.
     Require-PrivateDataRoot $bundle
+    # A reused bundle is private to its last file.
+    Require-PrivateDescendants $bundle 'BUNDLE' 'A retained bundle'
     $script:UvCacheDir = Join-Path $download 'uv-cache'
     Ensure-UvStorage $script:UvCacheDir
     foreach ($name in @('UV_TOOL_DIR', 'UV_TOOL_BIN_DIR', 'UV_PYTHON_INSTALL_DIR')) {
@@ -1473,6 +1623,7 @@ try {
     Ensure-UvStorage $toolDirectory
     Ensure-UvStorage $commandDirectory
     Ensure-UvStorage $pythonDirectory
+    if (-not $script:UvOnPath) { Expose-MaintenanceUv $uv $commandDirectory }
     $expectedCommand = Join-Path $commandDirectory 'siteops.exe'
     $toolHome = Join-Path $toolDirectory 'siteops'
     if (Test-Path -LiteralPath $expectedCommand) {
@@ -1508,13 +1659,25 @@ try {
     $expectedTarget = Join-Path $toolHome 'Scripts\siteops.exe'
     Require-PrivateExecutablePath $expectedTarget $toolDirectory
     Require-PrivateExecutablePath $expectedCommand $commandDirectory
+    Require-PrivateRuntimeTree $toolHome $toolDirectory (Join-Path $toolHome 'Scripts\python.exe')
+    # Site Ops reads no bytecode beside its verified sources and writes none.
+    $bytecode = @{ PYTHONPYCACHEPREFIX = (Join-Path $download 'pycache'); PYTHONDONTWRITEBYTECODE = '1' }
     # The admitted command runs by its exact path, so this session's PATH stays unchanged.
-    $observed = Invoke-Tool {
+    $observed = Invoke-Tool -Set $bytecode {
         $ErrorActionPreference = 'Continue'
         & $expectedCommand --version 2>$null
     }
     if ($LASTEXITCODE -ne 0 -or $observed -cne "siteops $version") {
         Fail 'The exposed siteops command does not match the selected build.'
+    }
+    # Retained files are kept before enrollment, so a failed enrollment leaves a complete installation.
+    if ($assets -eq $download -and
+        -not (Publish-Retained $cache $download @('siteops-install.zip', 'siteops-install.zip.attestation.jsonl'))) {
+        Stage 'The release download was not retained, so the next run downloads it again.'
+    }
+    if ($referenceDownload -and -not (Publish-Retained $referenceCache $referenceDownload @(
+            'siteops-engine.json', 'siteops-engine.json.attestation.jsonl'))) {
+        Stage 'The engine reference download was not retained, so the next run downloads it again.'
     }
     Stage "Command directory: $commandDirectory."
     # The PATH steps only advise after a completed installation, so a failed check reports itself and continues.
@@ -1532,6 +1695,10 @@ try {
             Stage 'Your user PATH is unchanged because it is saved as plain text that contains %, and saving it with uv would expand those names.'
         } elseif ($pathState -ceq 'directory') {
             Stage 'Your user PATH is unchanged because the command directory contains %, which a saved PATH can expand.'
+        } elseif ($pathState -ceq 'separator') {
+            Stage 'Your user PATH is unchanged because the command directory contains ;, which separates PATH entries.'
+        } elseif ($pathState -ceq 'shadowed') {
+            Stage "Your user PATH is unchanged because adding $commandDirectory would change which $($script:ShadowedCommand.Name) runs. Today $($script:ShadowedCommand.Path) runs."
         } elseif ($pathState -ceq 'unchanged') {
             Stage 'Your user PATH is unchanged because uv found the directory text inside another entry and saved nothing.'
         } elseif ($pathState -ceq 'unchecked') {
@@ -1539,7 +1706,7 @@ try {
         } else {
             Stage 'Your user PATH could not be updated.'
         }
-        Write-PathSteps $uv $commandDirectory -WithoutUv:($pathState -cin @('literal', 'directory', 'unchanged'))
+        Write-PathSteps $uv $commandDirectory -WithoutUv:($pathState -cin @('literal', 'directory', 'unchanged', 'separator', 'shadowed'))
     }
     $earlier = $null
     try { $earlier = Find-EarlierSiteOps $commandDirectory } catch {
@@ -1548,35 +1715,15 @@ try {
     if ($earlier) {
         Stage "Warning: new terminals run $earlier instead of this installation. Remove that command with the tool that installed it, for example pip uninstall siteops."
     }
-    Stage 'For native removal, run uv tool uninstall siteops.'
+    Stage "Retained files: $data, reused by the next run."
+    Stage "To remove Site Ops, run: $(Get-RemovalCommand $uv)"
     if ($EnrollSource) {
-        Invoke-Tool { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }
-        if ($LASTEXITCODE -ne 0) { Fail 'The approved source could not be enrolled.' }
-    }
-    if ($assets -eq $download) {
-        if (Test-Path -LiteralPath $cache) {
-            Fail 'The retained release location changed during installation. Inspect it before retrying.'
-        }
-        Require-PrivateDataRoot $cache
-        foreach ($name in @('siteops-install.zip', 'siteops-install.zip.attestation.jsonl')) {
-            try {
-                [IO.File]::Move((Join-Path $download $name), (Join-Path $cache $name))
-            } catch [IO.IOException] {
-                Fail 'The retained release bytes could not be moved without replacing existing files.'
+        Invoke-Tool -Set $bytecode { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }
+        if ($LASTEXITCODE -ne 0) {
+            if ($env:SITEOPS_REDACT_OUTPUT -eq '1') {
+                Fail "Site Ops $version is installed, but the selected source was not enrolled. Run siteops source enroll with that source to retry."
             }
-        }
-    }
-    if ($referenceDownload) {
-        if (Test-Path -LiteralPath $referenceCache) {
-            Fail 'The engine reference cache changed during installation. Inspect it before retrying.'
-        }
-        Require-PrivateDataRoot $referenceCache
-        foreach ($name in @('siteops-engine.json', 'siteops-engine.json.attestation.jsonl')) {
-            try {
-                [IO.File]::Move((Join-Path $referenceDownload $name), (Join-Path $referenceCache $name))
-            } catch [IO.IOException] {
-                Fail 'The verified engine reference could not be retained without replacing existing files.'
-            }
+            Fail "Site Ops $version is installed, but source $EnrollSource was not enrolled. Run siteops source enroll $EnrollSource --source github:$Repository to retry."
         }
     }
     if ($EnrollSource) {
@@ -1591,9 +1738,14 @@ try {
 }
 finally {
     $env:TEMP, $env:TMP, $env:TMPDIR = $callerTemp
-    if (Test-Path -LiteralPath $download) {
-        Remove-Item -LiteralPath $download -Recurse -Force
-    }
+    # A failure while removing staging never replaces the installation's own outcome. The next run
+    # removes what is left.
+    try {
+        if ($download -and (Test-Path -LiteralPath $download)) {
+            Remove-Item -LiteralPath $download -Recurse -Force -ErrorAction Stop
+        }
+    } catch { }
+    $installLock.Dispose()
 }
 }
 
@@ -1629,13 +1781,17 @@ try {
         if ($parameter) {
             $private:written = [string]$parameter.Value
             $private:option = $written
-            foreach ($private:group in $groups) {
-                $private:exact = @($group | Where-Object { $_.Name -eq $written -or $_.Aliases -contains $written })
-                $private:prefixed = @($group | Where-Object { $_.Name.StartsWith($written, [StringComparison]::OrdinalIgnoreCase) })
+            $private:refused = $false
+            for ($private:rank = 0; $rank -lt $groups.Count; $rank++) {
+                $private:exact = @($groups[$rank] | Where-Object { $_.Name -eq $written -or $_.Aliases -contains $written })
+                $private:prefixed = @($groups[$rank] | Where-Object { $_.Name.StartsWith($written, [StringComparison]::OrdinalIgnoreCase) })
                 if ($exact.Count) { $option = $exact[0].Name } elseif ($prefixed.Count -eq 1) { $option = $prefixed[0].Name }
                 # A name that matches here, or matches several, is not looked up any further.
-                if ($exact.Count -or $prefixed.Count) { break }
+                if ($exact.Count -or $prefixed.Count) { $refused = $rank -eq 1; break }
             }
+            # The installation takes no common parameter, such as -InformationAction, which could hide
+            # its consent preview. Any name that would select one is refused as binding refuses others.
+            if ($refused) { throw "A parameter cannot be found that matches parameter name '$written'." }
             if ($given.ContainsKey($option)) {
                 throw "Cannot bind parameter because parameter '$option' is specified more than once."
             }

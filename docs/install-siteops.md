@@ -30,8 +30,9 @@ on glibc, such as Ubuntu 24.04, Ubuntu 26.04 and Azure Cloud Shell. Install
 administrator rights and install no OS packages. Run them as your own
 user: the Linux script refuses to run as root through `sudo`, and the
 Windows script reports an elevated terminal. Run the PowerShell script with
-`powershell.exe -NoProfile -ExecutionPolicy Bypass -File`, as the examples
-do, so its changes stay in that process. It refuses to run when dot-sourced
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File` from the Windows
+system directory, as the examples do, so its changes stay in that process.
+It refuses to run when dot-sourced
 or through `Invoke-Expression`. Select an exact approved release. Its release notes provide complete commands with the
 tag, source commit, publisher and script digest already filled in.
 Do not use a floating branch or `latest` as installation
@@ -51,7 +52,7 @@ login and deployment are separate.
 | [You have uv](#install-the-release-wheel) | uv and a package feed that serves the runtime dependencies are already configured. | uv from an approved channel and a configured package feed. |
 | [One command](#bootstrap-from-https) | uv is not installed, or you want the verified installation archive. | Supported shell, `curl` and GitHub CLI 2.95 or newer. No administrator rights. |
 | [Checks the script's GitHub attestation before it runs](#verify-the-bootstrap-script) | Your policy requires publisher provenance before any installer code runs. | The same as one command, with GitHub CLI 2.95 or newer in version 2 from an approved channel. No GitHub login. |
-| [Restricted networks](#restricted-networks) | Your network blocks GitHub. | A connected machine to verify the release. Inside your network, Python 3.10 or newer, and Azure CLI and Bicep from approved channels. |
+| [Restricted networks](#restricted-networks) | Your network blocks GitHub. | A connected machine to verify the release. Inside your network, Python 3.11 or newer, and Azure CLI and Bicep from approved channels. |
 
 Managed environments can [provision approved tools first](#before-you-start),
 then use the same verified bootstrap. This keeps one bundle verification
@@ -86,7 +87,8 @@ bash siteops-bootstrap.sh --release "<release>"
   --proto '=https' --proto-redir '=https' --tlsv1.2 --output siteops-bootstrap.ps1 `
   "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"
 if ($LASTEXITCODE -eq 0) {
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\siteops-bootstrap.ps1 -Release "<release>"
+  & "$([Environment]::SystemDirectory)\WindowsPowerShell\v1.0\powershell.exe" -NoProfile `
+    -ExecutionPolicy Bypass -File .\siteops-bootstrap.ps1 -Release "<release>"
 }
 ```
 
@@ -99,8 +101,8 @@ notes command instead.
 Every `curl` command starts with `-q`, which keeps a personal curl
 configuration file such as `.curlrc` from changing the download. Proxy and
 certificate settings from the environment and the system still apply. The
-Windows commands run `curl.exe` and `icacls.exe` from the Windows system
-directory, so an earlier `PATH` entry cannot replace them.
+Windows commands run `curl.exe`, `icacls.exe` and `powershell.exe` from the
+Windows system directory, so an earlier `PATH` entry cannot replace them.
 
 The short command downloads the script over HTTPS and runs it before anything
 is authenticated. It trusts the official HTTPS endpoint and the complete
@@ -177,9 +179,12 @@ uses additional disk space beside the extracted bundle. A different
 build or an explicit repair requires
 `--replace` on Linux or `-Replace` on Windows. This opts into native
 uv replacement or repair in ordinary shared uv tool storage. Review the
-selected version, source commit and existing installation before using it. An interrupted
-extraction or changed retained bundle fails for inspection rather than
-overwriting the existing directory. The bootstrap does not claim a
+selected version, source commit and existing installation before using it. The
+bootstrap extracts and checks a bundle in private staging, then publishes it
+with one rename, so an interrupted run leaves no partial bundle. A changed
+retained bundle fails for inspection rather than being overwritten. One that
+an interrupted earlier release left incomplete stops the run with its path,
+so you can remove it and run again. The bootstrap does not claim a
 transactional rollback.
 
 ### Install the engine selected by a content release
@@ -195,7 +200,8 @@ bash ./siteops-bootstrap.sh --content-release "<content-release-tag>" \
 ```
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\siteops-bootstrap.ps1 `
+& "$([Environment]::SystemDirectory)\WindowsPowerShell\v1.0\powershell.exe" -NoProfile `
+  -ExecutionPolicy Bypass -File .\siteops-bootstrap.ps1 `
   -ContentRelease "<content-release-tag>" -SourceCommit "<content-source-commit>"
 ```
 
@@ -343,7 +349,7 @@ Windows PowerShell:
       }
     }
   }
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script `
+  & "$system\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
     -Release $tag -SourceCommit $sha
   if ($LASTEXITCODE -ne 0) { throw "Site Ops installation did not complete." }
 }
@@ -392,7 +398,11 @@ assets. The Windows bootstrap checks the same boundary for its
 reparse points, before asking for consent and again before using retained
 tools or downloads. It stages
 downloads in `LOCALAPPDATA\siteops\install-staging`, never `%TEMP%`, and
-removes each run's directory when it exits. Both scripts use the first
+removes each run's directory when it exits. Both scripts run one installation
+at a time for each account, and remove the staging that a stopped run left.
+The Linux script keeps only the `PATH` directories that other users cannot
+change, and runs base tools such as `stat` and `flock` only when their files
+are owned by you or the system and protected from other users. Both scripts use the first
 GitHub CLI on `PATH` only when the executable and every parent directory
 are owned by you or the system and other users cannot modify, delete or
 change permissions on them. Standard Program Files installations and
@@ -403,10 +413,12 @@ and the concrete Python that uv manages before running them. Existing qualified 
 0.13.14 is reused when its executable bytes and path pass admission.
 Otherwise the script acquires the native archive pinned by checksum into a
 protected Site Ops tooling cache without changing another uv installation.
-When no uv is on `PATH`, both scripts also place the pinned uv in your
-ordinary command directory for later `uv tool uninstall siteops`. When
-another file is already there, they leave it as it is without running it,
-print `Keep: the other uv installation unchanged.` and use the tooling copy. Both
+When no uv is on `PATH`, both scripts also place the pinned uv in uv's
+command directory, beside `siteops`, for later `uv tool uninstall siteops`.
+When another file is already there, they leave it as it is without running
+it, print `uv maintenance command: <path> belongs to another installation and
+is unchanged.` with the tooling copy to use instead, and install with that
+copy. Both
 scripts provision Python without command aliases, and the Windows
 bootstrap adds no Python registry entries. Explicit
 `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR` and `UV_PYTHON_INSTALL_DIR` are honored
@@ -425,7 +437,13 @@ ancestors rather than relaxing permissions on shared storage.
 The Windows bootstrap requires a regular copied `siteops.exe` whose bytes
 match the selected environment's executable. It rejects file symlinks,
 redirected directories, unrelated commands and changed launcher bytes
-before running the command.
+before running the command. Before the installer helper reads an existing
+Site Ops tool, and again before the installed command runs, both scripts
+check every file in the tool: other users cannot change any of them, and its
+links lead only into the tool or its runtime. They check every file of a
+retained bundle that a later run reuses in the same way. Python compiles
+Site Ops and the installer helper from their verified sources while the
+bootstrap runs them, and ignores compiled bytecode beside those sources.
 
 The `Azure-Samples/explore-iot-operations` Codespace may use Ubuntu 24.04,
 but its base image can change. Check `/etc/os-release` and tool versions in
@@ -444,7 +462,17 @@ a workspace from an approved source and review a plan before deploying to
 an existing cluster connected to Azure Arc.
 
 The script verifies `siteops` inside its child shell and prints its
-`Command directory:` on success.
+`Command directory:` on success. It also prints
+`Retained files: <data root>, reused by the next run.` and the exact command
+that removes this installation, after `To remove Site Ops, run:`. That
+command names the uv that the bootstrap used and any `UV_TOOL_DIR` or
+`UV_TOOL_BIN_DIR` that it honored. The bootstrap keeps the retained release
+files before it enrolls a source. When it cannot keep them, it says
+`The release download was not retained, so the next run downloads it again.`
+and the installation still succeeds. When enrollment fails, the installation
+stays, and the bootstrap stops with
+`Site Ops <version> is installed, but source <name> was not enrolled.` and the
+command to retry it.
 
 On Windows, the bootstrap then adds that directory to your user PATH with
 `uv tool update-shell`, unless the directory is already there. An existing
@@ -483,7 +511,15 @@ it unchanged and says why when the saved PATH is plain text that contains
 `%`, or when the command directory contains `%`. Saving either would turn
 `%NAME%` text into the value of that variable. Add the directory yourself in
 that case. The bootstrap also says so when uv finds the directory text
-inside a longer entry, such as one in quotes, and saves nothing.
+inside a longer entry, such as one in quotes, and saves nothing, and when the
+command directory contains `;`, which separates PATH entries.
+
+Saving the command directory puts it after the machine PATH entries and
+before every user entry. New terminals then run this `siteops`. When a user
+entry provides another command today that a file in the command directory
+would then replace in new terminals, such as another `uv.exe`, the bootstrap
+leaves your user PATH unchanged. It names that command and the file that runs
+today, so you can decide which one new terminals should run.
 
 On Linux, if `siteops` is not on the parent shell's current PATH, add the
 printed directory for this session:
@@ -689,7 +725,7 @@ commit with your review, apart from the copied files.
 
 ### Inside your network
 
-These commands use a Linux shell and Python 3.10 or newer. Run this block
+These commands use a Linux shell and Python 3.11 or newer. Run this block
 in the folder with the copied ZIP. It stops unless the ZIP matches the digest
 you recorded, then installs the engine wheel from the ZIP into a new
 environment, without a package index:
@@ -828,7 +864,7 @@ installation. Neither route follows `latest` automatically.
 | Upgrade, downgrade or repair an online installation | Rerun the exact wheel command with `--reinstall`. |
 | Move an online uv installation to a verified one | Use the selected bootstrap with `--replace` or `-Replace`. |
 | Move a verified installation to an online one | Review the different dependency and provenance guarantees, then use the exact wheel command with `--reinstall`. |
-| Remove Site Ops | `uv tool uninstall siteops` |
+| Remove Site Ops | The command that the bootstrap printed after `To remove Site Ops, run:`, or `uv tool uninstall siteops` |
 | Remove a runtime that an earlier installation used | `uv python uninstall 3.11.16`, with the version that the `Moving` line names, after you confirm that no other tool uses it |
 | Renew the content source enrollment | `siteops source enroll official`, using the name you enrolled. Rerunning the bootstrap with `--enroll-source` or `-EnrollSource` also renews it. |
 
@@ -881,6 +917,19 @@ The bootstrap honors admitted `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR` and
 Uninstalling Site Ops does not authorize deleting shared uv storage, runtimes,
 tooling or approved sources. Diagnostics can contain local paths and
 environment detail. Keep them private and review them before sharing.
+
+### What removal leaves
+
+The removal command removes the Site Ops tool and its `siteops` command.
+Remove the rest only after you confirm that nothing else uses it.
+
+| What stays | How to remove it |
+|---|---|
+| Retained files in the data root, such as release downloads, bundles and the pinned uv tooling copy, including `tools/uv/0.12.20` from earlier releases | Delete the data root that the `Retained files:` line names |
+| uv-managed Python, including a runtime that a `Moving` line left behind | `uv python uninstall <version>` |
+| The uv maintenance command in uv's command directory | Delete that `uv` or `uv.exe` when no other tool uses it |
+| The user PATH entry that the Windows bootstrap saved | Remove the command directory from your user PATH |
+| Approved sources | Run `siteops source remove <name>` before the removal command |
 
 ## Usage data
 
@@ -938,14 +987,15 @@ describes.
 | The Windows bootstrap refuses a retained uv executable or Python directory | Inspect the selected path, ACL and pinned bytes before retrying. It preserves another uv installation and will not overwrite an unrelated command. |
 | The tool has unrecognized Python startup files | Inspect the environment before using native uninstall. Rerun the approved bootstrap after removing the tool with its manager. |
 | `Keep: CPython <version> for the existing Site Ops installation.` | The installation works on its current runtime. The next line names why the newer patch release could not be installed and how to allow it. Follow it, then rerun the bootstrap to move. |
-| The Site Ops tool is incomplete | A running `siteops` command held the tool's files, or uv stopped during a change. Close every `siteops` command, review the tool, run `uv tool uninstall siteops`, then rerun the bootstrap. |
+| The Site Ops tool in `<path>` is incomplete | A running `siteops` command held the tool's files, or uv stopped during a change. Close every `siteops` command, run the removal command that the message names, then rerun the bootstrap. |
+| Site Ops `<version>` is installed, but source `<name>` was not enrolled | The installation succeeded and its files stay. Run the enroll command that the message names to retry enrollment. |
 | The current Site Ops tool needs inspection | The tool has no runtime configuration. Review it, run `uv tool uninstall siteops`, then rerun the bootstrap. |
 | A retained bundle fails validation | Preserve it for private inspection. Acquire the selected release again in an approved private location rather than editing the lock or wheels. |
 
 ## Supported platforms
 
 Each Site Ops release qualifies the verified bundle and the release wheel on
-Windows Server 2025 and Ubuntu 24.04 across CPython 3.10 through 3.14 before
+Windows Server 2025 and Ubuntu 24.04 across CPython 3.11 through 3.15 before
 publication. The Bash and PowerShell bootstraps run with CPython 3.14, the
 runtime they install, on those hosts and on Ubuntu 26.04. The PowerShell
 bootstrap also runs as a standard Windows user, which acquires its own uv and

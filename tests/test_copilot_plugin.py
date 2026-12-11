@@ -160,7 +160,7 @@ def test_install_commands_use_options_the_bootstrap_scripts_accept():
     scripts = ROOT / "scripts" / "bootstrap"
     bash = (scripts / "siteops-bootstrap.sh").read_text(encoding="utf-8")
     powershell = (scripts / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
-    (bash_command,) = re.findall(r"^bash siteops-bootstrap\.sh (.*)$", skill, re.MULTILINE)
+    (bash_command,) = re.findall(r'^ +bash "\$script" (.*)$', skill, re.MULTILINE)
     (powershell_command,) = re.findall(r"^ +(-Release .*)$", skill, re.MULTILINE)
     alternatives = re.findall(r"`(--[a-z-]+)` or `(-[A-Z][A-Za-z]+)`", skill)
     assert alternatives

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -71,6 +72,13 @@ class DistributionError(ValueError):
 _INCOMPLETE_TOOL = (
     "The Site Ops tool is incomplete. Close every running siteops command, then use "
     "uv tool uninstall siteops after review and retry."
+)
+
+
+# Only an interrupted extraction by an earlier release leaves some of a retained bundle's files missing.
+_INCOMPLETE_BUNDLE = (
+    "Retained files in the bundle are incomplete, which an interrupted earlier installation can "
+    "leave. Remove that directory, then run this command again."
 )
 
 
@@ -325,8 +333,14 @@ def _zip_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
 def admit_bundle(
     archive: Path, destination: Path, *, repository: str, source_sha: str, source_ref: str,
 ) -> BundleManifest:
-    """Admit bytes whose external provenance the caller has already verified."""
+    """Admit bytes whose external provenance the caller has already verified.
+
+    A missing bundle, or the empty directory a bootstrap creates for it, is extracted into private
+    staging beside it, verified and published with one rename, so an interrupted extraction never
+    leaves a partial bundle. A bundle that is already there must be complete.
+    """
     _require_node(archive, directory=False, label="authenticated archive")
+    published = False
     with zipfile.ZipFile(archive) as package:
         members = _zip_members(package)
         entry = members.get(_MANIFEST_NAME)
@@ -340,21 +354,88 @@ def admit_bundle(
             raise DistributionError("The authenticated bundle describes another source.")
         if set(members) != {_MANIFEST_NAME, *(item.path for item in manifest.files)}:
             raise DistributionError("The authenticated archive differs from its payload inventory.")
-        if not destination.exists():
-            destination.mkdir(mode=0o700)
-        _require_node(destination, directory=True, label="retained bundle")
-        if not any(destination.iterdir()):
-            for name, member in members.items():
-                target = destination.joinpath(*name.split("/"))
-                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(descriptor, "wb") as output, package.open(member) as incoming:
-                    while block := incoming.read(1024 * 1024):
-                        output.write(block)
-        if _read_manifest_bytes(destination) != raw:
-            raise DistributionError("The retained manifest differs from the authenticated archive.")
+        if not os.path.lexists(destination) or _empty_directory(destination):
+            published = _publish_bundle(package, members, destination, manifest)
+    _require_node(destination, directory=True, label="retained bundle")
+    if not published and _partial_bundle(destination, manifest):
+        raise InstallationError(_INCOMPLETE_BUNDLE, exit_code=6)
+    if _read_manifest_bytes(destination) != raw:
+        raise DistributionError("The retained manifest differs from the authenticated archive.")
     verify_payload(destination, manifest)
     return manifest
+
+
+def _partial_bundle(root: Path, manifest: BundleManifest) -> bool:
+    """Whether the bundle holds only some of its files, as an interrupted extraction leaves it."""
+    try:
+        files, _ = _inventory(root)
+    except DistributionError:
+        return False
+    return files < {_MANIFEST_NAME, *(entry.path for entry in manifest.files)}
+
+
+def _empty_directory(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode) or _reparse(info):
+        return False
+    with os.scandir(path) as entries:
+        return next(entries, None) is None
+
+
+def _publish_bundle(
+    package: zipfile.ZipFile, members: Mapping[str, zipfile.ZipInfo], destination: Path,
+    manifest: BundleManifest,
+) -> bool:
+    """Extract, verify and publish with one rename. Returns False when another writer published first."""
+    staging = Path(tempfile.mkdtemp(prefix="bundle-staging-", dir=destination.parent))
+    borrowed = False
+    try:
+        if os.path.lexists(destination):
+            if not _empty_directory(destination):
+                # Another writer published after admission looked. Its bundle stays, and admission checks it.
+                return False
+            # The empty directory a bootstrap created becomes the staging directory, so the
+            # published bundle keeps the owner the bootstrap gave it.
+            staging.rmdir()
+            try:
+                os.rename(destination, staging)
+            except FileNotFoundError:
+                staging.mkdir(mode=0o700)
+            except PermissionError:
+                # Windows refuses to move a directory that another writer holds open.
+                if not _empty_directory(destination):
+                    return False
+                staging.mkdir(mode=0o700)
+            else:
+                if not _empty_directory(staging):
+                    # Another writer published between the checks, so its bundle goes back in place.
+                    # If that fails, the bundle stays in staging rather than being removed.
+                    borrowed = True
+                    os.rename(staging, destination)
+                    borrowed = False
+                    return False
+        for name, member in members.items():
+            target = staging.joinpath(*name.split("/"))
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as output, package.open(member) as incoming:
+                while block := incoming.read(1024 * 1024):
+                    output.write(block)
+        verify_payload(staging, manifest)
+        try:
+            os.rename(staging, destination)
+        except OSError:
+            # Another writer published first. Its bundle stays, and admission checks it.
+            if not os.path.isdir(destination):
+                raise
+            return False
+        return True
+    finally:
+        if not borrowed and os.path.lexists(staging):
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def _uv_configuration(environment: Path) -> dict[str, str]:
@@ -614,7 +695,8 @@ def install_verified_bundle(
         and key.upper() not in {"VIRTUAL_ENV", "CONDA_PREFIX"}
     }
     child.update(UV_TOOL_DIR=str(tool_directory), UV_TOOL_BIN_DIR=str(command_directory))
-    with tempfile.TemporaryDirectory(prefix="uv-install-", dir=bundle.parent) as scratch:
+    # Scratch goes in the run's own temporary directory, which the bootstrap removes.
+    with tempfile.TemporaryDirectory(prefix="uv-install-") as scratch:
         child.update(TEMP=scratch, TMP=scratch, TMPDIR=scratch)
         with (Path(scratch) / "uv.log").open("wb") as log:
             try:
@@ -883,7 +965,8 @@ def main() -> None:
     install and replace take an optional fourth path, the runtime the tool moves from, or - for
     none. selection exits 0 when the tool in the given tool directory holds the selected bundle,
     2 when it holds another selection, 4 for unrecognized startup files and 5 for a tool with missing
-    files, without running uv. install and replace also exit 5 when uv does not finish.
+    files, without running uv. install and replace also exit 5 when uv does not finish. Every mode
+    exits 6 when a retained bundle that it did not publish is missing some of its files.
     """
     try:
         mode, archive, bundle, repository, commit, ref, *remaining = sys.argv[1:]

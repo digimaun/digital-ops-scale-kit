@@ -141,7 +141,7 @@ def evidence_artifacts(attempts=None, fleet_attempt=1) -> list[dict]:
 
 
 def installer_workflow(*, account_key=True, cells=True) -> dict:
-    matrix = {"os": ["ubuntu-24.04", "windows-2025"], "python": ["3.10", "3.11", "3.12", "3.13", "3.14"]}
+    matrix = {"os": ["ubuntu-24.04", "windows-2025"], "python": ["3.11", "3.12", "3.13", "3.14", "3.15"]}
     if account_key:
         matrix["account"] = ["runner"]
     if cells:

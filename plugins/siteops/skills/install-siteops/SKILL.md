@@ -110,28 +110,52 @@ When the user's next message agrees, such as `install` or `yes`, run the
 commands from the user's home directory. Replace `<release>` with the
 confirmed tag. `--yes` or `-Yes` carries the user's agreement, because
 an agent shell cannot answer the installer's prompt. When Site Ops is
-already installed, add `--replace` or `-Replace` to the last command.
+already installed, add `--replace` or `-Replace` after `--yes` or `-Yes`.
+Each command downloads the bootstrap into a new private directory, stops
+at the first failure and removes the directory when it finishes.
 
 Linux x64, including Azure Cloud Shell and GitHub Codespaces:
 
 ```bash
 cd ~ &&
-curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-  --tlsv1.2 --output siteops-bootstrap.sh \
-  https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.sh &&
-bash siteops-bootstrap.sh --release <release> --yes
+(
+  set -euo pipefail
+  umask 077
+  download="$(mktemp -d)"
+  script="$download/siteops-bootstrap.sh"
+  trap 'rm -f -- "$script"; rmdir -- "$download"' EXIT
+  curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --tlsv1.2 --output "$script" \
+    https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.sh
+  bash "$script" --release <release> --yes
+)
 ```
 
 Windows x64, Windows PowerShell:
 
 ```powershell
 Set-Location $HOME
-& "$([Environment]::SystemDirectory)\curl.exe" -q --fail --silent --show-error --location `
-  --proto '=https' --proto-redir '=https' --tlsv1.2 --output siteops-bootstrap.ps1 `
-  "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"
-if ($LASTEXITCODE -eq 0) {
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\siteops-bootstrap.ps1 `
-    -Release "<release>" -Yes
+& {
+  $ErrorActionPreference = 'Stop'
+  $system = [Environment]::SystemDirectory
+  $download = Join-Path $env:TEMP ('siteops-bootstrap-' + [guid]::NewGuid())
+  New-Item -ItemType Directory -Path $download | Out-Null
+  $script = Join-Path $download 'siteops-bootstrap.ps1'
+  try {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    & "$system\icacls.exe" $download /inheritance:r /grant:r "*${sid}:(OI)(CI)F" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The download directory could not be protected.' }
+    & "$system\curl.exe" -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+      --tlsv1.2 --output $script `
+      "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"
+    if ($LASTEXITCODE -ne 0) { throw 'The bootstrap script could not be downloaded.' }
+    & "$system\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
+      -Release "<release>" -Yes
+    if ($LASTEXITCODE -ne 0) { throw 'Site Ops installation did not complete.' }
+  } finally {
+    if (Test-Path -LiteralPath $script) { Remove-Item -LiteralPath $script }
+    [IO.Directory]::Delete($download)
+  }
 }
 ```
 
@@ -147,7 +171,7 @@ The installer ends with `Installed Site Ops <version>`. Remember that
 version for step 5. If it reports "Another Site Ops selection is installed.
 Use --replace after review.", tell the user, end your reply with "Reply
 replace to reinstall Site Ops <release>." in plain text and end your turn.
-When the user's next message agrees, run the same last command again with
+When the user's next message agrees, run the same command again with
 `--replace` or `-Replace`. With that option, the installer reinstalls Site
 Ops even when the release matches, which also repairs it.
 
@@ -156,9 +180,15 @@ installation succeeded on its existing runtime because a newer patch release
 could not be installed. Show the user that line and the next one, which names
 the cause and its remedy.
 
-If the installer stops with `The Site Ops tool is incomplete.`, ask the user
-to close every running `siteops` command. Run `uv tool uninstall siteops` and
-the last command again only with their agreement.
+If the installer stops with a message that starts with `The Site Ops tool`
+and says that it `is incomplete`, ask the user to close every running
+`siteops` command. Run the removal command that the message names, or
+`uv tool uninstall siteops` when it names none, and the install command again
+only with their agreement.
+
+If the installer stops with `is installed, but source`, Site Ops is
+installed. Show the user that line, and run the enroll command that it names
+only with their agreement.
 
 If the installer stops with any other error, show it and use the
 [installation problems guide](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/install-siteops.md#common-problems).

@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import unicodedata
 import zipfile
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 
@@ -63,6 +63,21 @@ def validate_repository(root: Path, expected_source_sha: str) -> None:
         raise SourceSnapshotError("The source checkout has tracked or untracked changes.")
 
 
+# The device names Windows reserves in every directory. Python 3.15 removed PureWindowsPath.is_reserved(),
+# which named the same set. This script runs without an installed Site Ops engine, so it keeps its own copy.
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{device}{digit}" for device in ("COM", "LPT") for digit in "123456789\u00b9\u00b2\u00b3"}
+)
+
+
+def is_windows_device_name(part: str) -> bool:
+    """Whether Windows reads a path component as a device, with any extension, as is_reserved() did."""
+    if len(part) >= 2 and part[1] == ":" and part[0].isascii() and part[0].isalpha():
+        part = part[2:]
+    return part.partition(".")[0].partition(":")[0].rstrip(" ").upper() in _WINDOWS_DEVICE_NAMES
+
+
 def safe_archive_path(name: str) -> tuple[str, ...]:
     if not name or "\\" in name or name.startswith("/"):
         raise SourceSnapshotError("The source archive contains an unsafe path.")
@@ -74,7 +89,7 @@ def safe_archive_path(name: str) -> tuple[str, ...]:
         name != unicodedata.normalize("NFC", name)
         or any(unicodedata.category(character).startswith("C") for character in name)
         or any(
-            part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+            part.endswith((" ", ".")) or is_windows_device_name(part)
             or any(character in part for character in '<>"|?*')
             for part in parts
         )

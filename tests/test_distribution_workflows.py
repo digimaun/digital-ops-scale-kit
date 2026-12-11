@@ -71,7 +71,7 @@ OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 PREDICATE_TYPE = "https://slsa.dev/provenance/v1"
 SIGNER_WORKFLOW = ".github/workflows/_siteops-distribution.yaml"
 QUALIFIED_PLATFORMS = ("ubuntu-24.04", "windows-2025")
-QUALIFIED_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
+QUALIFIED_PYTHONS = ("3.11", "3.12", "3.13", "3.14", "3.15")
 EXTRA_CELLS = (
     f"Qualify bundle (ubuntu-26.04, Python {MANAGED_PYTHON_MINOR})",
     f"Qualify bundle (windows-2025, Python {MANAGED_PYTHON_MINOR}, standard user)",
@@ -625,7 +625,7 @@ def test_each_qualification_cell_runs_only_its_installation_path(cell):
     pytest.param(
         "Windows", "runner", MANAGED_PYTHON_MINOR, {"powershell", "tooling", "lock", "wheel"}, id="windows-runner",
     ),
-    pytest.param("Windows", "runner", "3.10", {"tooling", "lock", "wheel"}, id="windows-other-python"),
+    pytest.param("Windows", "runner", "3.15", {"tooling", "lock", "wheel"}, id="windows-other-python"),
     pytest.param("Windows", "standard", MANAGED_PYTHON_MINOR, {"standard"}, id="windows-standard-user"),
     pytest.param("Linux", None, MANAGED_PYTHON_MINOR, {"bash", "tooling", "lock", "wheel"}, id="linux-missing-account"),
     pytest.param(
@@ -2479,7 +2479,7 @@ def test_distribution_summary_refuses_ambiguous_success_claim(tmp_path):
     jobs = _qualification_jobs()
     jobs.append(
         {
-            "name": "Distribute / Qualify bundle (ubuntu-24.04, Python 3.10)",
+            "name": "Distribute / Qualify bundle (ubuntu-24.04, Python 3.11)",
             "status": "completed",
             "conclusion": "failure",
         }
@@ -2489,7 +2489,7 @@ def test_distribution_summary_refuses_ambiguous_success_claim(tmp_path):
 
     assert result.returncode != 0
     assert json.loads(encoded)[0] == {
-        "python": "3.10",
+        "python": "3.11",
         "linux": "unknown",
         "ubuntu-26.04": "n/a",
         "windows": "passed",

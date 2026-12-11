@@ -15,9 +15,10 @@ from pathlib import Path
 import pytest
 
 from tests import native_bundle
+from tests.native_bundle import SUPPORTED_PYTHONS, publish_assets
 from tests.native_bundle import bundle_factory as bundle_factory
-from tests.native_bundle import publish_assets
 from tests.native_uv_consumers import (
+    LINUX_END_OF_LIFE_PYTHON_SHA256,
     LINUX_MOVED_PYTHON_SHA256,
     LINUX_PREVIOUS_PYTHON_SHA256,
     LINUX_PREVIOUS_UV_ARCHIVE_SHA256,
@@ -38,7 +39,7 @@ linux_only = pytest.mark.skipif(
     sys.platform != "linux",
     reason="Requires native Linux ownership and executables.",
 )
-# The fixture command records its arguments and visible Python settings.
+# The fixture command records its arguments, visible Python settings and PATH.
 RECORDING_CLI = """import json
 import os
 import sys
@@ -59,7 +60,10 @@ def main():
                 "arguments": arguments,
                 "policy": policy,
                 "python": sorted(name for name in os.environ if name.startswith("PYTHON")),
+                "path": os.environ.get("PATH"),
             }) + "\\n")
+    if arguments[:2] == ["source", "enroll"] and os.environ.get("TEST_ENROLL_FAIL"):
+        sys.exit(3)
     if arguments == ["--version"]:
         print("siteops " + __version__)
 """
@@ -119,8 +123,11 @@ def _pinned_python_url(uv_archive: Path, directory: Path) -> str | None:
 
 
 @pytest.fixture
-def published(bundle_factory, tmp_path, monkeypatch) -> tuple[Path, Path, Path]:
-    """Publish combined and independently versioned bundles with recording commands."""
+def published(bundle_factory, tmp_path, monkeypatch) -> tuple[Path, Path, Path, Path]:
+    """Publish combined and independently versioned bundles with recording commands.
+
+    The fourth is an earlier release that still carried wheels for CPython 3.10.
+    """
     original = native_bundle.write_wheel
 
     def recording(path, **options):
@@ -136,7 +143,11 @@ def published(bundle_factory, tmp_path, monkeypatch) -> tuple[Path, Path, Path]:
         archives.append(archive)
     root, manifest = bundle_factory(3, source_sha="d" * 40, version="1.2.3")
     archive, _ = publish_assets(root, manifest, tmp_path / "release-3")
-    return archives[0], archives[1], archive
+    root, manifest = bundle_factory(
+        4, source_sha="c" * 40, pythons=("3.10", *SUPPORTED_PYTHONS), requires_python=">=3.10",
+    )
+    legacy, _ = publish_assets(root, manifest, tmp_path / "release-4")
+    return archives[0], archives[1], archive, legacy
 
 
 def _harness(tmp_path, scenario, script, published, native_inputs, **extra):
@@ -153,6 +164,7 @@ def _harness(tmp_path, scenario, script, published, native_inputs, **extra):
             "TEST_BUNDLE_ARCHIVE": str(published[0]),
             "TEST_REPLACEMENT_ARCHIVE": str(published[1]),
             "TEST_REFERENCED_ARCHIVE": str(published[2]),
+            "TEST_LEGACY_ARCHIVE": str(published[3]),
             "TEST_UV_ARCHIVE": str(native_inputs["SITEOPS_TEST_UV_ARCHIVE"]),
             "TEST_PYTHON_ARCHIVE": str(native_inputs["SITEOPS_TEST_UV_PYTHON_ARCHIVE"]),
             **extra,
@@ -169,7 +181,8 @@ def _harness(tmp_path, scenario, script, published, native_inputs, **extra):
 @linux_only
 @pytest.mark.parametrize(
     "scenario",
-    ["journey", "root", "storage", "policy", "tools", "runtime", "prerequisites", "content"],
+    ["journey", "root", "storage", "policy", "tools", "runtime", "prerequisites", "content", "concurrent",
+     "interrupt", "legacy-partial", "path", "enrollment"],
 )
 def test_linux_bootstrap_installs_through_native_uv_and_the_shipped_helper(
     tmp_path,
@@ -195,6 +208,33 @@ def previous_archives() -> dict[str, str]:
             _unavailable(f"{name} must name the previous pinned Linux archive.")
         selected[setting] = str(path)
     return selected
+
+
+@pytest.fixture(scope="module")
+def end_of_life_archives() -> dict[str, str]:
+    """Return uv 0.12.20 and the CPython 3.10 release that it installs."""
+    selected = {}
+    for name, digest, setting in (
+        ("SITEOPS_TEST_UV_PREVIOUS_ARCHIVE", LINUX_PREVIOUS_UV_ARCHIVE_SHA256, "TEST_PREVIOUS_UV_ARCHIVE"),
+        ("SITEOPS_TEST_UV_END_OF_LIFE_PYTHON_ARCHIVE", LINUX_END_OF_LIFE_PYTHON_SHA256,
+         "TEST_END_OF_LIFE_PYTHON_ARCHIVE"),
+    ):
+        value = os.environ.get(name)
+        path = Path(value) if value else None
+        if path is None or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            _unavailable(f"{name} must name the pinned Linux archive.")
+        selected[setting] = str(path)
+    return selected
+
+
+@linux_only
+def test_linux_end_of_life_installation_moves_to_the_pinned_runtime(
+    tmp_path,
+    published,
+    native_inputs,
+    end_of_life_archives,
+):
+    _harness(tmp_path, "end-of-life", SCRIPT, published, native_inputs, **end_of_life_archives)
 
 
 @linux_only
@@ -439,27 +479,34 @@ def test_linux_bootstrap_admits_uv_storage_and_runtime_before_execution():
     # Every managed interpreter runs first through that admission, and only there.
     assert source.count('-c \'import sys; print(sys.implementation.name') == 1
     selection = source.split("select_runtime() {", 1)[1].split("\n}\n", 1)[0]
-    steps = ['"home = "*)', "admit_bound_runtime\n", 'admit_runtime "$bound_version"']
+    # The whole existing tool is admitted before the helper reads it.
+    steps = ['"home = "*)', "admit_bound_runtime\n", 'admit_runtime "$bound_version"',
+             'admit_tool_tree "$pydir/cpython-$bound_version-linux-x86_64-gnu"']
     assert [selection.index(step) for step in steps] == sorted(selection.index(step) for step in steps)
     main = source.split('installer_helper="$(extract_installer_helper)"', 1)[1]
     assert main.index('admit_file "$installer_helper" private') < main.index("\nselect_move\n") < main.index(
         "\ncheck_payload ",
     )
+    # The installed tool is admitted again before its command runs.
+    assert main.index("\ncheck_payload ") < main.index('admit_tool_tree "${python%/bin/*}"') < main.index(
+        '"$siteops" --version',
+    )
     # A rebuild that uv did not finish stops with the uninstall remedy, as the gate does.
     outcomes = main.split('case "$helper_status" in', 1)[1].split("\nesac\n", 1)[0]
-    assert '5) fail "The Site Ops tool is incomplete. Close every running siteops command' in outcomes
+    assert "5) incomplete_tool ;;" in outcomes and '*) fail "$(helper_failure)" ;;' in outcomes
     move = source.split("select_move() {", 1)[1].split("\n}\n", 1)[0]
     steps = ["selection", 'readlink -- "$bin/siteops"', "install_runtime", 'admit_runtime "$target"', "Moving"]
     assert [move.index(step) for step in steps] == sorted(move.index(step) for step in steps)
 
 
 def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool = False, install: str = "ok",
-                 present: bool = False, exposed: str = "own") -> subprocess.CompletedProcess[str]:
+                 present: bool = False, exposed: str = "own", refusal: str = "") -> subprocess.CompletedProcess[str]:
     """Run the production move with a helper double, a uv double and fixture runtimes."""
     tmp_path.chmod(0o700)
     pydir = tmp_path / "python"
     tools = tmp_path / "tools"
-    target = {"3.10": None, "3.11": MOVED_PYTHON, "3.12": "3.12.16", "3.13": "3.13.18", "3.14": MANAGED_PYTHON}[
+    target = {"3.10": MANAGED_PYTHON, "3.11": MOVED_PYTHON, "3.12": "3.12.16", "3.13": "3.13.18",
+              "3.14": MANAGED_PYTHON, "3.15": "3.15.2"}[
         bound.rpartition(".")[0]
     ]
     _fake_runtime(pydir, bound, tmp_path)
@@ -475,7 +522,9 @@ def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool =
         (tmp_path / "bin" / "siteops").symlink_to(tmp_path / "elsewhere" / "siteops")
     helper = tmp_path / "selection"
     helper.write_text(
-        f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{tmp_path}/selection.args"\nexit {status}\n', encoding="utf-8",
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{tmp_path}/selection.args"\n'
+        f"printf '{refusal}' >&2\nexit {status}\n",
+        encoding="utf-8",
     )
     helper.chmod(0o755)
     (tmp_path / "report").write_text(
@@ -486,7 +535,8 @@ def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool =
     source = SCRIPT.read_text(encoding="utf-8")
     functions = []
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "admit_runtime_tree",
-                 "runtime_patch", "install_runtime", "runtime_failure", "admit_runtime", "select_move"):
+                 "runtime_patch", "install_runtime", "runtime_failure", "admit_runtime", "select_move",
+                 "check_payload", "helper_failure", "quoted", "removal_command", "incomplete_tool"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
@@ -505,6 +555,7 @@ run_uv() {
 pydir="$TEST_ROOT/python"
 tools="$TEST_ROOT/tools"
 bin="$TEST_ROOT/bin"
+uv="$TEST_ROOT/uv"
 staging="$TEST_ROOT/staging"
 mkdir -m 0700 "$staging"
 bound_version="$TEST_BOUND"
@@ -538,7 +589,9 @@ printf 'EARLIER %s\nPYTHON %s\n' "$earlier" "$python"
     pytest.param("3.11.9", MOVED_PYTHON, id="numeric"),
     pytest.param(MOVED_PYTHON, None, id="current"),
     pytest.param("3.14.11", None, id="newer"),
-    pytest.param("3.10.20", None, id="no-row"),
+    # Site Ops needs Python 3.11 or newer, so 3.10 moves across minor versions to the pinned runtime.
+    pytest.param("3.10.20", MANAGED_PYTHON, id="end-of-life"),
+    pytest.param("3.15.0", "3.15.2", id="newest-minor"),
 ])
 def test_linux_move_is_upward_to_the_table_patch_only(tmp_path, bound, moved):
     result = _select_move(tmp_path, bound)
@@ -555,7 +608,8 @@ def test_linux_move_is_upward_to_the_table_patch_only(tmp_path, bound, moved):
         f"PYTHON {tmp_path}/python/cpython-{moved}-linux-x86_64-gnu/bin/python{minor}",
     ]
     assert (tmp_path / "selection.args").read_text(encoding="utf-8").splitlines() == [
-        "-I", "-S", "-B", "helper.py", "selection", f"{tmp_path}/siteops-install.zip", f"{tmp_path}/bundle",
+        "-I", "-S", "-B", "-X", f"pycache_prefix={tmp_path}/staging/pycache", "helper.py", "selection",
+        f"{tmp_path}/siteops-install.zip", f"{tmp_path}/bundle",
         "example/publisher", "a" * 40, "refs/heads/main", f"{tmp_path}/tools",
     ]
     assert (tmp_path / "uv.log").read_text(encoding="utf-8") == f"python install {moved} --no-bin --no-registry\n"
@@ -567,12 +621,16 @@ def test_linux_move_is_upward_to_the_table_patch_only(tmp_path, bound, moved):
     pytest.param(2, False, "FAIL: Another Site Ops selection is installed. Use --replace after review.", id="other"),
     pytest.param(2, True, None, id="other-replace"),
     pytest.param(4, True, "FAIL: The tool has unrecognized Python startup files.", id="startup-replace"),
-    pytest.param(5, True, "FAIL: The Site Ops tool is incomplete.", id="incomplete-replace"),
+    pytest.param(5, True, "FAIL: The Site Ops tool in {root}/tools/siteops is incomplete. Run '{root}/uv' tool "
+                 "uninstall siteops, then run this command again.", id="incomplete-replace"),
     # An older helper refuses the selection operation, so it never reaches uv.
     pytest.param(1, True, "FAIL: The bundle or installed payload failed validation.", id="older-helper-replace"),
+    # The helper's own refusal shows on one line, without its control characters.
+    pytest.param(1, True, "FAIL: Refused by the helper. See the tool.", id="helper-refusal"),
 ])
 def test_linux_move_waits_for_the_selection_before_any_download(tmp_path, status, replace, expected):
-    result = _select_move(tmp_path, PREVIOUS_PYTHON, status=status, replace=replace)
+    refusal = "Refused by the helper.\\a\\r\\n  See the tool.\\n" if "Refused" in (expected or "") else ""
+    result = _select_move(tmp_path, PREVIOUS_PYTHON, status=status, replace=replace, refusal=refusal)
     if expected is None:
         assert result.returncode == 0, result.stdout + result.stderr
         assert f"STAGE: Moving the existing Site Ops installation from CPython {PREVIOUS_PYTHON} to {MOVED_PYTHON}." in (
@@ -580,7 +638,7 @@ def test_linux_move_waits_for_the_selection_before_any_download(tmp_path, status
         )
         return
     assert result.returncode == 1, result.stdout + result.stderr
-    assert result.stdout.splitlines()[-1].startswith(expected)
+    assert result.stdout.splitlines()[-1].startswith(expected.format(root=tmp_path))
     assert "Provisioning" not in result.stdout and "Moving" not in result.stdout
     assert not (tmp_path / "uv.log").exists() and not list(tmp_path.glob("ran-*"))
 
@@ -613,6 +671,16 @@ def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path):
 
 
 @linux_only
+def test_linux_end_of_life_runtime_stops_with_the_remedy_when_its_move_fails(tmp_path):
+    result = _select_move(tmp_path, "3.10.20", install="fail")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1].startswith(
+        f"FAIL: Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython {MANAGED_PYTHON}. CPython {MANAGED_PYTHON} could not be downloaded.",
+    )
+    assert "Keep:" not in result.stdout and "private-source-detail" not in result.stdout + result.stderr
+
+
+@linux_only
 def test_linux_move_reuses_a_present_target_after_admission(tmp_path):
     result = _select_move(tmp_path, PREVIOUS_PYTHON, present=True)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -620,6 +688,104 @@ def test_linux_move_reuses_a_present_target_after_admission(tmp_path):
         f"STAGE: Moving the existing Site Ops installation from CPython {PREVIOUS_PYTHON} to {MOVED_PYTHON}."
     )
     assert not (tmp_path / "uv.log").exists()
+
+
+BASE_TOOLS = (
+    "cat", "chmod", "curl", "cut", "env", "find", "flock", "getconf", "getent", "head", "id", "ln", "mkdir",
+    "mktemp", "mv", "readlink", "rm", "sha256sum", "stat", "tar", "timeout", "uname", "wc",
+)
+
+
+def _base_tools(tmp_path: Path, entries: list[Path], *, skip: tuple[str, ...] = (),
+                replace: dict[str, Path] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run the production PATH admission and base tool checks against a fixture tool directory."""
+    tmp_path.chmod(0o700)
+    tools = tmp_path / "tools"
+    tools.mkdir(mode=0o755)
+    for tool in BASE_TOOLS:
+        if tool in skip:
+            continue
+        found = shutil.which(tool)
+        if found is None:
+            pytest.skip(f"This host has no {tool}.")
+        (tools / tool).symlink_to((replace or {}).get(tool, Path(found)))
+    text = SCRIPT.read_text(encoding="utf-8")
+    functions = []
+    for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "trust_path",
+                 "admit_base_tools"):
+        found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
+        assert found, f"The production {name} function is missing."
+        functions.append(found.group(0))
+    script = tmp_path / "tools.sh"
+    script.write_text(
+        'set -euo pipefail\nuid="$(id -u)"\nprivate_gid=""\n'
+        "fail() { printf 'FAIL: %s\\n' \"$1\"; exit 1; }\n"
+        + "\n".join(functions)
+        + '\ntrust_path "$TEST_PATH"\nprintf \'TRUSTED %s\\n\' "${trusted_path[@]}"\nadmit_base_tools\necho ADMITTED\n',
+        encoding="utf-8",
+    )
+    return subprocess.run(
+        ["bash", str(script)], cwd=tmp_path,
+        env={**os.environ, "TEST_PATH": ":".join(str(entry) for entry in [*entries, tools])},
+        capture_output=True, text=True, timeout=30,
+    )
+
+
+@linux_only
+def test_linux_path_keeps_only_directories_with_trusted_writers(tmp_path):
+    open_directory = tmp_path / "open"
+    open_directory.mkdir()
+    open_directory.chmod(0o777)
+    # A canonical directory with a colon cannot be exported as one PATH entry.
+    colon = tmp_path / "a:b"
+    colon.mkdir(mode=0o755)
+    (tmp_path / "colon-link").symlink_to(colon)
+    for directory in (open_directory, colon):
+        planted = directory / "cat"
+        planted.write_text(f'#!/bin/sh\n: > "{tmp_path}/planted-ran"\n', encoding="utf-8")
+        planted.chmod(0o755)
+    result = _base_tools(tmp_path, [open_directory, tmp_path / "colon-link", Path("relative"), Path("")])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [line for line in result.stdout.splitlines() if line.startswith("TRUSTED")] == [
+        f"TRUSTED {tmp_path / 'tools'}",
+    ]
+    assert result.stdout.splitlines()[-1] == "ADMITTED"
+    assert not (tmp_path / "planted-ran").exists()
+
+
+@linux_only
+def test_linux_base_tools_are_required(tmp_path):
+    result = _base_tools(tmp_path, [], skip=("flock",))
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[-1] == "FAIL: The base system tool flock is required."
+
+
+@linux_only
+def test_linux_base_tool_link_must_resolve_to_a_protected_file(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    copy = shared / "stat"
+    shutil.copy2(shutil.which("stat"), copy)
+    result = _base_tools(tmp_path, [], replace={"stat": copy})
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[-1] == (
+        f"FAIL: The base system tool stat at {copy} must be owned by an administrator or the current user "
+        "and protected from other users."
+    )
+
+
+@linux_only
+def test_linux_multicall_base_tool_is_admitted_by_its_target(tmp_path):
+    # A multicall program, as uutils coreutils on Ubuntu 26.04, is linked under each tool's name.
+    multicall = tmp_path / "multicall"
+    multicall.mkdir(mode=0o755)
+    program = multicall / "coreutils"
+    shutil.copy2(shutil.which("env"), program)
+    program.chmod(0o755)
+    result = _base_tools(tmp_path, [], replace={"env": program})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == "ADMITTED"
 
 
 @linux_only
@@ -648,3 +814,111 @@ def test_linux_bound_interpreter_must_be_the_runtime_the_tool_records(tmp_path):
         "FAIL: The current Site Ops tool uses an unsafe runtime. Inspect it before using uv tool uninstall siteops."
     )
     assert not list(tmp_path.glob("ran-*")) and not (tmp_path / "uv.log").exists()
+
+
+def _admission(tmp_path: Path, body: str, **environment: str) -> subprocess.CompletedProcess[str]:
+    """Run production admission functions under a private test root."""
+    tmp_path.chmod(0o700)
+    text = SCRIPT.read_text(encoding="utf-8")
+    functions = []
+    for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "admit_tool_tree",
+                 "quoted", "removal_command"):
+        found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
+        assert found, f"The production {name} function is missing."
+        functions.append(found.group(0))
+    script = tmp_path / "admission.sh"
+    script.write_text(
+        'set -euo pipefail\numask 022\nuid="$(id -u)"\nprivate_gid=""\n'
+        "fail() { printf 'FAIL: %s\\n' \"$1\"; exit 1; }\n" + "\n".join(functions) + "\n" + body,
+        encoding="utf-8",
+    )
+    return subprocess.run(
+        ["bash", str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "TEST_ROOT": str(tmp_path), **environment},
+    )
+
+
+@linux_only
+@pytest.mark.parametrize(("planted", "expected"), [
+    pytest.param(None, "TOOL_ADMITTED", id="private"),
+    pytest.param("group-writable", "FAIL: The Site Ops tool has files other users can change.", id="group-writable"),
+    pytest.param("other-writable", "FAIL: The Site Ops tool has files other users can change.", id="other-writable"),
+    pytest.param("outside-link", "FAIL: The Site Ops tool links outside itself and its runtime.", id="outside-link"),
+])
+def test_linux_tool_tree_is_admitted_to_its_last_file(tmp_path, planted, expected):
+    def directory(path: Path) -> Path:
+        path.mkdir()
+        path.chmod(0o755)
+        return path
+
+    tool = directory(directory(tmp_path / "tools") / "siteops")
+    site = directory(directory(tool / "lib") / "site")
+    runtime = directory(directory(tmp_path / "python") / "cpython-3.14.10-linux-x86_64-gnu")
+    directory(tool / "bin")
+    directory(runtime / "bin")
+    module = site / "module.py"
+    for path, content in ((runtime / "bin" / "python3.14", "runtime"), (module, "VALUE = 1\n")):
+        path.write_text(content, encoding="utf-8")
+        path.chmod(0o644)
+    (tool / "bin" / "python").symlink_to(runtime / "bin" / "python3.14")
+    (tool / "lib64").symlink_to("lib")
+    if planted == "group-writable":
+        module.chmod(0o664)
+    elif planted == "other-writable":
+        site.chmod(0o757)
+    elif planted == "outside-link":
+        (site / "linked.py").symlink_to(tmp_path / "elsewhere.py")
+        (tmp_path / "elsewhere.py").write_text("VALUE = 2\n", encoding="utf-8")
+    result = _admission(
+        tmp_path,
+        'tools="$TEST_ROOT/tools"\nadmit_tool_tree "$TEST_ROOT/python/cpython-3.14.10-linux-x86_64-gnu"\n'
+        "echo TOOL_ADMITTED\n",
+    )
+    assert (result.returncode == 0) is (planted is None), result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1].startswith(expected)
+
+
+@linux_only
+def test_linux_removal_command_runs_as_printed(tmp_path):
+    # Each value stays one single-quoted word, including a quote of its own.
+    uv = tmp_path / "o'uv" / "uv"
+    uv.parent.mkdir()
+    uv.write_text('#!/usr/bin/env bash\nprintf "%s|%s|%s\\n" "$UV_TOOL_DIR" "$UV_TOOL_BIN_DIR" "$*"\n', encoding="utf-8")
+    uv.chmod(0o755)
+    tools, commands = tmp_path / "it's tools", tmp_path / "bin dir"
+    result = _admission(
+        tmp_path, 'uv="$TEST_UV"\nprintf \'%s\\n\' "$(removal_command)"\n',
+        TEST_UV=str(uv), UV_TOOL_DIR=str(tools), UV_TOOL_BIN_DIR=str(commands),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    printed = result.stdout.strip()
+    assert printed.endswith(" tool uninstall siteops")
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
+    ran = subprocess.run(["bash", "-c", printed], env=environment, capture_output=True, text=True, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == f"{tools}|{commands}|tool uninstall siteops\n"
+
+
+@linux_only
+@pytest.mark.parametrize("planted", [None, "group-writable", "link", "fifo"])
+def test_linux_reused_bundle_is_private_to_its_last_file(tmp_path, planted):
+    text = SCRIPT.read_text(encoding="utf-8")
+    block = re.search(r'(?ms)^if \[\[ -e "\$bundle" \|\| -L "\$bundle" \]\]; then\n.*?^fi\n', text).group(0)
+    bundle = tmp_path / "bundles" / "selected"
+    for directory in (tmp_path / "bundles", bundle, bundle / "wheels"):
+        directory.mkdir()
+        directory.chmod(0o700)
+    wheel = bundle / "wheels" / "siteops.whl"
+    wheel.write_text("wheel", encoding="utf-8")
+    wheel.chmod(0o620 if planted == "group-writable" else 0o600)
+    if planted == "link":
+        (bundle / "wheels" / "linked.whl").symlink_to(wheel)
+    elif planted == "fifo":
+        os.mkfifo(bundle / "wheels" / "pipe")
+    result = _admission(tmp_path, 'bundle="$TEST_ROOT/bundles/selected"\n' + block + "echo BUNDLE_ADMITTED\n")
+    assert (result.returncode == 0) is (planted is None), result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == (
+        "BUNDLE_ADMITTED" if planted is None
+        else "FAIL: A retained installation directory must be owned by the current user and private."
+    )
+

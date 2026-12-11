@@ -22,6 +22,7 @@ from tests.bootstrap_discovery_helpers import (
     run_bootstrap,
 )
 from tests.native_uv_consumers import (
+    END_OF_LIFE_PYTHON,
     MANAGED_PYTHON,
     MOVED_PYTHON,
     PREVIOUS_PYTHON,
@@ -782,10 +783,19 @@ def test_windows_bootstrap_checks_managed_executables_before_running_them():
     assert powershell.index("Require-PrivateExecutablePath $expectedCommand $commandDirectory") < (
         powershell.index("& $expectedCommand --version")
     )
+    # The installed tool is walked again after the helper and before its command runs.
+    installed = flow.index("$installed = Check-Payload @($mode")
+    assert installed < flow.index("Require-PrivateRuntimeTree $toolHome $toolDirectory", installed) < flow.index(
+        "& $expectedCommand --version",
+    )
 
 
 # The patch release a rerun moves each supported CPython minor version to. 3.10 has none.
-RUNTIME_PATCHES = {"3.11": MOVED_PYTHON, "3.12": "3.12.16", "3.13": "3.13.18", "3.14": MANAGED_PYTHON}
+# Site Ops needs Python 3.11 or newer, so 3.10 moves to the pinned runtime.
+RUNTIME_PATCHES = {
+    "3.10": MANAGED_PYTHON, "3.11": MOVED_PYTHON, "3.12": "3.12.16", "3.13": "3.13.18",
+    "3.14": MANAGED_PYTHON, "3.15": "3.15.2",
+}
 # The managed CPython releases each surface names. The bootstraps provision the pinned one.
 # Test fixtures also name the patch release a rerun moves to and the runtime of existing
 # v1.0.0b7 installations. The published setup action keeps the runtime of its uv pin.
@@ -793,12 +803,14 @@ RUNTIME_SURFACES = {
     "scripts/bootstrap/siteops-bootstrap.sh": set(RUNTIME_PATCHES.values()),
     "scripts/bootstrap/siteops-bootstrap.ps1": set(RUNTIME_PATCHES.values()),
     "scripts/render-siteops-release.py": {MANAGED_PYTHON},
-    ".github/workflows/ci.yaml": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON},
+    ".github/workflows/ci.yaml": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON, END_OF_LIFE_PYTHON},
     ".github/actions/setup-published-siteops/action.yaml": {PUBLISHED_PYTHON},
     "docs/install-siteops.md": {MANAGED_PYTHON, PREVIOUS_PYTHON},
     "docs/e2e-testing.md": {PUBLISHED_PYTHON},
-    "tests/fixtures/prepare-native-uv.sh": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON, PUBLISHED_PYTHON},
-    "tests/fixtures/bootstrap-harness.sh": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON},
+    "tests/fixtures/prepare-native-uv.sh": {
+        MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON, PUBLISHED_PYTHON, END_OF_LIFE_PYTHON,
+    },
+    "tests/fixtures/bootstrap-harness.sh": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON, END_OF_LIFE_PYTHON},
 }
 
 
@@ -1407,7 +1419,10 @@ def test_windows_prerequisites_are_checked_not_installed_and_enrollment_is_deleg
         "& $path version",
     )
     assert "& $gh attestation verify" in powershell
-    assert 'Invoke-Tool { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }' in lines
+    assert (
+        'Invoke-Tool -Set $bytecode { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }'
+        in lines
+    )
     assert "Stage 'Azure CLI was not found. Install it before deploying: https://aka.ms/installazurecli'" in lines
 
 
@@ -1806,8 +1821,11 @@ def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
     for message in (
         "Keep: CPython ", " for the existing Site Ops installation.",
         "Moving the existing Site Ops installation from CPython ",
-        "The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall "
-        "siteops after review and retry.",
+        "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython ",
+        "The Site Ops tool in ", " is incomplete. Run ", ", then run this command again.",
+        "Retained files: ", ", reused by the next run.", "To remove Site Ops, run: ",
+        "The release download was not retained, so the next run downloads it again.",
+        " is installed, but source ", " was not enrolled. Run siteops source enroll ",
         "An existing Site Ops installation moves to the newest supported patch release of its CPython minor "
         "version, and keeps its runtime if that release cannot be installed.",
     ):

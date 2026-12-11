@@ -15,9 +15,10 @@ from pathlib import Path, PureWindowsPath
 import pytest
 
 from siteops.process_supervision import _CREATE_SUSPENDED, WindowsJob
+from tests.native_bundle import SUPPORTED_PYTHONS, publish_assets
 from tests.native_bundle import bundle_factory as bundle_factory
-from tests.native_bundle import publish_assets
 from tests.native_uv_consumers import (
+    END_OF_LIFE_PYTHON,
     MANAGED_PYTHON,
     MANAGED_PYTHON_MINOR,
     MOVED_PYTHON,
@@ -30,10 +31,19 @@ SCRIPT = ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.ps1"
 MANAGED_KEY = f"cpython-{MANAGED_PYTHON}-windows-x86_64-none"
 PREVIOUS_KEY = f"cpython-{PREVIOUS_PYTHON}-windows-x86_64-none"
 MOVED_KEY = f"cpython-{MOVED_PYTHON}-windows-x86_64-none"
-_INCOMPLETE_TOOL = (
-    "The Site Ops tool is incomplete. Close every running siteops command, then use "
-    "uv tool uninstall siteops after review and retry."
-)
+END_OF_LIFE_KEY = f"cpython-{END_OF_LIFE_PYTHON}-windows-x86_64-none"
+# The incomplete tool message names the tool, then the command that removes it.
+_INCOMPLETE_TOOL = " is incomplete. Run & '"
+
+
+def _incomplete_tool(tool, uv, **storage):
+    settings = "".join(f"$env:{name} = '{value}'; " for name, value in storage.items())
+    return (
+        f"The Site Ops tool in {tool} is incomplete. Run {settings}& '{uv}' tool uninstall siteops, "
+        "then run this command again."
+    )
+
+
 # A later patch of the pinned minor, which a new installation still does not select.
 NEWER_PYTHON = f"{MANAGED_PYTHON_MINOR}.{int(MANAGED_PYTHON.rpartition('.')[2]) + 2}"
 LIBRARY = f"python{MANAGED_PYTHON_MINOR.replace('.', '')}.dll"
@@ -53,7 +63,11 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Requires native
 def _functions(*names):
     source = SCRIPT.read_text(encoding="utf-8")
     bodies = []
-    for name in dict.fromkeys(("Read-NodeAcl", "Invoke-Tool", "Get-SystemTool", *names)):
+    for name in dict.fromkeys(
+        ("Read-NodeAcl", "Invoke-Tool", "Get-SystemTool", "Fail-Incomplete", "Remove-EmptyDirectory",
+         "Expose-MaintenanceUv", "Require-PrivateDescendants", "Invoke-Helper", "Get-RemovalCommand",
+         "Fail-IncompleteTool", *names),
+    ):
         found = re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", source)
         assert found, f"The production {name} helper is missing."
         bodies.append(found.group())
@@ -244,8 +258,8 @@ def test_native_uv_invocation_isolates_policy_and_restores_caller_settings(
 @pytest.mark.parametrize("fault", [None, "version", "enrollment"])
 def test_native_siteops_calls_run_without_the_callers_python_settings(tmp_path, fault):
     source = SCRIPT.read_text(encoding="utf-8")
-    start = "    # The admitted command runs by its exact path, so this session's PATH stays unchanged.\n"
-    end = "    if ($assets -eq $download) {\n"
+    start = "    # Site Ops reads no bytecode beside its verified sources and writes none.\n"
+    end = "    if ($EnrollSource) {\n        if ($env:SITEOPS_REDACT_OUTPUT -eq '1') {\n            Stage \"Installed"
     assert source.count(start) == 1 and source.count(end) == 1
     block = start + source.split(start, 1)[1].split(end, 1)[0]
     log = tmp_path / "siteops.log"
@@ -266,13 +280,16 @@ def test_native_siteops_calls_run_without_the_callers_python_settings(tmp_path, 
         "PYTHONHOME": str(tmp_path / "caller-home"),
         "PYTHONSTARTUP": str(tmp_path / "caller-startup.py"),
         "PythonSafePath": "1",
+        # The bootstrap's own bytecode settings replace the caller's for each call, and only there.
+        "PYTHONPYCACHEPREFIX": str(tmp_path / "caller-bytecode"),
+        "PYTHONDONTWRITEBYTECODE": "caller-choice",
         "VIRTUAL_ENV": str(tmp_path / "caller-venv"),
         "CONDA_PREFIX": str(tmp_path / "caller-conda"),
         "GH_TELEMETRY": "caller-choice",
     }
     wrapper = tmp_path / "siteops-calls.ps1"
     wrapper.write_text(
-        _functions()
+        _functions("Require-PrivateDataRoot", "Publish-Retained")
         + r"""
 function Native([string]$Name) { throw 'The admitted command runs by its exact path.' }
 function Stage([string]$Message) { Write-Host $Message }
@@ -283,9 +300,19 @@ $expectedCommand = $env:TEST_SITEOPS
 $commandDirectory = Split-Path -Parent $env:TEST_SITEOPS
 $version = '1.2.3'
 $NoModifyPath = $true
-$uv = 'unused'
+$uv = 'C:\uv\uv.exe'
 $EnrollSource = 'demo'
 $Repository = 'example/publisher'
+$data = $env:TEST_DATA
+Require-PrivateDataRoot $data
+$download = Join-Path $data 'run'
+Require-PrivateDataRoot $download
+foreach ($name in @('siteops-install.zip', 'siteops-install.zip.attestation.jsonl')) {
+    [IO.File]::WriteAllText((Join-Path $download $name), $name)
+}
+$assets = $download
+$cache = Join-Path $data 'release'
+$referenceDownload = $null
 $callerPath = $env:PATH
 try {
 """
@@ -313,21 +340,36 @@ Write-Host "PATH_KEPT=$([string]::Equals($env:PATH, $callerPath, [StringComparis
         "TEST_REPORTED": "9.9.9" if fault == "version" else "1.2.3",
         "TEST_ENROLL_EXIT": "3" if fault == "enrollment" else "0",
         "TEST_NAMES": ",".join(caller),
+        "TEST_DATA": str(tmp_path / "data"),
     })
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper)],
         env=environment, cwd=tmp_path, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    calls = log.read_text(encoding="ascii").splitlines()
+    logged = log.read_text(encoding="ascii").splitlines()
+    calls = [line for line in logged if line.startswith("call ")]
     enroll = "call source enroll demo --source github:example/publisher"
     assert calls == (["call --version"] if fault == "version" else ["call --version", enroll])
+    # Only the bootstrap's bytecode settings reach Site Ops, which then ignores bytecode beside its sources.
+    settings = ["PYTHONDONTWRITEBYTECODE=1", f"PYTHONPYCACHEPREFIX={tmp_path / 'data' / 'run' / 'pycache'}"]
+    assert [line for line in logged if not line.startswith("call ")] == settings * len(calls)
     expected = {
         None: "BLOCK_COMPLETED",
         "version": "BLOCK_FAILED: The exposed siteops command does not match the selected build.",
-        "enrollment": "BLOCK_FAILED: The approved source could not be enrolled.",
+        "enrollment": "BLOCK_FAILED: Site Ops 1.2.3 is installed, but source demo was not enrolled. "
+                      "Run siteops source enroll demo --source github:example/publisher to retry.",
     }[fault]
     assert expected in result.stdout, result.stdout + result.stderr
+    # The release is retained before enrollment, so a failed enrollment keeps it for the next run.
+    retained = tmp_path / "data" / "release"
+    assert retained.is_dir() is (fault != "version")
+    if fault != "version":
+        assert sorted(item.name for item in retained.iterdir()) == [
+            "siteops-install.zip", "siteops-install.zip.attestation.jsonl",
+        ]
+        assert f"Retained files: {tmp_path / 'data'}, reused by the next run." in result.stdout
+        assert "To remove Site Ops, run: & 'C:\\uv\\uv.exe' tool uninstall siteops" in result.stdout
     # The caller's own session keeps every setting, including after a failure.
     assert [line for line in result.stdout.splitlines() if line.startswith("AFTER ")] == [
         f"AFTER {name}={value}" for name, value in caller.items()
@@ -670,7 +712,6 @@ def test_native_options_bind_only_by_name_when_every_option_is_given(tmp_path, s
     "-DryRun:$false -D",
     "-E official -EnrollSource:other",
     "-EnrollSource:other -E official",
-    "-ea SilentlyContinue -ErrorAction:Stop",
 ])
 def test_native_an_option_given_twice_is_refused(tmp_path, shell, launch, options):
     entry, out = _bound_entry(tmp_path), tmp_path / "bound.json"
@@ -843,6 +884,20 @@ def test_windows_install_admits_storage_and_runtime_before_execution():
     assert '"cpython-$version-windows-x86_64-none"' in runtime_selection
 
 
+def test_windows_maintenance_uv_goes_to_the_directory_uv_reports():
+    # As on Linux, the maintenance uv sits beside siteops in the directory that uv tool dir --bin reports.
+    source = SCRIPT.read_text(encoding="utf-8")
+    flow = source.split("    $uv = Select-Uv $data $download $curl\n", 1)[1]
+    steps = [
+        "$commandDirectory = Invoke-Uv $uv @('tool', 'dir', '--bin')",
+        "Ensure-UvStorage $commandDirectory",
+        "if (-not $script:UvOnPath) { Expose-MaintenanceUv $uv $commandDirectory }",
+        "$bound = Select-BoundRuntime $pythonDirectory $toolDirectory",
+    ]
+    assert [flow.index(step) for step in steps] == sorted(flow.index(step) for step in steps)
+    assert "USERPROFILE" not in source.split("function Select-Uv(", 1)[1].split("\n}\n", 1)[0]
+
+
 def test_windows_retained_proof_and_archive_paths_are_admitted_before_verification():
     source = SCRIPT.read_text(encoding="utf-8")
     assert source.index("Require-PrivateDataRoot $cacheRoot") < source.index(
@@ -857,7 +912,9 @@ def test_windows_retained_proof_and_archive_paths_are_admitted_before_verificati
     assert source.index("Require-PrivateExecutablePath $path $referenceAssets") < source.index(
         "Verify-ReleaseAsset $referencePath $SourceCommit"
     )
-    assert "[IO.File]::Move((Join-Path $download $name), (Join-Path $cache $name))" in source
+    # Retained files are assembled in staging and published with one rename.
+    assert "[IO.Directory]::Move($assembly, $Target)" in source
+    assert "Publish-Retained $cache $download" in source
     assert "[IO.File]::Copy($source, $target" not in source
 
 
@@ -899,6 +956,7 @@ Assert-PinnedUv $target $env:TEST_HOME
 
 
 _OTHER_UV = "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy."
+_OCCUPIED_UV = "belongs to another installation and is unchanged. Use "
 
 
 # Anything already at the maintenance location stays as it is, never runs and is never selected.
@@ -906,8 +964,9 @@ _OTHER_UV = "Keep: the other uv installation unchanged. Use a pinned Site Ops to
     ("occupant", "expected"),
     [
         pytest.param(occupant, expected, id=occupant) for occupant, expected in (
-            ("path", _OTHER_UV), ("empty", "MAINTENANCE_EXPOSED"), ("other", _OTHER_UV),
-            ("pinned", "MAINTENANCE_KEPT"), ("link", _OTHER_UV), ("dangling", _OTHER_UV),
+            ("path", _OTHER_UV), ("empty", "MAINTENANCE_EXPOSED"), ("other", _OCCUPIED_UV),
+            ("pinned", "MAINTENANCE_KEPT"), ("link", _OCCUPIED_UV), ("dangling", _OCCUPIED_UV),
+            ("qualified", "Keep: the selected qualified uv installation."),
         )
     ],
 )
@@ -926,6 +985,7 @@ def test_native_uv_selection_preserves_other_tools_and_exposes_only_when_absent(
             "Assert-UvArchive",
             "Assert-PinnedUv",
             "Select-Uv",
+            "Expose-MaintenanceUv",
         )
         + """
 function Stage([string]$message) { Write-Host $message }
@@ -940,8 +1000,20 @@ $cache = Join-Path $data 'tools\\uv\\0.13.14'
 Ensure-UvStorage $cache
 Copy-Item -LiteralPath $env:TEST_ARCHIVE -Destination (Join-Path $cache 'uv-windows.zip')
 Copy-Item -LiteralPath $env:TEST_QUALIFIED -Destination (Join-Path $cache 'uv.exe')
+$expected = Join-Path $cache 'uv.exe'
+if ($env:TEST_OCCUPANT -ceq 'qualified') {
+    # A qualified uv on PATH is used as it is, so nothing is placed for maintenance.
+    $qualified = Join-Path $env:TEST_HOME 'qualified'
+    Ensure-UvStorage $qualified
+    $env:TEST_EXISTING = Join-Path $qualified 'uv.exe'
+    Copy-Item -LiteralPath $env:TEST_QUALIFIED -Destination $env:TEST_EXISTING
+    $expected = $env:TEST_EXISTING
+}
 $selected = Select-Uv $data $env:TEST_HOME $null
-if ($selected -cne (Join-Path $cache 'uv.exe')) { throw 'Wrong uv selected.' }
+if ($selected -cne $expected) { throw 'Wrong uv selected.' }
+$commandDirectory = if ($env:UV_TOOL_BIN_DIR) { $env:UV_TOOL_BIN_DIR } else { Join-Path $env:USERPROFILE '.local\\bin' }
+Ensure-UvStorage $commandDirectory
+if (-not $script:UvOnPath) { Expose-MaintenanceUv $selected $commandDirectory }
 $exposed = Join-Path $env:USERPROFILE '.local\\bin\\uv.exe'
 if ($env:TEST_EXISTING -and (Test-Path -LiteralPath $exposed)) {
     throw 'Another uv was replaced.'
@@ -990,7 +1062,7 @@ if ($env:TEST_OCCUPANT -ceq 'pinned') { 'MAINTENANCE_KEPT' }
     assert result.returncode == 0, result.stdout + result.stderr
     assert expected in result.stdout
     if occupant == "pinned":
-        assert _OTHER_UV not in result.stdout
+        assert _OTHER_UV not in result.stdout and _OCCUPIED_UV not in result.stdout
     if occupant == "path":
         assert existing.read_bytes() == Path(shutil.which("where.exe")).read_bytes()
     if before is not None:
@@ -1215,6 +1287,9 @@ if ($python -cne $env:TEST_CONCRETE) { throw 'The minor alias was selected.' }
         (3, "exposed command belongs"),
         (4, "unrecognized Python startup"),
         (5, _INCOMPLETE_TOOL),
+        (1, "FAIL: The installed runtime differs. Inspect the tool."),
+        (7, "FAIL: The bundle or installed payload failed validation."),
+        ("long", "FAIL: " + "x" * 1024 + "\n"),
     ],
 )
 def test_native_fresh_archive_helper_runs_with_isolated_python_and_maps_exit(
@@ -1228,7 +1303,13 @@ def test_native_fresh_archive_helper_runs_with_isolated_python_and_maps_exit(
         "import json, os, sys\n"
         "from pathlib import Path\n"
         "Path(os.environ['TEST_INVOCATION']).write_text(json.dumps(sys.argv[1:]))\n"
-        f"if {exit_code}: raise SystemExit({exit_code})\n"
+        # Bytecode goes to the run's prefix, never beside the helper.
+        "assert sys.dont_write_bytecode and sys.pycache_prefix == os.environ['TEST_PREFIX']\n"
+        + {
+            1: "sys.stderr.write('The installed runtime differs.\\x07\\r\\nInspect the tool.\\n')\n",
+            "long": "sys.stderr.write('x' * 5000 + '\\n'); raise SystemExit(1)\n",
+        }.get(exit_code, "")
+        + f"if {exit_code if isinstance(exit_code, int) else 0}: raise SystemExit({exit_code})\n"
         "print(json.dumps({'version':'1.0.0','wheel':'wheels/siteops-1.0.0.whl'}))\n"
     )
     with zipfile.ZipFile(archive, "w") as package:
@@ -1239,6 +1320,9 @@ def test_native_fresh_archive_helper_runs_with_isolated_python_and_maps_exit(
         + _REPORTED_FAIL
         + """
 $python = $env:TEST_PYTHON
+$download = $env:TEST_HOME
+$toolHome = Join-Path $env:TEST_HOME 'tools\\siteops'
+$uv = $env:TEST_UV
 $installerHelper = Get-InstallerHelper $env:TEST_ARCHIVE $env:TEST_HOME
 Require-PrivateExecutablePath $installerHelper $env:TEST_HOME
 $mode = if ($env:TEST_REPLACE) { 'replace' } else { 'install' }
@@ -1260,9 +1344,13 @@ if ($installed.version -cne '1.0.0') { throw 'Wrong helper result.' }
         TEST_UV=tmp_path / "uv.exe",
         TEST_INVOCATION=invocation,
         TEST_REPLACE="1",
+        TEST_PREFIX=tmp_path / "pycache",
     )
     assert (result.returncode == 0) is (exit_code == 0), result.stdout + result.stderr
+    if exit_code == 5:
+        expected = _incomplete_tool(tmp_path / "tools" / "siteops", tmp_path / "uv.exe")
     assert expected in result.stdout
+    assert not (tmp_path / "__pycache__").exists() and not (tmp_path / "pycache").exists()
     assert json.loads(invocation.read_text(encoding="utf-8"))[0] == "replace"
 
 
@@ -1373,6 +1461,9 @@ Require-PrivateDataRoot $data
 $download = Join-Path $env:TEST_HOME 'download'
 Require-PrivateDataRoot $download
 $uv = Select-Uv $data $download 'ControlledCurl'
+$commandDirectory = Join-Path $env:USERPROFILE '.local\\bin'
+Ensure-UvStorage $commandDirectory
+if (-not $script:UvOnPath) { Expose-MaintenanceUv $uv $commandDirectory }
 Assert-PinnedUv $uv (Split-Path -Parent $uv)
 'PINNED_ACQUISITION_ACCEPTED'
 """,
@@ -1792,6 +1883,11 @@ def test_native_production_install_block_executes_the_actual_verified_helper(
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
     assert configuration.stat().st_mtime_ns == initial
     package = tmp_path / "uv" / "tools" / "siteops" / "Lib" / "site-packages" / "siteops" / "__init__.py"
+    interpreter = tmp_path / "uv" / "tools" / "siteops" / "Scripts" / "python.exe"
+    _plant_tampered_bytecode(interpreter, package, manifest.version)
+    tampered = _run(wrapper, tmp_path, **{**env, "TEST_DOWNLOAD": tmp_path / "tampered"}, TEST_REPLACE="")
+    assert tampered.returncode == 0, tampered.stdout + tampered.stderr
+    assert "PRODUCTION_INSTALL_ACCEPTED" in tampered.stdout
     damaged = package.read_bytes() + b"\n# damaged installed payload\n"
     package.write_bytes(damaged)
     without_repair = _run(
@@ -1813,14 +1909,39 @@ def test_native_production_install_block_executes_the_actual_verified_helper(
     assert package.read_bytes() != damaged
 
 
+def _plant_tampered_bytecode(interpreter: Path, package: Path, version: str) -> None:
+    """Compile a source that reports another version into the bytecode that Python would read for package."""
+    original = package.stat()
+    tampered = package.parent.parent / "tampered-source.py"
+    tampered.write_bytes(package.read_bytes().replace(version.encode(), b"9" * len(version)))
+    os.utime(tampered, ns=(original.st_atime_ns, original.st_mtime_ns))
+    script = (
+        "import importlib.util, py_compile, sys\n"
+        "py_compile.compile(sys.argv[1], cfile=importlib.util.cache_from_source(sys.argv[2]), doraise=True)\n"
+    )
+    clean = {key: value for key, value in os.environ.items() if not key.upper().startswith("PYTHON")}
+    subprocess.run([str(interpreter), "-I", "-c", script, str(tampered), str(package)],
+                   env=clean, check=True, capture_output=True, timeout=60)
+    tampered.unlink()
+    # Without a bytecode prefix, the tool's own Python runs the tampered bytecode.
+    observed = subprocess.run(
+        [str(interpreter), "-I", "-c", "import siteops; print(siteops.__version__)"],
+        env=clean, check=True, capture_output=True, text=True, timeout=60,
+    )
+    assert observed.stdout.strip() == "9" * len(version)
+
+
 # The selection that the production install wrapper verifies.
 _SEED_REPOSITORY = "example/publisher"
 _SEED_COMMIT = "a" * 40
 _SEED_REF = "refs/heads/main"
 
 
-def _seed_previous_installation(archive: Path, storage: Path, managed: Path, data: Path) -> Path:
-    """Install as a v1.0.0b7 bootstrap did: the helper on CPython 3.11.16 with uv 0.12.20."""
+def _seed_previous_installation(
+    archive: Path, storage: Path, managed: Path, data: Path, version: str = PREVIOUS_PYTHON,
+) -> Path:
+    """Install as a v1.0.0b7 bootstrap did: the helper on CPython 3.11.16, or another runtime, with uv 0.12.20."""
+    key = f"cpython-{version}-windows-x86_64-none"
     previous_uv = native_uv(previous=True)
     bundle = data / "bundles" / hashlib.sha256(archive.read_bytes()).hexdigest()
     bundle.parent.mkdir(parents=True, exist_ok=True)
@@ -1835,13 +1956,13 @@ def _seed_previous_installation(archive: Path, storage: Path, managed: Path, dat
     }
     environment.update(UV_CACHE_DIR=str(staging / "cache"))
     result = subprocess.run(
-        [str(managed / PREVIOUS_KEY / "python.exe"), "-I", "-S", "-B", str(helper), "install", str(archive),
+        [str(managed / key / "python.exe"), "-I", "-S", "-B", str(helper), "install", str(archive),
          str(bundle), _SEED_REPOSITORY, _SEED_COMMIT, _SEED_REF, str(previous_uv), str(storage / "tools"), str(storage / "bin")],
         env=environment, capture_output=True, text=True, timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     tool = storage / "tools" / "siteops"
-    assert _runtime_binding(tool) == (PREVIOUS_PYTHON, managed / PREVIOUS_KEY)
+    assert _runtime_binding(tool) == (version, managed / key)
     assert "uv = 0.12.20" in (tool / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
     return tool
 
@@ -1928,6 +2049,56 @@ def test_native_move_waits_for_the_selection_and_replace(bundle_factory, tmp_pat
     assert observed.stdout.strip() == f"siteops {second_manifest.version}"
 
 
+def test_native_rerun_moves_an_end_of_life_installation_to_the_pinned_runtime(bundle_factory, tmp_path):
+    executable, _ = _native_fixture()
+    fixture = _managed_fixture(END_OF_LIFE_KEY)
+    # Only the bound runtime is present at first, so the move needs a download.
+    managed = tmp_path / "python"
+    managed.mkdir()
+    shutil.copytree(fixture / END_OF_LIFE_KEY, managed / END_OF_LIFE_KEY)
+    # An earlier release still carried wheels for CPython 3.10. The newer one carries none.
+    legacy_root, legacy_manifest = bundle_factory(
+        3, pythons=("3.10", *SUPPORTED_PYTHONS), requires_python=">=3.10",
+    )
+    legacy, _ = publish_assets(legacy_root, legacy_manifest, tmp_path / "legacy")
+    root, manifest = bundle_factory(1)
+    archive, _ = publish_assets(root, manifest, tmp_path / "first")
+    current = _production_install_wrapper(tmp_path / "current.ps1", reported=True)
+    storage = tmp_path / "existing"
+    data = tmp_path / "siteops"
+    tool = _seed_previous_installation(legacy, storage, managed, data, END_OF_LIFE_PYTHON)
+    configuration = (tool / "pyvenv.cfg").read_bytes()
+    settings = dict(
+        TEST_UV=executable, TEST_DATA=data, UV_PYTHON_INSTALL_DIR=managed, TEST_ARCHIVE=archive,
+        UV_TOOL_DIR=storage / "tools", UV_TOOL_BIN_DIR=storage / "bin", TEST_REPLACE="1",
+    )
+    # Site Ops needs Python 3.11 or newer, so a pinned runtime that cannot be installed stops the run.
+    refused = _run(
+        current, tmp_path, **settings, UV_PYTHON_INSTALL_MIRROR="https://127.0.0.1:9",
+        TEST_DOWNLOAD=tmp_path / "download-refused",
+    )
+    assert refused.returncode != 0
+    output = " ".join(refused.stdout.split())
+    assert (
+        f"FAIL: Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython "
+        f"{MANAGED_PYTHON}. CPython {MANAGED_PYTHON} could not be downloaded."
+    ) in output, output
+    assert "Keep: CPython" not in output and "127.0.0.1" not in output
+    assert (tool / "pyvenv.cfg").read_bytes() == configuration
+    # Once the pinned runtime is available, the rerun moves the installation to it with the newer release.
+    shutil.copytree(_managed_fixture() / MANAGED_KEY, managed / MANAGED_KEY)
+    moved = _run(current, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-moved")
+    assert moved.returncode == 0, moved.stdout + moved.stderr
+    assert "PRODUCTION_INSTALL_ACCEPTED" in moved.stdout
+    assert (f"Moving the existing Site Ops installation from CPython {END_OF_LIFE_PYTHON} to {MANAGED_PYTHON}."
+            in " ".join(moved.stdout.split()))
+    assert _runtime_binding(tool) == (MANAGED_PYTHON, managed / MANAGED_KEY)
+    observed = subprocess.run(
+        [str(storage / "bin" / "siteops.exe"), "--version"], capture_output=True, text=True, timeout=30, check=True,
+    )
+    assert observed.stdout.strip() == f"siteops {manifest.version}"
+
+
 def test_native_move_keeps_the_runtime_when_its_patch_release_cannot_be_downloaded(bundle_factory, tmp_path):
     executable, _ = _native_fixture()
     fixture = _managed_fixture(PREVIOUS_KEY)
@@ -1986,12 +2157,13 @@ def test_native_move_while_the_tool_runs_fails_closed_with_the_uninstall_remedy(
         job.stop(running)
         job.close()
     assert locked.returncode != 0
-    assert f"FAIL: {_INCOMPLETE_TOOL}" in locked.stdout
+    removal = {"UV_TOOL_DIR": storage / "tools", "UV_TOOL_BIN_DIR": storage / "bin"}
+    assert f"FAIL: {_incomplete_tool(tool, executable, **removal)}" in locked.stdout
     assert "PRODUCTION_INSTALL_ACCEPTED" not in locked.stdout and "Keep: CPython" not in locked.stdout
     # The next run reports the tool that the stopped change left, before any uv change.
     leftover = _run(current, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-leftover")
     assert leftover.returncode != 0
-    assert (f"FAIL: {_INCOMPLETE_TOOL}" in leftover.stdout
+    assert (f"FAIL: {_incomplete_tool(tool, executable, **removal)}" in leftover.stdout
             or "Use uv tool uninstall siteops after review." in leftover.stdout), leftover.stdout
     # The remedy works: native removal, then a fresh installation.
     environment = {key: value for key, value in os.environ.items() if not key.upper().startswith(("UV_", "PYTHON"))}
@@ -2245,6 +2417,9 @@ Copy-Item -LiteralPath $env:TEST_ARCHIVE -Destination (Join-Path $cache 'uv-wind
 Copy-Item -LiteralPath $env:TEST_QUALIFIED -Destination (Join-Path $cache 'uv.exe')
 $selected = Select-Uv $data $env:TEST_DATA $null
 if ($selected -cne (Join-Path $cache 'uv.exe')) { throw 'The maintenance command was selected.' }
+$commandDirectory = if ($env:UV_TOOL_BIN_DIR) { $env:UV_TOOL_BIN_DIR } else { Join-Path $env:USERPROFILE '.local\\bin' }
+Ensure-UvStorage $commandDirectory
+if (-not $script:UvOnPath) { Expose-MaintenanceUv $selected $commandDirectory }
 'PINNED_CACHE_SELECTED'
 """,
         encoding="utf-8",
@@ -2261,7 +2436,7 @@ if ($selected -cne (Join-Path $cache 'uv.exe')) { throw 'The maintenance command
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PINNED_CACHE_SELECTED" in result.stdout
-    assert (_OTHER_UV in result.stdout) is tamper
+    assert (_OCCUPIED_UV in result.stdout) is tamper
     assert maintenance.read_bytes() == before
 
 
@@ -2291,6 +2466,9 @@ $selected = Select-Uv $data $env:TEST_DATA $null
 if ($selected -cne (Join-Path $data 'tools\\uv\\0.13.14\\uv.exe')) {
     throw 'Wrong native uv selected.'
 }
+$commandDirectory = if ($env:UV_TOOL_BIN_DIR) { $env:UV_TOOL_BIN_DIR } else { Join-Path $env:USERPROFILE '.local\\bin' }
+Ensure-UvStorage $commandDirectory
+if (-not $script:UvOnPath) { Expose-MaintenanceUv $selected $commandDirectory }
 'EXPOSURE_ACCEPTED'
 """,
         encoding="utf-8",
@@ -2458,12 +2636,26 @@ foreach ($case in $cases) {
     }
 
 
+def _hold_install_lock(data: Path):
+    """Hold the install lock open, and return its release.
+
+    The handle lets others read and write, so only an installation that asks for the file alone is refused.
+    """
+    import _winapi
+
+    handle = _winapi.CreateFile(
+        str(data / "install.lock"), _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, 3, 0,
+        _winapi.OPEN_EXISTING, 0, 0,
+    )
+    return lambda: _winapi.CloseHandle(handle)
+
+
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
 def test_native_staging_is_private_per_run_and_replaces_temporary_storage(tmp_path, shell):
     program = _shell(shell)
     source = SCRIPT.read_text(encoding="utf-8")
-    prefix = "$staging = Join-Path $data 'install-staging'\n"
-    # The staging setup ends where source discovery begins.
+    prefix = "# One installation runs at a time for this account."
+    # The lock and staging setup end where source discovery begins.
     setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
     # The cleanup ends where the installation function does.
     cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
@@ -2494,6 +2686,27 @@ def test_native_staging_is_private_per_run_and_replaces_temporary_storage(tmp_pa
     assert first.returncode == 0, first.stdout + first.stderr
 
     staging = data / "install-staging"
+    # A second installation refuses before it changes anything while another holds the lock.
+    left = staging / "left-by-the-holder"
+    left.mkdir()
+    release = _hold_install_lock(data)
+    try:
+        held = _run(wrapper, tmp_path, program=program, **environment)
+    finally:
+        release()
+    assert held.returncode != 0
+    assert (
+        "Another Site Ops installation is running for this account. Wait for it to finish, then run this "
+        "command again." in " ".join((held.stdout + held.stderr).split())
+    )
+    assert "RUN=" not in held.stdout and left.is_dir()
+    bundles = data / "bundles"
+    bundles.mkdir()
+    kept = bundles / ("a" * 64)
+    kept.mkdir()
+    scratch = [bundles / "uv-install-left", bundles / "bundle-staging-left"]
+    for directory in scratch:
+        (directory / "partial").mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text("keep", encoding="ascii")
@@ -2523,24 +2736,98 @@ def test_native_staging_is_private_per_run_and_replaces_temporary_storage(tmp_pa
     assert values["TEMP"] == values["TMP"] == values["TMPDIR"] == str(run / "temp")
     assert values["AFTER_TEMP"] == str(tmp_path) and values["AFTER_TMPDIR"] == "caller-tmpdir"
     assert not run.exists()
-    assert not stale.exists() and not stale_file.exists()
-    assert fresh.is_dir()
+    # Under the lock, no other run uses staging or helper scratch, whatever its age.
+    assert not any(path.exists() for path in (stale, stale_file, fresh, left, *scratch))
+    assert kept.is_dir()
     # Removing a stale entry never follows a link out of private staging.
     assert (outside / "keep.txt").read_text(encoding="ascii") == "keep"
+    assert (data / "install.lock").is_file()
+    # A staging file that cannot be removed never replaces the installation's own error.
+    failing = tmp_path / "failing.ps1"
+    failing.write_text(
+        wrapper.read_text(encoding="utf-8").replace(
+            "    [IO.File]::WriteAllText((Join-Path $env:TEMP 'scratch'), 'private')\n",
+            "    $held = [IO.File]::Open((Join-Path $env:TEMP 'held'), 'Create', 'ReadWrite', 'None')\n"
+            "    throw 'ORIGINAL_FAILURE'\n",
+        ),
+        encoding="utf-8",
+    )
+    failed = _run(failing, tmp_path, program=program, **environment)
+    assert failed.returncode != 0
+    assert "ORIGINAL_FAILURE" in failed.stdout + failed.stderr
+    leftover = [path for path in staging.iterdir() if path.name != "stale-linked"]
+    assert len(leftover) == 1 and (leftover[0] / "temp" / "held").is_file()
 
 
-@pytest.mark.parametrize("occupied", [False, True])
-def test_native_retained_downloads_move_into_new_private_caches(tmp_path, occupied):
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_native_a_stopped_installation_releases_the_lock_for_the_next_run(tmp_path, shell):
+    program = _shell(shell)
     source = SCRIPT.read_text(encoding="utf-8")
-    start = "    if ($assets -eq $download) {\n"
-    retain = start + source.split(start, 1)[1].split(
-        "\n    if ($EnrollSource) {\n        if ($env:SITEOPS_REDACT_OUTPUT", 1,
-    )[0]
-    wrapper = tmp_path / "retain.ps1"
+    prefix = "# One installation runs at a time for this account."
+    setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
+    cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
+    wrapper = tmp_path / "held.ps1"
     wrapper.write_text(
         _functions("Require-PrivateDataRoot")
+        + "\n$data = $env:TEST_DATA\nRequire-PrivateDataRoot $data\n"
+        + setup
+        + """
+    'RUN=' + $download
+    if ($env:TEST_READY) {
+        [IO.File]::WriteAllText($env:TEST_READY, $download)
+        Start-Sleep -Seconds 120
+    }
+}
+"""
+        + cleanup,
+        encoding="utf-8",
+    )
+    data = tmp_path / "siteops"
+    environment = {
+        key: item for key, item in os.environ.items() if not key.upper().startswith(("UV_", "PYTHON"))
+    }
+    ready = tmp_path / "ready"
+    environment.update(TEST_DATA=str(data), TEMP=str(tmp_path), TMP=str(tmp_path), TEST_READY=str(ready))
+    # The first installation holds the lock and its staging until it is stopped, as Stop-Process or a
+    # closed console stops it, so neither its finally block nor its cleanup runs.
+    holder = subprocess.Popen(
+        [program, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper)],
+        cwd=tmp_path, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not ready.is_file() and holder.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert ready.is_file(), "The first installation did not take the lock."
+        held_run = Path(ready.read_text(encoding="utf-8"))
+        waiting = _run(wrapper, tmp_path, program=program, TEST_DATA=data, TEMP=tmp_path, TMP=tmp_path)
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+    assert waiting.returncode != 0
+    assert "Another Site Ops installation is running for this account." in " ".join(
+        (waiting.stdout + waiting.stderr).split()
+    )
+    assert held_run.is_dir()
+    # Windows closes the stopped process's handle, so the next run takes the lock and removes that staging.
+    after = _run(wrapper, tmp_path, program=program, TEST_DATA=data, TEMP=tmp_path, TMP=tmp_path)
+    assert after.returncode == 0, after.stdout + after.stderr
+    assert "RUN=" in after.stdout
+    assert not held_run.exists()
+    assert list((data / "install-staging").iterdir()) == []
+
+
+@pytest.mark.parametrize("occupied", [False, True, "partial"])
+def test_native_retained_downloads_move_into_new_private_caches(tmp_path, occupied):
+    source = SCRIPT.read_text(encoding="utf-8")
+    start = "    # Retained files are kept before enrollment, so a failed enrollment leaves a complete installation.\n"
+    retain = start + source.split(start, 1)[1].split('    Stage "Command directory: $commandDirectory."\n', 1)[0]
+    wrapper = tmp_path / "retain.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot", "Publish-Retained")
         + "\n" + _REPORTED_FAIL
         + """
+function Stage([string]$message) { Write-Host $message }
 $data = $env:TEST_DATA
 Require-PrivateDataRoot $data
 $download = Join-Path $data 'staging'
@@ -2556,26 +2843,32 @@ foreach ($name in @('siteops-engine.json', 'siteops-engine.json.attestation.json
 $assets = $download
 $cache = Join-Path $data 'release'
 $referenceCache = Join-Path $data 'reference'
-if ($env:TEST_OCCUPIED) { Require-PrivateDataRoot $cache }
+# An empty directory holds nothing to keep, so only one with content is occupied.
+Require-PrivateDataRoot $cache
+if ($env:TEST_OCCUPIED -eq '1') { [IO.File]::WriteAllText((Join-Path $cache 'other'), 'other') }
+# A move that fails partway, as an interrupted run would, publishes no cache.
+if ($env:TEST_OCCUPIED -eq 'partial') { Remove-Item -LiteralPath (Join-Path $download 'siteops-install.zip.attestation.jsonl') }
 """
         + retain
         + "\n'RETAINED'\n",
         encoding="utf-8",
     )
     data = tmp_path / "siteops"
-    result = _run(wrapper, tmp_path, TEST_DATA=data, TEST_OCCUPIED="1" if occupied else "")
+    result = _run(wrapper, tmp_path, TEST_DATA=data, TEST_OCCUPIED={False: "", True: "1"}.get(occupied, occupied))
     bundle = ("siteops-install.zip", "siteops-install.zip.attestation.jsonl")
     reference = ("siteops-engine.json", "siteops-engine.json.attestation.jsonl")
-    if occupied:
-        assert result.returncode != 0
-        assert "FAIL: The retained release location changed during installation." in result.stdout
-        assert not any((data / "release").iterdir())
-        assert all((data / "staging" / name).is_file() for name in bundle)
-        return
+    # The installation still succeeds, and the next run downloads what this one could not keep.
     assert result.returncode == 0, result.stdout + result.stderr
     assert "RETAINED" in result.stdout
+    missed = "The release download was not retained, so the next run downloads it again."
+    assert (missed in result.stdout) is bool(occupied)
+    if occupied == "partial":
+        assert not (data / "release").exists()
+    elif occupied:
+        assert [item.name for item in (data / "release").iterdir()] == ["other"]
+        assert all((data / "staging" / name).is_file() for name in bundle)
     for cache, staged, names in (
-        (data / "release", data / "staging", bundle),
+        *([] if occupied else [(data / "release", data / "staging", bundle)]),
         (data / "reference", data / "staging" / "reference", reference),
     ):
         assert sorted(item.name for item in cache.iterdir()) == sorted(names)
@@ -2593,8 +2886,14 @@ $script:uvCalls = 0
 function Read-SavedPath([string]$Scope) {
     if ($Scope -ceq 'Machine') { return $env:TEST_MACHINE_PATH }
     if ($script:userKind -ceq 'Binary') { return $null }
-    if ($script:userKind -ceq 'ExpandString') { return [Environment]::ExpandEnvironmentVariables($script:userPath) }
-    return $script:userPath
+    $value = $script:userPath
+    if ($script:userKind -ceq 'ExpandString') { $value = [Environment]::ExpandEnvironmentVariables($value) }
+    # Another installation saves the directory right after the first read.
+    if ($env:TEST_RACE -and -not $script:raced) {
+        $script:raced = $true
+        $script:userPath = $env:TEST_DIRECTORY + ';' + $script:userPath
+    }
+    return $value
 }
 function Read-RawUserPath() {
     if ($script:userKind -ceq 'Binary') { return $null }
@@ -2658,13 +2957,25 @@ def _shown(text):
         ("binary", "Binary", "", "prepend", "failed", 0),
         ("saved-as-plain-text", "ExpandString", "C:\\Tools", "plain", "failed", 1),
         ("other-entries-changed", "ExpandString", "%SystemRoot%\\Tools;C:\\Tools", "expand", "failed", 1),
+        ("separator", "ExpandString", "C:\\Tools", "prepend", "separator", 0),
+        # uv saves nothing when another installation saved the directory first.
+        ("raced", "ExpandString", "C:\\Tools", "unchanged", "present", 1),
+        # Saving the directory must not change which other command a user entry runs today.
+        ("shadowed", "ExpandString", "C:\\Tools;{other_uv}", "prepend", "shadowed", 0),
+        # A machine entry comes before the saved directory, and this siteops is meant to replace another one.
+        ("machine-entry", "ExpandString", "C:\\Tools", "prepend", "added", 1),
+        ("other-siteops", "ExpandString", "C:\\Tools;{other_siteops}", "prepend", "added", 1),
     ],
 )
 def test_native_command_directory_is_saved_once_through_uv(tmp_path, case, kind, saved, uv_result, state, calls):
-    home = tmp_path / ("a%TEST_HOME%b" if case == "named-directory" else "home")
+    home = tmp_path / {"named-directory": "a%TEST_HOME%b", "separator": "a;b"}.get(case, "home")
     directory = home / ".local" / "bin"
     directory.mkdir(parents=True)
     (directory / "siteops.exe").write_bytes(b"inert")
+    (directory / "uv.exe").write_bytes(b"maintenance")
+    for folder, name in ((tmp_path / "other-uv", "uv.exe"), (tmp_path / "other-siteops", "siteops.exe")):
+        folder.mkdir()
+        (folder / name).write_bytes(b"another command")
     # The administrative share names this folder through the server on this host.
     unc = PureWindowsPath(f"\\\\localhost\\{directory.drive[0]}$", *directory.parts[1:])
     if case == "present-unc" and not Path(unc, "siteops.exe").is_file():
@@ -2673,11 +2984,12 @@ def test_native_command_directory_is_saved_once_through_uv(tmp_path, case, kind,
     wrapper.write_text(
         _functions(
             "Test-QualifiedPath", "Get-SearchedFolder", "Get-FileIdentity", "Test-SameDirectory",
-            "Save-CommandDirectory",
+            "Get-CommandExtensions", "Find-SavedCommand", "Find-ShadowedCommand", "Save-CommandDirectory",
         )
         + _PATH_STUBS
         + _SHOW_TEXT
         + "$state = Save-CommandDirectory $env:TEST_UV $env:TEST_DIRECTORY\n"
+        + "\"SHADOWED=$($script:ShadowedCommand.Name)\"\n"
         + "\"STATE=$state CALLS=$script:uvCalls\"\n"
         + "\"KIND=$script:userKind\"\n"
         + "\"USER=$(Show-Text $script:userPath)\"\n",
@@ -2688,13 +3000,18 @@ def test_native_command_directory_is_saved_once_through_uv(tmp_path, case, kind,
         slashes=directory.as_posix(), root_relative=str(directory)[len(directory.drive):],
         drive_relative=directory.drive + str(directory.relative_to(tmp_path)) if case == "drive-relative" else "",
         soft_hyphen=directory.parent / "b\u00adin", byte_order_mark=directory.parent / "b\ufeffin", unc=unc,
+        other_siteops=tmp_path / "other-siteops", other_uv=tmp_path / "other-uv",
     )
     result = _run(
         wrapper, tmp_path, TEST_UV="C:\\uv\\uv.exe", TEST_DIRECTORY=directory, TEST_HOME=home,
-        TEST_USER_PATH=user_path, TEST_USER_KIND=kind, TEST_UV_RESULT=uv_result, TEST_MACHINE_PATH="",
+        TEST_USER_PATH=user_path, TEST_USER_KIND=kind, TEST_UV_RESULT=uv_result,
+        TEST_MACHINE_PATH=tmp_path / "other-uv" if case == "machine-entry" else "",
+        TEST_RACE="1" if case == "raced" else "",
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"STATE={state} CALLS={calls}\n" in result.stdout
+    if state == "shadowed":
+        assert "SHADOWED=uv\n" in result.stdout
     if state == "added":
         expected = f"{directory};{user_path}" if user_path else str(directory)
         assert f"KIND=ExpandString\nUSER={_shown(expected)}\n" in result.stdout
@@ -2750,6 +3067,9 @@ def test_native_counted_command_directory_is_one_discovery_searches(tmp_path, sh
             "Get-SearchedFolder",
             "Get-FileIdentity",
             "Test-SameDirectory",
+            "Get-CommandExtensions",
+            "Find-SavedCommand",
+            "Find-ShadowedCommand",
             "Save-CommandDirectory",
         )
         + _PATH_STUBS
@@ -2799,6 +3119,8 @@ foreach ($name in $entries.PSObject.Properties.Name) {
         ("literal", "Your user PATH is unchanged because it is saved as plain text that contains %", False),
         ("directory", "Your user PATH is unchanged because the command directory contains %", False),
         ("unchanged", "Your user PATH is unchanged because uv found the directory text inside another entry", False),
+        ("separator", "Your user PATH is unchanged because the command directory contains ;", False),
+        ("shadowed", "Your user PATH is unchanged because adding ", False),
         ("failed", "Your user PATH could not be updated.", True),
         ("kept", "Your saved PATH is unchanged.", True),
     ],
@@ -2813,7 +3135,9 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
     wrapper.write_text(
         _functions("Write-PathSteps")
         + _PATH_STUBS
-        + "function Save-CommandDirectory([string]$Uv, [string]$Directory) { return $env:TEST_STATE }\n"
+        + "function Save-CommandDirectory([string]$Uv, [string]$Directory) {\n"
+        + "    $script:ShadowedCommand = [pscustomobject]@{ Name = 'uv'; Path = 'C:\\Other\\uv.exe' }\n"
+        + "    return $env:TEST_STATE\n}\n"
         + "$NoModifyPath = $env:TEST_STATE -ceq 'kept'\n"
         + "$uv = $env:TEST_UV\n$commandDirectory = $env:TEST_DIRECTORY\n"
         + block.group(),
@@ -2895,7 +3219,7 @@ def test_native_path_steps_report_failures_and_continue(tmp_path, shell, compile
     source = SCRIPT.read_text(encoding="utf-8")
     block = re.search(
         r"(?ms)^    Stage \"Command directory: \$commandDirectory\.\"\n.*?"
-        r"^    Stage 'For native removal, run uv tool uninstall siteops\.'\n",
+        r"^    Stage \"To remove Site Ops, run: \$\(Get-RemovalCommand \$uv\)\"\n",
         source.replace("\r\n", "\n"),
     )
     assert block, "The production PATH report is missing."
@@ -2906,12 +3230,16 @@ def test_native_path_steps_report_failures_and_continue(tmp_path, shell, compile
             "Get-SearchedFolder",
             "Get-FileIdentity",
             "Test-SameDirectory",
+            "Get-CommandExtensions",
+            "Find-SavedCommand",
+            "Find-ShadowedCommand",
             "Save-CommandDirectory",
             "Find-EarlierSiteOps",
             "Write-PathSteps",
         )
         + r"""
 function Stage([string]$message) { Write-Host "STAGE $message" }
+$data = 'C:\data'
 function Denied { throw [Security.SecurityException]::new('Registry read is denied.') }
 function Read-SavedPath([string]$Scope) {
     if ($case.fault -ceq 'saved') { Denied }
@@ -2977,17 +3305,21 @@ foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
         "To use siteops in this terminal, run: ",
         "For new terminals, add the directory to your user PATH",
     )
-    removal = "For native removal, run uv tool uninstall siteops."
+    outcome = [
+        "Retained files: C:\\data, reused by the next run.",
+        "To remove Site Ops, run: & 'C:\\uv\\uv.exe' tool uninstall siteops",
+        "CONTINUED",
+    ]
     for name, (_, _, _, expected) in cases.items():
         lines = reported[name]
-        assert lines[-2:] == [removal, "CONTINUED"], name
+        assert lines[-3:] == outcome, name
         prefixes = []
         for line in expected:
             if line == "STEPS":
                 prefixes += steps
             else:
                 prefixes.append(line.replace("OTHER", str(other / "siteops.exe")))
-        assert len(lines) == len(prefixes) + 2, (name, lines)
+        assert len(lines) == len(prefixes) + 3, (name, lines)
         assert all(line.startswith(prefix) for line, prefix in zip(lines, prefixes)), (name, lines)
 
 
@@ -3055,7 +3387,8 @@ def test_native_earlier_siteops_follows_new_terminal_order(tmp_path, shell):
         expected[case] = "" if found is None else str(folders[found] / files[found])
     wrapper = tmp_path / "earlier.ps1"
     wrapper.write_text(
-        _functions("Get-SearchedFolder", "Get-FileIdentity", "Find-EarlierSiteOps")
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
+                   "Find-EarlierSiteOps")
         + _PATH_STUBS
         + r"""
 foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
@@ -3110,7 +3443,8 @@ def test_native_earlier_siteops_needs_both_identities(tmp_path, shell):
         expected[case] = "" if found is None else str(folders[found] / "siteops.exe")
     wrapper = tmp_path / "unknown.ps1"
     wrapper.write_text(
-        _functions("Get-SearchedFolder", "Get-FileIdentity", "Find-EarlierSiteOps")
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
+                   "Find-EarlierSiteOps")
         + _PATH_STUBS
         + r"""
 ${function:Get-KnownFileIdentity} = ${function:Get-FileIdentity}
@@ -3174,7 +3508,8 @@ def test_native_earlier_siteops_script_follows_discovery(tmp_path, shell):
         cases.append({"name": case, "directory": values["ours"], "user": user.format(**values)})
     wrapper = tmp_path / "script.ps1"
     wrapper.write_text(
-        _functions("Get-SearchedFolder", "Get-FileIdentity", "Find-EarlierSiteOps")
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
+                   "Find-EarlierSiteOps")
         + _PATH_STUBS
         + r"""
 $env:TEST_MACHINE_PATH = ''
@@ -3357,6 +3692,9 @@ def _gate_wrapper(tmp_path: Path) -> Path:
 $installerHelper = $env:TEST_HELPER
 $archive = $env:TEST_ARCHIVE
 $bundle = $env:TEST_BUNDLE
+$toolHome = Join-Path $env:TEST_TOOLS 'siteops'
+$uv = 'C:\\uv\\uv.exe'
+$download = $env:TEST_DOWNLOAD
 $Repository = 'example/publisher'
 $engineCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 $engineRef = 'refs/heads/main'
@@ -3377,9 +3715,11 @@ Confirm-Selection $env:TEST_PYTHON $env:TEST_TOOLS -Replace:($env:TEST_REPLACE -
     pytest.param(2, True, None, id="other-replace"),
     pytest.param(4, False, "The tool has unrecognized Python startup files.", id="startup"),
     pytest.param(4, True, "The tool has unrecognized Python startup files.", id="startup-replace"),
-    pytest.param(5, True, _INCOMPLETE_TOOL, id="incomplete-replace"),
+    pytest.param(5, True, "The Site Ops tool in {tools}\\siteops is incomplete. Run & 'C:\\uv\\uv.exe' tool "
+                 "uninstall siteops, then run this command again.", id="incomplete-replace"),
     # An older helper refuses the selection operation, so it never reaches uv.
     pytest.param(1, True, "The bundle or installed payload failed validation.", id="older-helper-replace"),
+    pytest.param("text", True, "Refused by the helper.", id="helper-refusal"),
     # Both editions stop on an interpreter that cannot start, so the gate never passes on an older exit code.
     pytest.param("launch", False, "", id="launch-failure"),
 ])
@@ -3390,7 +3730,8 @@ def test_windows_selection_gate_reads_the_tool_before_any_download(tmp_path, she
         "import json, os, sys\n"
         "open(os.environ['TEST_RECORD'], 'w').write(json.dumps(sys.argv[1:]))\n"
         "print('HELPER_STDOUT')\n"
-        f"raise SystemExit({0 if code == 'launch' else code})\n",
+        + ("sys.stderr.write('Refused by the helper.\\n'); raise SystemExit(1)\n" if code == "text" else "")
+        + f"raise SystemExit({0 if code in ('launch', 'text') else code})\n",
         encoding="utf-8",
     )
     python = tmp_path / "missing" / "python.exe" if code == "launch" else Path(sys.executable)
@@ -3399,8 +3740,11 @@ def test_windows_selection_gate_reads_the_tool_before_any_download(tmp_path, she
         _gate_wrapper(tmp_path), tmp_path, program=program, TEST_HELPER=helper, TEST_PYTHON=python,
         TEST_TOOLS=tmp_path / "tools", TEST_ARCHIVE=tmp_path / "siteops-install.zip",
         TEST_BUNDLE=tmp_path / "bundle", TEST_RECORD=record, TEST_REPLACE="1" if replace else "",
+        TEST_DOWNLOAD=tmp_path / "run",
     )
     assert "HELPER_STDOUT" not in result.stdout + result.stderr
+    if expected:
+        expected = expected.format(tools=tmp_path / "tools")
     if expected is None:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "GATE_PASSED" in result.stdout
@@ -3438,7 +3782,9 @@ foreach ($version in $env:TEST_VERSIONS.Split(',')) {
     cases = {
         "3.11.9": "True 3.11.18", "3.11.16": "True 3.11.18", "3.11.18": "False 3.11.18",
         "3.12.1": "True 3.12.16", "3.13.18": "False 3.13.18", "3.14.7": "True 3.14.10",
-        "3.14.11": "False 3.14.10", "3.10.20": "False ",
+        "3.14.11": "False 3.14.10", "3.15.0": "True 3.15.2",
+        # Site Ops needs Python 3.11 or newer, so 3.10 moves to the pinned runtime.
+        "3.10.20": "True 3.14.10",
     }
     result = _run(wrapper, tmp_path, TEST_VERSIONS=",".join(cases))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -3522,7 +3868,7 @@ def _move_wrapper(tmp_path: Path) -> Path:
         + """
 function Stage([string]$message) { Write-Host "STAGE $message" }
 $bound = [pscustomobject]@{
-    Version = $env:TEST_BOUND; Minor = '3.11'; Home = $env:TEST_BOUND_HOME
+    Version = $env:TEST_BOUND; Minor = ($env:TEST_BOUND.Split('.')[0..1] -join '.'); Home = $env:TEST_BOUND_HOME
     Python = (Join-Path $env:TEST_BOUND_HOME 'python.exe')
 }
 $python = Select-ManagedPython $env:TEST_UV $env:TEST_PYTHON_DIR $bound $env:TEST_TARGET
@@ -3681,6 +4027,29 @@ def test_windows_move_reuses_only_an_admitted_target(tmp_path, target):
         assert (directory / MOVED_KEY / "operator-file").read_text(encoding="ascii") == "unchanged"
 
 
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_windows_end_of_life_runtime_moves_or_stops_with_the_remedy(tmp_path, shell):
+    program = _shell(shell)
+    directory = tmp_path / "python"
+    bound_home = directory / "cpython-3.10.20-windows-x86_64-none"
+    bound_home.mkdir(parents=True)
+    (tmp_path / "report.txt").write_text(
+        f"error: Failed to install {MANAGED_KEY}\n  cause: Failed to download https://private.example.invalid/x\n",
+        encoding="utf-8",
+    )
+    uv = _uv_double(tmp_path, 'type "%TEST_REPORT%" 1>&2\r\nexit /b 2\r\n')
+    result = _run(
+        _move_wrapper(tmp_path), tmp_path, program=program, TEST_UV=uv, TEST_UV_CALLED=tmp_path / "called",
+        TEST_REPORT=tmp_path / "report.txt", TEST_PYTHON_DIR=directory, TEST_BOUND="3.10.20",
+        TEST_BOUND_HOME=bound_home, TEST_TARGET=MANAGED_PYTHON,
+    )
+    # The installation cannot stay on 3.10, so a failed provision stops instead of keeping it.
+    assert result.returncode == 1, result.stdout + result.stderr
+    output = " ".join(result.stdout.split())
+    assert f"FAIL: Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython {MANAGED_PYTHON}. CPython {MANAGED_PYTHON} could not be downloaded." in output
+    assert "Keep:" not in output and "SELECTED" not in output and "private.example.invalid" not in output
+
+
 def test_windows_kept_runtime_needs_its_version(tmp_path):
     called = tmp_path / "called"
     uv = _uv_double(tmp_path, "exit /b 2\r\n")
@@ -3695,3 +4064,106 @@ def test_windows_kept_runtime_needs_its_version(tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "FAIL: A kept runtime needs its CPython version." in result.stdout
     assert "RETURNED" not in result.stdout and not called.exists()
+
+
+# PowerShell's common parameters could hide the consent preview, so any name that would select one is refused as
+# binding refuses an undeclared option, while the installation's own abbreviations still bind first.
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+@pytest.mark.parametrize("launch", ["-Command", "-File"])
+@pytest.mark.parametrize(("options", "refused"), [
+    pytest.param("-InformationAction Ignore", "InformationAction", id="information-action"),
+    pytest.param("-Verbose", "Verbose", id="verbose"),
+    pytest.param("-ea Stop", "ea", id="alias"),
+    pytest.param("-ea SilentlyContinue -ErrorAction:Stop", "ea", id="alias-then-name"),
+    # A prefix that several common parameters share, as -ErrorAction and -ErrorVariable do.
+    pytest.param("-Error Stop", "Error", id="ambiguous-error"),
+    pytest.param("-Info Ignore", "Info", id="ambiguous-information"),
+    pytest.param("-D -E official", None, id="own-abbreviations"),
+])
+def test_native_common_parameters_are_refused_before_the_installation_runs(
+    tmp_path, shell, launch, options, refused,
+):
+    entry, out = _bound_entry(tmp_path), tmp_path / "bound.json"
+    command = (
+        ["-Command", f"& $env:TEST_ENTRY {options}"] if launch == "-Command"
+        else ["-File", str(entry), *options.split()]
+    )
+    result = subprocess.run(
+        [_shell(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", *command],
+        env={**os.environ, "TEST_ENTRY": str(entry), "TEST_OUT": str(out)},
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    if refused is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(out.read_text(encoding="utf-8")) == {**_UNSET, "DryRun": True, "EnrollSource": "official"}
+        return
+    assert result.returncode == 1 and not out.exists(), result.stdout + result.stderr
+    message = f"A parameter cannot be found that matches parameter name '{refused}'."
+    assert message in " ".join(result.stderr.split()), result.stderr
+
+
+@pytest.mark.parametrize(("planted", "expected"), [
+    pytest.param(None, "BUNDLE_ADMITTED", id="private"),
+    pytest.param("writable", "FAIL: BUNDLE_ACL: A retained bundle is writable by another user.", id="writable"),
+    pytest.param("junction", "FAIL: BUNDLE_TYPE: A retained bundle contains a redirected entry.", id="junction"),
+])
+def test_native_reused_bundle_is_private_to_its_last_file(tmp_path, planted, expected):
+    source = SCRIPT.read_text(encoding="utf-8")
+    walk = [line for line in source.splitlines() if line.strip().startswith("Require-PrivateDescendants $bundle")]
+    assert len(walk) == 1
+    wrapper = tmp_path / "bundle.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot")
+        + _REPORTED_FAIL
+        + r"""
+$root = Join-Path $env:TEST_HOME 'bundles'
+Require-PrivateDataRoot $root
+$bundle = Join-Path $root 'selected'
+Require-PrivateDataRoot $bundle
+$wheels = Join-Path $bundle 'wheels'
+[void][IO.Directory]::CreateDirectory($wheels)
+[IO.File]::WriteAllText((Join-Path $wheels 'siteops.whl'), 'wheel')
+if ($env:TEST_PLANTED -ceq 'writable') {
+    & "$env:SystemRoot\System32\icacls.exe" (Join-Path $wheels 'siteops.whl') /grant '*S-1-1-0:(W)' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The fixture access rule was not added.' }
+} elseif ($env:TEST_PLANTED -ceq 'junction') {
+    New-Item -ItemType Junction -Path (Join-Path $bundle 'linked') -Target $env:TEST_HOME | Out-Null
+}
+"""
+        + walk[0].strip()
+        + "\n'BUNDLE_ADMITTED'\n",
+        encoding="utf-8",
+    )
+    result = _run(wrapper, tmp_path, TEST_HOME=tmp_path, TEST_PLANTED=planted or "")
+    assert (result.returncode == 0) is (planted is None), result.stdout + result.stderr
+    assert expected in result.stdout
+
+
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_native_removal_command_runs_as_printed(tmp_path, shell):
+    # Each value stays one single-quoted word, including a quote of its own.
+    tools = tmp_path / "it's tools"
+    commands = tmp_path / "bin dir"
+    wrapper = tmp_path / "removal.ps1"
+    wrapper.write_text(
+        _functions()
+        + r"""
+$printed = Get-RemovalCommand $env:TEST_UV
+Write-Host "PRINTED $printed"
+function TestUv { Write-Host "RAN $args TOOLS=$env:UV_TOOL_DIR BIN=$env:UV_TOOL_BIN_DIR" }
+Remove-Item Env:UV_TOOL_DIR, Env:UV_TOOL_BIN_DIR
+Invoke-Expression ($printed -replace "& '(?:[^']|'')*'", 'TestUv')
+""",
+        encoding="utf-8",
+    )
+    result = _run(
+        wrapper, tmp_path, program=_shell(shell), TEST_UV="C:\\Program Files\\o'uv\\uv.exe",
+        UV_TOOL_DIR=tools, UV_TOOL_BIN_DIR=commands,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    quoted = str(tools).replace("'", "''")
+    assert (
+        f"PRINTED $env:UV_TOOL_DIR = '{quoted}'; $env:UV_TOOL_BIN_DIR = '{commands}'; "
+        "& 'C:\\Program Files\\o''uv\\uv.exe' tool uninstall siteops"
+    ) in result.stdout
+    assert f"RAN tool uninstall siteops TOOLS={tools} BIN={commands}" in result.stdout

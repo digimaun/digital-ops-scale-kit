@@ -219,7 +219,7 @@ runs:
         export UV_CACHE_DIR="$STATE/cache"
         export UV_PYTHON_DOWNLOADS=never
         # Published releases through v1.0.0b7 qualified this uv and CPython. Keep them while v1.0.0b7 is the upgrade baseline.
-        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
           --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 19827214 \
           --output "$STATE/uv.tar.gz" \
           https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-unknown-linux-gnu.tar.gz \

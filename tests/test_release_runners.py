@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 
 from tests.native_uv_consumers import (
+    END_OF_LIFE_PYTHON,
+    LINUX_END_OF_LIFE_PYTHON_SHA256,
     LINUX_MOVED_PYTHON_SHA256,
     LINUX_PREVIOUS_PYTHON_SHA256,
     LINUX_PREVIOUS_UV_ARCHIVE_SHA256,
@@ -47,10 +49,13 @@ def test_windows_uv_gate_requires_qualified_native_fixtures_before_tests():
         "95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06",
     ):
         assert digest in setup
-    # The pinned uv provisions the current runtimes and the previous uv provisions the b7 runtime.
-    assert f"& $previousUv python install {PREVIOUS_PYTHON} --no-bin --no-registry" in setup
+    # The pinned uv provisions the current runtimes and the previous uv provisions the b7 runtimes.
+    assert f"& $previousUv python install {PREVIOUS_PYTHON} {END_OF_LIFE_PYTHON} --no-bin --no-registry" in setup
     assert f"& $uv python install {MANAGED_PYTHON} {MOVED_PYTHON} --no-bin --no-registry" in setup
-    assert f"@('{MANAGED_PYTHON}', '{MOVED_PYTHON}', '{PREVIOUS_PYTHON}' | Where-Object" in setup
+    assert (
+        f"@('{MANAGED_PYTHON}', '{MOVED_PYTHON}', '{PREVIOUS_PYTHON}', '{END_OF_LIFE_PYTHON}' | Where-Object"
+        in setup
+    )
     for variable in (
         "SITEOPS_TEST_UV=", "SITEOPS_TEST_UV_ARCHIVE=", "SITEOPS_TEST_UV_PREVIOUS=",
         "SITEOPS_TEST_UV_PREVIOUS_ARCHIVE=", "SITEOPS_TEST_UV_PYTHON_DIR=", "SITEOPS_REQUIRE_WINDOWS_UV=",
@@ -80,6 +85,7 @@ def test_linux_unit_gate_requires_native_archives_on_the_supported_host(job_name
         "SITEOPS_TEST_UV_PYTHON_ARCHIVE=$fixtures/cpython.tar.gz",
         "SITEOPS_TEST_UV_MOVED_PYTHON_ARCHIVE=$fixtures/cpython-moved.tar.gz",
         "SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE=$fixtures/cpython-previous.tar.gz",
+        "SITEOPS_TEST_UV_END_OF_LIFE_PYTHON_ARCHIVE=$fixtures/cpython-end-of-life.tar.gz",
         "SITEOPS_TEST_UV_PUBLISHED_PYTHON_ARCHIVE=$fixtures/cpython-published.tar.gz",
         "SITEOPS_REQUIRE_LINUX_UV=1",
     ):
@@ -89,11 +95,28 @@ def test_linux_unit_gate_requires_native_archives_on_the_supported_host(job_name
     for digest in (
         LINUX_UV_ARCHIVE_SHA256, LINUX_PREVIOUS_UV_ARCHIVE_SHA256, LINUX_PYTHON_SHA256,
         LINUX_MOVED_PYTHON_SHA256, LINUX_PREVIOUS_PYTHON_SHA256, LINUX_PUBLISHED_PYTHON_SHA256,
+        LINUX_END_OF_LIFE_PYTHON_SHA256,
     ):
         assert digest in fixture
     assert fixture.count("--max-filesize") == 1 and fixture.count("curl -q --fail") == 1
     assert fixture.index("sha256sum --check") < fixture.index("tar -xzf")
     assert "command -v openssl" in fixture
+
+
+def test_every_curl_call_in_workflows_and_fixtures_ignores_curl_configuration_files():
+    # A curl configuration file on a runner, such as ~/.curlrc, must not change a download or a request.
+    calls = []
+    for root in (ROOT / ".github", ROOT / ".pipelines", ROOT / "tests" / "fixtures"):
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in {".yaml", ".yml", ".sh", ".ps1"}:
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                for first in re.findall(r"(?:^|(?<=[\s(;&|!]))curl(?:\.exe)?\s+(\S+)", line):
+                    calls.append((f"{path.relative_to(ROOT).as_posix()}:{number}", first))
+    assert len(calls) >= 11
+    assert [call for call in calls if call[1] not in ("-q", "--disable")] == []
 
 
 def test_windows_gate_runs_native_consumers_and_generated_entries():

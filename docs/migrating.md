@@ -82,6 +82,7 @@ use Scale Kit.
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
+| Install Site Ops into a Python 3.10 that you supply | Use Python 3.11 or newer, or the bootstrap. See [Python 3.11 or newer](#python-311-or-newer). |
 | Install the release wheel with your own uv | Use uv 0.13.14, which Site Ops qualifies. uv 0.12.20 cannot provision CPython 3.14.10, which the wheel command selects. See [install the release wheel](install-siteops.md#install-the-release-wheel). |
 
 Less common changes, including message text, are in
@@ -215,6 +216,20 @@ uses `siteSelector` adds `deprecation.manifest-site-selector`. Status and
 exit codes do not change. If your automation fails on any diagnostic, check
 `severity` instead. See [read warnings](run-output.md#read-warnings).
 
+### Python 3.11 or newer
+
+```text
+ERROR: Package 'siteops' requires a different Python: 3.10.12 not in '>=3.11'
+```
+
+Site Ops now needs Python 3.11 or newer, and pip stops with the message
+above in a Python 3.10 environment. Create the environment with Python 3.11
+or newer, or install with the bootstrap. Rerunning the bootstrap moves a
+bootstrap installation on CPython 3.10 to CPython 3.14.10. When that runtime
+cannot be installed, the bootstrap stops with
+`Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython 3.14.10.`
+and the cause. Follow its remedy, then rerun the bootstrap.
+
 ### Other changes in v1.0.0b8
 
 These need action only in uncommon cases.
@@ -229,8 +244,12 @@ These need action only in uncommon cases.
   PowerShell bootstrap now takes each option only by its name. It refuses a
   value without an option, including the value of a switch written as
   `-Yes:false` under `powershell.exe -File`, and an option it does not
-  declare. Name each option as the installation commands do, and leave out
-  `-Yes` to be asked for consent.
+  declare. It also refuses PowerShell's common parameters, such as
+  `-Verbose`, `-ErrorAction` or `-InformationAction`, their aliases such as
+  `-ea`, and any abbreviation that could name one, such as `-Info`, with
+  `A parameter cannot be found that matches parameter name`. Name each option
+  as the installation commands do, and leave out `-Yes` to be asked for
+  consent.
 - `Cache paths need trusted ownership and access controls.`: on Windows,
   Site Ops now makes you the owner of each cache, project and approved source
   file it creates. In an elevated terminal, earlier releases left the
@@ -243,8 +262,11 @@ These need action only in uncommon cases.
   delete its `.siteops` directory and repeat `siteops project pin`.
 - `Warning: new terminals run`: the PowerShell bootstrap now adds uv's
   command directory to your user PATH, and warns when another `siteops`
-  would run first. Add `-NoModifyPath` to keep your saved PATH. See
-  [install Site Ops](install-siteops.md#common-problems).
+  would run first. Add `-NoModifyPath` to keep your saved PATH. It leaves
+  the PATH unchanged when that would change which command a user entry
+  runs today, and says
+  `Your user PATH is unchanged because adding <directory> would change which <name> runs.`
+  See [install Site Ops](install-siteops.md#common-problems).
 - `Moving the existing Site Ops installation from CPython`: rerunning the
   bootstrap now moves an existing installation to the newest supported patch
   release of its CPython minor version, such as 3.11.16 to 3.11.18, and a new
@@ -255,17 +277,48 @@ These need action only in uncommon cases.
   its remedy, then rerun the bootstrap to move.
 - `CPython 3.14.10 could not be downloaded.`: a new installation needs that
   runtime. Follow the remedy in the message.
-- `The Site Ops tool is incomplete.`: a running `siteops` command held the
-  tool's files while the bootstrap rebuilt it, or uv stopped partway. Close
-  every `siteops` command, run `uv tool uninstall siteops` after review, then
-  rerun the bootstrap.
-- `Keep: the other uv installation unchanged.`: the bootstraps now pin uv
-  0.13.14. When no uv is on `PATH` and another file already holds the place
-  for the maintenance uv, such as the uv 0.12.20 that an earlier bootstrap
-  placed there, the bootstrap leaves that file as it is without running it,
-  and installs with its own pinned copy. Earlier releases stopped when that
-  file was not their pinned uv. To place uv 0.13.14 for maintenance, delete
-  the older `uv` from your command directory and rerun the bootstrap.
+- `is incomplete. Run`: a running `siteops` command held the tool's files
+  while the bootstrap rebuilt it, or uv stopped partway. The message names
+  the tool and the command that removes it. Close every `siteops` command,
+  run that command after review, then rerun the bootstrap. Earlier releases
+  said `The Site Ops tool is incomplete.` without the command.
+- `is installed, but source`: the bootstraps now keep the installation and
+  its retained files when enrollment fails, and name the enroll command
+  that retries it. Earlier releases said
+  `The approved source could not be enrolled.`
+- `was not retained, so the next run downloads it again`: the bootstraps no
+  longer fail a completed installation when they cannot keep its release
+  download. The next run downloads and verifies it again.
+- `To remove Site Ops, run:`: the bootstraps now print the exact removal
+  command, with the uv they used and any `UV_TOOL_DIR` or `UV_TOOL_BIN_DIR`,
+  in place of `For native removal, run uv tool uninstall siteops.` See
+  [what removal leaves](install-siteops.md#what-removal-leaves).
+- `belongs to another installation and is unchanged`: the bootstraps now
+  pin uv 0.13.14 and place it for maintenance in uv's command directory,
+  beside `siteops`. When no uv is on `PATH` and another file already holds
+  that place, such as the uv 0.12.20 that an earlier bootstrap placed there,
+  the bootstrap leaves that file as it is without running it, names the
+  pinned copy to use for `uv tool uninstall siteops`, and installs with it.
+  Earlier releases stopped when that file was not their pinned uv. To place
+  uv 0.13.14 for maintenance, delete the older `uv` from your command
+  directory and rerun the bootstrap. A line that starts with
+  `Keep: the other uv installation unchanged.` still means that another
+  uv is on `PATH`.
+- `Another Site Ops installation is running for this account.`: the
+  bootstraps now run one installation at a time for each account, and a
+  second one stops before it changes anything. Wait for the first to finish,
+  then run the command again. On Linux, a uv that a stopped run left running
+  holds the lock until it ends.
+- `which an interrupted earlier installation can leave`: the bootstraps now
+  publish each retained directory complete, with one rename. An interrupted
+  run of an earlier release could leave one with only some of its files, and
+  the bootstrap now stops with its path. Remove that directory, then run the
+  bootstrap again.
+- `The base system tool`: the Linux bootstrap now needs `flock`, which
+  util-linux provides, and uses only `PATH` directories that other users
+  cannot change. It refuses a base tool whose file other users can change,
+  and names that file. Install the tool from your distribution, or fix the
+  ownership and permissions of the named file.
 - `found a duplicate key '='`: YAML reads a bare `=` key and a quoted `"="`
   key as the same key. Keep one.
 - `is not a valid property path`: `forEach`, `when`, parameter file paths
@@ -1014,8 +1067,9 @@ Find text from the message in the first column, then follow the link.
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |
 | `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
+| `requires a different Python` or `Site Ops needs Python 3.11 or newer` | v1.0.0b8 | [Python 3.11 or newer](#python-311-or-newer) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
-| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `The Site Ops tool is incomplete.`, `Keep: the other uv installation unchanged.`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `The Site Ops tool is incomplete.`, `is incomplete. Run`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `A parameter cannot be found that matches parameter name`, `Keep: the other uv installation unchanged.`, `belongs to another installation and is unchanged`, `Your user PATH is unchanged because adding`, `Another Site Ops installation is running`, `which an interrupted earlier installation can leave`, `The base system tool`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |
 | `Azure CLI 2.70.0 or newer is required` or `A required local tool is unavailable` | v1.0.0b7 | [Azure CLI and local tools](#azure-cli-and-local-tools) |
 | `Noninteractive deployment requires --yes` | v1.0.0b7 | [Deployment confirmation](#deployment-confirmation) |

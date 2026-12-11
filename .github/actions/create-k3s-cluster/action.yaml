@@ -76,7 +76,7 @@ runs:
         # INSTALL_K3S_EXEC defines the server args. The cluster-init argument makes this
         # the bootstrap node of a (single-node) HA-capable cluster.
         install_k3s() {
-          curl -sfL https://get.k3s.io \
+          curl -q -sfL https://get.k3s.io \
             | INSTALL_K3S_VERSION="${K3S_VERSION}" \
               INSTALL_K3S_EXEC="server --cluster-init --write-kubeconfig-mode=644" \
               sh -

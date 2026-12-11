@@ -325,6 +325,7 @@ def test_ado_unit_lane_requires_the_shared_native_linux_fixtures():
         ("SITEOPS_TEST_UV_PYTHON_ARCHIVE", "$fixtures/cpython.tar.gz"),
         ("SITEOPS_TEST_UV_MOVED_PYTHON_ARCHIVE", "$fixtures/cpython-moved.tar.gz"),
         ("SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE", "$fixtures/cpython-previous.tar.gz"),
+        ("SITEOPS_TEST_UV_END_OF_LIFE_PYTHON_ARCHIVE", "$fixtures/cpython-end-of-life.tar.gz"),
         ("SITEOPS_TEST_UV_PUBLISHED_PYTHON_ARCHIVE", "$fixtures/cpython-published.tar.gz"),
         ("SITEOPS_REQUIRE_LINUX_UV", "1"),
     ):
@@ -451,12 +452,12 @@ exit "$EXTRACT_EXIT"
          "EXTRACT_EXIT": str(extract)}, shell_options=(),
     )
     assert result.returncode == expected, result.stdout + result.stderr
-    # Two uv releases and four runtimes are downloaded, then both uv releases are extracted.
+    # Two uv releases and five runtimes are downloaded, then both uv releases are extracted.
     assert (tmp_path / "calls").read_text().splitlines() == (
         ["download"] if download else
-        ["download"] * 6 + ["digest"] if digest else
-        ["download"] * 6 + ["digest", "extract"] if extract else
-        ["download"] * 6 + ["digest", "extract", "extract"]
+        ["download"] * 7 + ["digest"] if digest else
+        ["download"] * 7 + ["digest", "extract"] if extract else
+        ["download"] * 7 + ["digest", "extract", "extract"]
     )
 
 

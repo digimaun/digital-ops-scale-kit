@@ -2,6 +2,7 @@
 
 import ast
 import builtins
+import errno
 import hashlib
 import json
 import os
@@ -30,19 +31,19 @@ import siteops_distribution as distribution  # noqa: E402
 
 def test_fixture_lock_generation_does_not_require_the_build_interpreter(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        native_bundle, "sys", SimpleNamespace(version_info=(3, 10), modules=sys.modules),
+        native_bundle, "sys", SimpleNamespace(version_info=(3, 11), modules=sys.modules),
     )
     original_import = builtins.__import__
 
     def import_without_toml(name, *args, **kwargs):
-        if name in {"tomllib", "tomli"}:
+        if name == "tomllib":
             raise ModuleNotFoundError(name)
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", import_without_toml)
     root, manifest = native_bundle.bundle_factory.__wrapped__(tmp_path, monkeypatch)(1)
     assert (root / "pylock.toml").is_file()
-    assert any(target.python == "3.10" for target in manifest.targets)
+    assert any(target.python == "3.11" for target in manifest.targets)
 
 
 def test_every_supported_target_selects_the_same_locked_wheels(bundle_factory):
@@ -64,7 +65,8 @@ def _platform_helpers(shell):
         )[1].split('release=""', 1)[0]
     return "\n".join(
         re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", script).group(0)
-        for name in ("Get-InstallerHelper", "Check-Payload")
+        for name in ("Get-InstallerHelper", "Invoke-Helper", "Get-RemovalCommand", "Fail-IncompleteTool",
+                     "Check-Payload", "Fail-Incomplete")
     )
 
 
@@ -87,13 +89,15 @@ def bundle(bundle_factory, tmp_path):
 
 
 @pytest.mark.parametrize("shell", ["bash", "powershell"])
-@pytest.mark.parametrize("altered", ["none", "wheel", "helper"])
+@pytest.mark.parametrize("altered", ["none", "wheel", "helper", "missing"])
 def test_packaged_payload_helper_executes_the_shared_admission(bundle, tmp_path, shell, altered):
     root, manifest, archive = bundle
     retained = tmp_path / "retained"
     shutil.copytree(root, retained)
     if altered == "wheel":
         (retained / manifest.application_wheel).write_bytes(b"changed wheel")
+    elif altered == "missing":
+        (retained / manifest.application_wheel).unlink()
     elif altered == "helper":
         (retained / "siteops-install.py").write_text("raise SystemExit('UNVERIFIED_HELPER_RAN')\n")
     body = _platform_helpers(shell)
@@ -108,7 +112,7 @@ def test_packaged_payload_helper_executes_the_shared_admission(bundle, tmp_path,
             f'python={shlex.quote(bash_path(Path(sys.executable)))}\n'
             + f"archive={shlex.quote(str(archive))}\nstaging={shlex.quote(str(helper_dir))}\n"
             + body + '\ninstaller_helper="$(extract_installer_helper)"\ncheck_payload '
-            + shlex.join(arguments),
+            + shlex.join(arguments) + ' || { status=$?; helper_failure >&2; exit "$status"; }',
             tmp_path, {},
         )
     else:
@@ -118,8 +122,8 @@ def test_packaged_payload_helper_executes_the_shared_admission(bundle, tmp_path,
         wrapper = tmp_path / "payload.ps1"
         wrapper.write_text(
             "$ErrorActionPreference = 'Stop'\n"
-            "function Fail([string]$message) { throw $message }\n"
-            "$python = $env:TEST_PYTHON\n" + body
+            "function Fail([string]$message) { [Console]::Error.WriteLine($message); exit 1 }\n"
+            "$python = $env:TEST_PYTHON\n$bundle = $env:TEST_RETAINED\n$download = $env:TEST_HELPER_DIR\n" + body
             + "\n$installerHelper = Get-InstallerHelper $env:TEST_ARCHIVE $env:TEST_HELPER_DIR\n"
             + "\nCheck-Payload @('admit', $env:TEST_ARCHIVE, $env:TEST_RETAINED, "
             + "'example/publisher', '" + manifest.source_sha + "', 'refs/heads/main')\n",
@@ -136,6 +140,11 @@ def test_packaged_payload_helper_executes_the_shared_admission(bundle, tmp_path,
     assert "UNVERIFIED_HELPER_RAN" not in result.stdout + result.stderr
     if altered == "none":
         assert manifest.version in result.stdout
+    elif altered == "missing":
+        # A bundle with missing files, as an interrupted earlier extraction leaves it, names its removal.
+        output = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 6 if shell == "bash" else f"Retained files in {retained} are incomplete" in output
+        assert "Remove that directory, then run this command again." in output
     else:
         assert "payload failed validation" in result.stderr
 
@@ -161,6 +170,113 @@ def test_authenticated_archive_admission_reuses_payload_validation(bundle, tmp_p
         admit(archive, destination, repository=manifest.repository,
               source_sha=manifest.source_sha, source_ref=manifest.source_ref)
     assert payload.read_bytes() == b"altered retained wheel"
+
+
+def _admit(archive, destination, manifest):
+    return distribution.admit_bundle(
+        archive, destination, repository=manifest.repository,
+        source_sha=manifest.source_sha, source_ref=manifest.source_ref,
+    )
+
+
+def test_an_interrupted_extraction_publishes_nothing_and_the_next_run_completes(bundle, tmp_path, monkeypatch):
+    _, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    destination = bundles / "selected"
+    original = os.open
+    created = []
+
+    def full_disk(path, flags, *arguments, **keywords):
+        if flags & os.O_EXCL:
+            if len(created) == 2:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            created.append(path)
+        return original(path, flags, *arguments, **keywords)
+
+    monkeypatch.setattr(distribution.os, "open", full_disk)
+    with pytest.raises(OSError):
+        _admit(archive, destination, manifest)
+    monkeypatch.undo()
+    assert len(created) == 2 and list(bundles.iterdir()) == []
+    assert _admit(archive, destination, manifest) == manifest
+    assert [path.name for path in bundles.iterdir()] == ["selected"]
+
+
+def test_the_empty_directory_a_bootstrap_creates_becomes_the_bundle(bundle, tmp_path):
+    _, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    destination = bundles / "selected"
+    destination.mkdir()
+    # The same directory, which keeps the owner the bootstrap gave it, now holds the bundle.
+    identity = os.stat(destination).st_ino
+    assert _admit(archive, destination, manifest) == manifest
+    assert os.stat(destination).st_ino == identity
+    assert [path.name for path in bundles.iterdir()] == ["selected"]
+
+
+def test_a_writer_that_finds_the_bundle_published_leaves_it_in_place(bundle, tmp_path, monkeypatch):
+    _, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    destination = bundles / "selected"
+    assert _admit(archive, destination, manifest) == manifest
+    original = os.rename
+
+    # Windows refuses to move a directory that the other writer is still verifying, so it is never moved.
+    def guarded(source, target, *arguments, **keywords):
+        assert Path(source) != destination, "The published bundle was moved."
+        return original(source, target, *arguments, **keywords)
+
+    monkeypatch.setattr(distribution.os, "rename", guarded)
+    with zipfile.ZipFile(archive) as package:
+        assert distribution._publish_bundle(package, distribution._zip_members(package), destination, manifest) is False
+    monkeypatch.undo()
+    assert [path.name for path in bundles.iterdir()] == ["selected"]
+    distribution.verify_payload(destination, manifest)
+
+
+def test_two_writers_publish_one_complete_bundle(bundle, tmp_path):
+    _, manifest, archive = bundle
+    helper = SCRIPTS / "siteops_distribution.py"
+    for attempt in range(20):
+        bundles = tmp_path / f"attempt-{attempt}"
+        bundles.mkdir()
+        command = [sys.executable, "-I", "-S", "-B", str(helper), "admit", str(archive), str(bundles / "selected"),
+                   manifest.repository, manifest.source_sha, manifest.source_ref]
+        writers = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                   for _ in range(2)]
+        results = [(writer.wait(timeout=60), *writer.communicate()) for writer in writers]
+        assert [code for code, _, _ in results] == [0, 0], results
+        # The writer that published second keeps the first one's bundle and removes its own staging.
+        assert [path.name for path in bundles.iterdir()] == ["selected"]
+        distribution.verify_payload(bundles / "selected", manifest)
+
+
+@pytest.mark.parametrize("change", ["missing", "altered"])
+def test_only_a_bundle_with_missing_files_names_the_removal_remedy(bundle, tmp_path, change):
+    root, manifest, archive = bundle
+    retained = tmp_path / "retained"
+    shutil.copytree(root, retained)
+    wheel = retained / manifest.application_wheel
+    if change == "missing":
+        wheel.unlink()
+    else:
+        wheel.write_bytes(b"x" * wheel.stat().st_size)
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-B", str(SCRIPTS / "siteops_distribution.py"), "admit", str(archive),
+         str(retained), manifest.repository, manifest.source_sha, manifest.source_ref],
+        capture_output=True, text=True, timeout=60,
+    )
+    if change == "missing":
+        assert result.returncode == 6
+        assert "Remove that directory, then run this command again." in result.stderr
+    else:
+        assert result.returncode == 1
+        assert "payload failed validation" in result.stderr
+    # A retained bundle is never rewritten in place.
+    assert wheel.exists() is (change == "altered")
 
 
 @pytest.mark.parametrize("fault", ["source", "traversal", "case-collision", "manifest", "payload"])
@@ -189,6 +305,8 @@ def test_archive_admission_refuses_before_publishing_content(bundle, tmp_path, f
               source_sha="b" * 40 if fault == "source" else manifest.source_sha,
               source_ref=manifest.source_ref)
     assert not (tmp_path / "outside").exists()
+    # Content that fails verification in staging is never published.
+    assert not destination.exists() and not list(tmp_path.glob("bundle-staging-*"))
 
 
 @pytest.fixture
@@ -922,7 +1040,7 @@ def test_packaged_native_install_and_replacement_use_the_verified_path(
                 f"python={shlex.quote(bash_path(Path(sys.executable)))}\n"
                 + f"archive={shlex.quote(str(archive))}\nstaging={shlex.quote(str(helper_dir))}\n"
                 + body + '\ninstaller_helper="$(extract_installer_helper)"\ncheck_payload '
-                + shlex.join(arguments),
+                + shlex.join(arguments) + ' || { status=$?; helper_failure >&2; exit "$status"; }',
                 tmp_path, environment,
             )
         powershell = shutil.which("powershell")
@@ -945,7 +1063,7 @@ def test_packaged_native_install_and_replacement_use_the_verified_path(
         wrapper.write_text(
             "$ErrorActionPreference = 'Stop'\n"
             "function Fail([string]$message) { throw $message }\n"
-            "$python = $env:TEST_PYTHON\n" + instrumented
+            "$python = $env:TEST_PYTHON\n$download = $env:TEST_HELPER_DIR\n" + instrumented
             + "\n$installerHelper = Get-InstallerHelper $env:TEST_ARCHIVE $env:TEST_HELPER_DIR\n"
             + "\n[IO.File]::WriteAllText($env:TEST_PHASE, 'checking-payload')\n"
             + "\nCheck-Payload @(" + ",".join(

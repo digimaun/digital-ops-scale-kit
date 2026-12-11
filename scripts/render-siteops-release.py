@@ -111,7 +111,7 @@ def bootstrap_commands(
         (Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash -ine '{powershell.sha256}') {{
       throw 'The bootstrap script differs from the reviewed release.'
     }}
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script `
+    & "$system\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
       -Release '{tag}' -SourceCommit '{commit}' `
       -Repository '{repository}' -SourceRef '{source_ref}' -Caller '{caller}'
     if ($LASTEXITCODE -ne 0) {{ throw 'Site Ops installation did not complete.' }}
@@ -248,7 +248,7 @@ def verified_bootstrap_commands(
         }}
       }}
     }}
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script `
+    & "$system\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
       -Release $tag -SourceCommit $sha `
       -Repository $repository -SourceRef $sourceRef -Caller '{caller}'
     if ($LASTEXITCODE -ne 0) {{ throw 'Site Ops installation did not complete.' }}
@@ -542,7 +542,7 @@ def render_summary(plan: dict[str, Any], notes: str, values: Mapping[str, str]) 
         ])
     if engine["bundle"]:
         matrix = json.loads(values["MATRIX"])
-        expected = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        expected = ["3.11", "3.12", "3.13", "3.14", "3.15"]
         columns = ("linux", "ubuntu-26.04", "windows", "windows-standard-user")
         if (
             not isinstance(matrix, list)

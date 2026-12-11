@@ -75,6 +75,7 @@ jobs:
           echo "##vso[task.setvariable variable=SITEOPS_TEST_UV_PYTHON_ARCHIVE]$fixtures/cpython.tar.gz"
           echo "##vso[task.setvariable variable=SITEOPS_TEST_UV_MOVED_PYTHON_ARCHIVE]$fixtures/cpython-moved.tar.gz"
           echo "##vso[task.setvariable variable=SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE]$fixtures/cpython-previous.tar.gz"
+          echo "##vso[task.setvariable variable=SITEOPS_TEST_UV_END_OF_LIFE_PYTHON_ARCHIVE]$fixtures/cpython-end-of-life.tar.gz"
           echo "##vso[task.setvariable variable=SITEOPS_TEST_UV_PUBLISHED_PYTHON_ARCHIVE]$fixtures/cpython-published.tar.gz"
           echo "##vso[task.setvariable variable=SITEOPS_REQUIRE_LINUX_UV]1"
         displayName: Prepare native Linux uv fixtures

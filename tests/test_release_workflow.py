@@ -72,7 +72,7 @@ def renderer():
 def qualification_matrix(state="passed", **cells):
     """Return the summary rows the distribution workflow emits, with optional (python, column) overrides."""
     rows = []
-    for version in ("3.10", "3.11", "3.12", "3.13", "3.14"):
+    for version in ("3.11", "3.12", "3.13", "3.14", "3.15"):
         limited = "n/a" if version != MANAGED_PYTHON_MINOR else state
         row = {"python": version, "linux": state, "ubuntu-26.04": limited, "windows": state,
                "windows-standard-user": limited}
@@ -1341,11 +1341,14 @@ def test_example_branch_candidate_is_allowed_only_as_a_dry_run(candidate, runner
 
 
 def test_dry_run_uses_completed_ci_jobs_without_waiting_for_its_own_run(candidate, runner):
+    # A job with a Python matrix runs once for each version, named after it.
     required_names = [
-        CI_WORKFLOW["jobs"][job]["name"]
+        CI_WORKFLOW["jobs"][job]["name"].replace("${{ matrix.python }}", python)
         for job in CI_WORKFLOW["jobs"]["release-preview"]["needs"]
         if job != "release-runner"
+        for python in CI_WORKFLOW["jobs"][job].get("strategy", {}).get("matrix", {}).get("python", [""])
     ]
+    assert "Unit Tests (3.11)" in required_names and "Unit Tests (3.15)" in required_names
     candidate["responses"][f"repos/{REPO}/actions/runs/42/attempts/1/jobs?per_page=100"] = {
         "status": 200, "body": {"jobs": [
             {"name": name, "conclusion": "success"} for name in required_names
@@ -1354,9 +1357,12 @@ def test_dry_run_uses_completed_ci_jobs_without_waiting_for_its_own_run(candidat
     result, output, _ = runner("review", "Require successful CI for the candidate", extra={"DRY_RUN": "true"})
     assert result.returncode == 0, result.stdout + result.stderr
     assert output["url"].endswith("/actions/runs/42")
-    candidate["responses"][f"repos/{REPO}/actions/runs/42/attempts/1/jobs?per_page=100"]["body"]["jobs"].pop()
-    result, _, _ = runner("review", "Require successful CI for the candidate", extra={"DRY_RUN": "true"})
-    assert result.returncode != 0
+    body = candidate["responses"][f"repos/{REPO}/actions/runs/42/attempts/1/jobs?per_page=100"]["body"]
+    jobs = body["jobs"]
+    for missing in required_names:
+        body["jobs"] = [job for job in jobs if job["name"] != missing]
+        result, _, _ = runner("review", "Require successful CI for the candidate", extra={"DRY_RUN": "true"})
+        assert result.returncode != 0, missing
 
 
 def test_dry_run_summary_stops_at_preview_without_approval_instructions(candidate, runner):
@@ -1374,7 +1380,7 @@ def test_dry_run_summary_stops_at_preview_without_approval_instructions(candidat
     assert summary.count(
         "| Python | Ubuntu 24.04 | Ubuntu 26.04 | Windows | Windows standard user |"
     ) == 1
-    assert "| 3.10 | passed | n/a | passed | n/a |" in summary
+    assert "| 3.15 | passed | n/a | passed | n/a |" in summary
     assert f"| {MANAGED_PYTHON_MINOR} | passed | passed | passed | passed |" in summary
     assert "| 3.11 | passed | n/a | passed | n/a |" in summary
     assert "Download the attested release assets" in summary
@@ -1727,24 +1733,35 @@ gh() { echo 'Unexpected authentication operation.' >&2; return 98; }
     assert not list(tmp_path.glob("tmp.*/siteops-bootstrap.sh"))
 
 
-def _system_tool_doubles(tmp_path, command, *, curl, icacls='& "$env:SystemRoot\\System32\\icacls.exe" @args'):
-    """Answer the command's `curl.exe` and `icacls.exe` from doubles in a stand-in system directory.
+# Records the bootstrap invocation and answers as the installer would.
+_POWERSHELL_DOUBLE = r"""
+ConvertTo-Json -InputObject @($args | ForEach-Object { [string]$_ }) |
+    Set-Content -LiteralPath $env:BOOTSTRAP_ARGS -Encoding UTF8
+$global:LASTEXITCODE = if ($env:CASE -eq 'installer-failed') { 7 } else { 0 }
+"""
 
-    The command must take both from the Windows system directory. A function
+
+def _system_tool_doubles(tmp_path, command, *, curl, icacls='& "$env:SystemRoot\\System32\\icacls.exe" @args'):
+    """Answer the command's `curl.exe`, `icacls.exe` and `powershell.exe` from doubles in a stand-in system directory.
+
+    The command must take each from the Windows system directory. A function
     with the same name, which a lookup through the session would find first,
     fails the run if it is used.
     """
     system = tmp_path / "system32"
-    system.mkdir()
+    (system / "WindowsPowerShell" / "v1.0").mkdir(parents=True)
     (system / "curl.exe.ps1").write_text(curl, encoding="utf-8")
     (system / "icacls.exe.ps1").write_text(icacls, encoding="utf-8")
+    (system / "WindowsPowerShell" / "v1.0" / "powershell.exe.ps1").write_text(_POWERSHELL_DOUBLE, encoding="utf-8")
     selection = "$system = [Environment]::SystemDirectory\n"
     assert command.count(selection) == 1
     assert '& "$system\\curl.exe" -q ' in command and '& "$system\\icacls.exe" $download ' in command
+    assert '& "$system\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile ' in command
     lookups = (
         "function curl.exe { throw 'Unexpected PATH lookup.' }\n"
         "function icacls { throw 'Unexpected PATH lookup.' }\n"
         "function icacls.exe { throw 'Unexpected PATH lookup.' }\n"
+        "function powershell.exe { throw 'Unexpected PATH lookup.' }\n"
     )
     return system, lookups + command.replace(selection, "$system = $env:TEST_SYSTEM\n")
 
@@ -1772,11 +1789,6 @@ if ($env:CASE -eq 'acl-failed') { $global:LASTEXITCODE = 5 } else { & "$env:Syst
 """)
     wrapper = tmp_path / "entry.ps1"
     wrapper.write_text(r"""
-function powershell.exe {
-    ConvertTo-Json -InputObject @($args | ForEach-Object { [string]$_ }) |
-        Set-Content -LiteralPath $env:BOOTSTRAP_ARGS
-    $global:LASTEXITCODE = if ($env:CASE -eq 'installer-failed') { 7 } else { 0 }
-}
 function uv { throw 'Unexpected manager invocation.' }
 function pipx { throw 'Unexpected legacy manager invocation.' }
 function gh { throw 'Unexpected authentication operation.' }
@@ -2085,11 +2097,6 @@ function gh.exe {
     elseif ($env:CASE -ne 'no-output') { Get-Content -LiteralPath $env:OBSERVATIONS -Raw }
     $global:LASTEXITCODE = 0
 }
-function powershell.exe {
-    ConvertTo-Json -InputObject @($args | ForEach-Object { [string]$_ }) |
-        Set-Content -LiteralPath $env:BOOTSTRAP_ARGS -Encoding UTF8
-    $global:LASTEXITCODE = if ($env:CASE -eq 'installer-failed') { 7 } else { 0 }
-}
 function uv { throw 'Unexpected manager invocation.' }
 function pipx { throw 'Unexpected legacy manager invocation.' }
 function bash { throw 'Unexpected shell invocation.' }
@@ -2189,8 +2196,8 @@ def test_installation_guides_name_the_rendered_release_note_labels(verified_note
             assert "### 1. Install Site Ops and approve the official source" in readme
         else:
             assert "### Bootstrap from HTTPS" in (ROOT / "docs" / "install-siteops.md").read_text(encoding="utf-8")
-    assert 'bash siteops-bootstrap.sh --release "<release>" --enroll-source official' in readme
-    assert r"-File .\siteops-bootstrap.ps1" in readme
+    assert 'bash "$script" --release "<release>" --enroll-source official' in readme
+    assert "-File $script" in readme
     assert '-Release "<release>" -EnrollSource official' in readme
     assert VERIFIED in verified_notes
     for label in ("Install Site Ops", "Verify the script before it runs"):
@@ -2223,9 +2230,12 @@ def test_summary_nests_markdown_headings_without_changing_published_notes(
 
 
 @pytest.mark.parametrize("matrix", [
-    "[]", "{}", '[null]', '[{"python":"3.10"}]',
+    "[]", "{}", '[null]', '[{"python":"3.11"}]',
     json.dumps([{"python": version, "linux": "passed", "windows": "passed"}
-                for version in ("3.10", "3.11", "3.12", "3.13", "3.14")]),
+                for version in ("3.11", "3.12", "3.13", "3.14", "3.15")]),
+    # The 3.10 cell that earlier releases qualified is no longer a target.
+    json.dumps([{"python": version, "linux": "passed", "ubuntu-26.04": "n/a", "windows": "passed",
+                 "windows-standard-user": "n/a"} for version in ("3.10", "3.11", "3.12", "3.13", "3.14")]),
 ])
 def test_invalid_rendering_inputs_leave_existing_summary_unchanged(candidate, runner, matrix):
     _render_install_notes(candidate, runner)
@@ -2243,7 +2253,7 @@ def test_invalid_rendering_inputs_leave_existing_summary_unchanged(candidate, ru
 @pytest.mark.parametrize(("cells", "valid"), [
     ({MANAGED_PYTHON_MINOR: {"windows-standard-user": "failed", "ubuntu-26.04": "not-run"}}, True),
     ({"3.12": {"ubuntu-26.04": "passed"}}, False),
-    ({"3.10": {"windows-standard-user": "unknown"}}, False),
+    ({"3.15": {"windows-standard-user": "unknown"}}, False),
     ({MANAGED_PYTHON_MINOR: {"windows-standard-user": "n/a"}}, False),
     ({MANAGED_PYTHON_MINOR: {"ubuntu-26.04": "n/a"}}, False),
     ({"3.11": {"ubuntu-26.04": "passed"}}, False),

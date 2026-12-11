@@ -33,6 +33,9 @@ MANAGED_PYTHON_MINOR = MANAGED_PYTHON.rpartition(".")[0]
 MOVED_PYTHON = "3.11.18"
 # The runtime that v1.0.0b7 bootstraps provisioned, which existing installations keep.
 PREVIOUS_PYTHON = "3.11.16"
+# A v1.0.0b7 bootstrap installation can be bound to uv-managed CPython 3.10, which uv 0.12.20 provides as
+# this release. A rerun moves it to the pinned runtime.
+END_OF_LIFE_PYTHON = "3.10.21"
 # The runtime the published Site Ops setup installs.
 PUBLISHED_PYTHON = "3.14.7"
 LINUX_PYTHON_SHA256 = "5fb0ad8fb10728de5e0edc7d70b816263cbeed6760cea9d0bcd9846fd2039589"
@@ -41,6 +44,8 @@ LINUX_MOVED_PYTHON_SHA256 = "7fd4150a294393de06f419a5b4f4b76ade73ca6f8e976efc336
 LINUX_MOVED_PYTHON_SIZE = 30822444
 LINUX_PREVIOUS_PYTHON_SHA256 = "68c6739376b65258dee5058ccf6777232fe38d31a578965ae8bda327ec7da3a8"
 LINUX_PREVIOUS_PYTHON_SIZE = 30778566
+LINUX_END_OF_LIFE_PYTHON_SHA256 = "d2aca34b88f07ca8de6b08c65ca87b67cb4f94dbfca55c74aceadbeea1890712"
+LINUX_END_OF_LIFE_PYTHON_SIZE = 29303875
 LINUX_PUBLISHED_PYTHON_SHA256 = "bd0d0568ccded07bbf1c87727230dc5dd0187e706a87da23c4de78388a229b78"
 LINUX_PUBLISHED_PYTHON_SIZE = 36237838
 LINUX_UV_ARCHIVE_SHA256 = "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"

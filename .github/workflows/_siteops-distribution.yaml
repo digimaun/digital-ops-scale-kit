@@ -499,7 +499,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         account: [runner]
         include:
           - os: ubuntu-26.04
@@ -903,7 +903,7 @@ jobs:
 
           owned, minor, platform = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
           root = owned / "python"
-          if not re.fullmatch(r"3\.(10|11|12|13|14)", minor):
+          if not re.fullmatch(r"3\.(11|12|13|14|15)", minor):
               raise SystemExit("::error::The qualification cell has an invalid Python version.")
           pattern = re.compile(
               r"cpython-" + re.escape(minor) + r"\.[0-9]+-"
@@ -1838,7 +1838,7 @@ jobs:
 
 
           # Every cell the qualify matrix declares. Any other qualification job fails the summary.
-          pythons = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+          pythons = ["3.11", "3.12", "3.13", "3.14", "3.15"]
           columns = ["linux", "ubuntu-26.04", "windows", "windows-standard-user"]
           expected = {
               f"Qualify bundle ({runner}, Python {python})": (python, column)

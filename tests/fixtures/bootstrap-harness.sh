@@ -32,6 +32,10 @@ previous_version=3.11.16
 # A rerun moves those installations to this patch release of the same minor version.
 moved_version=3.11.18
 previous_uv_sha=b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246
+# An installation that bootstrap made can be bound to uv-managed CPython 3.10, which uv 0.12.20 provides
+# as this release, from a release that still carried wheels for it. A rerun moves it to the pinned runtime.
+end_of_life_version=3.10.21
+legacy=(--release siteops/v1.0.0b0 --source-commit "$(printf 'c%.0s' {1..40})" --yes)
 first=(--release siteops/v1.0.0b1 --source-commit "$(printf 'a%.0s' {1..40})" --yes)
 second=(--release siteops/v1.0.0b2 --source-commit "$(printf 'b%.0s' {1..40})" --yes)
 first_version=1.0.0b1+build.1.1.gaaaaaaaaaaaa
@@ -59,7 +63,7 @@ mkdir -p "$logs" "$doubles" "$system" "$root/tmp" "$root/homes" "$root/inject/si
 : > "$logs/mirror"
 : > "$logs/rejected"
 : > "$logs/siteops"
-for tool in bash cat chmod cmp cp cut env find getconf gzip head id mkdir mktemp mv readlink rm \
+for tool in bash cat chmod cmp cp cut env find flock getconf gzip head id ln mkdir mktemp mv readlink rm \
     sha256sum stat tar tee timeout uname wc; do
   ln -s "$(command -v "$tool")" "$system/$tool"
 done
@@ -87,6 +91,10 @@ for ((index = 1; index <= $#; index++)); do
 done
 target="${!#}"
 printf '%s\n' "$target" >> "$TEST_LOGS/curl"
+if [[ -n "${TEST_PAUSE:-}" && "$target" == */siteops-install.zip ]]; then
+  printf '%s\n' "$PPID" > "$TEST_PAUSE.partial" && mv -- "$TEST_PAUSE.partial" "$TEST_PAUSE"
+  sleep 60
+fi
 [[ " $* " == *" --proto =https "* && " $* " == *" --tlsv1.2 "* &&
    " $* " == *" --max-filesize "* && -n "$output" ]] ||
   { echo "curl unbounded $target" >> "$TEST_LOGS/rejected"; exit 98; }
@@ -94,6 +102,9 @@ release=https://github.com/example/publisher/releases/download
 case "$target" in
   "$release/siteops%2Fv1.0.0b1/siteops-install.zip") cp -- "$TEST_BUNDLE_ARCHIVE" "$output" ;;
   "$release/siteops%2Fv1.0.0b2/siteops-install.zip") cp -- "$TEST_REPLACEMENT_ARCHIVE" "$output" ;;
+  "$release/siteops%2Fv1.0.0b0/siteops-install.zip")
+    [[ -f "${TEST_LEGACY_ARCHIVE:-}" ]] || exit 22
+    cp -- "$TEST_LEGACY_ARCHIVE" "$output" ;;
   "$release/siteops%2Fv1.2.3/siteops-install.zip") cp -- "$TEST_REFERENCED_ARCHIVE" "$output" ;;
   "$release/v1.0.0b7/siteops-install.zip") cp -- "$TEST_BUNDLE_ARCHIVE" "$output" ;;
   "$release/v1.0.0b"[78]/siteops-engine.json)
@@ -103,7 +114,7 @@ case "$target" in
     printf 'opaque reference proof\n' > "$output" ;;
   "$release/siteops%2Fv1.2.3/siteops-install.zip.attestation.jsonl"|"$release/v1.0.0b7/siteops-install.zip.attestation.jsonl")
     printf 'opaque proof\n' > "$output" ;;
-  "$release/siteops%2Fv1.0.0b"[12]/siteops-install.zip.attestation.jsonl)
+  "$release/siteops%2Fv1.0.0b"[012]/siteops-install.zip.attestation.jsonl)
     printf 'opaque proof\n' > "$output" ;;
   https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz)
     cp -- "$TEST_UV_ARCHIVE" "$output"
@@ -241,16 +252,41 @@ fi
 run_bootstrap() {
   local label="$1"
   shift
-  env -i HOME="$HOME" PATH="$bootstrap_path" TMPDIR="$root/tmp" LC_ALL=C \
+  ${launcher[@]+"${launcher[@]}"} env -i HOME="$HOME" PATH="$bootstrap_path" TMPDIR="$root/tmp" LC_ALL=C \
     SSL_CERT_FILE="$tls/ca.pem" UV_PYTHON_INSTALL_MIRROR="$mirror_url" \
     PYTHONPATH="$root/inject" TEST_LOGS="$logs" TEST_SITEOPS_LOG="$logs/siteops" \
     TEST_BUNDLE_ARCHIVE="$TEST_BUNDLE_ARCHIVE" TEST_REPLACEMENT_ARCHIVE="$TEST_REPLACEMENT_ARCHIVE" \
+    TEST_LEGACY_ARCHIVE="${TEST_LEGACY_ARCHIVE:-}" \
     TEST_REFERENCED_ARCHIVE="${TEST_REFERENCED_ARCHIVE:-}" TEST_REFERENCE_ROOT="$reference_root" \
     TEST_REFERENCE_VERIFY="${reference_verify:-true}" TEST_NO_REFERENCE="${no_reference:-0}" \
     TEST_UV_ARCHIVE="$TEST_UV_ARCHIVE" TEST_PREVIOUS_UV_ARCHIVE="${TEST_PREVIOUS_UV_ARCHIVE:-}" \
     TEST_VERIFY="${verify:-true}" \
-    TEST_OLD_GH="${old_gh:-0}" TEST_TAMPER_UV="${tamper_uv:-0}" TEST_GETENT="${getent_mode:-}" "${extra[@]}" \
+    TEST_OLD_GH="${old_gh:-0}" TEST_TAMPER_UV="${tamper_uv:-0}" TEST_GETENT="${getent_mode:-}" \
+    TEST_PAUSE="${pause:-}" "${extra[@]}" \
     bash "$bootstrap" --repository example/publisher "$@" > "$logs/$label.out" 2>&1
+}
+# Starts a run in its own process group, waits until it pauses in the bundle download, then sends
+# the signal to the whole group, as Ctrl+C or a closed terminal does.
+interrupted() {
+  local label="$1" signal="$2" run group
+  shift 2
+  rm -f -- "$root/paused"
+  launcher=(setsid)
+  pause="$root/paused" run_bootstrap "$label" "$@" &
+  run=$!
+  launcher=()
+  for _ in $(seq 600); do [[ -s "$root/paused" ]] && break; sleep 0.1; done
+  [[ -s "$root/paused" ]] || die "$label did not reach its download."
+  group="$(< "$root/paused")"
+  kill -s "$signal" -- "-$group"
+  if wait "$run"; then cat "$logs/$label.out" >&2; die "$label succeeded after SIG$signal."; fi
+  for _ in $(seq 100); do kill -0 -- "-$group" 2>/dev/null || break; sleep 0.1; done
+}
+# Retained files outside staging, apart from the lock and the empty stores a stopped run may create.
+retained_state() {
+  find "$data" -mindepth 1 -not -path "$data/install-staging" -not -path "$data/install-staging/*" \
+    -not -path "$data/install.lock" -not -path "$data/install-downloads" -not -path "$data/bundles" \
+    -not -path "$data/tools" -not -path "$data/tools/uv" -print | sort
 }
 succeeds() {
   local label="$1"
@@ -299,6 +335,93 @@ PY
   [[ "$(stat -c %a "$1/check")" == 646 ]] || die "The inherited access fixture did not override the umask."
   rm -- "$1/check"
 }
+scenario_concurrent() {
+  local downloads
+  fresh_home concurrent
+  succeeds concurrent-first "${first[@]}"
+  mkdir -m 0700 -- "$data/install-staging/held-run"
+  # Another installation for this account holds the lock, as flock does for each run.
+  exec 8>> "$data/install.lock"
+  flock -n 8 || die "The harness could not take the install lock."
+  downloads="$(count "$logs/curl")"
+  refuses concurrent-held \
+    "Another Site Ops installation is running for this account. Wait for it to finish, then run this command again." \
+    "${first[@]}"
+  [[ "$(count "$logs/curl")" == "$downloads" && -d "$data/install-staging/held-run" ]] ||
+    die "A run that found the lock held changed installation state."
+  exec 8>&-
+  succeeds concurrent-released "${first[@]}"
+  [[ ! -e "$data/install-staging/held-run" ]] || die "Staging that no run holds was not removed."
+}
+scenario_interrupt() {
+  local signal before
+  fresh_home interrupt
+  for signal in INT HUP; do
+    interrupted "interrupt-$signal" "$signal" "${first[@]}"
+    # The EXIT trap removes this run's staging, and nothing was retained.
+    [[ -z "$(find "$data/install-staging" -mindepth 1 -print -quit)" && -z "$(retained_state)" ]] ||
+      die "SIG$signal left staging or retained files: $(retained_state)"
+  done
+  interrupted interrupt-KILL KILL "${first[@]}"
+  [[ -n "$(find "$data/install-staging" -mindepth 1 -print -quit)" && -z "$(retained_state)" ]] ||
+    die "SIGKILL changed retained files: $(retained_state)"
+  # The next run takes the lock the killed run held and removes the staging it left.
+  succeeds interrupt-rerun "${first[@]}"
+  [[ -z "$(find "$data/install-staging" -mindepth 1 -print -quit)" ]] ||
+    die "Staging left by the killed run was not removed."
+  [[ "$(installed_version "$bin")" == "siteops $first_version" ]] || die "The rerun did not install."
+  before="$(retained_state)"
+  interrupted interrupt-again KILL "${second[@]}" --replace
+  [[ "$(retained_state)" == "$before" ]] || die "An interrupted reinstallation changed retained files."
+}
+scenario_legacy_partial() {
+  local message="are incomplete, which an interrupted earlier installation can leave. Remove that directory, then run this command again."
+  local cache bundle
+  fresh_home legacy-partial
+  succeeds legacy-first "${first[@]}"
+  # An interrupted earlier release could leave any retained directory with only some of its files.
+  head -c 4096 -- "$data/tools/uv/0.13.14/uv" > "$root/partial-uv"
+  cat -- "$root/partial-uv" > "$data/tools/uv/0.13.14/uv"
+  refuses legacy-uv "Retained files in $data/tools/uv/0.13.14 $message" "${first[@]}"
+  rm -rf -- "$data/tools/uv/0.13.14"
+  succeeds legacy-uv-removed "${first[@]}"
+  cache="$(find "$data/install-downloads" -mindepth 1 -maxdepth 1 -type d)"
+  rm -- "$cache/siteops-install.zip.attestation.jsonl"
+  refuses legacy-download "Retained files in $cache $message" "${first[@]}"
+  rm -rf -- "$cache"
+  succeeds legacy-download-removed "${first[@]}"
+  bundle="$(find "$data/bundles" -mindepth 1 -maxdepth 1 -type d)"
+  find "$bundle/wheels" -type f -name '*.whl' -print -quit | xargs rm --
+  refuses legacy-bundle "Retained files in $bundle $message" "${first[@]}"
+  rm -rf -- "$bundle"
+  succeeds legacy-bundle-removed "${first[@]}"
+  [[ "$(installed_version "$bin")" == "siteops $first_version" ]] || die "The repaired installation is not selected."
+}
+scenario_path() {
+  fresh_home path
+  # A base tool whose link resolves into a directory other users can change is refused before it runs.
+  mkdir -m 0755 -- "$root/linked-tools"
+  mkdir -p -- "$root/shared-target"
+  chmod 0777 -- "$root/shared-target"
+  planted "$root/shared-target/stat" "$root/stat-ran"
+  ln -s -- "$root/shared-target/stat" "$root/linked-tools/stat"
+  bootstrap_path="$doubles:$root/linked-tools:$system"
+  refuses group-writable-tool \
+    "The base system tool stat at $root/shared-target/stat must be owned by an administrator or the current user and protected from other users." \
+    "${first[@]}"
+  [[ ! -e "$root/stat-ran" && ! -s "$logs/curl" && ! -e "$data" ]] ||
+    die "An unadmitted base tool ran, or the refused run changed installation state."
+  # A directory whose canonical path holds a colon, or that other users can write, never joins PATH.
+  mkdir -m 0755 -- "$root/colon:bin" "$root/open-tools"
+  chmod 0777 -- "$root/open-tools"
+  ln -s -- "$root/colon:bin" "$root/colon-link"
+  planted "$root/colon:bin/stat" "$root/colon-ran"
+  planted "$root/open-tools/cat" "$root/open-ran"
+  bootstrap_path="$doubles:$root/colon-link:$root/open-tools:$system"
+  succeeds colon-bin "${first[@]}"
+  [[ ! -e "$root/colon-ran" && ! -e "$root/open-ran" ]] || die "A tool from an untrusted PATH entry ran."
+  [[ "$(installed_version "$bin")" == "siteops $first_version" ]] || die "The narrowed PATH run did not install."
+}
 scenario_journey() {
   local receipt identity second_bundle downloads
   fresh_home journey
@@ -326,7 +449,7 @@ scenario_journey() {
   ! grep -q '127\.0\.0\.1' "$logs/install.out" || die "Runtime source details were printed."
   [[ "$(find "$data/install-downloads" -type f | wc -l)" == 2 ]] ||
     die "The authenticated release was not retained."
-  "$real_python" -I - "$logs/siteops" <<'PY' || die "Source enrollment used unexpected inputs."
+  "$real_python" -I - "$logs/siteops" "$bin" <<'PY' || die "Source enrollment used unexpected inputs."
 import json
 import sys
 
@@ -334,11 +457,36 @@ records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
 enrollments = [item for item in records if item["arguments"][:2] == ["source", "enroll"]]
 assert len(enrollments) == 1
 assert enrollments[0]["arguments"] == ["source", "enroll", "demo", "--source", "github:example/publisher"]
+# The command directory never comes first on the PATH that enrollment searches.
+assert sys.argv[2] not in enrollments[0]["path"].split(":")
 assert not any(item["arguments"][:1] == ["--trust-policy"] for item in records)
-assert all(item["python"] == [] for item in records)
+# Only the bootstrap's bytecode settings reach Site Ops, never an inherited Python setting.
+assert all(item["python"] == ["PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"] for item in records)
 PY
   [[ ! -e "$root/inject-ran" ]] || die "Inherited Python paths reached the installed command."
+  grep -qxF "Site Ops installation: Retained files: $data, reused by the next run." "$logs/install.out" &&
+    grep -qxF "Site Ops installation: To remove Site Ops, run: '$data/tools/uv/0.13.14/uv' tool uninstall siteops" \
+      "$logs/install.out" || die "The installation did not name its retained files and removal command."
 
+  # A tampered .pyc beside a verified source, with that source's size and time, never runs.
+  "$tools/siteops/bin/python" -I - "$tools/siteops/lib/python$python_minor/site-packages/siteops/__init__.py" \
+    "$first_version" <<'PY' || die "The tampered bytecode could not be planted."
+import importlib.util
+import os
+import pathlib
+import py_compile
+import sys
+
+package, version = pathlib.Path(sys.argv[1]), sys.argv[2]
+original = package.stat()
+tampered = package.parent.parent / "tampered-source.py"
+tampered.write_bytes(package.read_bytes().replace(version.encode(), b"9" * len(version)))
+os.utime(tampered, ns=(original.st_atime_ns, original.st_mtime_ns))
+py_compile.compile(str(tampered), cfile=importlib.util.cache_from_source(str(package)), doraise=True)
+tampered.unlink()
+PY
+  [[ "$(env -i PATH="$system" "$tools/siteops/bin/python" -I -c 'import siteops; print(siteops.__version__)')" == \
+     "${first_version//?/9}" ]] || die "The planted bytecode does not run without a prefix."
   receipt="$(sha256sum < "$tools/siteops/uv-receipt.toml")"
   identity="$(stat -c %i "$tools/siteops/pyvenv.cfg")"
   succeeds repeat "${first[@]}"
@@ -387,6 +535,22 @@ PY
     die "Reinstallation did not reuse the retained release and runtime."
   [[ "$(installed_version "$bin")" == "siteops $second_version" ]] ||
     die "Reinstallation exposed another build."
+}
+scenario_enrollment() {
+  local downloads
+  fresh_home enrollment
+  extra=(TEST_ENROLL_FAIL=1)
+  refuses enroll-failure \
+    "Site Ops $first_version is installed, but source demo was not enrolled. Run siteops source enroll demo --source github:example/publisher to retry." \
+    "${first[@]}" --enroll-source demo
+  extra=()
+  # The installation and its retained files stay, so the next run downloads nothing.
+  [[ "$(installed_version "$bin")" == "siteops $first_version" ]] || die "A failed enrollment removed the installation."
+  [[ "$(find "$data/install-downloads" -type f | wc -l)" == 2 ]] ||
+    die "The release was not retained before enrollment."
+  downloads="$(count "$logs/curl")"
+  succeeds enroll-retry "${first[@]}" --enroll-source demo
+  [[ "$(count "$logs/curl")" == "$downloads" ]] || die "The retry downloaded the release again."
 }
 scenario_root() {
   local private
@@ -470,8 +634,9 @@ scenario_storage() {
   fresh_home storage-staging
   mkdir "$root/inherited"
   inherit_open_access "$root/inherited"
-  mkdir -p "$data/install-staging/run.stale" "$data/install-staging/run.live"
-  chmod 0700 "$data" "$data/install-staging" "$data/install-staging/run.stale" "$data/install-staging/run.live"
+  # A run holds the install lock, so staging that an earlier run left is removed, however recent.
+  mkdir -p "$data/install-staging/run.stale" "$data/install-staging/run.recent"
+  chmod 0700 "$data" "$data/install-staging" "$data/install-staging/run.stale" "$data/install-staging/run.recent"
   touch -d '2 days ago' "$data/install-staging/run.stale"
   extra=(TMPDIR="$root/inherited")
   succeeds inherited-temp "${first[@]}" --enroll-source demo
@@ -479,8 +644,8 @@ scenario_storage() {
     die "Private staging did not install the selected build."
   [[ -z "$(find "$root/inherited" -mindepth 1 -print -quit)" ]] ||
     die "The temporary directory was used for staging."
-  [[ "$(find "$data/install-staging" -mindepth 1)" == "$data/install-staging/run.live" ]] ||
-    die "Staging remained, stale staging was kept, or live staging was removed."
+  [[ -z "$(find "$data/install-staging" -mindepth 1 -print -quit)" ]] ||
+    die "Staging remained after the run, or staging that an earlier run left was kept."
   [[ "$(find "$data/install-downloads" -type f -perm 600 | wc -l)" == 2 ]] ||
     die "The retained release is not owner-only."
   extra=(TMPDIR="$root/open")
@@ -560,7 +725,7 @@ scenario_tools() {
   planted "$bin/uv" "$root/occupied-ran"
   cp -- "$bin/uv" "$root/occupant"
   succeeds occupied "${first[@]}"
-  grep -qF "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy." "$logs/occupied.out" ||
+  grep -qF "uv maintenance command: $bin/uv belongs to another installation and is unchanged. Use $data/tools/uv/0.13.14/uv for uv tool uninstall siteops." "$logs/occupied.out" ||
     die "An occupied maintenance location was not reported."
   [[ ! -e "$root/occupied-ran" ]] && cmp -s -- "$bin/uv" "$root/occupant" ||
     die "An unrelated maintenance uv was executed or replaced."
@@ -572,7 +737,7 @@ scenario_tools() {
   mkdir -p "$bin"
   ln -s "$root/link-target/uv" "$bin/uv"
   succeeds occupied-link "${first[@]}"
-  grep -qF "Keep: the other uv installation unchanged." "$logs/occupied-link.out" ||
+  grep -qF "uv maintenance command: $bin/uv belongs to another installation and is unchanged." "$logs/occupied-link.out" ||
     die "A linked maintenance location was not reported."
   [[ ! -e "$root/link-ran" && "$(readlink "$bin/uv")" == "$root/link-target/uv" ]] &&
     cmp -s -- "$root/link-target/uv" "$root/link-occupant" ||
@@ -582,7 +747,7 @@ scenario_tools() {
   cp -- "$root/seed/uv" "$bin/uv"
   chmod 0755 "$bin/uv"
   succeeds occupied-pinned "${first[@]}"
-  ! grep -qF "Keep: the other uv installation unchanged." "$logs/occupied-pinned.out" ||
+  ! grep -qF "belongs to another installation and is unchanged" "$logs/occupied-pinned.out" ||
     die "The pinned maintenance uv was reported as another installation."
   [[ "$(sha256sum < "$bin/uv" | cut -d ' ' -f 1)" == "$uv_sha" ]] || die "The pinned maintenance uv changed."
 }
@@ -656,6 +821,19 @@ uninstall() {
   env -i HOME="$HOME" PATH="$system" "$bin/uv" tool uninstall siteops --no-config \
     > "$logs/$1.out" 2>&1 || die "Stock uv could not remove Site Ops."
 }
+# The emulated v1.0.0b7 bootstrap differs by its uv and runtime pins, as the released one does.
+emulate_previous_bootstrap() {
+  local pinned="$1" output="$2"
+  sed -e "s/^  local pinned=$python_version\$/  local pinned=$pinned/" \
+    -e "s/0\.13\.14/0.12.20/g; s/$uv_sha/$previous_uv_sha/; s/\b39917176\b/50437584/" \
+    -e "s/\b17687260\b/19827214/g" \
+    -e "s/7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595/6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f/" \
+    "$bootstrap" > "$output"
+  grep -qxF "  local pinned=$pinned" "$output" &&
+    [[ "$(grep -c "$previous_uv_sha\|50437584\|19827214\|6590717592ace991" "$output")" == 5 ]] &&
+    ! grep -q "0\.13\.14\|$uv_sha\|39917176\|17687260\|7102a7a8" "$output" ||
+    die "The previous bootstrap could not be emulated."
+}
 scenario_previous() {
   local configuration identity mirrored mirror_path
   [[ -f "${TEST_PREVIOUS_PYTHON_ARCHIVE:-}" && -f "${TEST_PREVIOUS_UV_ARCHIVE:-}" &&
@@ -663,16 +841,7 @@ scenario_previous() {
   cp -- "$TEST_PREVIOUS_PYTHON_ARCHIVE" \
     "$root/mirror/20260924/cpython-$previous_version+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
   mirror_path="$root/mirror/20261201/cpython-$moved_version+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-  # The emulated v1.0.0b7 bootstrap differs by its uv and runtime pins, as the released one does.
-  sed -e "s/^  local pinned=$python_version\$/  local pinned=$previous_version/" \
-    -e "s/0\.13\.14/0.12.20/g; s/$uv_sha/$previous_uv_sha/; s/\b39917176\b/50437584/" \
-    -e "s/\b17687260\b/19827214/g" \
-    -e "s/7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595/6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f/" \
-    "$bootstrap" > "$root/previous-bootstrap.sh"
-  grep -qxF "  local pinned=$previous_version" "$root/previous-bootstrap.sh" &&
-    [[ "$(grep -c "$previous_uv_sha\|50437584\|19827214\|6590717592ace991" "$root/previous-bootstrap.sh")" == 5 ]] &&
-    ! grep -q "0\.13\.14\|$uv_sha\|39917176\|17687260\|7102a7a8" "$root/previous-bootstrap.sh" ||
-    die "The previous bootstrap could not be emulated."
+  emulate_previous_bootstrap "$previous_version" "$root/previous-bootstrap.sh"
   fresh_home previous
   bootstrap="$root/previous-bootstrap.sh" succeeds previous-install "${first[@]}"
   [[ "$(count "$logs/mirror")" == 1 ]] && binding "$previous_version" &&
@@ -742,6 +911,41 @@ scenario_previous() {
   uninstall previous-final-uninstall
   succeeds new-after-previous "${first[@]}"
   binding "$python_version" || die "A new installation did not use the pinned runtime."
+}
+scenario_end_of_life() {
+  local configuration mirrored
+  [[ -f "${TEST_END_OF_LIFE_PYTHON_ARCHIVE:-}" && -f "${TEST_PREVIOUS_UV_ARCHIVE:-}" &&
+     -f "${TEST_LEGACY_ARCHIVE:-}" ]] ||
+    die "The previous uv, the CPython $end_of_life_version archive and the legacy bundle are required."
+  cp -- "$TEST_END_OF_LIFE_PYTHON_ARCHIVE" \
+    "$root/mirror/20260924/cpython-$end_of_life_version+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+  emulate_previous_bootstrap "$end_of_life_version" "$root/end-of-life-bootstrap.sh"
+  fresh_home end-of-life
+  bootstrap="$root/end-of-life-bootstrap.sh" succeeds end-of-life-install "${legacy[@]}"
+  binding "$end_of_life_version" && grep -qxF "uv = 0.12.20" "$tools/siteops/pyvenv.cfg" ||
+    die "The emulated bootstrap did not install on CPython $end_of_life_version."
+  configuration="$(sha256sum < "$tools/siteops/pyvenv.cfg")"
+
+  # Site Ops needs Python 3.11 or newer, so a pinned runtime that cannot be installed stops the run
+  # with its cause, rather than keeping the installation on CPython 3.10.
+  extra=(UV_PYTHON_INSTALL_MIRROR=https://127.0.0.1:9)
+  refuses end-of-life-unreachable \
+    "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython $python_version. CPython $python_version could not be downloaded." \
+    "${first[@]}" --replace
+  extra=()
+  ! grep -qF "Keep:" "$logs/end-of-life-unreachable.out" &&
+    [[ "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" ]] ||
+    die "An end-of-life installation was kept, or changed, when its move could not start."
+
+  # The newer release's bundle carries no CPython 3.10 wheels, and the move installs it on the pinned runtime.
+  mirrored="$(count "$logs/mirror")"
+  succeeds end-of-life-move "${first[@]}" --replace
+  grep -qF "Moving the existing Site Ops installation from CPython $end_of_life_version to $python_version." \
+    "$logs/end-of-life-move.out" && binding "$python_version" && grep -qxF "uv = 0.13.14" "$tools/siteops/pyvenv.cfg" &&
+    [[ "$(count "$logs/mirror")" == "$((mirrored + 1))" && "$(installed_version "$bin")" == "siteops $first_version" ]] ||
+    die "A rerun did not move the end-of-life installation to the pinned runtime."
+  [[ -x "$pydir/cpython-$end_of_life_version-linux-x86_64-gnu/bin/python${end_of_life_version%.*}" ]] ||
+    die "The move removed the earlier runtime."
 }
 # A refused runtime download names its cause. The pinned uv carries the runtime's digest, so
 # a mirror cannot substitute other bytes.
@@ -891,7 +1095,10 @@ PY
 }
 
 case "$scenario" in
-  journey|root|storage|policy|tools|runtime|prerequisites|content|previous|digest) "scenario_$scenario" ;;
+  journey|root|storage|policy|tools|runtime|prerequisites|content|previous|digest|concurrent|interrupt|path|enrollment) \
+    "scenario_$scenario" ;;
+  legacy-partial) scenario_legacy_partial ;;
+  end-of-life) scenario_end_of_life ;;
   *) die "Unknown scenario $scenario." ;;
 esac
 [[ ! -s "$logs/rejected" ]] || { cat "$logs/rejected" >&2; die "An unexpected tool call was made."; }

@@ -18,7 +18,7 @@ if ((EUID == 0)) && [[ -n "${SUDO_USER:-}" ]]; then
 fi
 
 extract_installer_helper() {
-  "$python" -I -S -B - "$archive" "$staging" "${engine_version:-}" <<'PY'
+  "$python" -I -S -B -X "pycache_prefix=$staging/pycache" - "$archive" "$staging" "${engine_version:-}" <<'PY'
 import json
 import pathlib
 import stat
@@ -54,8 +54,36 @@ except (OSError, ValueError, TypeError, AttributeError, zipfile.BadZipFile):
     sys.exit("The authenticated release has no valid installer helper.")
 PY
 }
+# Python reads no bytecode beside the helper's sources, and the helper's refusal goes to helper_failure.
 check_payload() {
-  "$python" -I -S -B "$installer_helper" "$@"
+  "$python" -I -S -B -X "pycache_prefix=$staging/pycache" "$installer_helper" "$@" 2> "$staging/helper-error"
+}
+# The helper's own refusal on one line, at most 1 KiB of it without control characters.
+helper_failure() {
+  local text=""
+  { text="$(head -c 1024 -- "$staging/helper-error" 2>/dev/null)"; } 2>/dev/null || text=""
+  text="${text//[[:cntrl:]]/ }"
+  while [[ "$text" == *"  "* ]]; do text="${text//  / }"; done
+  text="${text#"${text%%[! ]*}"}"
+  text="${text%"${text##*[! ]}"}"
+  printf '%s\n' "${text:-The bundle or installed payload failed validation.}"
+}
+# Each value in single quotes, so the printed command runs as shown.
+quoted() {
+  local quote="'" escaped="'\\''"
+  printf "'%s'" "${1//$quote/$escaped}"
+}
+# The command that removes this installation, with the uv this run admitted and the uv storage
+# settings it honored.
+removal_command() {
+  local name prefix=""
+  for name in UV_TOOL_DIR UV_TOOL_BIN_DIR; do
+    [[ -z "${!name:-}" ]] || prefix+="$name=$(quoted "${!name}") "
+  done
+  printf '%s%s tool uninstall siteops\n' "$prefix" "$(quoted "$uv")"
+}
+incomplete_tool() {
+  fail "The Site Ops tool in $tools/siteops is incomplete. Run $(removal_command), then run this command again."
 }
 
 # A user private group (pam_umask with USERGROUPS_ENAB) holds only this user,
@@ -142,6 +170,62 @@ admit_file() {
   writers_trusted "$owner" "$group" "$mode" || return 1
   admitted="$file"
 }
+# Keep only the PATH entries whose canonical directory has trusted writers, so no base tool, and
+# nothing that find or env starts by name, comes from a directory another user can change.
+trust_path() {
+  local entry directory
+  local -a entries
+  trusted_path=()
+  IFS=: read -r -a entries <<< "$1"
+  for entry in "${entries[@]}"; do
+    [[ "$entry" == /* ]] && directory="$(readlink -e -- "$entry")" && [[ "$directory" != *:* ]] &&
+      admit_directory "$directory" shared existing || continue
+    trusted_path+=("$admitted")
+  done
+}
+# Each named base tool, or every one, is the first one the trusted PATH selects, and the file its link
+# resolves to is admitted. A multicall program runs by the name it is called with, so the link runs.
+admit_base_tools() {
+  local tool directory link target
+  local -a selected=("$@")
+  ((${#selected[@]})) || selected=(cat chmod curl cut env find flock getconf getent head id ln mkdir mktemp mv
+    readlink rm sha256sum stat tar timeout uname wc)
+  for tool in "${selected[@]}"; do
+    link=""
+    for directory in "${trusted_path[@]}"; do
+      if [[ -f "$directory/$tool" && -x "$directory/$tool" ]]; then link="$directory/$tool"; break; fi
+    done
+    [[ -n "$link" ]] || fail "The base system tool $tool is required."
+    target="$(readlink -e -- "$link")" && admit_file "$target" ||
+      fail "The base system tool $tool at ${target:-$link} must be owned by an administrator or the current user and protected from other users."
+  done
+}
+# The program the user's own PATH selects for a name, as the shell would find it. gh, uv and az are
+# found there, and their own admission decides whether they run.
+user_command() {
+  local entry
+  local -a entries
+  IFS=: read -r -a entries <<< "$user_path"
+  for entry in "${entries[@]}"; do
+    [[ -n "$entry" ]] || entry=.
+    if [[ -f "$entry/$1" && -x "$entry/$1" ]]; then printf '%s\n' "$entry/$1"; return 0; fi
+  done
+  return 1
+}
+empty_directory() {
+  [[ -d "$1" && ! -L "$1" && -z "$(find "$1" -mindepth 1 -maxdepth 1 -printf x)" ]]
+}
+retained_incomplete() {
+  fail "Retained files in $1 are incomplete, which an interrupted earlier installation can leave. Remove that directory, then run this command again."
+}
+# Retained files are assembled in staging and published with one rename, so an interrupted run never
+# leaves a partial cache. A directory that is already there is never replaced.
+publish_retained() {
+  local target="$1" assembly
+  shift
+  assembly="$(mktemp -d "$staging/retain.XXXXXXXXXX")" && mv -- "$@" "$assembly/" &&
+    mv -T -- "$assembly" "$target"
+}
 pinned_uv() {
   [[ "$(stat -c %s -- "$1")" == 39917176 &&
      "$(sha256sum < "$1" | cut -d ' ' -f 1)" == aa35db9db8270dfef02f15dd2d48fe54cfae0330e0ce96c1b20176fb8fcf5ad0 ]]
@@ -158,7 +242,7 @@ uv_directory() {
 }
 select_uv() {
   local target tooling cached
-  path_uv="$(command -v uv || true)"
+  path_uv="$(user_command uv || true)"
   if [[ -n "$path_uv" ]]; then
     # Run the admitted target, never the link that selected it.
     if [[ "$path_uv" == /* ]] && target="$(readlink -e -- "$path_uv")" &&
@@ -169,14 +253,14 @@ select_uv() {
     fi
     stage "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy."
   fi
-  admit_directory "$data/tools/uv/0.13.14" private ||
+  admit_directory "$data/tools/uv" private ||
     fail "The native uv tooling cache must be private. Inspect it before repair."
-  tooling="$admitted"
+  tooling="$admitted/0.13.14"
   cached="$tooling/uv"
-  if [[ -e "$cached" || -L "$cached" ]]; then
-    [[ "$(find "$tooling" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 1 ]] &&
-      admit_file "$cached" private && pinned_uv "$cached" ||
-      fail "The retained native uv copy differs from the selected release. Inspect it before repair."
+  if [[ -e "$tooling" || -L "$tooling" ]] && ! empty_directory "$tooling"; then
+    admit_directory "$tooling" private existing &&
+      [[ "$(find "$tooling" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 1 ]] &&
+      admit_file "$cached" private && pinned_uv "$cached" || retained_incomplete "$tooling"
   else
     stage "Downloading pinned native uv 0.13.14."
     curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
@@ -186,9 +270,10 @@ select_uv() {
     [[ "$(stat -c %s -- "$staging/uv.tar.gz")" == 17687260 &&
        "$(sha256sum < "$staging/uv.tar.gz" | cut -d ' ' -f 1)" == 7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595 ]] ||
       fail "The native uv archive differs from the selected release."
-    tar -xzOf "$staging/uv.tar.gz" uv-x86_64-unknown-linux-gnu/uv > "$staging/uv" 2>/dev/null &&
-      pinned_uv "$staging/uv" || fail "The native uv executable differs from the selected release."
-    (set -C; cat -- "$staging/uv" > "$cached") && chmod 0700 -- "$cached" &&
+    mkdir -m 0700 -- "$staging/uv-tooling" &&
+      tar -xzOf "$staging/uv.tar.gz" uv-x86_64-unknown-linux-gnu/uv > "$staging/uv-tooling/uv" 2>/dev/null &&
+      pinned_uv "$staging/uv-tooling/uv" || fail "The native uv executable differs from the selected release."
+    chmod 0700 -- "$staging/uv-tooling/uv" && mv -T -- "$staging/uv-tooling" "$tooling" &&
       admit_file "$cached" private && pinned_uv "$cached" ||
       fail "The pinned uv tooling copy could not be retained."
   fi
@@ -201,10 +286,13 @@ expose_uv() {
   [[ -z "$path_uv" ]] || return 0
   if [[ -e "$maintenance" || -L "$maintenance" ]]; then
     { admit_file "$maintenance" && pinned_uv "$maintenance"; } ||
-      stage "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy."
+      stage "uv maintenance command: $maintenance belongs to another installation and is unchanged. Use $uv for uv tool uninstall siteops."
     return 0
   fi
-  (set -C; cat -- "$uv" > "$maintenance") && chmod 0755 -- "$maintenance" &&
+  # A complete copy appears under its name with one link, which never replaces an existing file.
+  maintenance_temp="$(mktemp "$bin/.siteops-uv.XXXXXXXXXX")" && cat -- "$uv" > "$maintenance_temp" &&
+    chmod 0755 -- "$maintenance_temp" && ln -- "$maintenance_temp" "$maintenance" &&
+    rm -f -- "$maintenance_temp" && maintenance_temp="" &&
     admit_file "$maintenance" && pinned_uv "$maintenance" ||
     fail "The uv maintenance command could not be exposed."
   stage "uv maintenance directory: $bin. Add it to your PATH if needed."
@@ -225,13 +313,31 @@ admit_runtime_tree() {
       fail "The uv-managed Python links outside its concrete installation."
   done < <(find "$concrete" -type l -print0)
 }
+# Admit the whole Site Ops tool before the helper reads it or any of its files run. Its links stay
+# inside it or lead into the admitted runtime that $1 names.
+admit_tool_tree() {
+  local tool="$tools/siteops" runtime="$1" unsafe link target group_write=(-perm /020)
+  admit_directory "$tool" shared existing ||
+    fail "The Site Ops tool must use trusted, non-symlinked directories. Inspect it before repair."
+  [[ -z "$private_gid" ]] || group_write+=(\( ! -uid "$uid" -o ! -gid "$private_gid" \))
+  unsafe="$(find "$tool" \( ! -uid "$uid" ! -uid 0 -o ! -type l \
+    \( -perm /002 -o "${group_write[@]}" \) \) -print -quit 2>/dev/null)" && [[ -z "$unsafe" ]] ||
+    fail "The Site Ops tool has files other users can change. Inspect it before repair."
+  while IFS= read -r -d '' link; do
+    target="$(readlink -e -- "$link")" && [[ "$target" == "$tool"/* || "$target" == "$runtime"/* ]] ||
+      fail "The Site Ops tool links outside itself and its runtime. Inspect it before repair."
+  done < <(find "$tool" -type l -print0)
+}
 runtime_patch() {
   # The newest supported patch release of each CPython minor version that a rerun moves to.
   case "$1" in
+    # Site Ops needs Python 3.11 or newer, so 3.10 moves to the pinned runtime.
+    3.10) printf '3.14.10\n' ;;
     3.11) printf '3.11.18\n' ;;
     3.12) printf '3.12.16\n' ;;
     3.13) printf '3.13.18\n' ;;
     3.14) printf '3.14.10\n' ;;
+    3.15) printf '3.15.2\n' ;;
     *) return 1 ;;
   esac
 }
@@ -279,7 +385,7 @@ admit_runtime() {
 select_runtime() {
   local line
   local pinned=3.14.10
-  local key='^cpython-(3\.(1[0-4])\.(0|[1-9][0-9]{0,2}))-linux-x86_64-gnu$'
+  local key='^cpython-(3\.(1[0-5])\.(0|[1-9][0-9]{0,2}))-linux-x86_64-gnu$'
   bound_version=""
   bound_home=""
   if [[ -e "$tools/siteops" || -L "$tools/siteops" ]]; then
@@ -297,6 +403,7 @@ select_runtime() {
       fail "The existing Site Ops runtime is not an available uv-managed Python. Inspect it or run uv tool uninstall siteops after review, then retry."
     admit_bound_runtime
     admit_runtime "$bound_version"
+    admit_tool_tree "$pydir/cpython-$bound_version-linux-x86_64-gnu"
     python="$admitted_python"
     return 0
   fi
@@ -317,18 +424,22 @@ admit_bound_runtime() {
 # Move an existing installation to the newest supported patch release of its minor version, upward
 # only, after the helper confirms the selection on the bound runtime. A failed provision keeps it.
 select_move() {
-  local target status=0
+  local target status=0 minor bound_minor
   earlier=-
   [[ -n "$bound_version" ]] && target="$(runtime_patch "${bound_version%.*}")" || return 0
-  (( 10#${target##*.} > 10#${bound_version##*.} )) || return 0
-  "$python" -I -S -B "$installer_helper" selection "$archive" "$bundle" "$repository" "$engine_commit" \
-    "$engine_ref" "$tools" > /dev/null 2>&1 || status=$?
+  minor="${target#3.}" bound_minor="${bound_version#3.}"
+  minor="${minor%%.*}" bound_minor="${bound_minor%%.*}"
+  (( 10#$minor > 10#$bound_minor ||
+     10#$minor == 10#$bound_minor && 10#${target##*.} > 10#${bound_version##*.} )) || return 0
+  check_payload selection "$archive" "$bundle" "$repository" "$engine_commit" "$engine_ref" "$tools" \
+    > /dev/null || status=$?
   case "$status" in
     0) ;;
     2) $replace || fail "Another Site Ops selection is installed. Use --replace after review." ;;
     4) fail "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops." ;;
-    5) fail "The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall siteops after review and retry." ;;
-    *) fail "The bundle or installed payload failed validation." ;;
+    5) incomplete_tool ;;
+    6) retained_incomplete "$bundle" ;;
+    *) fail "$(helper_failure)" ;;
   esac
   if [[ -e "$bin/siteops" || -L "$bin/siteops" ]] &&
      ! [[ -L "$bin/siteops" && "$(readlink -- "$bin/siteops")" == "$tools/siteops/bin/siteops" ]]; then
@@ -337,6 +448,7 @@ select_move() {
   if [[ ! -e "$pydir/cpython-$target-linux-x86_64-gnu" && ! -L "$pydir/cpython-$target-linux-x86_64-gnu" ]]; then
     stage "Provisioning uv-managed CPython $target without command aliases."
     if ! install_runtime "$target"; then
+      [[ "${bound_version%.*}" != 3.10 ]] || fail "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython $target. $(runtime_failure "$target")"
       stage "Keep: CPython $bound_version for the existing Site Ops installation."
       stage "$(runtime_failure "$target")"
       return 0
@@ -464,7 +576,7 @@ prepare_runtime() {
   runtime_prepared=true
 }
 read_engine_reference() {
-  "$python" -I -S -B - "$1" "$release" "$commit" "$source_ref" "$caller" <<'PY'
+  "$python" -I -S -B -X "pycache_prefix=$staging/pycache" - "$1" "$release" "$commit" "$source_ref" "$caller" <<'PY'
 import json
 import pathlib
 import re
@@ -568,18 +680,30 @@ fi
   fail "Choose a lowercase approved source name."
 [[ -z "$enroll_name" || ( "$caller" == release.yaml && "$source_ref" == refs/heads/main ) ]] ||
   fail "Source enrollment applies to releases built by release.yaml from refs/heads/main. Enroll other builds with explicit trust files."
+# Until PATH is narrowed, base tools come from the system's default path, and every admission below
+# uses its stat and readlink.
+user_path="$PATH"
+PATH="$(command -p getconf PATH 2>/dev/null)" || PATH=""
+[[ "$PATH" == /* ]] || fail "Use a Linux distribution based on glibc."
 [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || fail "Use Linux on x86_64."
-command -v getconf >/dev/null && getconf GNU_LIBC_VERSION >/dev/null 2>&1 ||
-  fail "Use a Linux distribution based on glibc."
-for tool in curl cut env find getent head id mktemp mv readlink sha256sum stat tar timeout wc; do
-  command -v "$tool" >/dev/null || fail "The base system tool $tool is required."
-done
+getconf GNU_LIBC_VERSION >/dev/null 2>&1 || fail "Use a Linux distribution based on glibc."
 uid="$(id -u)"
-detect_private_group
+private_gid=""
+trust_path "$user_path"
+# Account lookups use admitted tools from strictly trusted directories. A private group then also
+# admits the directories it alone can write.
+admit_base_tools id getent
+PATH="$(IFS=:; printf '%s' "${trusted_path[*]}")" detect_private_group
+if [[ -n "$private_gid" ]]; then
+  trust_path "$user_path"
+fi
+admit_base_tools
+PATH="$(IFS=:; printf '%s' "${trusted_path[*]}")"
+export PATH
 # The verifier runs only after its file and every parent pass admission.
 # Site Ops runs gh as an internal verifier, so gh records no telemetry or device identifier.
 export GH_TELEMETRY=false
-gh="$(command -v gh || true)"
+gh="$(user_command gh || true)"
 gh_version=""
 if [[ "$gh" == /* ]] && gh="$(readlink -e -- "$gh")"; then
   admit_file "$gh" ||
@@ -618,7 +742,7 @@ stage "No administrator rights or OS packages are used. No account is signed in.
 stage "Existing uv and Python installations are not upgraded."
 stage "Managed Python downloads use uv's HTTPS runtime source or an approved HTTPS mirror."
 stage "Shell profiles are not edited. Add the reported command directory to PATH if needed."
-if command -v uv >/dev/null; then
+if user_command uv >/dev/null; then
   stage "Check: the existing uv executable. Preserve it if another version is installed."
 else
   stage "Add: pinned native uv in protected tooling storage and expose it for maintenance."
@@ -627,7 +751,7 @@ stage "Check: ordinary uv tool, command, and managed Python storage."
 if $replace; then
   stage "The selected build will explicitly replace or repair an existing Site Ops installation."
 fi
-command -v az >/dev/null ||
+user_command az >/dev/null ||
   stage "Azure CLI was not found. Install it before deploying: https://aka.ms/installazurecli"
 if [[ -n "$enroll_name" ]]; then
   if [[ "${SITEOPS_REDACT_OUTPUT:-0}" == 1 ]]; then
@@ -657,6 +781,12 @@ fi
 
 admit_directory "$data" private || refuse_data_root
 data="$admitted"
+# One installation runs at a time for this account. Every program this run starts inherits the lock,
+# so a uv that an interrupted run left running keeps it until that uv ends.
+exec 9>>"$data/install.lock" ||
+  fail "The installation lock in $data could not be opened. Inspect it before retrying."
+flock -n 9 ||
+  fail "Another Site Ops installation is running for this account. Wait for it to finish, then run this command again."
 
 # Staged files rely on umask 077. Inherited access rules can override it, so
 # check what new entries in private storage actually get.
@@ -672,10 +802,15 @@ keeps_private() {
 admit_directory "$data/install-staging" private ||
   fail "Site Ops staging storage must be private. Inspect it before retrying."
 staging_root="$admitted"
-# Remove staging left by interrupted runs. A day exceeds any live installation.
-find "$staging_root" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || true
+# Under the lock, no other run uses staging, or the scratch that earlier helpers left beside the bundles.
+find "$staging_root" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
+if [[ -d "$data/bundles" && ! -L "$data/bundles" ]]; then
+  find "$data/bundles" -mindepth 1 -maxdepth 1 \( -name 'uv-install-*' -o -name 'bundle-staging-*' \) \
+    -exec rm -rf -- {} + 2>/dev/null || true
+fi
 staging=""
-trap '[[ -z "$staging" ]] || rm -rf -- "$staging"' EXIT
+maintenance_temp=""
+trap '[[ -z "$staging" ]] || rm -rf -- "$staging"; [[ -z "$maintenance_temp" ]] || rm -f -- "$maintenance_temp"' EXIT
 staging="$(mktemp -d "$staging_root/run.XXXXXXXXXX")" && admit_directory "$staging" private existing &&
   keeps_private "$admitted" ||
   fail "New files in the Site Ops data root do not stay private. Remove inherited access rules from it, then retry."
@@ -717,10 +852,10 @@ if [[ -n "$content_release" ]]; then
     fail "The engine reference cache must use private storage."
   reference_cache="$admitted/$reference_id"
   reference_assets="$reference_cache"
-  if [[ -e "$reference_cache" || -L "$reference_cache" ]]; then
+  if [[ -e "$reference_cache" || -L "$reference_cache" ]] && ! empty_directory "$reference_cache"; then
     admit_directory "$reference_cache" private existing &&
       [[ "$(find "$reference_cache" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 2 ]] ||
-      fail "Retained engine reference bytes are incomplete. Inspect them before retrying."
+      retained_incomplete "$reference_cache"
     stage "Rechecking the retained content release's engine selection."
   elif [[ -n "$discovery_assets" ]]; then
     reference_download="$discovery_assets"
@@ -767,10 +902,10 @@ cache="$admitted/$selection_id"
 encoded_release="${engine_release//\//%2F}"
 url="https://github.com/$repository/releases/download/$encoded_release/"
 assets="$staging"
-if [[ -e "$cache" || -L "$cache" ]]; then
+if [[ -e "$cache" || -L "$cache" ]] && ! empty_directory "$cache"; then
   admit_directory "$cache" private existing &&
     [[ "$(find "$cache" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 2 ]] ||
-    fail "Retained release bytes are incomplete. Inspect them before retrying."
+    retained_incomplete "$cache"
   assets="$cache"
   stage "Rechecking the retained release without downloading its assets."
 elif [[ -z "$discovery_assets" || -n "$content_release" ]]; then
@@ -808,7 +943,9 @@ admit_directory "$data/bundles" private ||
   fail "The retained bundle store must be private. Inspect it before repair."
 bundle="$admitted/$bundle_id"
 if [[ -e "$bundle" || -L "$bundle" ]]; then
-  admit_directory "$bundle" private existing ||
+  admit_directory "$bundle" private existing &&
+    unsafe="$(find "$bundle" -mindepth 1 \( ! -uid "$uid" -o ! \( -type f -o -type d \) -o -perm /022 \) \
+      -print -quit 2>/dev/null)" && [[ -z "$unsafe" ]] ||
     fail "A retained installation directory must be owned by the current user and private."
 fi
 
@@ -822,14 +959,15 @@ mode=install
 if $replace; then mode=replace; fi
 helper_status=0
 check_payload "$mode" "$archive" "$bundle" "$repository" "$engine_commit" "$engine_ref" \
-  "$uv" "$tools" "$bin" "$earlier" > "$staging/installed.json" 2>/dev/null || helper_status=$?
+  "$uv" "$tools" "$bin" "$earlier" > "$staging/installed.json" || helper_status=$?
 case "$helper_status" in
   0) ;;
   2) fail "Another Site Ops selection is installed. Use --replace after review." ;;
   3) fail "The exposed command belongs to another installation. Remove it with its original manager." ;;
   4) fail "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops." ;;
-  5) fail "The Site Ops tool is incomplete. Close every running siteops command, then use uv tool uninstall siteops after review and retry." ;;
-  *) fail "The bundle or installed payload failed validation." ;;
+  5) incomplete_tool ;;
+  6) retained_incomplete "$bundle" ;;
+  *) fail "$(helper_failure)" ;;
 esac
 (( $(wc -c < "$staging/installed.json") <= 4096 )) ||
   fail "The installer helper returned oversized results."
@@ -842,26 +980,32 @@ version="${BASH_REMATCH[1]}"
 siteops="$tools/siteops/bin/siteops"
 [[ -L "$bin/siteops" && "$(readlink -- "$bin/siteops")" == "$siteops" ]] && admit_file "$siteops" ||
   fail "The exposed siteops command does not match the selected build."
-export PATH="$bin:$PATH"
-hash -r
-[[ "$(command -v siteops)" == "$bin/siteops" &&
-   "$(env "${python_unset[@]}" "$siteops" --version 2>/dev/null)" == "siteops $version" ]] ||
+admit_tool_tree "${python%/bin/*}"
+# Site Ops reads no bytecode beside its verified sources and writes none.
+siteops_env=(env "${python_unset[@]}" PYTHONPYCACHEPREFIX="$staging/pycache" PYTHONDONTWRITEBYTECODE=1)
+[[ "$("${siteops_env[@]}" "$siteops" --version 2>/dev/null)" == "siteops $version" ]] ||
   fail "The exposed siteops command does not match the selected build."
-stage "Command directory: $bin. Add it to your current PATH or open a new shell."
-stage "For native removal, run uv tool uninstall siteops."
-if [[ -n "$enroll_name" ]]; then
-  env "${python_unset[@]}" "$siteops" source enroll "$enroll_name" --source "github:$repository" ||
-    fail "The approved source could not be enrolled."
-fi
+# Retained files are kept before enrollment, so a failed enrollment leaves a complete installation.
 if [[ "$assets" == "$staging" ]]; then
-  mkdir -m 0700 -- "$cache" || fail "The authenticated release cache could not be reserved."
-  mv -- "$staging/siteops-install.zip" "$staging/siteops-install.zip.attestation.jsonl" "$cache/" ||
-    fail "Authenticated release bytes could not be retained after installation."
+  publish_retained "$cache" "$staging/siteops-install.zip" "$staging/siteops-install.zip.attestation.jsonl" ||
+    stage "The release download was not retained, so the next run downloads it again."
 fi
 if [[ -n "$reference_download" ]]; then
-  mkdir -m 0700 -- "$reference_cache" || fail "The engine reference cache could not be reserved."
-  mv -- "$reference_download/siteops-engine.json" "$reference_download/siteops-engine.json.attestation.jsonl" \
-    "$reference_cache/" || fail "The verified engine reference could not be retained."
+  publish_retained "$reference_cache" "$reference_download/siteops-engine.json" \
+    "$reference_download/siteops-engine.json.attestation.jsonl" ||
+    stage "The engine reference download was not retained, so the next run downloads it again."
+fi
+stage "Command directory: $bin. Add it to your current PATH or open a new shell."
+stage "Retained files: $data, reused by the next run."
+stage "To remove Site Ops, run: $(removal_command)"
+if [[ -n "$enroll_name" ]]; then
+  # Enrollment keeps the narrowed PATH, so a command beside siteops cannot replace an admitted tool.
+  if ! "${siteops_env[@]}" "$siteops" source enroll "$enroll_name" --source "github:$repository"; then
+    if [[ "${SITEOPS_REDACT_OUTPUT:-0}" == 1 ]]; then
+      fail "Site Ops $version is installed, but the selected source was not enrolled. Run siteops source enroll with that source to retry."
+    fi
+    fail "Site Ops $version is installed, but source $enroll_name was not enrolled. Run siteops source enroll $enroll_name --source github:$repository to retry."
+  fi
 fi
 if [[ -n "$enroll_name" ]]; then
   if [[ "${SITEOPS_REDACT_OUTPUT:-0}" == 1 ]]; then

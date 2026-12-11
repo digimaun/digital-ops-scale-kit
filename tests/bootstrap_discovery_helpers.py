@@ -50,6 +50,10 @@ def _bash_overrides(*, real_admission=False):
 uname() { case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) return 99 ;; esac; }
 getconf() { [[ "$*" == GNU_LIBC_VERSION ]] || return 99; echo 'glibc 2.39'; }
 getent() { return 1; }
+# Git Bash has no flock or getent, and its directories carry Windows owners.
+trust_path() { IFS=: read -r -a trusted_path <<< "$1"; }
+admit_base_tools() { :; }
+flock() { return 0; }
 admit_file() { [[ -f "$1" && ! -L "$1" ]] || return 1; admitted="$1"; }
 admit_directory() {
   [[ "${3:-create}" == existing ]] || mkdir -p -m 0700 -- "$1"

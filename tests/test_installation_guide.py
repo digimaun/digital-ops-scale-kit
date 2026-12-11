@@ -33,7 +33,7 @@ def test_root_quickstart_connects_install_to_aio_without_hiding_fleet_use():
     for phrase in (
         "https://github.com/Azure/digital-ops-scale-kit/releases)",
         "replace `<release>` with that tag",
-        "Run them from your home directory or another directory that only you can change.",
+        "They download the script into a new private directory and remove it when they finish.",
         "Linux x64, including Azure Cloud Shell and GitHub Codespaces",
         "Windows x64, Windows PowerShell",
         "**Already have uv**",
@@ -89,9 +89,10 @@ def test_root_quickstart_connects_install_to_aio_without_hiding_fleet_use():
     assert "| Your machine |" not in install
     assert "--source-commit" not in _block(install, "bash")
     assert "-SourceCommit" not in _block(install, "powershell")
-    # Only the recommendation names a release. The commands stay the same between releases.
+    # Only the recommendation names a release. The commands stay the same between releases. The
+    # Windows PowerShell path's v1.0 directory is not a release.
     for language in ("bash", "powershell"):
-        assert not re.search(r"\bv[0-9]+\.[0-9]+", _block(install, language))
+        assert not re.search(r"(?<!\\)\bv[0-9]+\.[0-9]+", _block(install, language))
     recommended = re.search(
         r"This quickstart uses the recommended release, \[([^\]<>]+)\]"
         r"\(https://github\.com/Azure/digital-ops-scale-kit/releases/tag/([^)\s]+)\)",
@@ -111,39 +112,69 @@ def test_root_quickstart_connects_install_to_aio_without_hiding_fleet_use():
 def test_readme_bash_install_command_uses_the_real_optional_commit_interface():
     readme = (GUIDE.parent.parent / "README.md").read_text(encoding="utf-8")
     section = readme.split(INSTALL_HEADING, 1)[1].split("\n### 2.", 1)[0]
-    lexer = shlex.shlex(_block(section, "bash").replace("\\\n", ""), posix=True, punctuation_chars=";&")
-    lexer.whitespace_split = True
-    tokens = list(lexer)
-    separator = tokens.index("&&")
-    commands = [tokens[:separator], tokens[separator + 1:]]
+    lines = _block(section, "bash").replace("\\\n", "").splitlines()
+    # The command stops at its first failure inside its own subshell, whatever the reader's shell options are.
+    assert lines[0] == "(" and lines[-1] == ")"
+    assert [line.strip() for line in lines[1:3]] == ["set -euo pipefail", "umask 077"]
+    commands = [shlex.split(line) for line in lines if line.lstrip().startswith(("curl ", "bash "))]
     assert commands == [
-        ["curl", *CURL_FLAGS, "--output", "siteops-bootstrap.sh",
+        ["curl", *CURL_FLAGS, "--output", "$script",
          "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.sh"],
-        ["bash", "siteops-bootstrap.sh", "--release", "<release>", "--enroll-source", "official"],
+        ["bash", "$script", "--release", "<release>", "--enroll-source", "official"],
     ]
-    source = (GUIDE.parent.parent / "scripts" / "bootstrap" / commands[1][1]).read_text(encoding="utf-8")
+    bootstrap = GUIDE.parent.parent / "scripts" / "bootstrap"
+    source = (bootstrap / "siteops-bootstrap.sh").read_text(encoding="utf-8")
     options = source.split("while (($#)); do\n", 1)[1].split("\ndone\n", 1)[0]
     assert set(commands[1][2::2]) <= set(re.findall(r"--[a-z-]+", options))
     assert "if $commit_supplied; then\n" in source
     assert "discover_source_commit" in source
+    windows = _block(section, "powershell")
+    assert '-File $script `\n      -Release "<release>" -EnrollSource official\n' in windows
+    parameters = (bootstrap / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
+    for option in ("Release", "EnrollSource"):
+        assert re.search(rf"\[(?:string|switch)\]\${option}\b", parameters), option
 
 
+SKILL = GUIDE.parent.parent / "plugins" / "siteops" / "skills" / "install-siteops" / "SKILL.md"
+
+
+def _install_block(surface: str, language: str) -> str:
+    """Return the README or install skill command, with an example release in place of `<release>`."""
+    if surface == "readme":
+        text = (GUIDE.parent.parent / "README.md").read_text(encoding="utf-8")
+        section = text.split(INSTALL_HEADING, 1)[1].split("\n### 2.", 1)[0]
+    else:
+        text = SKILL.read_text(encoding="utf-8")
+        section = text.split("## 4. Install after the user agrees\n", 1)[1].split("\n## 5.", 1)[0]
+    return _block(section, language).replace("<release>", "v1.2.3")
+
+
+@pytest.mark.parametrize("surface", ["readme", "skill"])
 @pytest.mark.parametrize("download_exit", [0, 22])
-def test_readme_bash_download_failure_never_executes_partial_script(tmp_path, download_exit):
-    readme = (GUIDE.parent.parent / "README.md").read_text(encoding="utf-8")
-    section = readme.split(INSTALL_HEADING, 1)[1].split("\n### 2.", 1)[0]
+def test_documented_bash_install_stops_at_a_failed_download_and_removes_its_directory(
+    tmp_path, surface, download_exit,
+):
     (tmp_path / "bin").mkdir()
+    (tmp_path / "tmp").mkdir()
     write_executable(tmp_path / "bin" / "curl", """#!/usr/bin/env bash
-[[ "$*" == "-q --fail --silent --show-error --location --proto =https --proto-redir =https --tlsv1.2 --output siteops-bootstrap.sh https://github.com/Azure/digital-ops-scale-kit/releases/download/v1.2.3/siteops-bootstrap.sh" ]] || exit 99
-printf 'echo BOOTSTRAP_RAN\\n' > siteops-bootstrap.sh
+[[ "$1" == -q ]] || exit 99
+while (($#)); do
+  if [[ "$1" == --output ]]; then output="$2"; shift 2; else url="$1"; shift; fi
+done
+[[ "$url" == https://github.com/Azure/digital-ops-scale-kit/releases/download/v1.2.3/siteops-bootstrap.sh ]] || exit 98
+printf 'echo "BOOTSTRAP_RAN $*"\\n' > "$output"
 exit "$TEST_DOWNLOAD_EXIT"
 """)
+    # The reader's shell runs without errexit, so the command must stop by itself.
     result = run_script(
-        _block(section, "bash").replace("<release>", "v1.2.3"),
-        tmp_path, {"TEST_DOWNLOAD_EXIT": str(download_exit)}, shell_options=(),
+        _install_block(surface, "bash"), tmp_path, {
+            "TEST_DOWNLOAD_EXIT": str(download_exit), "TMPDIR": bash_path(tmp_path / "tmp"),
+            "HOME": bash_path(tmp_path),
+        }, shell_options=(),
     )
-    assert (result.returncode == 0) is (download_exit == 0)
-    assert ("BOOTSTRAP_RAN" in result.stdout) is (download_exit == 0)
+    assert (result.returncode == 0) is (download_exit == 0), result.stdout + result.stderr
+    assert ("BOOTSTRAP_RAN --release v1.2.3" in result.stdout) is (download_exit == 0)
+    assert list((tmp_path / "tmp").iterdir()) == []
 
 
 def test_readme_bash_install_command_pasted_unedited_fails_as_a_download(tmp_path):
@@ -155,7 +186,7 @@ def test_readme_bash_install_command_pasted_unedited_fails_as_a_download(tmp_pat
 printf '%s\\n' "${@: -1}" > curl-url.txt
 exit 22
 """)
-    result = run_script(_block(section, "bash"), tmp_path, {}, shell_options=())
+    result = run_script(_block(section, "bash"), tmp_path, {"TMPDIR": bash_path(tmp_path)}, shell_options=())
     assert result.returncode == 22
     assert (tmp_path / "curl-url.txt").read_text(encoding="utf-8").strip() == (
         "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.sh"
@@ -163,56 +194,59 @@ exit 22
     assert "No such file" not in result.stderr
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="The Windows README command uses native PowerShell 5.1.")
-def test_readme_powershell_install_command_uses_local_file_and_real_options(tmp_path):
-    readme = (GUIDE.parent.parent / "README.md").read_text(encoding="utf-8")
-    section = readme.split(INSTALL_HEADING, 1)[1].split("\n### 2.", 1)[0]
-    command = tmp_path / "readme.ps1"
-    command.write_text(_block(section, "powershell"), encoding="utf-8")
-    parser = r"""
-$tokens=$null;$errors=$null
-$ast=[Management.Automation.Language.Parser]::ParseFile($env:TEST_COMMAND,[ref]$tokens,[ref]$errors)
-if($errors.Count){throw 'The README command does not parse.'}
-$commands=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]},$true) |
-    ForEach-Object { [pscustomobject]@{
-        name=$_.GetCommandName()
-        program=$_.CommandElements[0].Extent.Text
-        operator=[string]$_.InvocationOperator
-        text=$_.Extent.Text
-        arguments=@($_.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.Extent.Text })
-    } })
-$script=[Management.Automation.Language.Parser]::ParseFile($env:TEST_BOOTSTRAP,[ref]$tokens,[ref]$errors)
-if($errors.Count){throw 'The bootstrap does not parse.'}
-@{
-    commands=$commands
-    options=@($script.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $n.Name -eq 'Install-SiteOps'}, $false).Body.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
-    guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst]},$true))[0].Clauses[0].Item1.Extent.Text
-} | ConvertTo-Json -Depth 8 -Compress
-"""
-    result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-Command", parser],
-        cwd=tmp_path, capture_output=True, text=True, timeout=20,
-        env={**os.environ, "TEST_COMMAND": str(command),
-             "TEST_BOOTSTRAP": str(GUIDE.parent.parent / "scripts" / "bootstrap" / "siteops-bootstrap.ps1")},
+@pytest.mark.skipif(sys.platform != "win32", reason="The Windows install commands use native PowerShell 5.1.")
+@pytest.mark.parametrize("surface", ["readme", "skill"])
+@pytest.mark.parametrize("case", ["success", "acl-failed", "download-failed", "installer-failed"])
+def test_documented_powershell_install_runs_system_tools_and_stops_at_a_failure(tmp_path, surface, case):
+    block = _install_block(surface, "powershell")
+    system = tmp_path / "system32"
+    (system / "WindowsPowerShell" / "v1.0").mkdir(parents=True)
+    (system / "icacls.exe.ps1").write_text(
+        "$global:LASTEXITCODE = if ($env:CASE -eq 'acl-failed') { 5 } else { 0 }\n", encoding="utf-8",
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    parsed = json.loads(result.stdout)
-    assert [item["name"] for item in parsed["commands"]] == [None, "powershell.exe"]
-    # curl.exe comes from the Windows system directory, never from an earlier PATH entry.
-    assert parsed["commands"][0]["program"] == '"$([Environment]::SystemDirectory)\\curl.exe"'
-    assert parsed["commands"][0]["operator"] == "Ampersand"
-    assert parsed["commands"][0]["arguments"] == [
-        "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "'=https'", "--proto-redir", "'=https'",
-        "--tlsv1.2", "--output", "siteops-bootstrap.ps1",
-        '"https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"',
-    ]
-    assert parsed["guard"] == "$LASTEXITCODE -eq 0"
-    assert parsed["commands"][1]["arguments"] == [
-        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", r".\siteops-bootstrap.ps1", "-Release", '"<release>"',
-        "-EnrollSource", "official",
-    ]
-    assert {"Release", "SourceCommit", "EnrollSource"} <= set(parsed["options"])
+    (system / "curl.exe.ps1").write_text(
+        "Add-Content -LiteralPath $env:TEST_LOG -Value ('curl ' + ($args -join ' '))\n"
+        "Set-Content -LiteralPath $args[[array]::IndexOf($args, '--output') + 1] -Value 'test bytes'\n"
+        "$global:LASTEXITCODE = if ($env:CASE -eq 'download-failed') { 22 } else { 0 }\n",
+        encoding="utf-8",
+    )
+    (system / "WindowsPowerShell" / "v1.0" / "powershell.exe.ps1").write_text(
+        "Add-Content -LiteralPath $env:TEST_LOG -Value ('powershell ' + ($args -join ' '))\n"
+        "$global:LASTEXITCODE = if ($env:CASE -eq 'installer-failed') { 7 } else { 0 }\n",
+        encoding="utf-8",
+    )
+    selection = "$system = [Environment]::SystemDirectory\n"
+    assert block.count(selection) == 1
+    # A function of the same name, which a lookup through PATH would find first, fails the run.
+    script = tmp_path / "install.ps1"
+    script.write_text(
+        "function icacls.exe { throw 'Unexpected PATH lookup.' }\n"
+        "function curl.exe { throw 'Unexpected PATH lookup.' }\n"
+        "function powershell.exe { throw 'Unexpected PATH lookup.' }\n"
+        + block.replace(selection, "$system = $env:TEST_SYSTEM\n"),
+        encoding="utf-8",
+    )
+    log, temp = tmp_path / "calls.log", tmp_path / "temp"
+    temp.mkdir()
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        env={**os.environ, "CASE": case, "TEMP": str(temp), "TEST_SYSTEM": str(system), "TEST_LOG": str(log)},
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert (result.returncode == 0) is (case == "success"), result.stdout + result.stderr
+    assert "Unexpected" not in result.stdout + result.stderr
+    calls = log.read_text(encoding="utf-8-sig").splitlines() if log.exists() else []
+    expected = {"acl-failed": [], "download-failed": ["curl"]}.get(case, ["curl", "powershell"])
+    assert [call.split(" ", 1)[0] for call in calls] == expected
+    if len(calls) == 2:
+        # The bootstrap receives the documented options unchanged.
+        options = re.search(r"-File \$script `\n\s+(.*)\n", block)[1].replace('"', "")
+        assert re.fullmatch(
+            r"powershell -NoProfile -ExecutionPolicy Bypass -File \S+\\siteops-bootstrap\.ps1 " + re.escape(options),
+            calls[1],
+        ), calls[1]
+        assert options.startswith("-Release v1.2.3 ")
+    assert list(temp.iterdir()) == []
 
 
 def test_workspace_guides_begin_with_the_installed_deployment_route():
@@ -374,16 +408,22 @@ def test_short_guide_downloads_enforce_the_same_https_policy_as_release_notes():
 
 
 def test_every_windows_example_runs_the_bootstrap_in_its_own_process():
-    # A bootstrap run in the reader's session could change that session, so each example starts a new process.
-    surfaces = [GUIDE, GUIDE.parent.parent / "README.md",
-                GUIDE.parent.parent / "plugins" / "siteops" / "skills" / "install-siteops" / "SKILL.md"]
+    # A bootstrap run in the reader's session could change that session, so each example starts a new
+    # process: Windows PowerShell from the system directory, which an earlier PATH entry cannot replace.
+    surfaces = [GUIDE, GUIDE.parent.parent / "README.md", SKILL]
     invocations = []
     for surface in surfaces:
         for block in re.findall(r"```powershell\n(.*?)\n```", surface.read_text(encoding="utf-8"), re.DOTALL):
-            invocations += [line for line in block.splitlines() if ".\\siteops-bootstrap.ps1" in line]
-    assert len(invocations) >= 4
-    for line in invocations:
-        assert "powershell.exe -NoProfile -ExecutionPolicy Bypass -File " in line, line
+            for line in re.sub(r"`\n\s*", "", block).splitlines():
+                if re.search(r"-File (?:\.\\siteops-bootstrap\.ps1|\$script)\b", line):
+                    invocations.append((line.strip(), "$system = [Environment]::SystemDirectory" in block))
+    assert len(invocations) >= 5
+    for line, defines_system in invocations:
+        launchers = ['& "$([Environment]::SystemDirectory)\\WindowsPowerShell\\v1.0\\powershell.exe" ']
+        if defines_system:
+            launchers.append('& "$system\\WindowsPowerShell\\v1.0\\powershell.exe" ')
+        assert line.startswith(tuple(launchers)), line
+        assert 'powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ' in line, line
     # A personal curl configuration file must not change any documented download, so -q comes first.
     downloads = [
         (surface.name, first)
@@ -399,6 +439,10 @@ def test_every_windows_example_runs_the_bootstrap_in_its_own_process():
             for line in block.splitlines():
                 for tool in re.findall(r"(\S*)\b(?:curl\.exe|icacls(?:\.exe)?)\b", line):
                     assert tool.endswith(("SystemDirectory)\\", "$system\\")), line
+                for tool in re.findall(r"(\S*)\bpowershell\.exe\b", line):
+                    assert tool.endswith(
+                        ("SystemDirectory)\\WindowsPowerShell\\v1.0\\", "$system\\WindowsPowerShell\\v1.0\\"),
+                    ), line
 
 
 def test_aio_migration_distinguishes_the_b6_pin_from_the_optional_2608_release():
@@ -547,8 +591,11 @@ def _run_windows_verified_guide(tmp_path, observation, install_exit=0):
     evidence = tmp_path / "observation.json"
     evidence.write_text(json.dumps([observation]), encoding="utf-8")
     system = tmp_path / "system32"
-    system.mkdir()
+    (system / "WindowsPowerShell" / "v1.0").mkdir(parents=True)
     (system / "icacls.exe.ps1").write_text("$global:LASTEXITCODE = 0\n", encoding="utf-8")
+    (system / "WindowsPowerShell" / "v1.0" / "powershell.exe.ps1").write_text(
+        "'SCRIPT_RAN'\n$global:LASTEXITCODE = [int]$env:TEST_INSTALL_EXIT\n", encoding="utf-8",
+    )
     (system / "curl.exe.ps1").write_text(
         "$target = $args[[array]::IndexOf($args, '--output') + 1]\n"
         "Set-Content -LiteralPath $target -Value 'test bytes'\n"
@@ -566,7 +613,7 @@ function gh.exe {
     Get-Content -LiteralPath $env:TEST_EVIDENCE -Raw
     $global:LASTEXITCODE = 0
 }
-function powershell.exe { 'SCRIPT_RAN'; $global:LASTEXITCODE = [int]$env:TEST_INSTALL_EXIT }
+function powershell.exe { throw 'Unexpected PATH lookup.' }
 """ + body, encoding="utf-8",
     )
     return subprocess.run(

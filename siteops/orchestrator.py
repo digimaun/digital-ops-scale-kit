@@ -3728,6 +3728,31 @@ class Orchestrator:
             return site
         return replace(site, required_features=(*site.required_features, *needed))
 
+    def site_to_save(self, site: Site) -> Site:
+        """Return the Site that `inputs` previews and saves for typed answers.
+
+        The Site is admitted, carries each renamed setting under its new name
+        and lists the features its written names need. It is then admitted
+        again as the file it becomes. A renamed setting keeps its released
+        meaning for any value, while its new name takes the listed type, so
+        an answer that is valid under the old name can be refused here.
+
+        Raises:
+            ContentError: The selected content refuses the Site, or would
+                refuse it as written. The error carries the first diagnostic.
+        """
+        saved = self.declare_needed_features(self.admitted_site(site))
+        interface = self.content_interface()
+        diagnostics = admit_site(replace(saved, _layers=(), _renamed=()), interface, interface.feature_names).diagnostics
+        if diagnostics:
+            first = diagnostics[0]
+            raise ContentError(
+                "The Site written with each renamed setting under its new name would be refused. "
+                + first.private_detail,
+                diagnostic=first,
+            )
+        return saved
+
     def validate(
         self,
         manifest_path: Path,

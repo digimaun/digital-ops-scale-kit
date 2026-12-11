@@ -1272,7 +1272,7 @@ def cmd_inputs(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
             # The preview and the saved file show the Site that plan and
             # deploy use, with each renamed setting under its new name and
             # every feature that the written names need.
-            resolved_site = orchestrator.declare_needed_features(orchestrator.admitted_site(resolved_site))
+            resolved_site = orchestrator.site_to_save(resolved_site)
         description = contract.describe()
         preview: str | None = None
         if resolved_site is not None:

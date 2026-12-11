@@ -589,3 +589,23 @@ def test_the_single_step_api_admits_its_site(root):
     with pytest.raises(ContentError) as caught:
         orchestrator.resolve_parameters(step, conflicted, manifest)
     assert caught.value.diagnostic.code == "content.site-path-conflict"
+
+
+@pytest.mark.parametrize("command", ["inputs-save", "inputs-preview"])
+def test_answers_refused_under_their_new_name_are_refused_before_saving(root, tmp_path, monkeypatch, capsys,
+                                                                       command):
+    contract_path = root / "manifests" / "widget.inputs.yaml"
+    contract = yaml.safe_load(contract_path.read_text(encoding="utf-8"))
+    next(field for field in contract["inputs"] if field["name"] == OLD)["type"] = "string"
+    _write(contract_path, contract)
+    answers = [*ANSWERS, "--input", f"{OLD}=yes"]
+    assert _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml", *answers) == 0
+    destination = tmp_path / "saved.yaml"
+    extra = ["--save-site", str(destination)] if command == "inputs-save" else []
+    capsys.readouterr()
+    assert _inputs(monkeypatch, "-w", str(root), "inputs", "manifests/widget.yaml", *answers, *extra) == 1
+    assert not destination.exists()
+    assert (
+        "The Site written with each renamed setting under its new name would be refused. Site 'plant-a' sets "
+        f"parameters.{VAULT} to a string. It takes a boolean."
+    ) in " ".join(capsys.readouterr().err.split())

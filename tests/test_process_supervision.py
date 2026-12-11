@@ -1362,6 +1362,52 @@ def test_a_short_write_is_completed():
     assert not failed.is_set() and stream.closed
 
 
+def test_a_writer_the_stop_cannot_end_leaves_the_call_unconfirmed_and_its_stdin_its_own(monkeypatch):
+    monkeypatch.setattr(process_supervision, "STOP_SECONDS", 0.2)
+    launcher, released = _Launcher(), threading.Event()
+
+    def held(data):
+        # The launcher exits, and a process its tree cannot stop holds stdin unread.
+        launcher.returncode = 0
+        launcher.stdout.close()
+        launcher.stderr.close()
+        released.wait(10)
+        return len(data)
+
+    launcher.stdin = _Stdin(held)
+    tree = _Tree(launcher)
+    threads = _recorded_threads(monkeypatch)
+    monkeypatch.setattr(process_supervision.subprocess, "Popen", lambda *args, **kwargs: launcher)
+    monkeypatch.setattr(process_supervision, "process_tree", lambda: tree)
+    try:
+        with pytest.raises(process_supervision.ProcessSupervisionError) as error:
+            process_supervision.run(
+                ["az"], timeout=30, env=None, stdout_limit=64, stderr_limit=64, tool="Azure CLI", input=REQUEST,
+            )
+        assert str(error.value) == (
+            f"Site Ops could not confirm that Azure CLI and {process_supervision.TREE_SCOPE} stopped."
+        )
+        # Only the writer closes the stream it may still be writing to.
+        assert tree.stopped and threads[2].is_alive() and not launcher.stdin.closed
+    finally:
+        released.set()
+    threads[2].join(5)
+    assert launcher.stdin.closed
+
+
+def test_output_past_its_limit_ends_a_writer_the_child_never_read(monkeypatch):
+    threads = _recorded_threads(monkeypatch)
+    overflow = "import sys, time; sys.stdout.buffer.write(b'x' * 4096); sys.stdout.flush(); time.sleep(60)"
+    with pytest.raises(process_supervision.OutputLimitError) as error:
+        process_supervision.run(
+            [PYTHON, "-c", overflow], timeout=TIMEOUT, env=None, stdout_limit=64, stderr_limit=1024,
+            input=b"x" * process_supervision.INPUT_LIMIT_BYTES,
+        )
+    assert error.value.stream == "standard output" and error.value.limit == 64
+    # More input than a Windows pipe holds, so there the writer waited on the full pipe until the stop.
+    assert len(threads) == 3 and not any(thread.is_alive() for thread in threads)
+
+
 @pytest.mark.parametrize("answer", [0, None])
 def test_a_write_that_accepts_nothing_fails(answer):
     stream, failed = _Stdin(lambda _data: answer), threading.Event()

@@ -1995,6 +1995,21 @@ def test_each_call_reads_at_most_the_output_the_list_has_left(azure_cli):
     ]
 
 
+def test_a_list_that_spent_its_output_bytes_starts_no_further_call(azure_cli):
+    link = next_link("t")
+    first, lookup = page(extension("a"), next_link=link), cloud()
+    spent = sum(len(json.dumps(document).encode()) for document in (cluster(), first, lookup))
+    budget = replace(arm_resources.ARC_CLUSTER_EXTENSIONS.budget, output_bytes=spent)
+    request = arm_resources.ListRequest(
+        replace(arm_resources.ARC_CLUSTER_EXTENSIONS, budget=budget), cluster_request().parent,
+    )
+    azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, first).answer("cloud", lookup)
+    with pytest.raises(ArmResourceError) as error:
+        list_extensions(request=request)
+    assert error.value.code == "READ_INCOMPLETE" and error.value.attempts == 2
+    assert azure_cli.keys() == [CLUSTER_PAYLOAD, FIRST_PAGE, "cloud"]
+
+
 def test_deadlines_cap_each_call_and_start_none_with_under_a_second_left(azure_cli):
     links = [next_link(f"t{index}") for index in range(3)]
     azure_cli.elapsed = 50.0

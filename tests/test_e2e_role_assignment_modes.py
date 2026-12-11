@@ -800,6 +800,34 @@ class _Request:
         return self.values.get(name, type("Result", (), {"sites": ()})())
 
 
+def test_the_storage_existing_stage_waits_for_the_grant_after_the_redeploy(monkeypatch):
+    module = _live_module()
+    monkeypatch.setenv(roles.MODE_ENV, "storage-existing")
+    grant = roles.install_grants(*_install_outputs())[0]
+    install = type("Result", (), {"sites": (type("Site", (), {"target": "plant"})(),)})()
+    redeploy = object()
+    deployed = []
+
+    class Orchestrator:
+        def resolve_sites(self, manifest, selector):
+            assert [step.name for step in manifest.steps] == ["schema-registry"] and selector == "name=plant"
+            return ["plant"]
+
+        def deploy(self, **kwargs):
+            deployed.append(kwargs["sites"])
+            return redeploy
+
+    waited = []
+    monkeypatch.setattr(module, "deployed_install_grants", lambda result, name: (grant, None))
+    monkeypatch.setattr(module, "grant_stage", lambda grants: ({grant.scope: []}, {grant: "foreign"}))
+    monkeypatch.setattr(module, "wait_for_assignment", lambda grant: waited.append(grant) or [{"name": "foreign"}])
+    observed, result, after = module._storage_existing_stage(
+        _Request({"aio_install_result": install}), Orchestrator(), "name=plant",
+    )
+    assert observed == {"plant": (grant, [], "foreign")} and result is redeploy and deployed == [["plant"]]
+    assert waited == [grant] and after == {"plant": [{"name": "foreign"}]}
+
+
 @pytest.mark.parametrize("mode", ["managed", "skip-all", "storage-existing"])
 def test_each_check_requests_only_the_deployments_of_its_own_mode(monkeypatch, mode):
     live = _live_module()

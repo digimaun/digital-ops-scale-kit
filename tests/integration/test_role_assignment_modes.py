@@ -31,7 +31,6 @@ from tests.integration.conftest import WORKSPACE_PATH, _extra_sites_dirs
 from tests.integration.helpers.assertions import find_step, site_names
 from tests.integration.helpers.roles import (
     FEATURE,
-    assignments_at,
     deployed_event_hubs_grant,
     deployed_install_grants,
     deployed_vault_grants,
@@ -132,7 +131,8 @@ def _storage_existing_stage(request: pytest.FixtureRequest, orchestrator, select
     assert manifest.steps, "aio-install has no schema-registry step to redeploy."
     sites = orchestrator.resolve_sites(manifest, selector)
     redeploy = orchestrator.deploy(manifest_path=INSTALL, manifest=manifest, sites=sites)
-    after = {name: matching(assignments_at(grant.scope), grant) for name, (grant, _, _) in observed.items()}
+    # The read waits, since the redeploy can finish before the grant is listed.
+    after = {name: wait_for_assignment(grant) for name, (grant, _, _) in observed.items()}
     return observed, redeploy, after
 
 

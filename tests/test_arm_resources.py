@@ -1670,7 +1670,7 @@ def test_a_list_reads_the_cluster_then_follows_every_page_on_stdin(azure_cli):
     assert ISSUER not in repr(result) and RESOURCE_ID not in repr(result)
 
 
-@pytest.mark.parametrize("last", [_ABSENT, None], ids=["absent", "null"])
+@pytest.mark.parametrize("last", [_ABSENT, None, ""], ids=["absent", "null", "empty"])
 def test_a_single_page_ends_the_list_without_a_cloud_lookup(azure_cli, last):
     azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page(next_link=last))
     result = list_extensions()
@@ -1758,7 +1758,7 @@ def test_lists_on_parallel_site_threads_share_one_reader(azure_cli):
         pytest.param(next_link("t", origin="https://management.azure.com:0"), id="port-zero"),
         pytest.param(next_link("t\u00e9"), id="not-ascii"),
         pytest.param(next_link("t" * 8 * 1024), id="over-the-input-limit"),
-        pytest.param("", id="empty"),
+        pytest.param(" \t", id="only-white-space"),
         pytest.param(" " + next_link("t"), id="leading-space"),
         pytest.param(EXTENSIONS + "?api-version=2023-05-01&$skiptoken=t", id="relative"),
     ],
@@ -1959,15 +1959,16 @@ def test_a_list_holds_at_most_64_children_across_pages(azure_cli, count, code):
         assert error.value.code == code
 
 
+@pytest.mark.parametrize("end", [None, ""], ids=["null-end", "empty-end"])
 @pytest.mark.parametrize(("pages", "code"), [(4, None), (5, "READ_INCOMPLETE")])
-def test_a_list_makes_at_most_five_calls(azure_cli, pages, code):
+def test_a_list_makes_at_most_five_calls(azure_cli, pages, code, end):
     links = [next_link(f"t{index}") for index in range(pages)]
     azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer("cloud", cloud())
-    azure_cli.answer(FIRST_PAGE, page(extension("p0"), next_link=links[1] if pages > 1 else None))
+    azure_cli.answer(FIRST_PAGE, page(extension("p0"), next_link=links[1] if pages > 1 else end))
     for index in range(1, pages):
         azure_cli.answer(
             link_payload(links[index]),
-            page(extension(f"p{index}"), next_link=links[index + 1] if index + 1 < pages else None),
+            page(extension(f"p{index}"), next_link=links[index + 1] if index + 1 < pages else end),
         )
     if code is None:
         result = list_extensions()

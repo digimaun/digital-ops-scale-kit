@@ -373,8 +373,9 @@ def project_list_page(
     """Check one page of a list and project its children. Return each item with its sort key, and the `nextLink`.
 
     A page is an object with a `value` array and a `nextLink` that is absent,
-    null or a string. Each child needs the definition's child type, a name
-    that is one ARM name segment and an ID of exactly
+    null or a string. An empty `nextLink` ends the list as an absent or null
+    one does, so it returns as None. Each child needs the definition's child
+    type, a name that is one ARM name segment and an ID of exactly
     `{parent_id}/{collection_path}/{name}`, all compared ignoring ASCII case.
     A child already in `seen` fails the list, and each new one joins it. The
     sort key is the child's ID with ASCII case folded.
@@ -405,7 +406,7 @@ def project_list_page(
         if not isinstance(item, Mapping):
             raise ArmResourceError("INVALID_OBSERVATION")
         items.append((key, item))
-    return items, next_link
+    return items, None if next_link == "" else next_link
 
 
 def parse_arm_resource_id(value: str, *, expected_type: str, api_version: str) -> ArmResourceRef:

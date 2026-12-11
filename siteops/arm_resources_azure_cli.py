@@ -201,7 +201,8 @@ class AzureCliArmReader:
         """List the children `request` names with `az rest`, and return them only once every page is read.
 
         The parent is read first, unless `verified_parent` is an earlier
-        observation of the same resource. The list ends by the earlier of
+        observation of the same resource. A page whose `nextLink` is absent,
+        null or empty is the last. The list ends by the earlier of
         `deadline`, a `time.monotonic()` value or None, and the definition's
         own bound, which counts from this call. Each call gets the
         definition's per call bound or the time left. No call starts once

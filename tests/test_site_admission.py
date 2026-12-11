@@ -718,3 +718,31 @@ def test_answers_that_read_a_resource_gain_the_feature_through_the_orchestrator(
     )
     assert (site.required_features, reads) == ((FEATURE,), {"provider": {"name": "fake", "version": "1"},
                                                             "resourceCount": 0})
+
+
+@pytest.mark.parametrize("feature,suggestion", [
+    ("example.widget-contrl/v1", " Did you mean example.widget-control/v1?"),
+    ("example.widgets-controls/v1", " Did you mean example.widget-control/v1?"),
+    ("example.gadget-control/v2", ""),
+])
+def test_a_misspelled_content_feature_suggests_the_provided_one(root, feature, suggestion):
+    _write(root / "sites" / "plant-a.yaml", _site(requiredFeatures=[feature]))
+    (diagnostic,) = _validate(root).diagnostics
+    assert (diagnostic.code, diagnostic.private_detail) == (
+        "content.site-feature-unsupported",
+        f"Site 'plant-a' needs {feature}, which the selected content does not provide.{suggestion} "
+        "Select a content release that provides it with `siteops project pin` or `--source`.",
+    )
+
+
+def test_a_misspelled_engine_feature_suggests_the_supported_one(root):
+    _write(root / "sites" / "plant-a.yaml", _site(requiredFeatures=["step-report/v1"]))
+    with pytest.raises(ContentError, match=r"needs step-report/v1, which this Site Ops engine does not provide\. "
+                                           r"Did you mean step-reports/v1\? Install"):
+        Orchestrator(root).load_site("plant-a")
+    site = Site("python-site", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                required_features=("step-report/v1",))
+    (diagnostic,) = admit_site(site, INTERFACE, INTERFACE.feature_names).diagnostics
+    assert "which this Site Ops engine does not provide. Did you mean step-reports/v1? Install" in (
+        diagnostic.private_detail
+    )

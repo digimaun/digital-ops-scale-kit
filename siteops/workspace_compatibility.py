@@ -78,6 +78,29 @@ def unsupported_engine_features(features: Iterable[str]) -> tuple[str, ...]:
     )
 
 
+def _within_two_edits(first: str, second: str) -> int | None:
+    """The edit distance between two feature names when it is at most 2, otherwise None."""
+    if abs(len(first) - len(second)) > 2:
+        return None
+    previous = list(range(len(second) + 1))
+    for row, left in enumerate(first, 1):
+        current = [row]
+        for column, right in enumerate(second, 1):
+            current.append(min(previous[column] + 1, current[column - 1] + 1, previous[column - 1] + (left != right)))
+        if min(current) > 2:
+            return None
+        previous = current
+    return previous[-1] if previous[-1] <= 2 else None
+
+
+def feature_suggestion(feature: str, known: Iterable[str]) -> str:
+    """` Did you mean <name>?` for the known feature within two edits of a missing one, or an empty string."""
+    close = sorted(
+        (distance, name) for name in known if (distance := _within_two_edits(feature, name)) is not None
+    )
+    return f" Did you mean {close[0][1]}?" if close else ""
+
+
 def feature_inventory_problem(features: object) -> str | None:
     """Return why a required-feature list is malformed, or None when it is valid.
 

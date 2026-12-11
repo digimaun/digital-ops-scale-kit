@@ -336,9 +336,10 @@ These need action only in uncommon cases.
   Read the exit code and `status`, not whether stdout is empty.
 - `which its release declaration does not list`: if you build your own
   packages, the producer now records each feature the content uses, such as
-  `typed-input-maps/v1` and `step-reports/v1`. A release declaration must
-  list them in `requiredFeatures`, and the release build names a missing one
-  before it compiles any template. See
+  `typed-input-maps/v1`, `step-reports/v1` and, for content with
+  `contracts/content-interface.yaml`, `content-interface/v1`. A release
+  declaration must list them in `requiredFeatures`, and the release build
+  names a missing one before it compiles any template. See
   [workspace packages](workspace-packages.md#build-workspaces-declared-by-a-release).
 - `may have reached Azure, and Azure could not confirm whether it exists`:
   when a deployment submission fails with a transient error, Site Ops now
@@ -369,6 +370,11 @@ These need action only in uncommon cases.
   a pin now suggests
   `siteops --approved-source NAME project pin DIRECTORY --release RELEASE`.
   Its code stays `project.pin-missing`.
+- `A field that a newer Site Ops engine added needs that engine.`: a Site that
+  `content.unknown-field` refuses now gets this guidance first, as a Manifest
+  already did, followed by
+  `Otherwise, put operator metadata in labels or properties.` The code stays
+  `content.unknown-field`. Match the code rather than the text.
 
 ## To v1.0.0b7
 

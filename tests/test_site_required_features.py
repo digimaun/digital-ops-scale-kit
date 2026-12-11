@@ -244,6 +244,16 @@ def test_the_registry_names_both_remedies_and_the_site_addendum_names_a_newer_en
            "labels or properties." in unknown
 
 
+def test_the_migration_guide_records_the_new_site_guidance():
+    guide = (Path(__file__).parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
+    changes = " ".join(guide.split("### Other changes in v1.0.0b8", 1)[1].split("\n## ", 1)[0].split())
+    addendum = public_entry(REGISTRY["content.unknown-field"].member, "site").guidance
+    first, second = ("A field that a newer Site Ops engine added needs that engine.",
+                     "Otherwise, put operator metadata in labels or properties.")
+    assert first in addendum and second in addendum
+    assert f"`{first}`" in changes and f"`{second}`" in changes and "`content-interface/v1`" in changes
+
+
 def _cli(monkeypatch, *arguments) -> int:
     monkeypatch.setattr(sys, "argv", ["siteops", *arguments])
     with pytest.raises(SystemExit) as stopped:

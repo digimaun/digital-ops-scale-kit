@@ -57,13 +57,34 @@ inputs:
     requirement: optional
     description: Broker settings have inherited or template defaults. The typed route starts with the Medium memory profile. Review capacity and trust requirements.
     source: templates/aio/instance.bicep
+  - field: parameters.skipAllRoleAssignments
+    type: boolean
+    requirement: optional
+    sensitivity: non-sensitive
+    description: True assigns no role anywhere in this content, for a deployment identity that cannot create role assignments. Grant each role yourself, as Assign Azure roles in the CI/CD setup guide lists. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipAllRoleAssignments input.
+    defaultBehavior: False assigns every role that the installation needs.
+    source: templates/deps/schema-registry.bicep
+  - field: parameters.skipStorageRoleAssignment
+    type: boolean
+    requirement: optional
+    sensitivity: non-sensitive
+    description: True assigns the schema registry no role on its storage container, for a registry identity that already has Storage Blob Data Contributor or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipStorageRoleAssignment input.
+    defaultBehavior: False assigns Storage Blob Data Contributor to the schema registry identity on its storage container.
+    source: templates/deps/schema-registry.bicep
   - field: parameters.skipSchemaRegistryRoleAssignment
     type: boolean
     requirement: optional
     sensitivity: non-sensitive
-    description: True assigns no schema registry role, for an AIO extension identity that already has Azure Device Registry Administrator or an equivalent role there. Also set by the typed skipSchemaRegistryRoleAssignment input.
+    description: True assigns no schema registry role, for an AIO extension identity that already has Azure Device Registry Administrator or an equivalent role there. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. Also set by the typed skipSchemaRegistryRoleAssignment input.
     defaultBehavior: False assigns Azure Device Registry Administrator to the AIO extension identity on the schema registry.
     source: templates/deps/schema-registry-role.bicep
+  - field: parameters.skipKeyVaultRoleAssignments
+    type: boolean
+    requirement: conditional
+    sensitivity: non-sensitive
+    description: With Secret Sync enabled, true assigns the Secret Sync identity no Key Vault role, for an identity that already has Key Vault Secrets User and Key Vault Reader or equivalent roles on the vault. A Site that sets true lists aio.role-assignment-control/v1 in requiredFeatures. skipRoleAssignments is its earlier name and still works. Also set by the typed skipKeyVaultRoleAssignments input.
+    defaultBehavior: False assigns both Key Vault roles to the Secret Sync identity on the vault.
+    source: templates/secretsync/enable-secretsync.bicep
   - field: parameters.aioConfigurationOverrides
     type: mapping
     requirement: optional
@@ -108,7 +129,7 @@ prerequisites:
   - An existing resource group and a Kubernetes cluster connected to Azure Arc that meet the selected AIO release's requirements.
   - Azure CLI for ARM deployment. Source template preparation requires Bicep. Verified workspace packages contain compiled ARM JSON and need no local Bicep compiler for this manifest. This manifest contains no kubectl step.
   - Guided inputs derived from a resource ID require an explicit read by the selected Azure provider using the operator's already configured Azure identity. Source access and deployment authorization remain separate.
-  - An authorized deployment identity, including the permissions required to create role assignments. Common guidance is Contributor plus Role Based Access Control Administrator, with a condition that allows only the roles the content assigns.
+  - An authorized deployment identity, including the permissions required to create role assignments. Common guidance is Contributor plus Role Based Access Control Administrator, with a condition that allows only the roles the content assigns. An identity without role assignment rights sets skipAllRoleAssignments, and an administrator grants each role.
   - Enabling Secret Sync requires OIDC and workload identity to be ready on the cluster beforehand.
 effects:
   - Creates or updates AIO extensions, instance resources, custom location, ADR namespace, Schema Registry storage and role assignments.

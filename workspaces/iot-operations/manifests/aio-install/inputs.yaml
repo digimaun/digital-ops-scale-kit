@@ -89,11 +89,27 @@ inputs:
     description: Install the cert-manager Arc extension.
     sitePath: properties.deployOptions.enableCertManager
     default: true
+  - name: skipAllRoleAssignments
+    type: boolean
+    required: false
+    description: Assign no role anywhere in this content. Set true when the deployment identity cannot create role assignments, then grant each role yourself.
+    sitePath: parameters.skipAllRoleAssignments
+  - name: skipStorageRoleAssignment
+    type: boolean
+    required: false
+    description: Assign the schema registry no role on its storage container. Set true only when the registry identity already has Storage Blob Data Contributor, or an equivalent role, on the container.
+    sitePath: parameters.skipStorageRoleAssignment
   - name: skipSchemaRegistryRoleAssignment
     type: boolean
+    required: false
     description: Assign no schema registry role. Set true only when the AIO extension identity already has Azure Device Registry Administrator, or an equivalent role, on the schema registry.
     sitePath: parameters.skipSchemaRegistryRoleAssignment
-    default: false
+  - name: skipKeyVaultRoleAssignments
+    type: boolean
+    required: false
+    when: {input: enableSecretSync, equals: true}
+    description: Assign the Secret Sync identity no Key Vault role. Set true only when it already has Key Vault Secrets User and Key Vault Reader, or equivalent roles, on the vault.
+    sitePath: parameters.skipKeyVaultRoleAssignments
   - name: brokerMemoryProfile
     type: string
     description: AIO broker memory profile. Review cluster capacity before selecting another profile.

@@ -81,7 +81,7 @@ def test_the_skip_option_reaches_the_role_step_on_every_install_route(
 
 def test_the_role_is_assigned_unless_a_site_asks_otherwise(workspace, tmp_path, monkeypatch, role_template):
     contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
-    assert contract.resolve(inline=MANUAL).parameters["skipSchemaRegistryRoleAssignment"] is False
+    assert "skipSchemaRegistryRoleAssignment" not in contract.resolve(inline=MANUAL).parameters
     plan = _plan(workspace, tmp_path, "aio-install", monkeypatch, selector="name=plant",
                  site_config_root=_configured(tmp_path, {}))
     assert "skipSchemaRegistryRoleAssignment" not in _parameters(plan, "schema-registry-role")

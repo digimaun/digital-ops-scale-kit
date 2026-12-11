@@ -8,7 +8,7 @@ outcome: Enable Secret Sync, backed by workload identity, on an existing AIO ins
 prerequisites:
   - An existing AIO instance and cluster with OIDC issuer and workload identity enabled.
   - An instance resource ID for the guided 2607/2608/2609 route, or a configured Site with the actual instance name and appropriate AIO release selection.
-  - Permissions for identities, vault resources and role assignments as applicable.
+  - Permissions for identities, vault resources and role assignments as applicable. An identity without role assignment rights sets skipAllRoleAssignments or skipKeyVaultRoleAssignments, and an administrator grants the two Key Vault roles.
 effects:
   - Can create or configure identity, vault, federation, permissions and Secret Provider Class resources, and update the instance.
   - Enablement is separate from materializing selected secret values in Kubernetes.

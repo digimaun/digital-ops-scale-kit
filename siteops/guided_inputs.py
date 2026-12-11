@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import json
 import re
 import unicodedata
 from collections.abc import Mapping
@@ -75,11 +76,18 @@ class GuidedInputError(ContentError):
     private_message: str | None = None
 
 
-def _unknown_input(name: str, declared: list[str], source: str) -> GuidedInputError:
+def _unknown_input(
+    name: str, declared: list[str], source: str, replacements: Mapping[str, str | None] | None = None,
+) -> GuidedInputError:
     error = GuidedInputError(
         f"{source} contain an unknown input name.", code="content.unknown-field", subject="inputs",
     )
-    nearest = difflib.get_close_matches(name, declared, n=1)
+    # A renamed setting's old name suggests only the input for its replacement, since a merely
+    # similar name can mean a broader setting.
+    if replacements is not None and name in replacements:
+        nearest = [replacements[name]] if replacements[name] else []
+    else:
+        nearest = difflib.get_close_matches(name, declared, n=1)
     hint = (
         f"Did you mean '{nearest[0]}'?" if nearest
         else "Run `siteops inputs MANIFEST` to list the declared inputs."
@@ -830,22 +838,44 @@ class InputContract:
             f"Missing required input '{name}'. Supply `--input {name}={placeholder}`."
         )
 
+    def _replacements(self, renamed: Mapping[str, str]) -> dict[str, str | None]:
+        """Map the last name of each renamed setting to the input that sets its replacement, or None.
+
+        A last name that two renamed settings share is left out, so it gets the
+        usual suggestion.
+        """
+        targets: dict[str, list[str]] = {}
+        for old, new in renamed.items():
+            targets.setdefault(old.rsplit(".", 1)[-1], []).append(new)
+        replacements: dict[str, str | None] = {}
+        for name, paths in targets.items():
+            if len(paths) != 1:
+                continue
+            inputs = [field.name for field in self.fields if field.site_path == tuple(paths[0].split("."))]
+            replacements[name] = inputs[0] if len(inputs) == 1 else None
+        return replacements
+
     def bind(
         self, values_file: Path | None = None, inline: list[str] | None = None,
+        renamed: Mapping[str, str] | None = None,
     ) -> BoundInputs:
         """Validate and merge local answers without constructing a Site.
 
         A stringMap input repeats inline once per key as `NAME=KEY=VALUE`, and
-        each inline key replaces the same key from the input file.
+        each inline key replaces the same key from the input file. `renamed`
+        maps each Site path that the content renamed to its replacement, so an
+        unknown input named like a renamed setting suggests the input for its
+        replacement.
         """
         fields = {field.name: field for field in self.fields}
+        replacements = self._replacements(renamed or {})
         inline_values: dict[str, Any] = {}
         for answer in inline or []:
             if not isinstance(answer, str) or "=" not in answer:
                 raise GuidedInputError("Inline inputs must use NAME=VALUE format.")
             name, value = answer.split("=", 1)
             if name not in fields:
-                raise _unknown_input(name, list(fields), "Inline inputs")
+                raise _unknown_input(name, list(fields), "Inline inputs", replacements)
             field = fields[name]
             if field.type == "stringMap":
                 if "=" not in value:
@@ -900,7 +930,7 @@ class InputContract:
             file_values = _mapping(document["values"], "Input values")
             for name, value in file_values.items():
                 if name not in fields:
-                    raise _unknown_input(name, list(fields), "Input values")
+                    raise _unknown_input(name, list(fields), "Input values", replacements)
                 field = fields[name]
                 if field.resource is not None and field.resource.from_resource is not None:
                     raise GuidedInputError(
@@ -944,8 +974,10 @@ class InputContract:
                     )
                 if controller != field.when.equals:
                     if field.name in file_values or field.name in inline_values:
+                        expected = json.dumps(field.when.equals)
                         raise GuidedInputError(
-                            f"Input '{field.name}' was supplied while its condition is inactive."
+                            f"Input '{field.name}' applies only when '{field.when.input}' is {expected}. "
+                            f"Remove it, or set '{field.when.input}' to {expected}."
                         )
                     continue
             value = effective.get(field.name, _MISSING)

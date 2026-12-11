@@ -40,8 +40,42 @@ def test_the_vault_skip_is_asked_only_with_secret_sync(workspace):
         "parameters.skipKeyVaultRoleAssignments", {"input": "enableSecretSync", "equals": True},
     )
     contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
-    with pytest.raises(GuidedInputError):
+    with pytest.raises(GuidedInputError, match=(
+        "Input 'skipKeyVaultRoleAssignments' applies only when 'enableSecretSync' is true. Remove it, or set "
+        "'enableSecretSync' to true."
+    )):
         contract.resolve(inline=[*MANUAL, "skipKeyVaultRoleAssignments=true"])
+
+
+def test_the_earlier_vault_skip_name_suggests_only_the_vault_input(workspace):
+    contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
+    renamed = {item.path: item.replacement for item in Orchestrator(workspace).content_interface().renamed}
+    for answer, hint in (
+        ("skipRoleAssignments=true", "Did you mean 'skipKeyVaultRoleAssignments'?"),
+        ("skipAllRoleAssignment=true", "Did you mean 'skipAllRoleAssignments'?"),
+    ):
+        with pytest.raises(GuidedInputError) as raised:
+            contract.bind(inline=[*MANUAL, answer], renamed=renamed)
+        assert raised.value.private_message.endswith(hint)
+    # A similar name alone would suggest the global skip, which skips every grant, not only the vault's.
+    with pytest.raises(GuidedInputError) as raised:
+        contract.bind(inline=[*MANUAL, "skipRoleAssignments=true"])
+    assert raised.value.private_message.endswith("Did you mean 'skipAllRoleAssignments'?")
+    with pytest.raises(GuidedInputError) as raised:
+        contract.bind(inline=["skipRoleAssignments=true"], renamed={"parameters.skipRoleAssignments": "parameters.other"})
+    assert raised.value.private_message.endswith("Run `siteops inputs MANIFEST` to list the declared inputs.")
+
+
+def test_typed_answers_with_the_earlier_vault_skip_name_point_to_the_vault_input(workspace, monkeypatch, capsys):
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "0")
+    for name in ("GITHUB_ACTIONS", "TF_BUILD"):
+        monkeypatch.delenv(name, raising=False)
+    arguments = [argument for answer in [*MANUAL, "skipRoleAssignments=true"] for argument in ("--input", answer)]
+    monkeypatch.setattr("sys.argv", ["siteops", "-w", str(workspace), "inputs", "aio-install", *arguments])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code != 0
+    assert "unknown input 'skipRoleAssignments'. Did you mean 'skipKeyVaultRoleAssignments'?" in capsys.readouterr().err
 
 
 def test_secret_sync_asks_for_the_global_and_vault_skips(workspace):

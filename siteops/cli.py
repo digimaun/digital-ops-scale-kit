@@ -1160,7 +1160,8 @@ def _resolve_typed_site(
     orchestrator: Orchestrator,
     requirement: dict[str, list[str]] | None = None,
 ) -> tuple[Site, dict[str, Any] | None]:
-    bound = contract.bind(values_file=args.input_file, inline=args.input_values)
+    renamed = {item.path: item.replacement for item in orchestrator.content_interface().renamed}
+    bound = contract.bind(values_file=args.input_file, inline=args.input_values, renamed=renamed)
     if not bound.resources:
         if getattr(args, "read_resources", False):
             raise ResourceReadError("nothing-to-read", "No active resource ID input was supplied.")

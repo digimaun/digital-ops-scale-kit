@@ -163,7 +163,7 @@ def test_install_example_stays_minimal_and_settings_follow_their_extensions(work
     assert site.properties["deployOptions"]["enableSecretSync"] is False
     assert site.parameters["secretStoreConfigurationOverrides"] == {"rotationPollIntervalInSeconds": "240"}
     assert "certManagerConfigurationOverrides" not in site.parameters
-    with pytest.raises(GuidedInputError, match="'certManagerExtensionSettings' was supplied while its condition is inactive"):
+    with pytest.raises(GuidedInputError, match="Input 'certManagerExtensionSettings' applies only when 'enableCertManager' is true."):
         contract.resolve(inline=[*MANUAL, "enableCertManager=false", "certManagerExtensionSettings=k=v"])
     defaults = contract.resolve(inline=MANUAL)
     assert not set(MAPS.values()) & set(defaults.parameters)
@@ -231,7 +231,7 @@ def test_upgrade_contract_requires_the_release_and_the_cert_manager_answer(works
     with pytest.raises(GuidedInputError) as missing:
         contract.bind(inline=[instance, "enableCertManager=true"])
     assert str(missing.value) == "Missing required input 'aioRelease'. Supply `--input aioRelease=<value>`."
-    with pytest.raises(GuidedInputError, match="'certManagerExtensionSettings' was supplied while its condition is inactive"):
+    with pytest.raises(GuidedInputError, match="Input 'certManagerExtensionSettings' applies only when 'enableCertManager' is true."):
         contract.bind(inline=[instance, "aioRelease=2609", "enableCertManager=false", "certManagerExtensionSettings=k=v"])
     excluded = contract.build_site(
         contract.bind(inline=[instance, "aioRelease=2609", "enableCertManager=false"]), _observations(),

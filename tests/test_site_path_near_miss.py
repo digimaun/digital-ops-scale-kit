@@ -13,9 +13,10 @@ import yaml
 
 from siteops import cli
 from siteops.compilation import TemplateCompilationSession
+from siteops.composition import CompositionError
 from siteops.diagnostics import REGISTRY, SITE_PATH_NEAR_MISS, public_entry, recording_warnings
 from siteops.orchestrator import Orchestrator
-from siteops.planning import PlanIntent, PlanStatus
+from siteops.planning import PlanDisposition, PlanIntent, PlanStatus
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "interface-workspace"
@@ -165,6 +166,68 @@ def test_a_site_whose_template_did_not_compile_is_not_checked(root, bicep, caplo
     with caplog.at_level(logging.WARNING, logger="siteops"):
         result = Orchestrator(root).build_plan(root / "manifests" / "widget.yaml", intent=PlanIntent.EXECUTABLE)
     assert result.status is PlanStatus.INVALID
+    assert "Did you mean" not in caplog.text
+
+
+def _declare(root, listed):
+    path = root / "contracts" / "content-interface.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["features"][0]["sitePaths"].update(listed)
+    _write(path, document)
+
+
+def _manifest(root, **fields):
+    path = root / "manifests" / "widget.yaml"
+    _write(path, {**yaml.safe_load(path.read_text(encoding="utf-8")), **fields})
+
+
+CLOSE = {"parameters": {"skipAllWidgetGrant": True}, "properties": {"widget": {"Mode": "pro"}},
+         "labels": {"environment": "dev", "widgetTiers": "gold"}}
+CLOSE_WARNINGS = [
+    "Site 'plant-a' sets parameters.skipAllWidgetGrant, which no template accepts. "
+    "Did you mean parameters.skipAllWidgetGrants?",
+    "Site 'plant-a' sets properties.widget.Mode, which the selected content does not declare. "
+    "Did you mean properties.widget.mode?",
+    "Site 'plant-a' sets labels.widgetTiers, which the selected content does not declare. "
+    "Did you mean labels.widgetTier?",
+]
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("step", ["runs", "skipped"])
+def test_only_a_step_that_runs_lets_a_top_level_parameter_warn(root, caplog, step):
+    _declare(root, {"properties.widget.mode": "standard", "labels.widgetTier": "basic"})
+    if step == "skipped":
+        steps = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))["steps"]
+        _manifest(root, steps=[{**steps[0], "when": "{{ site.labels.environment == 'prod' }}"}])
+    _write(root / "sites" / "plant-a.yaml", _site(**CLOSE))
+    assert _near_misses(root, caplog) == (CLOSE_WARNINGS if step == "runs" else CLOSE_WARNINGS[1:])
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_site_whose_target_preparation_failed_is_not_checked(root, caplog, monkeypatch):
+    _declare(root, {"properties.widget.mode": "standard", "labels.widgetTier": "basic"})
+    _write(root / "contracts" / "catalog.yaml", {
+        "apiVersion": "siteops/v1", "kind": "ParameterComposition", "name": "widgets",
+        "collections": {"devices": {"path": "devices", "identity": {"name": "name"}}},
+    })
+    _write(root / "parameters" / "devices" / "one.yaml", {"devices": [{"name": "d1"}]})
+    _manifest(root, parameterCompositions=["contracts/catalog.yaml"], parameters=[{
+        "path": "parameters/devices/{{ item }}.yaml", "forEach": "{{ site.properties.devices }}",
+        "collections": ["devices"],
+    }])
+    _write(root / "sites" / "plant-a.yaml", _site(**{**CLOSE, "properties": {**CLOSE["properties"], "devices": ["one"]}}))
+
+    def fail(*arguments):
+        raise CompositionError("The composed resources of this Site could not be planned.")
+
+    # Validation passes, and target preparation then fails, which blocks every operation of the Site.
+    monkeypatch.setattr(Orchestrator, "_build_plan_composition", fail)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        result = Orchestrator(root).build_plan(root / "manifests" / "widget.yaml", intent=PlanIntent.EXECUTABLE)
+    assert "composition.invalid" in [diagnostic.code for diagnostic in result.diagnostics]
+    assert all(operation.disposition is PlanDisposition.BLOCKED for operation in result.plan.targets[0].operations)
     assert "Did you mean" not in caplog.text
 
 

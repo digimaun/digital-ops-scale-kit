@@ -220,14 +220,16 @@ command log on stderr.
 
 ## warning.site-path-near-miss
 
-A Site sets a key that no template in the plan accepts, close to a setting
-that the selected content declares in its
+A Site sets a key close to a setting that the selected content declares in its
 [content interface](content-interface.md): within two edits of its name, or
 different only in case or a trailing `s`. A misspelled setting is ignored, so
 correct the name. `plan` and `deploy` check once templates compile, and warn
-once for each Site and key. `validate` and `plan --describe` compile no
-templates and do not check. Run `plan` locally to see the Site, the key and
-the suggested name in the command log on stderr.
+once for each Site and key. A top level parameter warns only when a
+deployment step runs for the Site and none of its templates accepts the key.
+A Site whose preparation or template compilation failed is not checked.
+`validate` and `plan --describe` compile no templates and do not check. Run
+`plan` locally to see the Site, the key and the suggested name in the command
+log on stderr.
 
 ## warning.cleanup-incomplete
 

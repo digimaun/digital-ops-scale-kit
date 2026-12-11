@@ -5117,9 +5117,12 @@ class Orchestrator:
     ) -> None:
         """Warn once for each Site key that looks like a misspelled setting the content declares.
 
-        A key that a template in the Site's plan accepts is quiet. A Site whose
-        executed deployment step did not compile is skipped, since the
-        parameters its templates accept are unknown.
+        A key that a template in the Site's plan accepts is quiet. A Site
+        whose target preparation failed is skipped, and so is one whose
+        executed deployment step did not compile, since the parameters its
+        templates accept are unknown. A Site with no deployment step to run
+        has no template to accept a top level parameter, so only its other
+        settings are checked.
         """
         interface = self.content_interface()
         if not interface.listed_paths and not interface.renamed:
@@ -5133,9 +5136,12 @@ class Orchestrator:
                 if operation.disposition is PlanDisposition.EXECUTE
                 and isinstance(operation.details, DeploymentOperation)
             ]
-            if site is None or not all(isinstance(unit, PreparedTemplateUnit) for unit in units):
+            if (
+                site is None or target.diagnostics
+                or not all(isinstance(unit, PreparedTemplateUnit) for unit in units)
+            ):
                 continue
-            accepted = frozenset(name for unit in units for name in unit.parameter_names)
+            accepted = frozenset(name for unit in units for name in unit.parameter_names) if units else None
             for message in site_near_misses(site, interface, accepted):
                 warn(
                     logger, SITE_PATH_NEAR_MISS,

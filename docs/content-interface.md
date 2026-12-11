@@ -62,9 +62,10 @@ feature, as when a child sets `skipVaultWidgetGrant: false` over a parent's
 
 Once templates compile, `siteops plan` and `deploy` warn with
 [`warning.site-path-near-miss`](diagnostics.md#warningsite-path-near-miss)
-when a Site key is close to a listed or renamed setting in the same mapping
-and no template in the plan accepts it, such as `skipAllWidgetGrant`. A key
-close to a renamed setting suggests the new name.
+when a Site key is close to a listed or renamed setting in the same mapping,
+such as `skipAllWidgetGrant`. A top level parameter warns only when no
+template in the Site's plan accepts it, and only when a deployment step runs
+for the Site. A key close to a renamed setting suggests the new name.
 
 ## Rules
 

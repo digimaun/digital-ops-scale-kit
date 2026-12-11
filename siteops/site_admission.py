@@ -345,14 +345,18 @@ def _near(key: str, name: str) -> bool:
     return folded in {target, target + "s"} or folded + "s" == target or _distance(key, name, 2) <= 2
 
 
-def site_near_misses(site: Site, interface: ContentInterface, accepted: frozenset[str]) -> tuple[str, ...]:
+def site_near_misses(
+    site: Site, interface: ContentInterface, accepted: frozenset[str] | None,
+) -> tuple[str, ...]:
     """Return one local warning for each Site key that looks like a misspelled declared setting.
 
     A key warns when it sits in the same mapping as a listed or renamed
     setting and is within edit distance 2 of its name, or differs from it
     only in case or a trailing `s`. The declared names themselves are quiet,
-    and so is a top level parameter that a template in the plan accepts. A
-    key close to a renamed setting suggests the new name.
+    and so is a top level parameter that a template in the plan accepts.
+    `accepted` is None when no template in the plan runs for the Site, so no
+    top level parameter is checked. A key close to a renamed setting suggests
+    the new name.
     """
     candidates: dict[tuple[str, ...], list[tuple[str, str]]] = {}
     for path in interface.listed_paths:
@@ -365,7 +369,7 @@ def site_near_misses(site: Site, interface: ContentInterface, accepted: frozense
     messages = []
     for container, names in candidates.items():
         mapping = read_site_value(containers, container)
-        if not isinstance(mapping, dict):
+        if not isinstance(mapping, dict) or (container == ("parameters",) and accepted is None):
             continue
         declared = {name for name, _ in names}
         for key in mapping:

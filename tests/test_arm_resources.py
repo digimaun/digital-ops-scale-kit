@@ -250,6 +250,7 @@ class _ProductionOptions:
 
 class FakeProcess:
     def __init__(self, stdout=b"", stderr=b"", returncode=0, running=False):
+        self.stdin = None
         self.stdout = io.BytesIO(stdout)
         self.stderr = io.BytesIO(stderr)
         self.returncode = returncode

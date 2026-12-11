@@ -89,10 +89,15 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return document
 
 
-def _run_az(argv: list[str], *, timeout: float | None = None) -> tuple[int, bytes, bytes]:
+def _run_az(
+    argv: list[str], *, timeout: float | None = None, input: bytes | None = None,
+    stdout_limit: int | None = None,
+) -> tuple[int, bytes, bytes]:
     """Run one bounded az call. `timeout` can shorten the one-minute limit, never extend it.
 
     The limit counts from the call, so process startup is charged to it.
+    `input` reaches Azure CLI on stdin. `stdout_limit` replaces the response
+    bound of a single read.
     """
     limit = _CLI_TIMEOUT_SECONDS if timeout is None else min(timeout, _CLI_TIMEOUT_SECONDS)
     try:
@@ -100,9 +105,10 @@ def _run_az(argv: list[str], *, timeout: float | None = None) -> tuple[int, byte
             argv,
             timeout=limit,
             env=azure_cli_environment(),
-            stdout_limit=_MAX_RESPONSE_BYTES,
+            stdout_limit=_MAX_RESPONSE_BYTES if stdout_limit is None else stdout_limit,
             stderr_limit=_MAX_STDERR_BYTES,
             tool="Azure CLI",
+            input=input,
         )
     except process_supervision.ProcessStartError:
         raise ArmResourceError("TOOL_MISSING") from None

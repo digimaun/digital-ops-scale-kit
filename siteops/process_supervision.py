@@ -21,6 +21,7 @@ group does not reach the tool either, so a termination handler calls
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import signal
 import subprocess
@@ -44,6 +45,8 @@ STOP_SECONDS = 2.0
 # bound leaves wide room above that, and a tool that writes past it fails the
 # call clearly rather than growing memory without limit.
 TEXT_OUTPUT_LIMIT_BYTES = 64 * 1024 * 1024
+# Stdin carries a short request, such as an ARM URL, never a document.
+INPUT_LIMIT_BYTES = 8 * 1024
 # What a stopped tree covers, as messages state it.
 TREE_SCOPE = "every process it started" if os.name == "nt" else "every process in its process group"
 _MIB = 1024 * 1024
@@ -655,6 +658,18 @@ def _sigchld_changed() -> bool:
     return child_exit is not None and signal.getsignal(child_exit) is not signal.SIG_DFL
 
 
+def _sigpipe_changed() -> bool:
+    """Whether this platform has SIGPIPE and gives it any action but being ignored.
+
+    Python ignores SIGPIPE when it starts, so a write to a pipe whose reader
+    is gone raises `BrokenPipeError`. At its default action the same write
+    would end Site Ops, and a handler would run in place of that error. A
+    handler installed outside Python reads as None here.
+    """
+    broken_pipe = getattr(signal, "SIGPIPE", None)
+    return broken_pipe is not None and signal.getsignal(broken_pipe) is not signal.SIG_IGN
+
+
 def process_tree() -> ProcessTree:
     """Return a supervisor for one new process tree on this platform.
 
@@ -773,8 +788,9 @@ def run(
     stdout_limit: int,
     stderr_limit: int,
     tool: str = "the process",
+    input: bytes | None = None,
 ) -> Completed:
-    """Run `argv` with empty stdin and bounded output, and stop its tree before returning.
+    """Run `argv` with `input` or an empty stdin and bounded output, and stop its tree before returning.
 
     `timeout` counts from this call, so preparing and starting the process
     count against it. When it passes, the tree stops and `TimeoutExpired`
@@ -787,6 +803,14 @@ def run(
     replaces any other outcome except an interrupt, which propagates once the
     tree has been stopped or its stop has failed. `tool` names the program in
     messages.
+
+    `input` must be bytes of at most `INPUT_LIMIT_BYTES`, else `ValueError`
+    before anything starts. On POSIX, input also needs SIGPIPE ignored, as
+    Python leaves it, else `ProcessSupervisionError` before anything starts. A
+    thread writes it once the process runs, then closes stdin. The exit status
+    and output decide the outcome even when the process exits or closes stdin
+    before reading it all. A write that fails for another reason while the
+    process runs raises `ProcessSupervisionError`.
 
     On the main thread, while Python's own SIGINT handler is installed, Ctrl+C
     is held from before the tree exists until it is stopped and closed. A
@@ -801,13 +825,18 @@ def run(
     execution, stays in effect.
     """
     deadline = time.monotonic() + timeout
+    if input is not None:
+        if type(input) is not bytes or len(input) > INPUT_LIMIT_BYTES:
+            raise ValueError("Process input must be bytes of at most 8 KiB.")
+        if _sigpipe_changed():
+            raise ProcessSupervisionError(_sigpipe_refusal(tool))
     prepared = prepare_process_args(argv)
     stdout, stderr = BoundedCapture.create(stdout_limit), BoundedCapture.create(stderr_limit)
     interrupts = _HeldInterrupts.hold()
     try:
         completed = _run_in_tree(
             prepared, argv, deadline=deadline, timeout=timeout, stdout=stdout, stderr=stderr,
-            env=env, tool=tool, interrupts=interrupts,
+            env=env, tool=tool, interrupts=interrupts, input=input,
         )
     except KeyboardInterrupt:
         if interrupts is not None:
@@ -834,6 +863,7 @@ def _run_in_tree(
     env: Mapping[str, str] | None,
     tool: str,
     interrupts: _HeldInterrupts | None,
+    input: bytes | None = None,
 ) -> Completed:
     try:
         tree = process_tree()
@@ -853,7 +883,7 @@ def _run_in_tree(
         def start() -> subprocess.Popen[bytes]:
             return subprocess.Popen(
                 prepared,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 shell=False,
@@ -864,7 +894,7 @@ def _run_in_tree(
 
         return _supervise(
             start, tree, deadline=deadline, timeout=timeout, command=argv[0],
-            stdout=stdout, stderr=stderr, tool=tool, interrupts=interrupts,
+            stdout=stdout, stderr=stderr, tool=tool, interrupts=interrupts, input=input,
         )
     finally:
         tree.close()
@@ -881,10 +911,15 @@ def _supervise(
     stderr: BoundedCapture,
     tool: str,
     interrupts: _HeldInterrupts | None = None,
+    input: bytes | None = None,
 ) -> Completed:
     process: subprocess.Popen[bytes] | None = None
-    # Each reader with the stream it owns.
+    # Each reader with the stream it owns. The loop below waits only for these.
     readers: list[tuple[threading.Thread, Any]] = []
+    # The writer with the stream it owns. A process that leaves stdin unread
+    # must not hold the call, so only the stop waits for it.
+    writers: list[tuple[threading.Thread, Any]] = []
+    write_failed = threading.Event()
     interrupted = timed_out = False
 
     def interrupt_if_requested() -> None:
@@ -898,6 +933,8 @@ def _supervise(
                 raise OutputLimitError(tool, stream, capture.limit)
         if stdout.failed.is_set() or stderr.failed.is_set():
             raise ProcessSupervisionError(f"Site Ops could not read the output of {tool}.")
+        if write_failed.is_set():
+            raise ProcessSupervisionError(_input_failed(tool))
 
     try:
         interrupt_if_requested()
@@ -936,6 +973,19 @@ def _supervise(
                     # No thread started, so the stream is not its own and the stop closes it.
                     readers.pop()
                     raise ProcessSupervisionError(f"Site Ops could not read the output of {tool}.") from None
+            if input is not None:
+                # After the resume and both readers, so the process runs and its output never blocks it.
+                if process.stdin is None:
+                    raise ProcessSupervisionError(_input_failed(tool))
+                writer = threading.Thread(
+                    target=_write_then_close, args=(input, process.stdin, write_failed), daemon=True,
+                )
+                writers.append((writer, process.stdin))
+                try:
+                    writer.start()
+                except RuntimeError:
+                    writers.pop()
+                    raise ProcessSupervisionError(_input_failed(tool)) from None
         while not timed_out:
             interrupt_if_requested()
             check()
@@ -954,7 +1004,7 @@ def _supervise(
         interrupted = not isinstance(error, Exception)
         raise
     finally:
-        if process is not None and not _stop(process, tree, readers) and not interrupted:
+        if process is not None and not _stop(process, tree, readers, writers) and not interrupted:
             raise ProcessSupervisionError(_unconfirmed(tool))
     if _TREES.stopping:
         # A termination ended this tree, so its exit status says nothing about the tool.
@@ -980,11 +1030,45 @@ def _read_then_close(capture: BoundedCapture, stream: Any) -> None:
             pass
 
 
+def _write_then_close(data: bytes, stream: Any, failed: threading.Event) -> None:
+    # Only the writer closes its stream, as only a reader closes its own. A
+    # write to a pipe whose reader is gone ends quietly, as `subprocess` does:
+    # Windows reports that as EINVAL. Any other failure sets `failed`.
+    try:
+        remaining = memoryview(data)
+        while remaining:
+            # An unbuffered pipe can accept part of a write.
+            written = stream.write(remaining)
+            if not written:
+                failed.set()
+                return
+            remaining = remaining[written:]
+    except BrokenPipeError:
+        pass
+    except OSError as error:
+        if error.errno != errno.EINVAL:
+            failed.set()
+    except ValueError:
+        failed.set()
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
 def _stop(
-    process: subprocess.Popen[bytes], tree: ProcessTree, readers: list[tuple[threading.Thread, Any]],
+    process: subprocess.Popen[bytes],
+    tree: ProcessTree,
+    readers: list[tuple[threading.Thread, Any]],
+    writers: Sequence[tuple[threading.Thread, Any]] = (),
 ) -> bool:
-    """Stop the tree, then wait a bounded time for its pipes to end. Return whether both are confirmed."""
+    """Stop the tree, then wait a bounded time for its pipes to end. Return whether both are confirmed.
+
+    A writer blocked on a pipe that a stopped process held ends with the tree.
+    """
     confirmed = True
+    owners = [*readers, *writers]
     try:
         tree.stop(process)
     except ProcessSupervisionError:
@@ -993,21 +1077,21 @@ def _stop(
         # Closing the job ends anything a failed stop left in it, which ends the pipes.
         tree.close()
         deadline = time.monotonic() + STOP_SECONDS
-        for reader, _ in readers:
+        for thread, _ in owners:
             try:
-                reader.join(timeout=max(0.0, deadline - time.monotonic()))
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
             except RuntimeError:
                 # An interrupt came before its start. It may still start, so its stream stays its own.
                 pass
-        for stream in (process.stdout, process.stderr):
-            # No reader can use these, so closing them cannot wait. Each closes on
+        for stream in (process.stdin, process.stdout, process.stderr):
+            # No thread can use these, so closing them cannot wait. Each closes on
             # its own, and a failure replaces neither the outcome nor an interrupt.
-            if stream is not None and all(stream is not owned for _, owned in readers):
+            if stream is not None and all(stream is not owned for _, owned in owners):
                 try:
                     stream.close()
                 except OSError:
                     pass
-    return confirmed and not any(reader.is_alive() for reader, _ in readers)
+    return confirmed and not any(thread.is_alive() for thread, _ in owners)
 
 
 def decode_text(data: bytes) -> str:
@@ -1050,6 +1134,17 @@ def _sigchld_refusal(subject: str) -> str:
         f"Site Ops cannot supervise {subject} while SIGCHLD is ignored or has a handler, because "
         "either can discard its exit status. Set SIGCHLD to its default action first."
     )
+
+
+def _sigpipe_refusal(tool: str) -> str:
+    return (
+        f"Site Ops cannot pass input to {tool} while SIGPIPE is not ignored, because a closed pipe "
+        "would end Site Ops. Ignore SIGPIPE first."
+    )
+
+
+def _input_failed(tool: str) -> str:
+    return f"Site Ops could not pass the input to {tool}."
 
 
 def _unsupervised(tool: str) -> str:

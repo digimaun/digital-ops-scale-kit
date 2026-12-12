@@ -8,18 +8,25 @@
 // workload identity do not expose oidcIssuerProfile, so those outputs are
 // empty strings rather than failed output evaluations.
 //
+// The lookup is by name in the Site's subscription and resource group. The
+// module fails before it reads anything when the ID is not an Arc cluster ID,
+// or names one in another subscription or resource group, so it never reads a
+// cluster with the same name in the Site's resource group.
+//
 // The module boundary converts the runtime resource ID into a compile-time
 // parameter, allowing the existing resource lookup that Bicep otherwise
 // prohibits on runtime values.
 // -------------------------------------------------------------------------------------
 
-@description('Full ARM resource ID of the Arc-connected cluster.')
+import { siteResourceProblem, supportedInstanceLayout } from '../site-scope.bicep'
+
+@description('Full ARM resource ID of the Arc-connected cluster, in the Site\'s subscription and resource group.')
 param connectedClusterResourceId string
 
-var connectedClusterName = last(split(connectedClusterResourceId, '/'))
+var siteProblem = siteResourceProblem('Arc cluster', connectedClusterResourceId, 'Microsoft.Kubernetes/connectedClusters', supportedInstanceLayout())
 
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-07-15-preview' existing = {
-  name: connectedClusterName
+  name: empty(siteProblem) ? last(split(connectedClusterResourceId, '/')) : fail(siteProblem)
 }
 
 @description('Connected cluster name (parsed from resource ID).')

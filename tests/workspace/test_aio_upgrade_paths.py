@@ -1041,9 +1041,14 @@ class TestIdentity:
 
     def test_the_resolver_reads_nothing_outside_the_sites_resource_group(self, workspace):
         """resolve-aio-extension refuses before it reads a custom location or cluster that an ID names
-        outside the Site's subscription and resource group, so it never reads a same-named one there,
-        and reports every full ID that the check compares."""
+        outside the Site's subscription and resource group, or whose ID is malformed, through the shared
+        siteResourceProblem, so it never reads one with the same name there, and reports every full ID
+        that the check compares."""
         source = (workspace / IDENTITY_TEMPLATE).read_text(encoding="utf-8")
+        assert re.search(r"var locationOutsideSite = siteResourceProblem\(\s*'instance\\'s custom location',\s*"
+                         r"instance\.extendedLocation\.name,\s*'Microsoft\.ExtendedLocation/customLocations',", source)
+        assert re.search(r"var hostOutsideSite = siteResourceProblem\(\s*'custom location\\'s host cluster',\s*"
+                         r"hostResourceId,\s*'Microsoft\.Kubernetes/connectedClusters',", source)
         assert re.search(r"customLocationResourceId: empty\(locationOutsideSite\)\s*\?\s*"
                          r"instance\.extendedLocation\.name\s*:\s*fail\(locationOutsideSite\)", source)
         assert re.search(r"connectedClusterName: empty\(hostOutsideSite\)\s*\?\s*last\(split\(hostResourceId, '/'\)\)"

@@ -15,6 +15,11 @@
 //   2. Custom Location parsed from the instance's extendedLocation.name.
 //   3. Connected Cluster parsed from the CL's hostResourceId.
 //
+// Both lookups are by name in the Site's subscription and resource group, and
+// their modules stop before they read a custom location or cluster that an ID
+// names elsewhere. adrNamespaceName is the last segment of the instance's ADR
+// namespace ID, so callers support a namespace in the Site's resource group.
+//
 // Why route on aioApiVersion: Microsoft.IoTOperations is an Arc-mapped RP, so
 // the ARM API version on `existing` issues a real GET against that version's
 // CRD generation. The site's selected release config (aio-releases/<release>.yaml)

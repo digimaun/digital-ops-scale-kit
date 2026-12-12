@@ -1,0 +1,46 @@
+// site-scope.bicep
+// -------------------------------------------------------------------------------------
+// Import-only library: checks the full resource IDs that content reads or
+// writes through.
+//
+// Content reads a resource that a full ID names by its name in the Site's
+// subscription and resource group, because a Bicep lookup needs a scope that
+// is known when the deployment starts. An ID that names a resource elsewhere
+// could lead it to a resource with the same name there, so siteResourceProblem
+// refuses it. Every check confirms the form of an ID before any function
+// reads a segment of it, so a malformed ID is refused with its reason rather
+// than with a template evaluation error. IDs compare without regard to case,
+// as ARM compares them.
+// -------------------------------------------------------------------------------------
+
+@export()
+@description('Whether id is the full resource ID of a resource of the given type, such as Microsoft.KeyVault/vaults, and not of a child resource: /subscriptions/<subscription>/resourceGroups/<group>/providers/<type>/<name>, with no empty segment. Compared without regard to case.')
+func isResourceIdOf(id string, type string) bool =>
+  length(split(id, '/')) == 9 && hasResourceIdSegments(concat(split(id, '/'), ['', '', '', '', '', '', '', '', '']), type)
+
+@export()
+@description('The form of a full resource ID of a resource of the given type, for messages.')
+func resourceIdForm(type string) string => '/subscriptions/<subscription>/resourceGroups/<group>/providers/${type}/<name>'
+
+@export()
+@description('Why a full ID that a resource names is not the resource read in the Site\'s subscription and resource group, or empty when it is. support names the layout that the content supports.')
+func outsideSite(what string, named string, read string, support string) string =>
+  toLower(named) == toLower(read)
+    ? ''
+    : 'The ${what} is ${named}, which is not ${read} in the Site\'s subscription and resource group. ${support}'
+
+@export()
+@description('Why id is not the full resource ID of a resource of the given type in the Site\'s subscription and resource group, or empty when it is.')
+func siteResourceProblem(what string, id string, type string, support string) string =>
+  !isResourceIdOf(id, type)
+    ? 'The ${what} ID \'${id}\' does not have the form ${resourceIdForm(type)}.'
+    : outsideSite(what, id, resourceId(type, last(split(id, '/'))), support)
+
+@export()
+@description('The layout that content reading an instance through its custom location supports.')
+func supportedInstanceLayout() string =>
+  'Site Ops supports an instance whose custom location and Arc cluster are in the Site\'s subscription and resource group.'
+
+// The segments are padded, so no index is out of range whatever the ID holds.
+func hasResourceIdSegments(segments array, type string) bool =>
+  empty(segments[0]) && toLower(segments[1]) == 'subscriptions' && !empty(segments[2]) && toLower(segments[3]) == 'resourcegroups' && !empty(segments[4]) && toLower(segments[5]) == 'providers' && toLower('${segments[6]}/${segments[7]}') == toLower(type) && !empty(segments[8])

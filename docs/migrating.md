@@ -79,6 +79,7 @@ use Scale Kit.
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or set `skipSchemaRegistryRoleAssignment`. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
 | Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. See [upgrade path check](#upgrade-path-check). |
+| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Keep them in the Site's subscription and resource group. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
@@ -170,6 +171,19 @@ preview and GA. Upgrade to the AIO release that the message names, then to
 your target. A downgrade or a switch needs an uninstall and a new
 installation. See
 [choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### Instance resources in the Site's resource group
+
+```text
+The custom location is /subscriptions/<subscription>/resourceGroups/rg-iot-shared/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl, which is not /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl in the Site's subscription and resource group. Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and resource group.
+```
+
+`secretsync`, `aio-resources`, `aio-upgrade` and the samples that run on an
+existing instance now stop before they read the instance's custom location
+or Arc cluster when the instance names one in another subscription or
+resource group. Earlier releases read a resource with the same name in the
+Site's resource group instead. Keep the custom location, the Arc cluster and
+the instance's ADR namespace in the Site's subscription and resource group.
 
 ### Secret Sync prerequisites
 

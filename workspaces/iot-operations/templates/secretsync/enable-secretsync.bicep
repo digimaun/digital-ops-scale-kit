@@ -33,6 +33,7 @@
 // =====================================================================================
 
 import { aioSecretSyncServiceAccountName } from '../common/extension-names.bicep'
+import { isResourceIdOf, resourceIdForm } from '../common/site-scope.bicep'
 import { spcObjectsYaml as renderSpcObjects } from './spc-objects.bicep'
 
 @description('Name of the existing IoT Operations instance.')
@@ -102,7 +103,7 @@ param aioApiVersion string
 @description('Name for the user-assigned managed identity. Auto-generated if empty.')
 param managedIdentityName string = ''
 
-@description('Resource ID of an existing Key Vault. If provided, no Key Vault is created and this one is used instead. Supports cross-resource-group references.')
+@description('Resource ID of an existing Key Vault. If provided, no Key Vault is created and this one is used instead. The vault can be in another resource group or subscription.')
 param existingKeyVaultResourceId string = ''
 
 @description('Name for a new Key Vault. Ignored if existingKeyVaultResourceId is provided. Auto-generated if empty.')
@@ -134,12 +135,22 @@ var resolvedMiName = !empty(managedIdentityName)
   ? managedIdentityName
   : 'mi-aio-${uniqueString(resourceGroup().id, aioInstanceName)}'
 
-// Key Vault: use existing or create new
+// Key Vault: use existing or create new. An existing vault's ID is checked
+// before any segment of it is read. Segment 2 is its subscription, 4 its
+// resource group and 8 its name.
 var useExistingKv = !empty(existingKeyVaultResourceId)
-var kvRgName = useExistingKv ? split(existingKeyVaultResourceId, '/')[4] : resourceGroup().name
-var resolvedKvName = useExistingKv
-  ? last(split(existingKeyVaultResourceId, '/'))
-  : !empty(keyVaultName) ? keyVaultName : 'kvaio${uniqueString(resourceGroup().id, aioInstanceName)}'
+var existingKvRefusal = useExistingKv && !isResourceIdOf(existingKeyVaultResourceId, 'Microsoft.KeyVault/vaults')
+  ? '\'${existingKeyVaultResourceId}\' is not a Key Vault resource ID. Set existingKeyVaultResourceId to ${resourceIdForm('Microsoft.KeyVault/vaults')}.'
+  : ''
+var kvSubscriptionId = !useExistingKv
+  ? subscription().subscriptionId
+  : empty(existingKvRefusal) ? split(existingKeyVaultResourceId, '/')[2] : fail(existingKvRefusal)
+var kvRgName = !useExistingKv
+  ? resourceGroup().name
+  : empty(existingKvRefusal) ? split(existingKeyVaultResourceId, '/')[4] : fail(existingKvRefusal)
+var resolvedKvName = !useExistingKv
+  ? !empty(keyVaultName) ? keyVaultName : 'kvaio${uniqueString(resourceGroup().id, aioInstanceName)}'
+  : empty(existingKvRefusal) ? split(existingKeyVaultResourceId, '/')[8] : fail(existingKvRefusal)
 
 var resolvedSpcName = !empty(spcName)
   ? spcName
@@ -192,13 +203,13 @@ resource newKeyVault 'Microsoft.KeyVault/vaults@2023-07-01' = if (!useExistingKv
 
 // =====================================================================================
 // Key Vault Role Assignments
-//   Deployed as a module to support cross-resource-group Key Vaults.
-//   The module scope targets the Key Vault's resource group.
+//   Deployed as a module to support Key Vaults in another resource group or
+//   subscription. The module scope targets the Key Vault's resource group.
 // =====================================================================================
 
 module kvRoles './modules/keyvault-roles.bicep' = if (!skipRoleAssignments) {
   name: 'kv-roles-${uniqueString(resourceGroup().id, resolvedKvName, aioInstanceName)}'
-  scope: resourceGroup(kvRgName)
+  scope: resourceGroup(kvSubscriptionId, kvRgName)
   params: {
     keyVaultName: resolvedKvName
     principalId: managedIdentity.properties.principalId

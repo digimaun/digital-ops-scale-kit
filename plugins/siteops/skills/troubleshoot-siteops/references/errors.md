@@ -264,6 +264,15 @@ group.
 Fix: The user checks role assignments with their administrator. Do not
 change roles yourself.
 
+### "in the Site's subscription and resource group"
+
+Cause: The AIO instance names a custom location or Arc cluster in another
+subscription or resource group than the Site. Site Ops supports them only in
+the Site's subscription and resource group, and stopped before it read them.
+
+Fix: Show the message to the user. Moving the instance's resources is the
+user's decision.
+
 ### A kubectl step fails with "is forbidden"
 
 Cause: The identity can reach the cluster through Azure Arc but lacks

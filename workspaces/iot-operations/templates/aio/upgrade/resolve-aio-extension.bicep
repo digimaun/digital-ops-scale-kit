@@ -30,12 +30,14 @@
 //
 // The custom location, cluster and extension reads are lookups by name in the
 // Site's subscription and resource group. The step fails before it reads a
-// custom location or cluster that a full ID names elsewhere, so it never reads
-// a same-named one in the Site's resource group, and reports the full IDs for
-// check-upgrade-path to verify with upgrade-identity.bicep.
+// custom location or cluster that a full ID names elsewhere, or whose ID is
+// malformed, so it never reads one with the same name in the Site's resource
+// group, and reports the full IDs for check-upgrade-path to verify with
+// upgrade-identity.bicep.
 // -------------------------------------------------------------------------------------
 
-import { outsideSite } from 'upgrade-identity.bicep'
+import { siteResourceProblem } from '../../common/site-scope.bicep'
+import { supported } from 'upgrade-identity.bicep'
 
 @description('Name of the existing IoT Operations instance.')
 param aioInstanceName string
@@ -50,10 +52,11 @@ resource broker 'Microsoft.IoTOperations/instances/brokers@2026-07-01' existing 
   name: 'default'
 }
 
-var locationOutsideSite = outsideSite(
+var locationOutsideSite = siteResourceProblem(
   'instance\'s custom location',
   instance.extendedLocation.name,
-  resourceId('Microsoft.ExtendedLocation/customLocations', last(split(instance.extendedLocation.name, '/')))
+  'Microsoft.ExtendedLocation/customLocations',
+  supported()
 )
 
 module customLocation '../../common/modules/resolve-custom-location.bicep' = {
@@ -64,10 +67,11 @@ module customLocation '../../common/modules/resolve-custom-location.bicep' = {
 }
 
 var hostResourceId = customLocation.outputs.hostResourceId
-var hostOutsideSite = outsideSite(
+var hostOutsideSite = siteResourceProblem(
   'custom location\'s host cluster',
   hostResourceId,
-  resourceId('Microsoft.Kubernetes/connectedClusters', last(split(hostResourceId, '/')))
+  'Microsoft.Kubernetes/connectedClusters',
+  supported()
 )
 
 module extension 'modules/read-aio-extension.bicep' = {

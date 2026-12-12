@@ -140,7 +140,7 @@ In CI, enable Secret Sync for each Site via the `SITE_OVERRIDES` secret:
 
 ## Bringing your own Key Vault
 
-By default, the enablement template creates a new Key Vault in the deployment resource group. To use an existing Key Vault, including one in a different resource group, pass its resource ID:
+By default, the enablement template creates a new Key Vault in the deployment resource group. To use an existing Key Vault, including one in another resource group or subscription, pass its resource ID:
 
 ```yaml
 # workspaces/iot-operations/sites.local/my-site.yaml
@@ -150,8 +150,13 @@ parameters:
 
 When an existing Key Vault is provided:
 - No new Key Vault is created
-- Role assignments are deployed from the Key Vault's resource group and scoped to the Key Vault itself (another resource group is supported)
+- Role assignments are deployed from the Key Vault's resource group, in the Key Vault's subscription, and scoped to the Key Vault itself
 - The Key Vault must have RBAC authorization enabled (`enableRbacAuthorization: true`)
+- The value must be a Key Vault resource ID, `/subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>`. Enablement stops before any change when it is not
+
+The guided `existingVault` input reads a vault in the Site's subscription. For a vault in another subscription, set `existingKeyVaultResourceId` on a configured Site.
+
+`sync-secrets.bicep` writes secrets to the same vault when it receives the vault's ID as `keyVaultResourceId`, as the Secret Sync sample passes it from enablement.
 
 ## Give your account access to the vault
 
@@ -199,6 +204,7 @@ The template treats the `secrets` array as the desired state. Each deploy PUTs t
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `keyVaultName` | Yes | Key Vault name (from enablement outputs) |
+| `keyVaultResourceId` | No | Key Vault resource ID (from enablement outputs). Locates a vault in another resource group or subscription, and its name must equal `keyVaultName`. Empty writes to the vault named `keyVaultName` in the deployment resource group |
 | `customLocationName` | Yes | Custom location name (from `resolve-aio` outputs) |
 | `spcName` | Yes | Default SPC name (from enablement outputs) |
 | `managedIdentityClientId` | Yes | Secret Sync MI client ID (from enablement outputs) |
@@ -264,6 +270,7 @@ The chaining file wires upstream step outputs into the sync step, so it attaches
 ```yaml
 # samples/secretsync-sample/inputs.yaml
 keyVaultName: "{{ steps.secretsync.outputs.keyVaultName }}"
+keyVaultResourceId: "{{ steps.secretsync.outputs.keyVaultResourceId }}"
 spcName: "{{ steps.secretsync.outputs.spcResourceName }}"
 managedIdentityClientId: "{{ steps.secretsync.outputs.managedIdentityClientId }}"
 customLocationName: "{{ steps.resolve-aio.outputs.customLocationName }}"
@@ -303,6 +310,7 @@ templates/
 │       ├── resolve-instance-<api-version>.bicep  # Per-API-version instance read, one per supported version
 │       └── update-instance.bicep            # Shared safe instance PUT (dispatcher) used by the secretsync flow
 ├── common/
+│   ├── site-scope.bicep                     # Checks the form of a resource ID and that it is in the Site's group
 │   └── modules/
 │       ├── resolve-custom-location.bicep    # CL resource ID → name, namespace, hostResourceId
 │       └── resolve-cluster.bicep            # Cluster resource ID → name, OIDC issuer URLs
@@ -311,7 +319,8 @@ templates/
     ├── sync-secrets.bicep                   # Syncs N KV secrets to K8s secrets in one deploy
     ├── spc-objects.bicep                    # Shared SPC objects derivation, imported by both writers
     └── modules/
-        ├── keyvault-roles.bicep             # KV role assignments (cross-RG capable)
+        ├── keyvault-roles.bicep             # KV role assignments in the vault's resource group and subscription
+        ├── keyvault-secrets.bicep           # KV secret writes in the vault's resource group and subscription
         └── read-spc-objects.bicep           # Reads `objects` off an existing SPC so enablement preserves it
 ```
 
@@ -330,12 +339,14 @@ Callers deploy `resolve-aio.bicep`. It is a dispatcher on `aioApiVersion` (sourc
 
 These modules use Bicep's **module boundary** pattern: runtime resource IDs passed as module parameters become values known at compile time inside the module, enabling chained `existing` resource lookups.
 
+Each lookup is by name in the Site's subscription and resource group. The custom location and cluster resolvers stop before they read anything when the ID they receive names a resource in another subscription or resource group, so they never read a resource with the same name in the Site's group. `resolve-aio` passes on only the name of the instance's ADR namespace, so keep the namespace in the Site's resource group too.
+
 ### Enablement modules
 
 | Module | Purpose |
 |--------|---------|
 | `aio/modules/update-instance.bicep` | Safe instance PUT that forwards all writable properties for the pinned API version, with conditional identity handling |
-| `secretsync/modules/keyvault-roles.bicep` | Key Vault role assignments via module scope, supporting Key Vaults in other resource groups |
+| `secretsync/modules/keyvault-roles.bicep` | Key Vault role assignments via module scope, supporting Key Vaults in other resource groups and subscriptions |
 
 ## Troubleshooting
 

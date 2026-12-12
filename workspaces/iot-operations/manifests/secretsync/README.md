@@ -45,6 +45,16 @@ instance's Secret Sync configuration. Review the
 [Secret Sync reference](../../../../docs/secret-sync.md) for settings that
 cover an existing vault, permissions and object preservation.
 
+An existing vault can be in another resource group or subscription. The
+`existingVault` answer reads a vault in the Site's subscription, so for a
+vault in another subscription, set `parameters.existingKeyVaultResourceId`
+on a configured Site. See
+[bringing your own Key Vault](../../../../docs/secret-sync.md#bringing-your-own-key-vault).
+
+Site Ops supports an instance whose custom location and Arc cluster are in
+the Site's subscription and resource group. `resolve-aio` stops before it
+reads a custom location or cluster that the instance names elsewhere.
+
 Use an identity authorized for the selected resources and role assignments.
 Resource creation can incur Azure charges. Planning does not establish
 effective authorization or cluster readiness.

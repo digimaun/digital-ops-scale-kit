@@ -1,0 +1,311 @@
+"""Full resource IDs that content reads or writes through: their form, and the Site's scope.
+
+The checks run offline through `az bicep snapshot`, in the deployment context of a Site in
+subscription SITE_SUBSCRIPTION and resource group rg-plant.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import zlib
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.workspace.conftest import WORKSPACE_PATH, az_path
+from tests.workspace.test_aio_upgrade_paths import _bicep
+
+LIBRARY = "templates/common/site-scope.bicep"
+SITE_SUBSCRIPTION = "00000000-0000-0000-0000-000000000001"
+VAULT_SUBSCRIPTION = "00000000-0000-0000-0000-000000000002"
+SITE_GROUP = f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg-plant"
+LOCATION_TYPE = "Microsoft.ExtendedLocation/customLocations"
+CLUSTER_TYPE = "Microsoft.Kubernetes/connectedClusters"
+VAULT_TYPE = "Microsoft.KeyVault/vaults"
+LAYOUT = (
+    "Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and "
+    "resource group."
+)
+RESOLVERS = {
+    "custom location": ("templates/common/modules/resolve-custom-location.bicep", "customLocationResourceId",
+                        LOCATION_TYPE, "plant-location"),
+    "Arc cluster": ("templates/common/modules/resolve-cluster.bicep", "connectedClusterResourceId", CLUSTER_TYPE,
+                    "plant-arc"),
+}
+
+
+def _form(kind: str) -> str:
+    return f"/subscriptions/<subscription>/resourceGroups/<group>/providers/{kind}/<name>"
+
+
+@pytest.fixture(scope="module")
+def site(tmp_path_factory) -> Path:
+    """A copy of the templates these checks deploy, so snapshots write nothing into the workspace."""
+    root = tmp_path_factory.mktemp("site-scope")
+    for relative in ("common", "secretsync", "aio/modules"):
+        shutil.copytree(WORKSPACE_PATH / "templates" / relative, root / "templates" / relative)
+    (root / "probe.bicep").write_text(
+        f"import {{ isResourceIdOf, siteResourceProblem }} from '{LIBRARY}'\n"
+        "param cases array\n"
+        "output shapes array = map(cases, case => isResourceIdOf(case[0], case[1]))\n"
+        "output problems array = map(cases, case => siteResourceProblem('custom location', case[0], case[1], 'S.'))\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+def _snapshot(folder: Path, name: str, template: str, parameters: dict) -> subprocess.CompletedProcess:
+    """`az bicep snapshot` of a template, deployed by a Site in rg-plant."""
+    lines = [f"using '{template}'"] + [f"param {key} = {_bicep(value)}" for key, value in parameters.items()]
+    (folder / f"{name}.bicepparam").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return subprocess.run(
+        [az_path(), "bicep", "snapshot", "--file", str(folder / f"{name}.bicepparam"),
+         "--subscription-id", SITE_SUBSCRIPTION, "--resource-group", "rg-plant",
+         "--tenant-id", "00000000-0000-0000-0000-0000000000aa", "--location", "westeurope"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, cwd=folder,
+    )
+
+
+def _document(folder: Path, name: str, template: str, parameters: dict) -> dict:
+    result = _snapshot(folder, name, template, parameters)
+    assert result.returncode == 0, result.stderr
+    return json.loads((folder / f"{name}.snapshot.json").read_text(encoding="utf-8"))
+
+
+def _refused(folder: Path, name: str, template: str, parameters: dict) -> str:
+    result = _snapshot(folder, name, template, parameters)
+    assert result.returncode != 0, f"{name} was not refused"
+    assert not (folder / f"{name}.snapshot.json").exists()
+    return " ".join(result.stderr.split())
+
+
+def _id(kind: str, name: str, group: str = SITE_GROUP) -> str:
+    return f"{group}/providers/{kind}/{name}"
+
+
+class TestForm:
+    @pytest.mark.parametrize(("value", "kind"), [
+        pytest.param("", LOCATION_TYPE, id="empty"),
+        pytest.param(f"/subscriptions//resourceGroups/rg-plant/providers/{LOCATION_TYPE}/plant-location",
+                     LOCATION_TYPE, id="empty-subscription"),
+        pytest.param(f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups//providers/{LOCATION_TYPE}/plant-location",
+                     LOCATION_TYPE, id="empty-group"),
+        pytest.param(_id(LOCATION_TYPE, ""), LOCATION_TYPE, id="empty-name"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location") + "/", LOCATION_TYPE, id="trailing-slash"),
+        pytest.param(_id(VAULT_TYPE, "plant-location"), LOCATION_TYPE, id="another-type"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location").lstrip("/"), LOCATION_TYPE, id="no-leading-slash"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location").replace("resourceGroups", "resourceGroupz"),
+                     LOCATION_TYPE, id="another-segment"),
+        pytest.param(_id(CLUSTER_TYPE, "plant-arc") + "/providers/Microsoft.KubernetesConfiguration/extensions/x",
+                     CLUSTER_TYPE, id="child-resource"),
+        pytest.param("plant-location", LOCATION_TYPE, id="name-only"),
+    ])
+    def test_a_malformed_id_is_refused_before_any_segment_is_read(self, site, value, kind):
+        outputs = _document(site, f"form-{zlib.crc32(value.encode())}", "probe.bicep", {"cases": [[value, kind]]})
+        assert outputs["outputs"]["shapes"] == [False]
+        assert outputs["outputs"]["problems"] == [
+            f"The custom location ID '{value}' does not have the form {_form(kind)}."
+        ]
+
+    def test_an_id_in_the_sites_group_passes_whatever_its_case(self, site):
+        cases = [
+            [_id(LOCATION_TYPE, "plant-location"), LOCATION_TYPE],
+            [_id(LOCATION_TYPE, "plant-location").upper(), LOCATION_TYPE],
+            [_id("microsoft.extendedlocation/customlocations", "plant-location").replace("resourceGroups",
+                                                                                        "resourcegroups"),
+             LOCATION_TYPE],
+        ]
+        outputs = _document(site, "form-site", "probe.bicep", {"cases": cases})["outputs"]
+        assert outputs == {"shapes": [True, True, True], "problems": ["", "", ""]}
+
+    def test_an_id_outside_the_sites_group_names_both(self, site):
+        other = _id(LOCATION_TYPE, "plant-location", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg-other")
+        outputs = _document(site, "form-other", "probe.bicep", {"cases": [[other, LOCATION_TYPE]]})["outputs"]
+        assert outputs["problems"] == [
+            f"The custom location is {other}, which is not {_id(LOCATION_TYPE, 'plant-location')} in the Site's "
+            "subscription and resource group. S."
+        ]
+
+
+class TestResolvers:
+    @pytest.mark.parametrize("what", RESOLVERS)
+    @pytest.mark.parametrize("group", [
+        pytest.param(f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg-other", id="another-group"),
+        pytest.param(f"/subscriptions/{VAULT_SUBSCRIPTION}/resourceGroups/rg-plant", id="another-subscription"),
+    ])
+    def test_an_id_outside_the_site_is_refused_before_the_read(self, site, what, group):
+        template, parameter, kind, name = RESOLVERS[what]
+        other = _id(kind, name, group)
+        message = _refused(site, f"resolver-{name}-{group.split('/')[-1]}-{group.split('/')[2][-1]}", template,
+                           {parameter: other})
+        assert (f"The {what} is {other}, which is not {_id(kind, name)} in the Site's subscription and resource "
+                f"group. {LAYOUT}") in message
+
+    @pytest.mark.parametrize("what", RESOLVERS)
+    @pytest.mark.parametrize("value", ["", "trailing"], ids=["empty", "trailing-slash"])
+    def test_a_malformed_id_is_refused_with_its_form(self, site, what, value):
+        template, parameter, kind, name = RESOLVERS[what]
+        given = "" if value == "" else _id(kind, name) + "/"
+        message = _refused(site, f"resolver-form-{name}-{value or 'empty'}", template, {parameter: given})
+        assert f"The {what} ID '{given}' does not have the form {_form(kind)}." in message
+
+    @pytest.mark.parametrize("what", RESOLVERS)
+    def test_an_id_in_the_sites_group_resolves_whatever_its_case(self, site, what):
+        template, parameter, kind, name = RESOLVERS[what]
+        document = _document(site, f"resolver-case-{name}", template, {parameter: _id(kind, name).upper()})
+        assert document["outputs"]["name"] == name.upper()
+
+    def test_resolve_aio_reads_through_both_resolvers(self, workspace):
+        source = (workspace / "templates" / "aio" / "resolve-aio.bicep").read_text(encoding="utf-8")
+        assert "module resolvedCl '../common/modules/resolve-custom-location.bicep'" in source
+        assert "module resolvedCluster '../common/modules/resolve-cluster.bicep'" in source
+        assert "connectedClusterResourceId: resolvedCl.outputs.hostResourceId" in source
+
+
+SECRETSYNC = "templates/secretsync/enable-secretsync.bicep"
+SYNC = "templates/secretsync/sync-secrets.bicep"
+ENABLEMENT = {
+    "aioInstanceName": "plant-aio",
+    "customLocationId": _id(LOCATION_TYPE, "plant-location"),
+    "customLocationName": "plant-location",
+    "customLocationNamespace": "azure-iot-operations",
+    "connectedClusterName": "plant-arc",
+    "oidcIssuerUrl": "https://oidc.example.test/plant/",
+    "instanceLocation": "westeurope",
+    "schemaRegistryResourceId": _id("Microsoft.DeviceRegistry/schemaRegistries", "plant-registry"),
+    "aioApiVersion": "2026-07-01",
+}
+SECRETS = {
+    "keyVaultName": "shared-kv",
+    "customLocationName": "plant-location",
+    "spcName": "spc-plant",
+    "managedIdentityClientId": "00000000-0000-0000-0000-0000000000cc",
+    "instanceLocation": "westeurope",
+    "secrets": [{"secretName": "written"}, {"secretName": "present", "createInKv": False}],
+    "secretValues": {"written": "sample-value"},
+}
+
+
+def _vault(subscription: str, group: str, name: str = "shared-kv") -> str:
+    return _id(VAULT_TYPE, name, f"/subscriptions/{subscription}/resourceGroups/{group}")
+
+
+def _resources(document: dict, kind: str) -> list[dict]:
+    return [resource for resource in document["predictedResources"] if resource["type"] == kind]
+
+
+class TestEnablementVault:
+    @pytest.mark.parametrize("subscription", [SITE_SUBSCRIPTION, VAULT_SUBSCRIPTION],
+                             ids=["another-group", "another-subscription"])
+    def test_roles_are_assigned_on_the_vault_where_it_is(self, site, subscription):
+        vault = _vault(subscription, "rg-vault")
+        document = _document(site, f"enable-{subscription[-1]}", SECRETSYNC,
+                             {**ENABLEMENT, "existingKeyVaultResourceId": vault})
+        roles = _resources(document, "Microsoft.Authorization/roleAssignments")
+        assert len(roles) == 2
+        assert all(role["id"].startswith(f"[extensionResourceId('{vault}', ") for role in roles), roles
+        (spc,) = _resources(document, "Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses")
+        assert spc["properties"]["keyvaultName"] == "shared-kv"
+        assert not _resources(document, VAULT_TYPE)
+
+    @pytest.mark.parametrize("value", [
+        pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault") + "/", id="trailing-slash"),
+        pytest.param(_id("Microsoft.KeyVault/managedHSMs", "shared-hsm"), id="another-type"),
+        pytest.param("shared-kv", id="name-only"),
+    ])
+    def test_a_value_that_is_not_a_vault_id_is_refused(self, site, value):
+        message = _refused(site, f"enable-form-{zlib.crc32(value.encode())}", SECRETSYNC,
+                           {**ENABLEMENT, "existingKeyVaultResourceId": value})
+        assert (f"'{value}' is not a Key Vault resource ID. Set existingKeyVaultResourceId to "
+                f"{_form(VAULT_TYPE)}.") in message
+
+    def test_without_a_vault_id_a_new_vault_is_created_in_the_sites_group(self, site):
+        document = _document(site, "enable-new", SECRETSYNC, ENABLEMENT)
+        (vault,) = _resources(document, VAULT_TYPE)
+        assert vault["id"].startswith(f"{SITE_GROUP}/providers/{VAULT_TYPE}/kvaio")
+        roles = _resources(document, "Microsoft.Authorization/roleAssignments")
+        assert len(roles) == 2 and all(f"'{vault['id']}'" in role["id"] for role in roles), roles
+
+
+class TestSyncSecretsVault:
+    def test_without_a_vault_id_secrets_are_written_in_the_sites_group(self, site):
+        document = _document(site, "sync-name", SYNC, SECRETS)
+        assert [secret["id"] for secret in _resources(document, "Microsoft.KeyVault/vaults/secrets")] == [
+            f"{_vault(SITE_SUBSCRIPTION, 'rg-plant')}/secrets/written",
+        ]
+        (spc,) = _resources(document, "Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses")
+        assert spc["properties"]["keyvaultName"] == "shared-kv"
+
+    @pytest.mark.parametrize("subscription", [SITE_SUBSCRIPTION, VAULT_SUBSCRIPTION],
+                             ids=["another-group", "another-subscription"])
+    def test_a_vault_id_writes_secrets_where_the_vault_is(self, site, subscription):
+        vault = _vault(subscription, "rg-vault", "Shared-KV")
+        document = _document(site, f"sync-id-{subscription[-1]}", SYNC, {**SECRETS, "keyVaultResourceId": vault})
+        assert [secret["id"] for secret in _resources(document, "Microsoft.KeyVault/vaults/secrets")] == [
+            f"{_vault(subscription, 'rg-vault')}/secrets/written",
+        ]
+        (spc,) = _resources(document, "Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses")
+        assert spc["properties"]["keyvaultName"] == "shared-kv"
+        assert len(_resources(document, "Microsoft.SecretSyncController/secretSyncs")) == 2
+
+    def test_a_vault_id_with_no_secret_to_write_deploys_no_module(self, site, workspace):
+        document = _document(site, "sync-id-none", SYNC, {
+            **SECRETS, "keyVaultResourceId": _vault(VAULT_SUBSCRIPTION, "rg-vault"),
+            "secrets": [{"secretName": "present", "createInKv": False}], "secretValues": {},
+        })
+        assert not _resources(document, "Microsoft.KeyVault/vaults/secrets")
+        (module,) = [resource for name, resource in _compiled_resources(workspace / SYNC).items()
+                     if resource["type"] == "Microsoft.Resources/deployments"]
+        assert module["condition"].startswith("[and(not(empty(parameters('keyVaultResourceId')))")
+        assert "kv-secrets-" in module["name"] and "resourceGroup().id" in module["name"]
+        assert module["properties"]["parameters"]["secretValues"] == {"value": "[parameters('secretValues')]"}
+        inner = module["properties"]["template"]["parameters"]["secretValues"]
+        assert inner["type"] == "secureObject"
+
+    @pytest.mark.parametrize(("value", "message"), [
+        pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault", "other-kv"),
+                     "keyVaultResourceId names the Key Vault other-kv, and keyVaultName is shared-kv. "
+                     "Set both to the same Key Vault.", id="another-vault"),
+        pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault") + "/",
+                     f"'{_vault(VAULT_SUBSCRIPTION, 'rg-vault')}/' is not a Key Vault resource ID. Set "
+                     f"keyVaultResourceId to {_form(VAULT_TYPE)}.", id="trailing-slash"),
+    ])
+    def test_a_vault_id_that_is_not_the_named_vault_is_refused(self, site, value, message):
+        assert message in _refused(site, f"sync-refused-{zlib.crc32(value.encode())}", SYNC,
+                                   {**SECRETS, "keyVaultResourceId": value})
+
+    def test_the_sample_passes_the_vault_that_enablement_used(self, workspace):
+        inputs = yaml.safe_load((workspace / "samples" / "secretsync-sample" / "inputs.yaml").read_text(
+            encoding="utf-8"))
+        assert inputs["keyVaultName"] == "{{ steps.secretsync.outputs.keyVaultName }}"
+        assert inputs["keyVaultResourceId"] == "{{ steps.secretsync.outputs.keyVaultResourceId }}"
+
+
+def _compiled_resources(template: Path) -> dict:
+    result = subprocess.run(
+        [az_path(), "bicep", "build", "--file", str(template), "--stdout"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    resources = json.loads(result.stdout)["resources"]
+    return resources if isinstance(resources, dict) else dict(enumerate(resources))
+
+
+def test_every_reader_of_a_named_id_checks_its_form_first(workspace):
+    """Each template that turns a full ID into a lookup or a scope checks the ID's form, and none
+    reads a segment of an ID through `last(split(...))` alone."""
+    for relative, expected in {
+        "templates/common/modules/resolve-custom-location.bicep": ["siteResourceProblem('custom location'"],
+        "templates/common/modules/resolve-cluster.bicep": ["siteResourceProblem('Arc cluster'"],
+        "templates/aio/upgrade/resolve-aio-extension.bicep": [
+            "siteResourceProblem(\n  'instance\\'s custom location'", "siteResourceProblem(\n  'custom location\\'s host cluster'",
+        ],
+        "templates/secretsync/enable-secretsync.bicep": ["isResourceIdOf(existingKeyVaultResourceId"],
+        "templates/secretsync/sync-secrets.bicep": ["isResourceIdOf(keyVaultResourceId"],
+    }.items():
+        source = (workspace / relative).read_text(encoding="utf-8").replace("\r\n", "\n")
+        for text in expected:
+            assert text in source, (relative, text)
+        assert not re.search(r"resourceId\([^)]*last\(split\(", source), relative

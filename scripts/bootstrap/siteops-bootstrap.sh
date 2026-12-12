@@ -402,6 +402,8 @@ select_runtime() {
        "$bound_home" == "$pydir/cpython-$bound_version-linux-x86_64-gnu/bin" &&
        -e "$pydir/cpython-$bound_version-linux-x86_64-gnu" ]] ||
       fail "The existing Site Ops runtime is not an available uv-managed Python. Inspect it or run uv tool uninstall siteops after review, then retry."
+    # A rebuild that did not finish can leave the tool without its interpreter.
+    [[ -e "$tools/siteops/bin/python" || -L "$tools/siteops/bin/python" ]] || incomplete_tool
     admit_bound_runtime
     admit_runtime "$bound_version"
     admit_tool_tree "$pydir/cpython-$bound_version-linux-x86_64-gnu"

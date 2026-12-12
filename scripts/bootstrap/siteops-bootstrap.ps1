@@ -920,6 +920,8 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
     if ($occupied) {
         $identical = $false
         try {
+            # Only a plain file that other users cannot change is read, never a link or a directory.
+            Require-PrivateExecutablePath $maintenance $Directory -Optional
             $identical = (Get-Item -LiteralPath $maintenance -Force).Length -eq 33782064 -and
                 (Get-FileHash -LiteralPath $maintenance -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
                     '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e'
@@ -1255,11 +1257,13 @@ function Save-CommandDirectory([string]$Uv, [string]$Directory) {
     if ($added.Contains(';') -or -not (Test-SameDirectory $added $Directory -Qualified)) { return 'failed' }
     return 'added'
 }
-# In each folder, PowerShell runs a .ps1 script before any file named by PATHEXT.
+# In each folder, PowerShell runs a .ps1 script before any file named by PATHEXT, whatever the letter case of
+# either.
 function Get-CommandExtensions() {
-    $extensions = @($env:PATHEXT -split ';' | Where-Object { $_ -cmatch '^\.[A-Za-z0-9]+$' })
+    $extensions = @($env:PATHEXT -split ';' | Where-Object { $_ -cmatch '^\.[A-Za-z0-9]+$' } |
+        ForEach-Object { $_.ToUpperInvariant() })
     if (-not $extensions) { $extensions = @('.COM', '.EXE', '.BAT', '.CMD') }
-    return @('.PS1') + @($extensions | Where-Object { $_.ToUpperInvariant() -cne '.PS1' })
+    return @('.PS1') + @($extensions | Where-Object { $_ -cne '.PS1' })
 }
 # Returns the file that a new terminal runs first for a command name, with the scope of the saved entry that
 # provides it, once for each way a PowerShell release searches the saved PATH. A new terminal searches the
@@ -1648,6 +1652,10 @@ try {
     # The existing tool and its runtime are admitted before the helper reads them or any download.
     $bound = Select-BoundRuntime $pythonDirectory $toolDirectory
     if ($bound) {
+        # A rebuild that did not finish can leave the tool without its interpreter.
+        if (-not (Get-Item -LiteralPath (Join-Path $toolHome 'Scripts\python.exe') -Force -ErrorAction SilentlyContinue)) {
+            Fail-IncompleteTool
+        }
         Require-PrivateRuntimeTree $toolHome $toolDirectory (Join-Path $toolHome 'Scripts\python.exe')
         $exposedTarget = Join-Path $toolHome 'Scripts\siteops.exe'
         if ((Test-Path -LiteralPath $expectedCommand) -and (Test-Path -LiteralPath $exposedTarget -PathType Leaf) -and

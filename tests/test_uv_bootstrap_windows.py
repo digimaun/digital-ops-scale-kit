@@ -966,6 +966,8 @@ _OCCUPIED_UV = "belongs to another installation and is unchanged. Use "
         pytest.param(occupant, expected, id=occupant) for occupant, expected in (
             ("path", _OTHER_UV), ("empty", "MAINTENANCE_EXPOSED"), ("other", _OCCUPIED_UV),
             ("pinned", "MAINTENANCE_KEPT"), ("link", _OCCUPIED_UV), ("dangling", _OCCUPIED_UV),
+            # The pinned bytes in a file that other users can change are never read as the maintenance uv.
+            ("writable-pinned", _OCCUPIED_UV),
             ("qualified", "Keep: the selected qualified uv installation."),
         )
     ],
@@ -1035,12 +1037,17 @@ if ($env:TEST_OCCUPANT -ceq 'pinned') { 'MAINTENANCE_KEPT' }
         shutil.copy2(shutil.which("where.exe"), existing)
     maintenance = profile / ".local" / "bin" / "uv.exe"
     target = executable if occupant == "link" else tmp_path / "missing" / "uv.exe"
-    if occupant in {"other", "pinned", "link", "dangling"}:
+    if occupant in {"other", "pinned", "writable-pinned", "link", "dangling"}:
         maintenance.parent.mkdir(parents=True)
     if occupant == "other":
         maintenance.write_bytes(b"another tool; never execute this marker")
-    elif occupant == "pinned":
+    elif occupant in {"pinned", "writable-pinned"}:
         shutil.copy2(executable, maintenance)
+        if occupant == "writable-pinned":
+            subprocess.run(
+                ["icacls.exe", str(maintenance), "/grant", "*S-1-5-32-545:(M)"],
+                capture_output=True, text=True, check=True, timeout=20,
+            )
     elif occupant in {"link", "dangling"}:
         try:
             maintenance.symlink_to(target)
@@ -1048,7 +1055,7 @@ if ($env:TEST_OCCUPANT -ceq 'pinned') { 'MAINTENANCE_KEPT' }
             if error.winerror == 1314 and os.environ.get("SITEOPS_REQUIRE_WINDOWS_SYMLINK_REJECTION") != "1":
                 pytest.skip("This host cannot create the required file link.")
             raise
-    before = maintenance.read_bytes() if occupant in {"other", "pinned"} else None
+    before = maintenance.read_bytes() if occupant in {"other", "pinned", "writable-pinned"} else None
     result = _run(
         wrapper,
         tmp_path,
@@ -3008,6 +3015,8 @@ def _shown(text):
         ("raced", "ExpandString", "C:\\Tools", "unchanged", "present", 1),
         # Saving the directory must not change which other command a user entry runs today.
         ("shadowed", "ExpandString", "C:\\Tools;{other_uv}", "prepend", "shadowed", 0),
+        # PATHEXT names its extensions in any letter case.
+        ("shadowed-lowercase", "ExpandString", "C:\\Tools;{other_uv}", "prepend", "shadowed", 0),
         # A machine entry comes before the saved directory, and this siteops is meant to replace another one.
         ("machine-entry", "ExpandString", "C:\\Tools", "prepend", "added", 1),
         ("other-siteops", "ExpandString", "C:\\Tools;{other_siteops}", "prepend", "added", 1),
@@ -3053,6 +3062,7 @@ def test_native_command_directory_is_saved_once_through_uv(tmp_path, case, kind,
         TEST_USER_PATH=user_path, TEST_USER_KIND=kind, TEST_UV_RESULT=uv_result,
         TEST_MACHINE_PATH=tmp_path / "other-uv" if case == "machine-entry" else "",
         TEST_RACE="1" if case == "raced" else "",
+        **({"PATHEXT": ".com;.exe;.bat;.cmd"} if case == "shadowed-lowercase" else {}),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"STATE={state} CALLS={calls}\n" in result.stdout
@@ -4185,6 +4195,42 @@ if ($env:TEST_PLANTED -ceq 'writable') {
     result = _run(wrapper, tmp_path, TEST_HOME=tmp_path, TEST_PLANTED=planted or "")
     assert (result.returncode == 0) is (planted is None), result.stdout + result.stderr
     assert expected in result.stdout
+
+
+@pytest.mark.parametrize("interpreter", [True, False])
+def test_native_tool_without_its_interpreter_is_incomplete(tmp_path, interpreter):
+    source = SCRIPT.read_text(encoding="utf-8")
+    start = "    # The existing tool and its runtime are admitted before the helper reads them or any download.\n"
+    block = start + source.split(start, 1)[1].split("    $target = if ($bound)", 1)[0]
+    wrapper = tmp_path / "interpreter.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot", "Require-PrivateExecutablePath", "Require-PrivateRuntimeTree")
+        + r"""
+function Select-BoundRuntime([string]$Directory, [string]$Tools) { return [pscustomobject]@{ Version = '3.11.16' } }
+$toolDirectory = Join-Path $env:TEST_HOME 'tools'
+Require-PrivateDataRoot $toolDirectory
+$toolHome = Join-Path $toolDirectory 'siteops'
+Require-PrivateDataRoot $toolHome
+[void][IO.Directory]::CreateDirectory((Join-Path $toolHome 'Scripts'))
+[IO.File]::WriteAllText((Join-Path $toolHome 'pyvenv.cfg'), "home = C:\runtime`n")
+# A rebuild that did not finish can remove the interpreter and leave the configuration.
+if ($env:TEST_INTERPRETER) { [IO.File]::WriteAllText((Join-Path $toolHome 'Scripts\python.exe'), 'inert') }
+$pythonDirectory = Join-Path $env:TEST_HOME 'python'
+$expectedCommand = Join-Path $env:TEST_HOME 'bin\siteops.exe'
+$uv = 'C:\uv\uv.exe'
+"""
+        + block
+        + "\n'TOOL_ADMITTED'\n",
+        encoding="utf-8",
+    )
+    result = _run(wrapper, tmp_path, TEST_HOME=tmp_path, TEST_INTERPRETER="1" if interpreter else "")
+    if interpreter:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "TOOL_ADMITTED" in result.stdout
+    else:
+        assert result.returncode != 0
+        expected = _incomplete_tool(tmp_path / "tools" / "siteops", "C:\\uv\\uv.exe")
+        assert "".join(expected.split()) in "".join((result.stdout + result.stderr).split())
 
 
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])

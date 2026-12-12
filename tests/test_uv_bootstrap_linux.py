@@ -279,13 +279,14 @@ def _select_runtime(tmp_path: Path, run_uv: str) -> subprocess.CompletedProcess[
     functions = []
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file",
                  "admit_runtime_tree", "admit_tool_tree", "install_runtime", "runtime_failure",
-                 "provision_runtime", "admit_runtime", "admit_bound_runtime", "select_runtime"):
+                 "provision_runtime", "admit_runtime", "admit_bound_runtime", "select_runtime",
+                 "quoted", "removal_command", "incomplete_tool"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
     script = tmp_path / "select.sh"
     script.write_text(
-        'set -euo pipefail\numask 077\nuid="$(id -u)"\nprivate_gid=""\n'
+        'set -euo pipefail\numask 077\nuid="$(id -u)"\nprivate_gid=""\nuv="$TEST_ROOT/uv"\n'
         + "\n".join(functions)
         + r"""
 fail() { printf 'FAIL: %s\n' "$1"; exit 1; }
@@ -893,6 +894,28 @@ def test_linux_bound_interpreter_must_be_the_runtime_the_tool_records(tmp_path):
     assert result.stdout.splitlines()[-1] == (
         "FAIL: The current Site Ops tool uses an unsafe runtime. Inspect it before using uv tool uninstall siteops."
     )
+    assert not list(tmp_path.glob("ran-*")) and not (tmp_path / "uv.log").exists()
+
+
+@linux_only
+def test_linux_tool_without_its_interpreter_is_incomplete(tmp_path):
+    tmp_path.chmod(0o700)
+    pydir = tmp_path / "python"
+    _fake_runtime(pydir, PREVIOUS_PYTHON, tmp_path)
+    tool = tmp_path / "tools" / "siteops"
+    for directory in (tool.parent, tool, tool / "bin"):
+        directory.mkdir(mode=0o700)
+    configuration = tool / "pyvenv.cfg"
+    configuration.write_text(
+        f"home = {pydir}/cpython-{PREVIOUS_PYTHON}-linux-x86_64-gnu/bin\nversion_info = {PREVIOUS_PYTHON}\n",
+        encoding="utf-8",
+    )
+    configuration.chmod(0o600)
+    # A rebuild that did not finish removed bin/python.
+    result = _select_runtime(tmp_path, 'run_uv() { printf "%s\\n" "$*" >> "$TEST_ROOT/uv.log"; }\n')
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1].startswith(f"FAIL: The Site Ops tool in {tool} is incomplete. ")
+    assert f"'{tmp_path}/uv' tool uninstall siteops" in result.stdout.splitlines()[-1]
     assert not list(tmp_path.glob("ran-*")) and not (tmp_path / "uv.log").exists()
 
 

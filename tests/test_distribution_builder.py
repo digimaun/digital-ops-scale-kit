@@ -480,10 +480,11 @@ def test_source_dependency_drift_is_rejected_before_pinning(builder, tmp_path, d
 def test_wheel_python_requirement_must_cover_every_declared_target(builder, tmp_path):
     source = _copy_build_source(tmp_path / "source")
     project = source / "pyproject.toml"
+    # The build interpreter still satisfies it, and one declared target does not.
+    excluded = "3.14" if sys.version_info >= (3, 15) else "3.15"
     project.write_text(
         project.read_text(encoding="utf-8").replace(
-            # The build interpreter still satisfies it, and the 3.15 target does not.
-            'requires-python = ">=3.11"', 'requires-python = ">=3.11,<3.15"',
+            'requires-python = ">=3.11"', f'requires-python = ">=3.11,!={excluded}.*"',
         ),
         encoding="utf-8",
     )

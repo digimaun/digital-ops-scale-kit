@@ -47,7 +47,8 @@ MAX_ENGINE_ASSET_BYTES = 128 * 1024 * 1024
 MAX_PROOF_BYTES = 2 * 1024 * 1024
 SELECTION_NAME = "workspace-engine.json"
 PLATFORMS = {"linux-x86_64": "ubuntu-24.04", "windows-x86_64": "windows-2025"}
-PYTHONS = frozenset(f"3.{number}" for number in range(10, 15))
+# Engines published before Site Ops required Python 3.11 still declare CPython 3.10 targets.
+PYTHONS = frozenset(f"3.{number}" for number in range(10, 16))
 Verifier = Callable[[Path, Path, ArtifactIdentity, dict[str, str], str], ArtifactVerification]
 logger = logging.getLogger(__name__)
 

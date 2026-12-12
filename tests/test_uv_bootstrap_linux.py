@@ -278,8 +278,8 @@ def _select_runtime(tmp_path: Path, run_uv: str) -> subprocess.CompletedProcess[
     text = SCRIPT.read_text(encoding="utf-8")
     functions = []
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file",
-                 "admit_runtime_tree", "install_runtime", "runtime_failure", "provision_runtime",
-                 "admit_runtime", "admit_bound_runtime", "select_runtime"):
+                 "admit_runtime_tree", "admit_tool_tree", "install_runtime", "runtime_failure",
+                 "provision_runtime", "admit_runtime", "admit_bound_runtime", "select_runtime"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))

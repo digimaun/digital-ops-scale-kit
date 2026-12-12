@@ -3,7 +3,7 @@
 Site Ops keeps no deployment state between commands. Engine commands save
 only the files below, each in a named format. Reading a file leaves it
 unchanged. Only the command named under **Written by** changes it. The
-bootstrap keeps its own [installation storage](#installation-storage).
+bootstrap keeps its own files in its [data root](#data-root).
 
 ## Locations and formats
 
@@ -27,11 +27,13 @@ bootstrap keeps its own [installation storage](#installation-storage).
 `<config>` is `%LOCALAPPDATA%` on Windows, and `$XDG_CONFIG_HOME` or
 `~/.config` elsewhere. [Cache maintenance](cache.md) describes `<cache>`.
 
-## Installation storage
+## Data root
 
 The bootstrap scripts keep these directories and one file under their data root, `<data>`.
 It is `%LOCALAPPDATA%\siteops` on Windows, and `$XDG_DATA_HOME/siteops` or
-`~/.local/share/siteops` elsewhere. Only the bootstrap writes them. It checks
+`~/.local/share/siteops` elsewhere. On Windows the same folder also holds
+approved sources in `sources` and the package cache in `cache`, which the
+bootstrap never changes. Only the bootstrap writes the entries below. It checks
 each one again before reuse, and stops with a message to inspect a directory
 that differs rather than rewriting it. Each directory appears complete, with
 one rename, or not at all. When a directory that an earlier release left
@@ -49,6 +51,9 @@ the bootstrap again.
 
 A `<selection>` is the SHA-256 of the repository, release, source commit,
 source ref and calling workflow, each followed by a NUL byte.
+The retained files are the `install-downloads`, `engine-references`,
+`bundles` and `tools` directories, which the bootstrap's `Retained files:`
+line names.
 The bootstrap uses only the pinned uv copy for its own pin, so you can delete
 a copy that an earlier release kept, such as `<data>/tools/uv/0.12.20/`.
 A rerun that moves Site Ops to a newer CPython patch release leaves the earlier

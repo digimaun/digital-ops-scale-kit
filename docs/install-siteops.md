@@ -173,7 +173,7 @@ path in that case.
 With an explicit source commit, repeating the same
 selected installation checks the retained bundle before
 skipping native tool changes. The script retains the authenticated ZIP and proof
-in private user storage for that exact release selection. It rechecks
+in its data root for that exact release selection. It rechecks
 their proof on repeat without downloading the same assets again. Without
 a commit, discovery downloads the archive and proof again before choosing
 that cache. This
@@ -385,8 +385,8 @@ Check whether your Cloud Shell storage persists `$HOME`. An idle
 or interrupted session may end a long deployment. Confirm the current Azure
 identity and subscription privately before resource reads or deployment.
 
-The Bash bootstrap keeps retained files under
-`${XDG_DATA_HOME:-$HOME/.local/share}/siteops` and stages downloads inside
+The Bash bootstrap keeps retained files in its data root,
+`${XDG_DATA_HOME:-$HOME/.local/share}/siteops`, and stages downloads inside
 it, so the system temporary directory is not used. The directory must be
 private to the current user, and its ancestors must not be untrusted or
 symlinked. Ancestors may be writable by your own user private group, as
@@ -395,11 +395,11 @@ If your XDG data path is shared, select a private location that you own with
 trusted ancestors before installing. The script checks the existing
 directories before it asks for consent, without creating any, and rejects
 an unsafe root before choosing a retained uv executable or reading cached
-assets. The Windows bootstrap checks the same boundary for its
-`LOCALAPPDATA\siteops` directory, including ancestor write access and
+assets. The Windows bootstrap checks the same boundary for its data root,
+`%LOCALAPPDATA%\siteops`, including ancestor write access and
 reparse points, before asking for consent and again before using retained
 tools or downloads. It stages
-downloads in `LOCALAPPDATA\siteops\install-staging`, never `%TEMP%`, and
+downloads in `%LOCALAPPDATA%\siteops\install-staging`, never `%TEMP%`, and
 removes each run's directory when it exits. Both scripts run one installation
 at a time for each account, and remove the staging that a stopped run left.
 The Linux script keeps only the `PATH` directories that other users cannot
@@ -414,7 +414,7 @@ checks the complete path and ACL of selected uv tools, ordinary uv storage
 and the concrete Python that uv manages before running them. Existing qualified uv
 0.13.14 is reused when its executable bytes and path pass admission.
 Otherwise the script acquires the native archive pinned by checksum and keeps
-the pinned uv copy in private Site Ops storage, without changing another uv
+the pinned uv copy in its data root, without changing another uv
 installation. When no uv is on `PATH`, both scripts also place a copy of it,
 the maintenance uv, in uv's command directory beside `siteops`, for later
 `uv tool uninstall siteops`. When another file is already there, they leave
@@ -465,7 +465,8 @@ an existing cluster connected to Azure Arc.
 
 The script verifies `siteops` inside its child shell and prints its
 `Command directory:` on success. It also prints
-`Retained files: <data root>, reused by the next run.` and the exact command
+`Retained files: install-downloads, engine-references, bundles and tools in <data root>, reused by the next run.`
+and the exact command
 that removes this installation, after `To remove Site Ops, run:`. That
 command names the uv that the bootstrap used and any `UV_TOOL_DIR` or
 `UV_TOOL_BIN_DIR` that it honored, which on Windows apply to that command
@@ -714,7 +715,7 @@ them.
 Install the release with the [verified bootstrap](#verify-the-bootstrap-script).
 It checks `siteops-install.zip` against its publisher before it installs
 anything, and keeps that ZIP in `<data>/install-downloads/<selection>/`, as
-[installation storage](saved-data.md#installation-storage) describes.
+[the data root](saved-data.md#data-root) describes.
 Record the ZIP's SHA-256, for example with `sha256sum` or `Get-FileHash`.
 
 Clone the content at the same release, and check that the printed commit
@@ -914,7 +915,7 @@ Installation behavior:
 
 ## Retained files and private diagnostics
 
-| Platform | Bootstrap data root |
+| Platform | Data root |
 |---|---|
 | Windows | `%LOCALAPPDATA%\siteops` |
 | Linux | `$XDG_DATA_HOME/siteops`, or `~/.local/share/siteops` |
@@ -937,11 +938,12 @@ Remove the rest only after you confirm that nothing else uses it.
 
 | What stays | How to remove it |
 |---|---|
-| Retained files in the data root, such as release downloads, bundles and the pinned uv copy, including `tools/uv/0.12.20` from earlier releases | Delete the data root that the `Retained files:` line names |
+| Retained files, installation staging and the installation lock, including `tools/uv/0.12.20` from earlier releases | In the data root that the `Retained files:` line names, delete `install-downloads`, `engine-references`, `bundles`, `tools`, `install-staging` and `install.lock`, and keep everything else. On Windows that folder also holds approved sources in `sources` and the package cache in `cache`. |
 | uv-managed Python, including a runtime that a `Moving` line left behind | `uv python uninstall <version>` |
 | The maintenance uv in uv's command directory | Delete that `uv` or `uv.exe` when no other tool uses it |
 | The user PATH entry that the Windows bootstrap saved | Remove the command directory from your user PATH |
 | Approved sources | Run `siteops source remove <name>` before the removal command |
+| Workspace packages in the package cache | Follow [cache maintenance](cache.md) before the removal command |
 
 ## Usage data
 

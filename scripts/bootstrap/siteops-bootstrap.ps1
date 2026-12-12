@@ -1761,7 +1761,7 @@ try {
     if ($earlier) {
         Stage "Warning: new terminals run $earlier instead of this installation. Remove that command with the tool that installed it, for example pip uninstall siteops."
     }
-    Stage "Retained files: $data, reused by the next run."
+    Stage "Retained files: install-downloads, engine-references, bundles and tools in $data, reused by the next run."
     Stage "To remove Site Ops, run: $(Get-RemovalCommand $uv)"
     if ($EnrollSource) {
         Invoke-Tool -Set $bytecode { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }

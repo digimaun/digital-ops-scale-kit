@@ -464,7 +464,7 @@ assert not any(item["arguments"][:1] == ["--trust-policy"] for item in records)
 assert all(item["python"] == ["PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"] for item in records)
 PY
   [[ ! -e "$root/inject-ran" ]] || die "Inherited Python paths reached the installed command."
-  grep -qxF "Site Ops installation: Retained files: $data, reused by the next run." "$logs/install.out" &&
+  grep -qxF "Site Ops installation: Retained files: install-downloads, engine-references, bundles and tools in $data, reused by the next run." "$logs/install.out" &&
     grep -qxF "Site Ops installation: To remove Site Ops, run: '$data/tools/uv/0.13.14/uv' tool uninstall siteops" \
       "$logs/install.out" || die "The installation did not name its retained files and removal command."
 

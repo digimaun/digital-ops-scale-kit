@@ -1832,7 +1832,8 @@ def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
         "uses a runtime that is not an available uv-managed Python", "uses a runtime other than the selected one",
         " was built by a uv release that this installer does not recognize. Run ",
         "has a runtime configuration that this installer cannot read safely",
-        "Retained files: ", ", reused by the next run.", "To remove Site Ops, run: ",
+        "Retained files: install-downloads, engine-references, bundles and tools in ", ", reused by the next run.",
+        "To remove Site Ops, run: ",
         "The release download was not retained, so the next run downloads it again.",
         " is installed, but source ", " was not enrolled. To retry, run: ",
         "An existing Site Ops installation moves to the newest supported patch release of its CPython minor "

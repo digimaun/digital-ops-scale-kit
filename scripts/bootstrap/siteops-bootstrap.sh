@@ -1016,7 +1016,7 @@ if [[ -n "$reference_download" ]]; then
     stage "The engine reference download was not retained, so the next run downloads it again."
 fi
 stage "Command directory: $bin. Add it to your current PATH or open a new shell."
-stage "Retained files: $data, reused by the next run."
+stage "Retained files: install-downloads, engine-references, bundles and tools in $data, reused by the next run."
 stage "To remove Site Ops, run: $(removal_command)"
 if [[ -n "$enroll_name" ]]; then
   # Enrollment keeps the narrowed PATH, so a command beside siteops cannot replace an admitted tool.

@@ -1295,3 +1295,36 @@ def test_candidate_script_admits_storage_with_the_bootstrap_functions():
     # The bootstrap keeps these uv locations and creates them privately when they are missing.
     assert "UV_TOOL_DIR|UV_TOOL_BIN_DIR|UV_PYTHON_INSTALL_DIR|UV_PYTHON_INSTALL_MIRROR)" in bootstrap
     assert 'admit_directory "${!name}" shared ||' in bootstrap
+
+
+def test_removal_deletes_only_the_bootstrap_entries_in_the_data_root(tmp_path, monkeypatch):
+    # On Windows the data root also holds approved sources and the package cache, so removal names the
+    # entries that both bootstraps create there rather than the whole folder.
+    scripts = GUIDE.parent.parent / "scripts" / "bootstrap"
+    bash = (scripts / "siteops-bootstrap.sh").read_text(encoding="utf-8")
+    powershell = (scripts / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
+    created = set(re.findall(r"\$data/([A-Za-z0-9._-]+)", bash))
+    assert created == set(re.findall(r"Join-Path \$[Dd]ata \(?['\"]([A-Za-z0-9._-]+)", powershell))
+    row = next(
+        line for line in _section("### What removal leaves").splitlines() if "`Retained files:` line names" in line
+    )
+    deleted, kept = row.split("|")[2].split("keep everything else", 1)
+    assert set(re.findall(r"`([a-z0-9._-]+)`", deleted)) == created
+    shared = re.findall(r"`([a-z]+)`", kept)
+    assert shared == ["sources", "cache"]
+    # The outcome line names only entries that the bootstrap creates, the same on both platforms.
+    retained = {
+        re.search(r"Retained files: ([a-z, -]+) in \$data, reused by the next run\.", script)[1]
+        for script in (bash, powershell)
+    }
+    assert len(retained) == 1
+    assert set(re.split(r", | and ", retained.pop())) <= created
+    if os.name == "nt":
+        from siteops.cache_layout import default_cache_root
+        from siteops.source_profiles import source_root
+
+        assert "$data = Join-Path $env:LOCALAPPDATA 'siteops'" in powershell
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        assert [source_root(), default_cache_root({"LOCALAPPDATA": str(tmp_path)})] == [
+            tmp_path / "siteops" / name for name in shared
+        ]

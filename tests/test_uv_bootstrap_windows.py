@@ -380,7 +380,10 @@ Write-Host "PATH_KEPT=$([string]::Equals($env:PATH, $callerPath, [StringComparis
         assert sorted(item.name for item in retained.iterdir()) == [
             "siteops-install.zip", "siteops-install.zip.attestation.jsonl",
         ]
-        assert f"Retained files: {tmp_path / 'data'}, reused by the next run." in result.stdout
+        assert (
+            f"Retained files: install-downloads, engine-references, bundles and tools in {tmp_path / 'data'}, "
+            "reused by the next run."
+        ) in result.stdout
         assert "To remove Site Ops, run: & 'C:\\uv\\uv.exe' tool uninstall siteops" in result.stdout
     # The caller's own session keeps every setting, including after a failure.
     assert [line for line in result.stdout.splitlines() if line.startswith("AFTER ")] == [
@@ -3394,7 +3397,7 @@ foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
         "For new terminals, add the directory to your user PATH",
     )
     outcome = [
-        "Retained files: C:\\data, reused by the next run.",
+        "Retained files: install-downloads, engine-references, bundles and tools in C:\\data, reused by the next run.",
         "To remove Site Ops, run: & 'C:\\uv\\uv.exe' tool uninstall siteops",
         "CONTINUED",
     ]

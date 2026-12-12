@@ -2343,6 +2343,37 @@ def test_the_first_error_line_names_the_failure_and_not_the_text_after_it(stderr
     assert azure_cli_errors.classify(stderr) == code
 
 
+def json_body(code, message):
+    return json.dumps({"error": {"code": code, "message": message}})
+
+
+# Azure CLI's own messages name a local failure, but an `az rest` body is the server's text however it reads.
+@pytest.mark.parametrize(("stderr", "code"), [
+    pytest.param(rest_form("Conflict", body="<html>\n(ResourceNotFound) Synthetic.</html>"), "FAILED",
+                 id="not-found-code-in-a-body"),
+    pytest.param(rest_form("Unauthorized", body="<html>\n(AuthorizationFailed) Synthetic.</html>"), "FAILED",
+                 id="401-with-a-forbidden-code-in-its-body"),
+    pytest.param(rest_form("Unauthorized", body=json_body("InvalidAuthenticationToken", "Run az login.")), "FAILED",
+                 id="401-whose-body-mentions-az-login"),
+    pytest.param(rest_form("Unauthorized", body="Please run 'az login' to setup account."), "FAILED",
+                 id="401-whose-text-body-mentions-az-login"),
+    pytest.param(rest_form("Conflict", body=json_body("Conflict", "Subscription 'x' not found.")), "FAILED",
+                 id="subscription-message-in-a-body"),
+    pytest.param(rest_form("", body=json_body("Conflict", "Please run 'az login'.")), "FAILED",
+                 id="az-login-in-a-body-without-a-reason"),
+    pytest.param(
+        rest_form("Unauthorized", body=json_body("InvalidAuthenticationToken", "Synthetic message."))
+        + b"Interactive authentication is needed. Please run:\naz logout\naz login\n",
+        "NOT_LOGGED_IN", id="advice-after-a-json-body",
+    ),
+    pytest.param(b"ERROR: Please run 'az login' to setup account.\n", "NOT_LOGGED_IN", id="advice-without-a-body"),
+    pytest.param(sdk_form("LinkedAuthorizationFailed", "The client does not have authorization to perform action."),
+                 "FORBIDDEN", id="sdk-message-keeps-its-text"),
+])
+def test_only_azure_cli_text_outside_a_body_names_a_local_failure(stderr, code):
+    assert azure_cli_errors.classify(stderr) == code
+
+
 @pytest.mark.parametrize(("stderr", "code"), SDK_FORMS)
 def test_a_failed_read_reports_its_category(controlled_process, stderr, code):
     run, _, _, _ = controlled_process

@@ -100,13 +100,18 @@ _LOCAL_ERRORS = (
 )
 
 
-def _rest_body_code(text: str, start: int) -> str | None:
+def _rest_body(text: str, start: int) -> tuple[object, int] | None:
+    """The JSON body that starts at `start`, and the index just past it."""
     try:
         # JSON may start with whitespace, which `raw_decode` does not skip.
-        body, _ = json.JSONDecoder().raw_decode(text, _JSON_SPACE.match(text, start).end())
+        return json.JSONDecoder().raw_decode(text, _JSON_SPACE.match(text, start).end())
     except (ValueError, RecursionError):
         return None
-    error = body.get("error") if isinstance(body, dict) else None
+
+
+def _rest_body_code(body: tuple[object, int] | None) -> str | None:
+    document = body[0] if body is not None else None
+    error = document.get("error") if isinstance(document, dict) else None
     code = error.get("code") if isinstance(error, dict) else None
     return code if isinstance(code, str) else None
 
@@ -115,11 +120,11 @@ def _mapped(table: MappingProxyType, key: str | None) -> str | None:
     return None if key is None else table.get(_fold(key.strip()))
 
 
-def _error_line(text: str, error: re.Match[str]) -> str | None:
+def _error_line(text: str, error: re.Match[str], body: tuple[object, int] | None) -> str | None:
     """The category that the first `ERROR: ` line names, by its ARM code and then its reason phrase."""
     reason = error.group("reason")
     if error.group("body"):
-        category = _mapped(_CODES, _rest_body_code(text, error.end()))
+        category = _mapped(_CODES, _rest_body_code(body))
         if category is None and not reason:
             sdk = _SDK_CODE.match(text, error.start("body"))
             category = _mapped(_CODES, sdk.group("code") if sdk else None)
@@ -129,16 +134,38 @@ def _error_line(text: str, error: re.Match[str]) -> str | None:
     return _mapped(_REASONS, status.group("reason") if status else reason)
 
 
+def _azure_cli_text(text: str, error: re.Match[str], body: tuple[object, int] | None) -> str:
+    """What Azure CLI wrote itself: stderr without an `az rest` response body, which is the server's text.
+
+    A JSON body ends where it parses, then Azure CLI closes the parenthesis and can add its own advice,
+    such as the `az login` lines after a 401 with a claims challenge. A body that is not JSON has no end
+    that can be told from text inside it, so only the text before its line is Azure CLI's. An Azure SDK
+    client's `ERROR: (<code>) <message>` keeps the whole text, as reads have always been classified.
+    """
+    if not error.group("body"):
+        return text
+    if body is not None:
+        end = _JSON_SPACE.match(text, body[1]).end()
+        if text.startswith(")", end):
+            return text[: error.start()] + text[end + 1:]
+        return text[: error.start()]
+    return text if not error.group("reason") else text[: error.start()]
+
+
 def classify(stderr: bytes) -> str:
     """Return the `ArmResourceError` code for a failed Azure CLI call's stderr, `FAILED` when none fits.
 
     The first `ERROR: ` line names the failure. An `az rest` body after its reason phrase can hold any
-    text, including lines that look like another form, so no later line decides.
+    text, including lines that look like another form or like Azure CLI's own messages, so no later
+    line decides, and the messages Azure CLI writes for its own failures count only outside the body.
     """
     text = stderr.decode("utf-8", errors="replace")
     error = _REST_FORM.search(text)
+    own = text
     if error is not None:
-        category = _error_line(text, error)
+        body = _rest_body(text, error.end()) if error.group("body") else None
+        category = _error_line(text, error, body)
+        own = _azure_cli_text(text, error, body)
     else:
         sdk = _SDK_FORM.search(text)
         status = _SDK_STATUS.search(text)
@@ -148,6 +175,6 @@ def classify(stderr: bytes) -> str:
     if category is not None:
         return category
     for pattern, category in _LOCAL_ERRORS:
-        if pattern.search(text):
+        if pattern.search(own):
             return category
     return "FAILED"

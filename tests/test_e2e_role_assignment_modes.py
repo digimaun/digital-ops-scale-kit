@@ -318,7 +318,7 @@ def test_a_grant_starts_no_attempt_after_a_late_wakeup(monkeypatch):
 
     def run_az(args, *, timeout, **kwargs):
         calls.append((clock.now, timeout))
-        clock.now = 284.5
+        clock.now = max(clock.now, 284.5)
         raise RuntimeError("az role failed (exit 1): PrincipalNotFound")
 
     def late_sleep(seconds):

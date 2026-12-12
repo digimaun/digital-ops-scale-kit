@@ -1525,6 +1525,21 @@ class TestCustomLocationBinding:
                 "so aio-upgrade stopped before any change. Run aio-upgrade again.") in result.stderr
         assert not (templates / f"{name}.snapshot.json").exists()
 
+    def test_the_guide_quotes_the_refusal_when_the_custom_location_id_changes(self, templates, workspace):
+        """The operation guide names the trigger, a custom location ID that differs from the checked one,
+        and quotes the refusal as this step words it."""
+        guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
+        quoted = re.search(r"```text\n(resolve-aio read the custom location .*?)\n```", guide.replace("\r\n", "\n"))
+        assert quoted, "The guide does not quote the custom location binding refusal."
+        read, checked = re.match(r"resolve-aio read the custom location (\S+), but check-upgrade-path checked (\S+),",
+                                 quoted[1]).groups()
+        result = _snapshot(templates, "binding-guide", RESOLVE_EXTENSIONS, {
+            "connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER, "enableCertManager": True,
+            "checkedCustomLocationId": checked, "resolvedCustomLocationId": read,
+        })
+        assert quoted[1] in " ".join(result.stderr.split())
+        assert "If the instance's custom location ID changes after the check" in " ".join(guide.split())
+
     def test_the_dependency_read_takes_no_second_cluster(self, workspace):
         """The writers take the cluster from resolve-aio-extension. resolve-aio's cluster hosts the custom
         location that the binding above ties to the checked one, so this step takes no cluster from it."""

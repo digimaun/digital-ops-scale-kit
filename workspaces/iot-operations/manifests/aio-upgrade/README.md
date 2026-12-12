@@ -126,8 +126,14 @@ A `Failed` or `Canceled` change is settled, so the check decides on it, and
 a target selected explicitly repairs it. The extension update applies the
 same rule to the same extension before it writes.
 
-If the instance changes during the upgrade, the upgrade stops before any
-change. Run `aio-upgrade` again.
+If the instance's custom location ID changes after the check, the upgrade
+stops before any change:
+
+```text
+resolve-aio read the custom location /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl-2, but check-upgrade-path checked /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl, so aio-upgrade stopped before any change. Run aio-upgrade again.
+```
+
+Run `aio-upgrade` again, and it checks the instance as it is then.
 
 The check compares full resource IDs as ARM does, so IDs that differ only in
 letter case name the same resource. A resource URL, or an ID with a query

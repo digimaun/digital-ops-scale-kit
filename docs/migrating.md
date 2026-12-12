@@ -82,8 +82,9 @@ use Scale Kit.
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
-| Install Site Ops into a Python 3.10 that you supply | Use Python 3.11 or newer, or the bootstrap. See [Python 3.11 or newer](#python-311-or-newer). |
-| Install the release wheel with your own uv | Use uv 0.13.14, which Site Ops qualifies. uv 0.12.20 cannot provision CPython 3.14.10, which the wheel command selects. See [install the release wheel](install-siteops.md#install-the-release-wheel). |
+| Install Site Ops into a Python 3.10 that you supply | CPython 3.10 no longer receives security fixes, so Site Ops needs 3.11 or newer. Use Python 3.11 or newer, or the bootstrap. See [Python 3.11 or newer](#python-311-or-newer). |
+| Install the release wheel with your own uv | The wheel command selects CPython 3.14.10, which uv 0.13.14, the release that Site Ops qualifies, can provision and uv 0.12.20 cannot. Use uv 0.13.14. See [install the release wheel](install-siteops.md#install-the-release-wheel). |
+| Installed Site Ops with a uv release other than 0.12.20 or 0.13.14, and now use the bootstrap | So that it rebuilds only a tool that it can check, the bootstrap stops before it changes that tool. Run the removal command that it prints, then rerun the bootstrap. See [other changes in v1.0.0b8](#other-changes-in-v100b8). |
 
 Less common changes, including message text, are in
 [other changes in v1.0.0b8](#other-changes-in-v100b8).
@@ -222,8 +223,9 @@ exit codes do not change. If your automation fails on any diagnostic, check
 ERROR: Package 'siteops' requires a different Python: 3.10.12 not in '>=3.11'
 ```
 
-Site Ops now needs Python 3.11 or newer, and pip stops with the message
-above in a Python 3.10 environment. From a package index, pip says
+CPython 3.10 no longer receives security fixes, so Site Ops now needs Python
+3.11 or newer, and pip stops with the message above in a Python 3.10
+environment. From a package index, pip says
 `Ignored the following versions that require a different python version`
 for this release, or installs an earlier release when you name no version.
 Create the environment with Python 3.11 or newer, or install with the
@@ -231,9 +233,10 @@ bootstrap. This includes the restricted network route on a system Python
 3.10, as on Ubuntu 22.04, and pipelines that set `python-version` or
 `pythonVersion` to 3.10.
 
-Upgrading a bootstrap installation on CPython 3.10 with `--replace` or
-`-Replace` moves it to CPython 3.14.10. When that runtime cannot be
-installed, the bootstrap stops with
+To keep a bootstrap installation on a supported runtime, upgrading one on
+CPython 3.10 with `--replace` or `-Replace` moves it to CPython 3.14.10.
+When that runtime cannot be installed, the installation stays unchanged, and
+the bootstrap stops with
 `Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython 3.14.10. It stays unchanged until then.`
 and the cause. Follow its remedy, then rerun the bootstrap.
 
@@ -271,51 +274,68 @@ These need action only in uncommon cases.
   `%LOCALAPPDATA%\siteops\sources`. To keep such a source, delete its
   directory and repeat `siteops source enroll`. To pin such a project again,
   delete its `.siteops` directory and repeat `siteops project pin`.
-- `Warning: new terminals run`: the PowerShell bootstrap now adds uv's
-  command directory to your user PATH, and warns when another `siteops`
-  would run first. Add `-NoModifyPath` to keep your saved PATH. It leaves
-  the PATH unchanged when that would change which command a user entry
-  runs today, and says
+- `Warning: new terminals run`: so that new terminals run the `siteops` you
+  installed, the PowerShell bootstrap now adds uv's command directory to
+  your user PATH, and warns when another `siteops` would run first. To keep
+  every command that runs today, it leaves the PATH unchanged when adding the
+  directory would change which command a user entry provides, and says
   `Your user PATH is unchanged because adding <directory> would change which <name> runs.`
-  Run `siteops` by the full path that follows, or add the directory to
-  your user PATH after the folder that the next line names.
-  See [install Site Ops](install-siteops.md#common-problems).
-- `Moving the existing Site Ops installation from CPython`: a rerun of the
+  Then run `siteops` by the full path that follows, or add the directory to
+  your user PATH after the folder that the next line names. Add
+  `-NoModifyPath` to keep your saved PATH. See
+  [install Site Ops](install-siteops.md#common-problems).
+- `Moving the existing Site Ops installation from CPython`: so that each
+  installation gets the security fixes of its runtime, a rerun of the
   bootstrap, or an upgrade with `--replace` or `-Replace`, moves the
   installation to the newest supported patch release of its CPython minor
   version. Once no tool uses the earlier runtime, remove it with
   `uv python uninstall`.
-- `Keep: CPython`: the newer patch release could not be installed, so the
-  installation stays on its runtime. The next line names the cause. Follow
-  its remedy, then rerun the bootstrap to move.
-- `CPython 3.14.10 could not be downloaded.`: a new installation needs that
-  runtime. Follow the remedy in the message.
-- `is incomplete`: close every `siteops` command, run the removal command
-  that the message names, then rerun the bootstrap.
-- `was built by a uv release that this installer does not recognize`: the
-  bootstrap now refuses, before it changes anything, to rebuild a tool that
-  a uv release other than 0.12.20 or 0.13.14 built, as an online
-  installation with another uv does. Run the removal command that the
-  message names, then rerun the bootstrap.
-- `is installed, but source`: Site Ops is installed and only enrollment
-  failed. Run the command after `To retry, run:`.
-- `was not retained, so the next run downloads it again`: no action is
-  needed. The next run downloads and verifies the release again.
-- `To remove Site Ops, run:`: use that command to remove Site Ops. See
+- `Keep: CPython`: the installation keeps working on its runtime when the
+  newer patch release cannot be installed. The next line names the cause.
+  Follow its remedy, then rerun the bootstrap to move.
+- `CPython 3.14.10 could not be downloaded.`: new installations start on
+  CPython 3.14.10, the patch release that Site Ops qualifies, and stop when
+  it cannot be downloaded. Follow the remedy in the message.
+- `is incomplete`: so that it never rebuilds over the files that a stopped
+  change left, the bootstrap stops at an incomplete tool. Close every
+  `siteops` command, run the removal command that the message names, then
+  rerun the bootstrap.
+- `was built by a uv release that this installer does not recognize`: so
+  that it rebuilds only a tool whose startup files it can check, the
+  bootstrap now stops, before it changes anything, at a tool that a uv
+  release other than 0.12.20 or 0.13.14 built, as an online installation
+  with another uv can be. Run the removal command that the message names,
+  then rerun the bootstrap.
+- `is installed, but source`: the installation completes and stays when
+  only enrollment fails. Run the command after `To retry, run:`.
+- `was not retained, so the next run downloads it again`: the installation
+  still succeeds when the bootstrap cannot keep the release files. No action
+  is needed. The next run downloads and verifies the release again.
+- `To remove Site Ops, run:`: every installation now ends with the exact
+  command that removes it, with the uv and the storage settings that it
+  used. Use that command to remove Site Ops. See
   [what removal leaves](install-siteops.md#what-removal-leaves).
-- `stays unchanged because it is not uv 0.13.14`: a file such as the uv
-  0.12.20 that an earlier bootstrap placed holds the maintenance location in
-  uv's command directory, and the bootstrap uses its pinned uv copy instead.
-  To place uv 0.13.14 there, delete that file and rerun the bootstrap.
+- `stays unchanged because it is not uv 0.13.14`: the bootstrap never runs
+  or replaces a file in the maintenance location that it cannot admit, such
+  as the uv 0.12.20 that an earlier bootstrap placed in uv's command
+  directory, and installs with its pinned uv copy instead. To place uv
+  0.13.14 there, delete that file and rerun the bootstrap.
   `Keep: the other uv installation unchanged.` needs no action.
-- `Another Site Ops installation`: wait for the installation that runs for
-  your account to finish, then run the command again. On Linux, a uv that a
-  stopped installation started holds the lock until it ends.
-- `which an interrupted earlier installation can leave`: remove the
-  directory that the message names, then run the bootstrap again.
-- `The base system tool`: install the named tool from your distribution, or
-  make its file one that only you or administrators can change. The Linux
-  bootstrap now also needs `flock`, and checks `gzip`, which `tar` runs.
+- `Another Site Ops installation`: so that two runs never change the same
+  installation, one installation runs at a time for each account. Wait for
+  the one that runs to finish, then run the command again. On Linux, a uv
+  that a stopped installation started holds the lock until it ends.
+- `which an interrupted earlier installation can leave`: the bootstrap now
+  publishes retained files with one rename, so a stopped run leaves none
+  half written, and it stops at files that an earlier release left
+  incomplete. Remove the directory that the message names, then run the
+  bootstrap again.
+- `The base system tool`: so that no file that another user can change runs
+  during the installation, the Linux bootstrap runs a base tool only when
+  only you or the system can change it. Install the named tool from your
+  distribution, or make its file one that only you or administrators can
+  change. The Linux bootstrap now also needs `flock`, and checks `gzip`,
+  which `tar` runs.
 - `found a duplicate key '='`: YAML reads a bare `=` key and a quoted `"="`
   key as the same key. Keep one.
 - `is not a valid property path`: `forEach`, `when`, parameter file paths

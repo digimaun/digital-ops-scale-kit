@@ -279,6 +279,12 @@ def _read_result_reference(step_name: str) -> str:
     return f"{{{{ steps.{step_name}.outputs.result }}}}"
 
 
+def _quoted_names(names: list[str]) -> str:
+    """Quote and join names for a message, such as 'a', 'b' and 'c'."""
+    quoted = [f"'{name}'" for name in names]
+    return quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
+
+
 # Bounds on the data a parameter file may hold. Plan resolves it recursively, and shipped files
 # nest about a dozen levels with fewer than a hundred values.
 _PARAMETER_MAX_DEPTH = 100
@@ -5649,6 +5655,52 @@ class Orchestrator:
         return content_plan_diagnostic(issue)
 
     @staticmethod
+    def _shared_read_cluster_diagnostics(targets: list[PreparedTarget]) -> list[PlanDiagnostic]:
+        """Refuse Sites whose read steps name the same Arc cluster, among clusters known from Site values.
+
+        One Site may read its cluster more than once. A cluster that comes from
+        an earlier step's output is known only when the read runs.
+        """
+        readers: dict[tuple[str, str, str], list[tuple[str, str, str, str]]] = {}
+        for target in targets:
+            for operation in target.operations:
+                details = operation.details
+                if (
+                    operation.disposition is not PlanDisposition.EXECUTE
+                    or not isinstance(details, ReadOperation)
+                    or not isinstance(details.cluster, LiteralValue)
+                ):
+                    continue
+                value = str(details.cluster.value)
+                if details.cluster_field == "arc.name":
+                    subscription, resource_group, name = target.subscription, target.resource_group or "", value
+                else:
+                    parts = _ARC_CLUSTER_ID.fullmatch(value)
+                    if parts is None:
+                        continue
+                    subscription, resource_group, name = parts.group("subscription", "resource_group", "name")
+                key = (_fold_ascii(subscription), _fold_ascii(resource_group), _fold_ascii(name))
+                readers.setdefault(key, []).append((target.name, operation.identity.step, name, resource_group))
+        diagnostics = []
+        for entries in readers.values():
+            sites = list(dict.fromkeys(site for site, *_ in entries))
+            if len(sites) < 2:
+                continue
+            steps = list(dict.fromkeys(step for _, step, *_ in entries))
+            _, _, name, resource_group = entries[0]
+            diagnostics.append(PlanDiagnostic(
+                code="plan.targeting-read-parent-shared",
+                severity=DiagnosticSeverity.ERROR,
+                summary="More than one selected Site reads the same Arc cluster.",
+                detail=(
+                    f"Sites {_quoted_names(sites)} read Arc cluster '{name}' in resource group "
+                    f"'{resource_group}' in step{'s' if len(steps) > 1 else ''} {_quoted_names(steps)}. "
+                    "Select one Site per Arc cluster."
+                ),
+            ))
+        return diagnostics
+
+    @staticmethod
     def _invalid_preparation(
         errors: Iterable[ContentDiagnostic],
         intent: PlanIntent,
@@ -5922,6 +5974,7 @@ class Orchestrator:
                 )
             )
             diagnostics.extend(preparation_diagnostics)
+            diagnostics.extend(self._shared_read_cluster_diagnostics(targets))
             referenced_unit_keys = {
                 operation.details.template_unit_key
                 for target in targets

@@ -536,3 +536,86 @@ class TestReadResultBinding:
         assert report.disposition is PlanDisposition.BLOCKED
         assert report.skip_reason.code is SkipReasonCode.DEPENDENCY_BLOCKED
         assert [diagnostic.code for diagnostic in result.diagnostics] == ["operation.dependency-blocked"]
+
+
+def _shared(result) -> list[str]:
+    return [diagnostic.detail for diagnostic in result.diagnostics if diagnostic.code == "plan.targeting-read-parent-shared"]
+
+
+_BY_SITE = _read(arc={"name": "{{ site.parameters.clusterName }}"})
+
+
+class TestOneSitePerArcCluster:
+    def test_two_sites_that_read_one_cluster_are_refused(self, tmp_workspace, deterministic_local_tools):
+        sites = (
+            _site(parameters={"clusterName": "arc"}),
+            _site("berlin", "RG-Munich", parameters={"clusterName": "ARC"}),
+            _site("hamburg", "rg-munich", parameters={"clusterName": "arc"}),
+        )
+        result = _plan(tmp_workspace, [_BY_SITE], *sites)
+        assert not result.executable
+        assert _shared(result) == [
+            "Sites 'munich', 'berlin' and 'hamburg' read Arc cluster 'arc' in resource group 'rg-munich' in step "
+            "'inspect'. Select one Site per Arc cluster."
+        ]
+
+    def test_a_name_and_an_id_of_one_cluster_are_one_cluster(self, tmp_workspace, deterministic_local_tools):
+        steps = [
+            _read(name="by-name", arc={"name": "arc"}, when="{{ site.labels.form == 'name' }}"),
+            _read(name="by-id", arc={"id": CLUSTER_ID}, when="{{ site.labels.form == 'id' }}"),
+        ]
+        sites = (_site(labels={"form": "name"}), _site("berlin", "rg-munich", labels={"form": "id"}))
+        assert _shared(_plan(tmp_workspace, steps, *sites)) == [
+            "Sites 'munich' and 'berlin' read Arc cluster 'arc' in resource group 'rg-munich' in steps 'by-name' "
+            "and 'by-id'. Select one Site per Arc cluster."
+        ]
+
+    @pytest.mark.parametrize(("second", "steps"), [
+        (_site("berlin", "rg-munich", parameters={"clusterName": "other"}), [_BY_SITE]),
+        (_site("berlin", "rg-berlin", parameters={"clusterName": "arc"}), [_BY_SITE]),
+        (_site("berlin", "rg-munich", parameters={"clusterName": "arc"}, labels={"read": "no"}),
+         [_read(arc={"name": "arc"}, when="{{ site.labels.read != 'no' }}")]),
+        (_site("berlin", "rg-munich", parameters={"clusterName": "arc"}),
+         [{"name": "resolve", "template": "templates/resolve.json"},
+          _read(arc={"id": "{{ steps.resolve.outputs.clusterId }}"})]),
+    ], ids=["other-cluster", "other-group", "skipped", "from-an-output"])
+    def test_sites_that_read_different_or_unknown_clusters_pass(self, tmp_workspace, deterministic_local_tools,
+                                                                second, steps):
+        result = _plan(tmp_workspace, steps, _site(parameters={"clusterName": "arc"}), second)
+        assert result.executable, result.diagnostics
+
+    def test_one_site_may_read_its_cluster_twice(self, tmp_workspace, deterministic_local_tools):
+        steps = [_BY_SITE, _read(name="again", arc={"id": CLUSTER_ID})]
+        assert _plan(tmp_workspace, steps, _site(parameters={"clusterName": "arc"})).executable
+
+    def test_a_described_plan_does_not_check_cluster_values(self, tmp_workspace):
+        sites = (_site(parameters={"clusterName": "arc"}), _site("berlin", "rg-munich", parameters={"clusterName": "arc"}))
+        result = _plan(tmp_workspace, [_BY_SITE], *sites, intent=PlanIntent.DESCRIBE)
+        assert result.diagnostics == ()
+
+    @pytest.mark.parametrize(("command", "code"), [
+        ("plan", "plan.targeting-read-parent-shared"), ("deploy", "run.targeting-read-parent-shared"),
+    ])
+    def test_plan_and_deploy_refuse_before_any_operation(self, tmp_workspace, deterministic_local_tools, monkeypatch,
+                                                          capsys, command, code):
+        from argparse import Namespace
+
+        from siteops import cli
+
+        sites = (_site(parameters={"clusterName": "arc"}), _site("berlin", "rg-munich", parameters={"clusterName": "arc"}))
+        path = _workspace(tmp_workspace, [_BY_SITE], *sites)
+        orchestrator = Orchestrator(tmp_workspace)
+        monkeypatch.setattr(orchestrator, "execute_plan", lambda *args, **kwargs: pytest.fail("nothing runs"))
+        args = Namespace(
+            workspace=tmp_workspace, manifest=path, selector=None, output="json", projection="publishable", yes=True,
+            describe=False, parallel=None, site_file=None, input_file=None, input_values=None,
+        )
+        assert getattr(cli, f"cmd_{command}")(args, orchestrator) == 1
+        [diagnostic] = [item for item in json.loads(capsys.readouterr().out)["diagnostics"] if "read-parent" in item["code"]]
+        assert diagnostic["code"] == code
+        assert diagnostic["summary"] == "More than one selected Site reads the same Arc cluster."
+        assert diagnostic["guidance"].startswith(
+            "Select one Site per Arc cluster, or correct the Arc cluster that a Site's read step names. Nothing was "
+            "deployed.\nRun `siteops plan <manifest>` locally for the detailed error."
+        )
+        assert diagnostic["documentation"].endswith(f"#{code.replace('.', '')}")

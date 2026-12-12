@@ -292,6 +292,17 @@ a usable partial plan. Run `siteops plan <manifest> --describe` locally, with
 the options that chose the content and Sites and without `--yes`, to see which
 Sites match.
 
+## plan.targeting-read-parent-shared
+## run.targeting-read-parent-shared
+
+Two or more selected Sites have read steps that name the same Arc cluster. Each
+Site reads its own Arc cluster, so select one Site per Arc cluster, for example
+with `-l`, or correct the cluster that a Site's values name. Nothing was
+deployed. Run `siteops plan <manifest>` locally, with the options that chose
+the content and Sites and without `--yes`, to see the Sites, the steps and the
+cluster. `plan --describe` does not prepare the cluster values, so it does not
+report this.
+
 ## plan.dependency-blocked
 ## run.dependency-unavailable
 

@@ -211,6 +211,8 @@ _LEGACY = {
     "run.preparation-invalid": "Preparation failed before execution started.",
     "plan.target-set-incomplete": "The selected target set is incomplete.",
     "run.targeting-incomplete": "The selected target set is incomplete.",
+    "plan.targeting-read-parent-shared": "More than one selected Site reads the same Arc cluster.",
+    "run.targeting-read-parent-shared": "More than one selected Site reads the same Arc cluster.",
     "plan.targeting-empty": "No Sites matched the selected criteria.",
     "run.targeting-empty": "No Sites matched the selected criteria.",
     "plan.targeting-required": "The manifest has no targeting.",
@@ -242,6 +244,11 @@ _GUIDANCE = {
     "run.targeting-required": "Add sites or selector to the Manifest, or pass -l <key>=<value>.",
     "plan.target-set-incomplete": "Correct the Site loading diagnostics or select explicit valid Sites.",
     "run.targeting-incomplete": "Correct the Site loading diagnostics or select explicit valid Sites.",
+    **dict.fromkeys(
+        ("plan.targeting-read-parent-shared", "run.targeting-read-parent-shared"),
+        "Select one Site per Arc cluster, or correct the Arc cluster that a Site's read step names. Nothing was "
+        "deployed.",
+    ),
     "run.dependency-unavailable": (
         "Review the outcome of the earlier operation whose outputs this operation reads, "
         "and correct that failure first."
@@ -277,6 +284,7 @@ _REPRODUCTIONS = {
     **dict.fromkeys((
         "plan.composition-invalid", "plan.operation-preparation-failed", "plan.parameter-selection-invalid",
         "run.preparation-invalid", "plan.dependency-blocked",
+        "plan.targeting-read-parent-shared", "run.targeting-read-parent-shared",
     ), PREPARATION_REPRODUCTION),
 }
 for _code, _summary in _LEGACY.items():
@@ -444,6 +452,7 @@ _PUBLIC_NAMES = {
     "parameter-selection.invalid": ("plan.parameter-selection-invalid", "run.preparation-invalid"),
     "validation.failed": ("plan.validation-failed", "run.validation-failed"),
     "plan.target-set-incomplete": ("plan.target-set-incomplete", "run.targeting-incomplete"),
+    "plan.targeting-read-parent-shared": ("plan.targeting-read-parent-shared", "run.targeting-read-parent-shared"),
     "plan.targeting.empty": ("plan.targeting-empty", "run.targeting-empty"),
     "plan.targeting.required": ("plan.targeting-required", "run.targeting-required"),
     "subscription-target.missing": ("plan.subscription-target-missing", "run.preparation-invalid"),

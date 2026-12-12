@@ -115,6 +115,7 @@ class ArmResourceError(ValueError):
             raise ValueError("Unsupported ARM resource error code.")
         self.code = code
         self.attempts = attempts
+        self.detail = detail
         super().__init__(_ERROR_TEXT[code] if detail is None else f"{_ERROR_TEXT[code]} {detail}")
 
 

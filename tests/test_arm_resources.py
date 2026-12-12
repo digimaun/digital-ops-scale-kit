@@ -2542,15 +2542,23 @@ def test_azure_cli_s_own_message_with_a_parenthesis_names_its_local_failure(stde
     process_supervision._sigpipe_refusal("Azure CLI"),
     process_supervision._input_failed("Azure CLI"),
 ], ids=["unconfirmed-stop", "sigpipe-refusal", "input-failed"])
-def test_a_failed_read_keeps_the_reason_site_ops_gave_for_its_call(monkeypatch, message):
+@pytest.mark.parametrize("method", ["read", "list"])
+def test_a_failed_read_keeps_the_reason_site_ops_gave_for_its_call(monkeypatch, tmp_path, message, method):
+    tool = tmp_path / ("az.cmd" if os.name == "nt" else "az")
+    monkeypatch.setattr(arm_resources_azure_cli, "resolve_tool_from_path", lambda _name: str(tool))
+    monkeypatch.setattr(arm_resources_azure_cli, "azure_cli_environment", lambda: {"PATH": "unchanged"})
+
     def refused(*_args, **_kwargs):
         raise process_supervision.ProcessSupervisionError(message)
 
     monkeypatch.setattr(process_supervision, "run", refused)
+    reader = arm_resources_azure_cli.AzureCliArmReader()
     with pytest.raises(ArmResourceError) as error:
-        arm_resources_azure_cli._run_az(["az"], input=b"/")
+        reader.read(reference()) if method == "read" else list_extensions(reader)
     assert error.value.code == "FAILED"
     assert str(error.value) == f"The ARM resource read failed. {message}"
+    # A list counts the parent read it started.
+    assert error.value.attempts == (1 if method == "list" else 0)
 
 
 def test_every_reader_error_has_a_guided_code():

@@ -223,7 +223,9 @@ class AzureCliArmReader:
         except KeyboardInterrupt:
             raise ArmResourceError("CANCELLED", attempts=listing.calls if listing else 0) from None
         except ArmResourceError as error:
-            raise ArmResourceError(error.code, attempts=listing.calls if listing else 0) from None
+            raise ArmResourceError(
+                error.code, attempts=listing.calls if listing else 0, detail=error.detail,
+            ) from None
 
     def _cloud_origin(self) -> tuple[str, int] | None:
         with self._origin_lock:

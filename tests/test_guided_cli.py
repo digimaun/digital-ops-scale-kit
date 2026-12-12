@@ -630,9 +630,10 @@ def test_redacted_resource_failure_does_not_reveal_id_or_target(
 @pytest.mark.parametrize(
     ("read_error", "remedy"),
     [
+        ("TIMEOUT", "If Azure is throttling reads"),
         ("THROTTLED", "Wait a few minutes"),
         ("SERVER_ERROR", "again later"),
-        ("TLS_VERIFICATION_DISABLED", "REQUESTS_CA_BUNDLE"),
+        ("TLS_VERIFICATION_DISABLED", "including 0 and false"),
     ],
 )
 def test_redacted_resource_failure_keeps_its_remedy(
@@ -721,9 +722,10 @@ def test_guided_resource_read_failure_stops_before_plan_or_execution(
         ("NOT_LOGGED_IN", "Run `az login`"),
         ("FORBIDDEN", "read access"),
         ("SUBSCRIPTION_MISSING", "not visible to the account signed in to Azure CLI"),
+        ("TIMEOUT", "If Azure is throttling reads"),
         ("THROTTLED", "Wait a few minutes"),
         ("SERVER_ERROR", "again later"),
-        ("TLS_VERIFICATION_DISABLED", "REQUESTS_CA_BUNDLE"),
+        ("TLS_VERIFICATION_DISABLED", "did not start"),
     ],
 )
 def test_resource_read_failure_shows_its_remedy(

@@ -32,7 +32,8 @@ _ERROR_TEXT = MappingProxyType(
         ),
         "TIMEOUT": (
             "The ARM resource read exceeded its deadline. Check network access "
-            "to Azure, then retry."
+            "to Azure, then retry. If Azure is throttling reads, wait a few "
+            "minutes before you retry."
         ),
         "RESPONSE_LIMIT": "The ARM resource read exceeded its output limit.",
         "NOT_FOUND": "The ARM resource was not found. Check the resource ID.",
@@ -51,15 +52,20 @@ _ERROR_TEXT = MappingProxyType(
         ),
         "CANCELLED": "The ARM resource read was cancelled.",
         "THROTTLED": (
-            "Azure throttled the ARM resource read, which changed nothing. Wait a few minutes, then retry."
+            "Azure throttled the ARM resource read, which changed nothing. Wait a few minutes, then run "
+            "the command again."
         ),
         "SERVER_ERROR": (
-            "Azure reported a server error for the ARM resource read, which changed nothing. Try again later."
+            "Azure reported a server error for the ARM resource read, which changed nothing. Run the "
+            "command again later."
         ),
         "TLS_VERIFICATION_DISABLED": (
-            "Site Ops does not read Azure while AZURE_CLI_DISABLE_CONNECTION_VERIFICATION is set, "
-            "because Azure CLI then skips TLS certificate verification. Unset it. Behind a proxy "
-            "that inspects TLS, set REQUESTS_CA_BUNDLE to a bundle that holds the proxy's certificate."
+            "This read did not start. It needs Azure CLI's TLS certificate verification, which "
+            "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION turns off for any nonempty value, including 0 and "
+            "false. Unset it. Behind a proxy that inspects TLS, set REQUESTS_CA_BUNDLE to a CA bundle that "
+            "also holds the proxy's certificate, as "
+            "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
+            "describes."
         ),
         "READ_INCOMPLETE": "The ARM resource list reached its limit before Azure returned every page.",
         "FAILED": "The ARM resource read failed.",

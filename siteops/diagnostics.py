@@ -319,11 +319,18 @@ _RESOURCE_GUIDANCE = {
         "The subscription is not visible to the account signed in to Azure CLI. "
         "Use an identity with read access to the required subscription."
     ),
-    "throttled": "The read changed nothing. Wait a few minutes, then read the declared resource again.",
-    "server-error": "The read changed nothing. Read the declared resource again later.",
+    "timeout": (
+        "The read changed nothing. Check network access to Azure, then retry. If Azure is throttling reads, "
+        "wait a few minutes before you retry."
+    ),
+    "throttled": "The read changed nothing. Wait a few minutes, then run the command again.",
+    "server-error": "The read changed nothing. Run the command again later.",
     "tls-verification-disabled": (
-        "Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, then read the declared resource again. Behind a "
-        "proxy that inspects TLS, set REQUESTS_CA_BUNDLE to a bundle that holds the proxy's certificate."
+        "The read did not start. Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS "
+        "certificate verification for any nonempty value, including 0 and false. Behind a proxy that "
+        "inspects TLS, set REQUESTS_CA_BUNDLE to a CA bundle that also holds the proxy's certificate, as "
+        "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
+        "describes. Then run the command again."
     ),
     "nothing-to-read": (
         "Supply a declared resource ID with `--input` or `--input-file`, or omit `--read-resources`."

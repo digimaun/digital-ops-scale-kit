@@ -359,6 +359,9 @@ function Fail-IncompleteTool([string]$Tool = $toolHome) {
 function Fail-ToolReview([string]$Problem, [string]$Tool = $toolHome) {
     Fail "The Site Ops tool in $Tool $Problem. Review it, then run $(Get-RemovalCommand $uv) and run this command again."
 }
+function Fail-UnrecognizedTool([string]$Tool = $toolHome) {
+    Fail "The Site Ops tool in $Tool was built by a uv release that this installer does not recognize. Run $(Get-RemovalCommand $uv), then run this command again."
+}
 function Check-Payload([string[]]$Arguments) {
     $run = Invoke-Helper $python $Arguments
     $codeExit = $run.Code
@@ -367,7 +370,8 @@ function Check-Payload([string[]]$Arguments) {
     if ($codeExit -eq 4) { Fail-ToolReview 'has Python startup files that its uv release does not write' }
     if ($codeExit -eq 5) { Fail-IncompleteTool }
     if ($codeExit -eq 6) { Fail-Incomplete $bundle }
-    if ($codeExit -eq 7) { Fail-ToolReview 'uses a runtime other than the selected one' }
+    if ($codeExit -eq 7) { Fail-UnrecognizedTool }
+    if ($codeExit -eq 8) { Fail-ToolReview 'uses a runtime other than the selected one' }
     if ($codeExit -ne 0) { Fail $run.Failure }
     $text = $run.Output -join "`n"
     if ([Text.Encoding]::UTF8.GetByteCount($text) -gt 4096) {
@@ -1062,6 +1066,7 @@ function Confirm-Selection([string]$Python, [string]$Tools, [switch]$Replace) {
     if ($codeExit -eq 4) { Fail-ToolReview 'has Python startup files that its uv release does not write' }
     if ($codeExit -eq 5) { Fail-IncompleteTool }
     if ($codeExit -eq 6) { Fail-Incomplete $bundle }
+    if ($codeExit -eq 7) { Fail-UnrecognizedTool }
     Fail $run.Failure
 }
 function Select-ManagedPython([string]$Uv, [string]$Directory, $Bound, [string]$Target) {

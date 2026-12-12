@@ -804,17 +804,24 @@ def test_helper_refuses_an_unknown_creator_before_uv(bundle, synthetic_state, cr
         synthetic_state.tools, home=synthetic_state.selected, wheel=synthetic_state.wheel,
         creator=creator, configuration=configuration,
     )
-    for check in (
-        lambda: distribution._uv_matches_selection(tool, root, manifest),
-        lambda: distribution.verify_installed_payload(
+    # Before uv, even with replace, a missing or other uv value names the removal. A configuration
+    # that cannot be read stays a validation failure, as the check after uv does.
+    for check, named in (
+        (lambda: distribution._uv_matches_selection(tool, root, manifest), True),
+        (lambda: distribution.verify_installed_payload(
             root, manifest, tool, python="{}.{}".format(*sys.version_info[:2]),
             platform="windows-x86_64" if os.name == "nt" else "linux-x86_64",
-        ),
-        lambda: _install(bundle, synthetic_state.state, replace=True),
+        ), False),
+        (lambda: _install(bundle, synthetic_state.state, replace=True), True),
     ):
         with pytest.raises(distribution.DistributionError) as refused:
             check()
-        assert not isinstance(refused.value, distribution.InstallationError)
+        if named and creator != "duplicate":
+            assert isinstance(refused.value, distribution.InstallationError)
+            assert refused.value.exit_code == 7
+            assert str(refused.value) == distribution._UNRECOGNIZED_CREATOR
+        else:
+            assert not isinstance(refused.value, distribution.InstallationError)
     assert synthetic_state.calls == []
 
 
@@ -920,7 +927,7 @@ def test_helper_refuses_a_binding_to_neither_runtime_before_uv(bundle, synthetic
     )
     with pytest.raises(distribution.InstallationError, match="runtime other than the selected one") as refused:
         _install(bundle, synthetic_state.state, replace=replace, earlier_home=synthetic_state.earlier)
-    assert refused.value.exit_code == 7
+    assert refused.value.exit_code == 8
     assert synthetic_state.calls == []
 
 
@@ -946,7 +953,7 @@ def test_helper_rebuilds_on_the_selected_runtime_when_bound_to_the_earlier_one(
     # A uv that leaves the earlier binding in place does not complete the move.
     with pytest.raises(distribution.InstallationError, match="runtime other than the selected one") as refused:
         _install(bundle, synthetic_state.state, earlier_home=synthetic_state.earlier)
-    assert refused.value.exit_code == 7
+    assert refused.value.exit_code == 8
     assert len(calls) == 1
     assert "--reinstall" in calls[0]
     assert calls[0][calls[0].index("--python") + 1] == sys._base_executable
@@ -1017,7 +1024,7 @@ def test_native_pinned_uv_moves_a_tool_that_the_previous_uv_created(bundle, nati
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("same", 0), ("other", 2), ("startup", 4), ("missing", 5), ("partial", 5),
+    ("same", 0), ("other", 2), ("startup", 4), ("missing", 5), ("partial", 5), ("creator", 7),
     ("relative", "failed validation"), ("count", "failed validation"),
 ])
 def test_helper_selection_check_reports_the_installed_selection_without_uv(
@@ -1029,6 +1036,7 @@ def test_helper_selection_check_reports_the_installed_selection_without_uv(
             synthetic_state.tools, home=synthetic_state.earlier,
             wheel=synthetic_state.tools.parent / "other.whl" if case == "other" else synthetic_state.wheel,
             startup={"extra.pth": b""} if case == "startup" else None,
+            creator="0.13.15" if case == "creator" else "0.13.14",
         )
     if case == "partial":
         # A uv change stopped by a running command can leave the tool without its packages.
@@ -1052,6 +1060,8 @@ def test_helper_selection_check_reports_the_installed_selection_without_uv(
     assert output.out == ""
     assert ("Use --replace" in output.err) is (case == "other")
     assert ("uv tool uninstall siteops after review and retry" in output.err) is (expected == 5)
+    # The helper prints its own refusal of another uv's tool rather than a validation failure.
+    assert (distribution._UNRECOGNIZED_CREATOR in output.err) is (expected == 7)
     assert synthetic_state.calls == []
 
 

@@ -872,7 +872,7 @@ installation. Neither route follows `latest` automatically.
 | Confirm a verified installation | Rerun the same release's bootstrap command. |
 | Upgrade, downgrade or repair a verified installation | Add `--replace` to the final Bash script invocation or `-Replace` to the PowerShell invocation. |
 | Upgrade, downgrade or repair an online installation | Rerun the exact wheel command with `--reinstall`. |
-| Move an online uv installation to a verified one | Use the selected bootstrap with `--replace` or `-Replace`. |
+| Move an online uv installation to a verified one | Use the selected bootstrap with `--replace` or `-Replace`. When a uv release other than 0.12.20 or 0.13.14 built that installation, the bootstrap stops before it changes anything. Run the removal command that its message names first. |
 | Move a verified installation to an online one | Review the different dependency and provenance guarantees, then use the exact wheel command with `--reinstall`. |
 | Remove Site Ops | The command that the bootstrap printed after `To remove Site Ops, run:`, or `uv tool uninstall siteops` |
 | Remove a runtime that an earlier installation used | `uv python uninstall 3.11.16`, with the version that the `Moving` line names, after you confirm that no other tool uses it |
@@ -998,6 +998,7 @@ describes.
 | The Site Ops tool in `<path>` has Python startup files that its uv release does not write | A file in the tool's `site-packages` runs at Python startup, and the uv that built the tool does not write it. Review the tool, run the removal command that the message names, then rerun the bootstrap. |
 | `Keep: CPython <version> for the existing Site Ops installation.` | The installation works on its current runtime. The next line names why the newer patch release could not be installed and how to allow it. Follow it, then rerun the bootstrap to move. |
 | The Site Ops tool in `<path>` is incomplete | A running `siteops` command held the tool's files, or uv stopped during a change. Close every `siteops` command, run the removal command that the message names, then rerun the bootstrap. |
+| The Site Ops tool in `<path>` was built by a uv release that this installer does not recognize | The bootstrap checks only a tool that uv 0.12.20 or 0.13.14 built, such as one from an online installation with another uv. Run the removal command that the message names, then rerun the bootstrap. |
 | Site Ops `<version>` is installed, but source `<name>` was not enrolled | The installation succeeded and its files stay. Run the command after `To retry, run:` to enroll the source. |
 | The Site Ops tool in `<path>` has a runtime configuration that this installer cannot read safely | The tool's `pyvenv.cfg` is not a plain file that only you and administrators can change, or it exceeds 64 KiB. Review the tool, run the removal command that the message names, then rerun the bootstrap. |
 | The Site Ops tool in `<path>` uses a runtime that is not an available uv-managed Python, an unsafe runtime, or a runtime other than the selected one | The tool is bound to a runtime that the bootstrap does not admit. Review the tool, run the removal command that the message names, then rerun the bootstrap. |

@@ -1830,6 +1830,7 @@ def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
         ", then run this command again.", ". Review it, then run ", " and run this command again.",
         "has Python startup files that its uv release does not write",
         "uses a runtime that is not an available uv-managed Python", "uses a runtime other than the selected one",
+        " was built by a uv release that this installer does not recognize. Run ",
         "has a runtime configuration that this installer cannot read safely",
         "Retained files: ", ", reused by the next run.", "To remove Site Ops, run: ",
         "The release download was not retained, so the next run downloads it again.",

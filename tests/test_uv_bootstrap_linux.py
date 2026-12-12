@@ -537,7 +537,8 @@ def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool =
     functions = []
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "admit_runtime_tree",
                  "runtime_patch", "install_runtime", "runtime_failure", "admit_runtime", "select_move",
-                 "check_payload", "helper_failure", "quoted", "removal_command", "incomplete_tool", "tool_review"):
+                 "check_payload", "helper_failure", "quoted", "removal_command", "incomplete_tool", "tool_review",
+                 "unrecognized_tool"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
@@ -627,6 +628,10 @@ def test_linux_move_is_upward_to_the_table_patch_only(tmp_path, bound, moved):
     pytest.param(5, True, "FAIL: The Site Ops tool in {root}/tools/siteops is incomplete. Close every running "
                  "siteops command, run '{root}/uv' tool uninstall siteops, then run this command again.",
                  id="incomplete-replace"),
+    # Only a tool that a qualified uv built can be checked, so --replace does not rebuild another.
+    pytest.param(7, True, "FAIL: The Site Ops tool in {root}/tools/siteops was built by a uv release that this "
+                 "installer does not recognize. Run '{root}/uv' tool uninstall siteops, then run this command again.",
+                 id="unrecognized-replace"),
     # An older helper refuses the selection operation, so it never reaches uv.
     pytest.param(1, True, "FAIL: The bundle or installed payload failed validation.", id="older-helper-replace"),
     # The helper's own refusal shows on one line, without its control characters.

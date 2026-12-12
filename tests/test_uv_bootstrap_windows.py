@@ -77,7 +77,7 @@ def _functions(*names):
     for name in dict.fromkeys(
         ("Read-NodeAcl", "Invoke-Tool", "Get-SystemTool", "Fail-Incomplete", "Remove-EmptyDirectory",
          "Expose-MaintenanceUv", "Require-PrivateDescendants", "Invoke-Helper", "Get-RemovalCommand",
-         "Fail-IncompleteTool", "Fail-ToolReview", *names),
+         "Fail-IncompleteTool", "Fail-ToolReview", "Fail-UnrecognizedTool", *names),
     ):
         found = re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", source)
         assert found, f"The production {name} helper is missing."
@@ -1306,9 +1306,10 @@ if ($python -cne $env:TEST_CONCRETE) { throw 'The minor alias was selected.' }
         (3, "exposed command belongs"),
         (4, " has Python startup files that its uv release does not write. Review it, then run & '"),
         (5, _INCOMPLETE_TOOL),
-        (7, " uses a runtime other than the selected one. Review it, then run & '"),
+        (7, " was built by a uv release that this installer does not recognize. Run & '"),
+        (8, " uses a runtime other than the selected one. Review it, then run & '"),
         (1, "FAIL: The installed runtime differs. Inspect the tool."),
-        (8, "FAIL: The bundle or installed payload failed validation."),
+        (9, "FAIL: The bundle or installed payload failed validation."),
         ("long", "FAIL: " + "x" * 1024 + "\n"),
     ],
 )
@@ -3798,6 +3799,10 @@ Confirm-Selection $env:TEST_PYTHON $env:TEST_TOOLS -Replace:($env:TEST_REPLACE -
                  "not write.", id="startup-replace"),
     pytest.param(5, True, "The Site Ops tool in {tools}\\siteops is incomplete. Close every running siteops command, "
                  "run & 'C:\\uv\\uv.exe' tool uninstall siteops, then run this command again.", id="incomplete-replace"),
+    # Only a tool that a qualified uv built can be checked, so -Replace does not rebuild another.
+    pytest.param(7, True, "The Site Ops tool in {tools}\\siteops was built by a uv release that this installer does "
+                 "not recognize. Run & 'C:\\uv\\uv.exe' tool uninstall siteops, then run this command again.",
+                 id="unrecognized-replace"),
     # An older helper refuses the selection operation, so it never reaches uv.
     pytest.param(1, True, "The bundle or installed payload failed validation.", id="older-helper-replace"),
     pytest.param("text", True, "Refused by the helper.", id="helper-refusal"),

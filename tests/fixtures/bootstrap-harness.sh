@@ -518,6 +518,14 @@ PY
   printf 'import os\n' > "$tools/siteops/lib/python$python_minor/site-packages/extra.pth"
   refuses startup "The Site Ops tool in $tools/siteops has Python startup files that its uv release does not write. Review it, then run " "${second[@]}" --replace
   rm -- "$tools/siteops/lib/python$python_minor/site-packages/extra.pth"
+  # Only a tool that a qualified uv built can be checked, so another uv's tool is never rebuilt.
+  grep -qxF "uv = 0.13.14" "$tools/siteops/pyvenv.cfg" || die "The tool does not record its uv."
+  cp -- "$tools/siteops/pyvenv.cfg" "$root/pyvenv.cfg"
+  { grep -vxF "uv = 0.13.14" "$root/pyvenv.cfg"; printf 'uv = 0.13.15\n'; } > "$tools/siteops/pyvenv.cfg"
+  refuses unrecognized "The Site Ops tool in $tools/siteops was built by a uv release that this installer does not recognize. Run " "${second[@]}" --replace
+  [[ "$(sha256sum < "$tools/siteops/uv-receipt.toml")" == "$receipt" ]] ||
+    die "A tool that another uv built was rebuilt."
+  cat -- "$root/pyvenv.cfg" > "$tools/siteops/pyvenv.cfg"
   succeeds repaired "${second[@]}"
 
   env -i HOME="$HOME" PATH="$system" "$bin/uv" tool uninstall siteops --no-config \

@@ -80,6 +80,12 @@ _UNRECOGNIZED_STARTUP = (
     "Review them, then remove the tool with uv tool uninstall siteops and retry."
 )
 
+# The startup files of another uv are unknown, so a tool that it built cannot be checked before a rebuild.
+_UNRECOGNIZED_CREATOR = (
+    "The Site Ops tool was built by a uv release that this installer does not recognize. "
+    "Remove it with uv tool uninstall siteops and retry."
+)
+
 
 # Only an interrupted extraction by an earlier release leaves some of a retained bundle's files missing.
 _INCOMPLETE_BUNDLE = (
@@ -567,7 +573,9 @@ def _uv_matches_selection(environment: Path, bundle: Path, manifest: BundleManif
     if _require_node(receipt, directory=False, label="uv tool receipt").st_size > _MAX_MANIFEST_BYTES:
         raise DistributionError("The native tool receipt exceeds its byte limit.")
     configuration = _uv_configuration(environment)
-    hooks = _uv_startup_files(configuration)
+    hooks = _UV_CREATORS.get(configuration.get("uv", ""))
+    if hooks is None:
+        raise InstallationError(_UNRECOGNIZED_CREATOR, exit_code=7)
     if configuration.get("include-system-site-packages") != "false":
         raise DistributionError("The installed environment differs from the selected runtime or tool.")
     version = re.match(r"^(3\.[0-9]{1,2})\.", configuration.get("version_info", ""))
@@ -630,7 +638,7 @@ def _uv_runtime_binding(environment: Path, earlier_home: Path | None = None) -> 
     raise InstallationError(
         "The Site Ops tool uses a runtime other than the selected one. "
         "Review it, then remove it with uv tool uninstall siteops and retry.",
-        exit_code=7,
+        exit_code=8,
     )
 
 
@@ -963,9 +971,10 @@ def main() -> None:
     none, and then an optional empty directory beside the bundle that a missing bundle is extracted
     into. selection takes the tool directory and that optional directory. selection exits 0 when the
     tool in the given tool directory holds the selected bundle, 2 when it holds another selection, 4
-    for unrecognized startup files and 5 for a tool with missing files, without running uv. install
-    and replace also exit 5 when uv does not finish, and 7 for a tool bound to another runtime. Every
-    mode exits 6 when a retained bundle that it did not publish is missing some of its files.
+    for unrecognized startup files, 5 for a tool with missing files and 7 for a tool that an
+    unrecognized uv built, without running uv. install and replace also exit 5 when uv does not
+    finish, and 8 for a tool bound to another runtime. Every mode exits 6 when a retained bundle that
+    it did not publish is missing some of its files.
     """
     try:
         mode, archive, bundle, repository, commit, ref, *remaining = sys.argv[1:]

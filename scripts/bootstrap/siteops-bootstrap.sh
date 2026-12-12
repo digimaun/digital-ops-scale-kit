@@ -89,6 +89,9 @@ incomplete_tool() {
 tool_review() {
   fail "The Site Ops tool in $tools/siteops $1. Review it, then run $(removal_command) and run this command again."
 }
+unrecognized_tool() {
+  fail "The Site Ops tool in $tools/siteops was built by a uv release that this installer does not recognize. Run $(removal_command), then run this command again."
+}
 
 # A user private group (pam_umask with USERGROUPS_ENAB) holds only this user,
 # so its write access adds no other writer. Debian's OpenSSH and zsh's
@@ -447,6 +450,7 @@ select_move() {
     4) tool_review "has Python startup files that its uv release does not write" ;;
     5) incomplete_tool ;;
     6) retained_incomplete "$bundle" ;;
+    7) unrecognized_tool ;;
     *) fail "$(helper_failure)" ;;
   esac
   if [[ -e "$bin/siteops" || -L "$bin/siteops" ]] &&
@@ -981,7 +985,8 @@ case "$helper_status" in
   4) tool_review "has Python startup files that its uv release does not write" ;;
   5) incomplete_tool ;;
   6) retained_incomplete "$bundle" ;;
-  7) tool_review "uses a runtime other than the selected one" ;;
+  7) unrecognized_tool ;;
+  8) tool_review "uses a runtime other than the selected one" ;;
   *) fail "$(helper_failure)" ;;
 esac
 (( $(wc -c < "$staging/installed.json") <= 4096 )) ||

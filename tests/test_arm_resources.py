@@ -2638,6 +2638,10 @@ def test_azure_cli_s_own_message_with_a_parenthesis_names_its_local_failure(stde
                  id="space-before-the-body"),
     pytest.param(rest_form("Conflict: retry", body=json_body("Conflict", "Subscription 'x' not found.")), "FAILED",
                  id="punctuation"),
+    pytest.param(rest_form("Service Unavailable (maintenance)", "ServiceUnavailable"), "SERVER_ERROR",
+                 id="parenthesis-in-the-reason"),
+    pytest.param(rest_form("Conflict (retry)", body=json_body("Conflict", "Please run 'az login'.")), "FAILED",
+                 id="parenthesis-in-the-reason-before-a-body-that-mentions-az-login"),
 ])
 def test_a_response_worded_another_way_keeps_its_body_apart(stderr, code):
     assert azure_cli_errors.classify(stderr) == code

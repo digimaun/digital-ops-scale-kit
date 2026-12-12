@@ -60,8 +60,12 @@ _ERROR_LINE = re.compile(r"^ERROR: ", re.MULTILINE)
 # or apostrophes, or none, then the body in parentheses unless it is empty. Azure CLI's own messages
 # have other characters, or a space, before any parenthesis.
 _REST_FORM = re.compile(r"(?P<reason>[A-Za-z]+(?:[ \t'-]+[A-Za-z]+)*)?(?:(?P<body>\()|\r?$)", re.MULTILINE)
-# Any reason before the first parenthesis, for a body that is a JSON object, as ARM's error body is.
-_ANY_REASON_FORM = re.compile(r"(?P<reason>[^(\r\n]*)(?P<body>\()")
+# Any reason, for a body that is a JSON object, as ARM's error body is. The reason ends at the
+# parenthesis the body follows, which can come after a parenthesis of the reason's own.
+_ANY_REASON_FORM = re.compile(r"(?P<reason>[^\r\n]*)(?P<body>\()")
+_PARENTHESIS = re.compile(r"\(")
+# A reason phrase holds few parentheses, so a line with more is not looked at further.
+_MOST_PARENTHESES = 8
 # An Azure SDK client: the ARM code in parentheses leads the message, then a space or the line's end.
 # A code can hold dots, underscores and hyphens, such as Microsoft Graph's `Authorization_RequestDenied`.
 _SDK_CODE = re.compile(r"\((?P<code>[A-Za-z][A-Za-z0-9._-]{0,63})\)(?=[ \t\r\n]|\Z)")
@@ -134,15 +138,22 @@ def _rest_form(text: str, start: int) -> tuple[re.Match[str], tuple[object, int]
     """The `az rest` line at `start` with its parsed body, or None for a message Azure CLI wrote itself.
 
     A reason phrase of words leads a response. So does any other reason before a body that is a JSON
-    object, since Azure CLI's own messages hold none, so a reason phrase worded another way keeps its
-    body apart from Azure CLI's text.
+    object, since Azure CLI's own messages hold none, so a reason phrase worded another way, or with a
+    parenthesis of its own, keeps its body apart from Azure CLI's text.
     """
     rest = _REST_FORM.match(text, start)
     if rest is not None:
         return rest, _rest_body(text, rest.end()) if rest.group("body") else None
-    loose = _ANY_REASON_FORM.match(text, start)
-    body = _rest_body(text, loose.end()) if loose is not None else None
-    return (loose, body) if body is not None and isinstance(body[0], dict) else None
+    end = len(text) if (newline := text.find("\n", start)) < 0 else newline
+    for count, parenthesis in enumerate(_PARENTHESIS.finditer(text, start, end)):
+        if count == _MOST_PARENTHESES:
+            break
+        if not text.startswith("{", _JSON_SPACE.match(text, parenthesis.end()).end()):
+            continue
+        body = _rest_body(text, parenthesis.end())
+        if body is not None and isinstance(body[0], dict):
+            return _ANY_REASON_FORM.match(text, start, parenthesis.end()), body
+    return None
 
 
 def _azure_cli_text(text: str, line: int, rest: re.Match[str], body: tuple[object, int] | None) -> str:

@@ -107,3 +107,33 @@ def test_diagnostic_guide_links_resolve_to_permanent_entries(name):
         if anchor:
             assert anchor in anchors
     assert "blob/siteops%2Fv" not in text
+
+
+def _index_rows(guide: str, release: str) -> list[tuple[list[str], str]]:
+    """The message fragments and section anchor of each row for a release in the migration guide's
+    message index. A fragment after `naming`, `from` or `with` qualifies the one before it."""
+    index = guide.split("\n## If you see this message\n", 1)[1]
+    rows = []
+    for row in index.splitlines():
+        cells = row.split(" | ")
+        if len(cells) == 3 and cells[1] == release:
+            fragments = re.findall(r"(?<!naming )(?<!from )(?<!with )`([^`]+)`", cells[0])
+            rows.append((fragments, re.search(r"\(#([^)]+)\)", cells[2]).group(1)))
+    return rows
+
+
+def test_every_message_the_b8_migration_quotes_leads_from_the_index_to_its_section():
+    guide = (DOCS / "migrating.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    rows = _index_rows(guide, "v1.0.0b8")
+    release = guide.split("\n## To v1.0.0b8", 1)[1].split("\n## To v1.0.0b7", 1)[0]
+    quoted = 0
+    for title, body in re.findall(r"^### ([^\n]+)\n(.*?)(?=^### |\Z)", release, re.MULTILINE | re.DOTALL):
+        anchor = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+        for block in re.findall(r"```text\n(.*?)\n```", body, re.DOTALL):
+            for message in block.splitlines():
+                quoted += 1
+                sections = {section for fragments, section in rows if any(f in message for f in fragments)}
+                assert sections == {anchor}, (message, sections)
+    assert quoted >= 10
+    (other,) = [fragments for fragments, section in rows if section == "other-changes-in-v100b8"]
+    assert "Duplicate step name 'check-aio'" in other

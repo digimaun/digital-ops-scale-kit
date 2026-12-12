@@ -273,6 +273,15 @@ the Site's subscription and resource group, and stopped before it read them.
 Fix: Show the message to the user. Moving the instance's resources is the
 user's decision.
 
+### "reports provisioning state" or "reports no provisioning state"
+
+Cause: `aio-upgrade` found the AIO extension in the middle of a change, or
+without a provisioning state, and stopped before any change.
+
+Fix: Show the message to the user. Wait until the extension's change
+finishes, then prepare the upgrade plan again. Never retry while the change
+runs.
+
 ### A kubectl step fails with "is forbidden"
 
 Cause: The identity can reach the cluster through Azure Arc but lacks

@@ -33,7 +33,8 @@ description: |
   custom location.
   check-upgrade-path then stops before any read that the target release
   selects and before any change when the extension it read is not the
-  instance's own, when the target is missing, invalid or contradicts its
+  instance's own, when the extension reports a change in progress or no
+  provisioning state, when the target is missing, invalid or contradicts its
   train, when a version change finds the default broker on a single backend
   replica, when the installed AIO version is older than 1.2, when the
   target's supported upgrade list does not include the installed AIO

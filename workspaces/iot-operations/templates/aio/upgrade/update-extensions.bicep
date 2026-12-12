@@ -42,15 +42,17 @@
 // `checkedAioTrain` record it. A step parameter file that outranks the
 // chained target so that this step would apply another version or train
 // fails this deployment, so both steps decide on one extension snapshot and
-// one target. A refused version change fails it too, and every extension PUT
-// below reads a guarded value, so none of them runs. An empty target keeps the
+// one target. A refused version change fails it too, and so does an AIO
+// extension whose provisioning state shows a change in progress, or none, as
+// the check refuses on the same snapshot. Every extension PUT below reads a
+// guarded value, so none of them runs. An empty target keeps the
 // installed version, and is refused when that version is unreadable or an
 // earlier change did not complete. The `warnings` output reports what this
 // decision found and the early check did not. Without a checked target, as
 // in custom content that runs no check, this step decides alone.
 // -------------------------------------------------------------------------------------
 
-import { preserved, targetDecision, upgradePaths } from 'upgrade-path.bicep'
+import { preserved, settleProblem, targetDecision, upgradePaths } from 'upgrade-path.bicep'
 
 // =====================================================================================
 // Parameters: connected cluster + resolved snapshots (from resolve-extensions chaining)
@@ -59,7 +61,7 @@ import { preserved, targetDecision, upgradePaths } from 'upgrade-path.bicep'
 @description('Name of the Arc-connected cluster hosting the AIO instance.')
 param connectedClusterName string
 
-@description('AIO extension snapshot from resolve-aio-extension.outputs.aio, the snapshot that check-upgrade-path decided on. Carries name, version, currentVersion, releaseTrain, configurationSettings, identityType.')
+@description('AIO extension snapshot from resolve-aio-extension.outputs.aio, the snapshot that check-upgrade-path decided on. Carries name, version, currentVersion, releaseTrain, provisioningState, configurationSettings, identityType. A snapshot without a settled provisioningState stops this step before any write.')
 param aio object
 
 @description('Secret store extension snapshot from resolve-extensions.outputs.secretStore.')
@@ -206,8 +208,9 @@ var upgradePath = targetDecision(installedAioVersion, aio.releaseTrain, aio.vers
 // target that check-upgrade-path did not decide on, so this step stops instead.
 var appliesCheckedTarget = empty(checkedAioVersion) || (effectiveAioVersion == checkedAioVersion && toLower(effectiveAioTrain) == toLower(checkedAioTrain))
 var uncheckedTarget = 'update-extensions would apply AIO ${effectiveAioVersion}${onTrain(effectiveAioTrain)}, but check-upgrade-path checked AIO ${checkedAioVersion}${onTrain(checkedAioTrain)}. Set the AIO target on the Site, or on the check-upgrade-path step in custom content, not on update-extensions.'
-var upgradeRefused = !appliesCheckedTarget || upgradePath.status == 'refused'
-var refusal = appliesCheckedTarget ? upgradePath.message : uncheckedTarget
+var settleRefusal = settleProblem(aio.name, aio.?provisioningState ?? '')
+var upgradeRefused = !empty(settleRefusal) || !appliesCheckedTarget || upgradePath.status == 'refused'
+var refusal = !empty(settleRefusal) ? settleRefusal : appliesCheckedTarget ? upgradePath.message : uncheckedTarget
 var guardedAioVersion = upgradeRefused ? fail(refusal) : effectiveAioVersion
 var guardedSecretStoreVersion = upgradeRefused ? fail(refusal) : effectiveSecretStoreVersion
 var guardedCertManagerVersion = upgradeRefused ? fail(refusal) : effectiveCertManagerVersion

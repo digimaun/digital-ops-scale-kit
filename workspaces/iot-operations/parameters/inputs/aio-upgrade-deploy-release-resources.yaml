@@ -4,3 +4,7 @@
 
 customLocationId: "{{ steps.resolve-aio.outputs.customLocationId }}"
 features: "{{ steps.resolve-aio.outputs.features }}"
+
+# The custom location that check-upgrade-path verified. A parameter file on
+# this step that sets another customLocationId stops it before any write.
+checkedCustomLocationId: "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"

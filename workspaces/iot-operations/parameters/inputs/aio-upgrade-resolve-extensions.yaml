@@ -2,10 +2,19 @@
 # See docs/parameter-resolution.md for the inputs/outputs convention.
 # Consumed by: resolve-extensions (in manifests/aio-upgrade/manifest.yaml)
 
-# Cluster identity for direct existing lookup + the resource ID needed to
-# derive the AIO Arc extension name through the shared deriver that is the source of truth.
-connectedClusterName: "{{ steps.resolve-aio.outputs.connectedClusterName }}"
-connectedClusterResourceId: "{{ steps.resolve-aio.outputs.connectedClusterResourceId }}"
+# The cluster that check-upgrade-path verified, from resolve-aio-extension, for
+# direct existing lookups, and its resource ID, from which the shared deriver
+# computes the AIO Arc extension name as the install did.
+connectedClusterName: "{{ steps.resolve-aio-extension.outputs.connectedClusterName }}"
+connectedClusterResourceId: "{{ steps.resolve-aio-extension.outputs.connectedClusterResourceId }}"
+
+# The custom location and the cluster that resolve-aio read at the target AIO
+# release's API version, and the custom location that check-upgrade-path
+# verified. When resolve-aio read another one, this step stops before any
+# extension is written.
+resolvedCustomLocationId: "{{ steps.resolve-aio.outputs.customLocationId }}"
+resolvedClusterResourceId: "{{ steps.resolve-aio.outputs.connectedClusterResourceId }}"
+checkedCustomLocationId: "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"
 
 # cert-manager ownership flag from Site config. False skips cert-manager
 # resolution so cert-manager installs managed elsewhere are never touched.

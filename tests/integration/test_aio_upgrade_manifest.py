@@ -154,7 +154,7 @@ class TestAioUpgradeResolveExtensions:
             step = assert_step_succeeded(aio_upgrade_result, name, "resolve-extensions")
             aio = assert_output_exists(step, "aio")
             for key in ("id", "name", "extensionType", "version", "currentVersion", "releaseTrain",
-                        "configurationSettings", "identity", "releaseNamespace"):
+                        "provisioningState", "configurationSettings", "identity", "releaseNamespace"):
                 assert key in aio, f"Site '{name}': aio snapshot missing '{key}': {aio}"
             assert aio["id"].startswith("/subscriptions/"), aio["id"]
             # configurationSettings must be non-empty: union(empty, overrides)

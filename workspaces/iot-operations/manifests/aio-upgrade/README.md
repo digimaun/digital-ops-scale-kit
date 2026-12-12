@@ -96,6 +96,24 @@ Upgrade such an instance to AIO release 2606 with the AIO CLI version that
 Microsoft's [IoT Operations versions](https://aka.ms/aio-versions) page
 lists for it, then run `aio-upgrade` to your target.
 
+The check also stops before any change while the AIO extension reports a
+change in progress, such as `Creating`, `Updating` or `Deleting`, or no
+provisioning state:
+
+```text
+The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updating, so aio-upgrade stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.
+```
+
+Wait for the change to finish, then run `aio-upgrade` again. A `Failed` or
+`Canceled` change is settled, so the check decides on it, and a target
+selected explicitly repairs it. The extension update applies the same rule
+to the same extension before it writes.
+
+`resolve-aio` reads the instance again at the target's API version. When
+the custom location or Arc cluster it reads is not the one the check
+verified, `resolve-extensions` stops the upgrade before any change. Run
+`aio-upgrade` again.
+
 The check compares full resource IDs as ARM does, so IDs that differ only in
 letter case name the same resource. A resource URL, or an ID with a query
 string such as `?api-version=`, is not a resource ID and does not match. The

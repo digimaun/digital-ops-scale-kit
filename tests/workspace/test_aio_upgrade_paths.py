@@ -254,7 +254,7 @@ def _snapshot_document(folder: Path, name: str, template: str, parameters: dict)
 def templates(tmp_path_factory) -> Path:
     """A copy of the upgrade templates, so snapshots write nothing into the workspace."""
     root = tmp_path_factory.mktemp("upgrade-path")
-    for relative in (UPGRADE, Path("templates") / "common"):
+    for relative in (UPGRADE, Path("templates") / "common", Path("templates") / "aio" / "modules"):
         shutil.copytree(WORKSPACE_PATH / relative, root / relative)
     probe = (
         "import { targetDecision, upgradeDecision, upgradePaths } from 'templates/aio/upgrade/upgrade-path.bicep'\n"
@@ -864,11 +864,18 @@ class TestPlacement:
                              ("checkedAioVersion", "targetVersion"), ("checkedAioTrain", "targetTrain")):
             assert writer[name] == f"{{{{ steps.check-upgrade-path.outputs.{output} }}}}", name
         assert writer["pathCheckWarnings"] == "{{ steps.check-upgrade-path.outputs.warnings }}"
-        # The dependency extensions keep resolve-aio's cluster, so the shared resolve-aio
-        # output and the reusable chaining file stay as they were.
+        # The dependency extensions are read at the cluster that the check verified, and that read
+        # stops before any write when resolve-aio read another custom location than the checked one.
         dependencies = yaml.safe_load((inputs / "aio-upgrade-resolve-extensions.yaml").read_text(encoding="utf-8"))
         for name in ("connectedClusterName", "connectedClusterResourceId"):
-            assert dependencies[name] == f"{{{{ steps.resolve-aio.outputs.{name} }}}}", name
+            assert dependencies[name] == f"{{{{ steps.resolve-aio-extension.outputs.{name} }}}}", name
+        assert dependencies["resolvedCustomLocationId"] == "{{ steps.resolve-aio.outputs.customLocationId }}"
+        assert dependencies["resolvedClusterResourceId"] == "{{ steps.resolve-aio.outputs.connectedClusterResourceId }}"
+        checked = "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"
+        assert dependencies["checkedCustomLocationId"] == checked
+        release = yaml.safe_load((inputs / "aio-upgrade-deploy-release-resources.yaml").read_text(encoding="utf-8"))
+        assert release["customLocationId"] == "{{ steps.resolve-aio.outputs.customLocationId }}"
+        assert release["checkedCustomLocationId"] == checked
         manifest = yaml.safe_load((workspace / "manifests" / "aio-upgrade" / "manifest.yaml").read_text(encoding="utf-8"))
         assert next(step for step in manifest["steps"] if step.get("name") == "update-extensions")["reports"] == {
             "warnings": "warnings",
@@ -1079,15 +1086,18 @@ class TestIdentity:
             encoding="utf-8")
         assert "output clusterExtensionIds array = customLocation.properties.?clusterExtensionIds ?? []" in location
 
-def _writer(requested: str, installed: str | None = None, *, train: str = "stable", **target) -> dict:
+def _writer(requested: str, installed: str | None = None, *, train: str = "stable", state: str | None = "Succeeded",
+            **target) -> dict:
     """update-extensions parameters for an AIO extension that requests one version and runs another,
-    the same one by default."""
+    the same one by default, in a settled provisioning state. A state of None leaves the field out."""
     snapshot = {"configurationSettings": {}, "identity": {"type": "None"}, "releaseTrain": "stable"}
+    settled = {} if state is None else {"provisioningState": state}
     return {
         "connectedClusterName": "plant-arc",
         "aio": {**snapshot, "name": "azure-iot-operations-abcde", "extensionType": "microsoft.iotoperations",
                 "version": requested, "currentVersion": requested if installed is None else installed,
-                "releaseTrain": train, "releaseNamespace": "azure-iot-operations", "extensionSuffix": "abcde"},
+                "releaseTrain": train, "releaseNamespace": "azure-iot-operations", "extensionSuffix": "abcde",
+                **settled},
         "secretStore": {**snapshot, "name": "azure-secret-store", "extensionType": "microsoft.azure.secretstore",
                         "version": "1.5.3"},
         "certManager": {**snapshot, "name": "cert-manager", "extensionType": "microsoft.certmanagement",
@@ -1342,6 +1352,152 @@ class TestOldestSource:
         assert not (templates / f"{name}.snapshot.json").exists()
 
 
+def _unsettled(state: str) -> str:
+    if not state:
+        return ("The AIO extension 'azure-iot-operations-abcde' reports no provisioning state, so aio-upgrade stopped "
+                "before any change. Inspect the extension in Azure, then run aio-upgrade again.")
+    return (f"The AIO extension 'azure-iot-operations-abcde' reports provisioning state {state}, so aio-upgrade "
+            "stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.")
+
+
+class TestSettle:
+    """aio-upgrade decides only on an AIO extension whose provisioning state is settled: Succeeded, Failed or
+    Canceled. The check and the writer refuse every other state, or none, on the same snapshot."""
+
+    @pytest.mark.parametrize("state", ["Succeeded", "succeeded", "Failed", "Canceled"])
+    def test_a_settled_extension_is_decided(self, templates, state):
+        outputs = _snapshot_document(templates, f"settle-{state}", CHECK, {
+            "aio": _writer("1.4.73", state=state)["aio"], "identity": IDENTITY, "broker": REPLICATED,
+            "aioVersion": "1.4.112", "aioTrain": "stable",
+        })["outputs"]
+        assert (outputs["status"], outputs["warnings"]) == ("supported", [])
+
+    @pytest.mark.parametrize("state", ["Creating", "Updating", "Deleting", "Accepted", ""])
+    def test_a_change_in_progress_or_no_state_stops_the_check(self, templates, state):
+        name = f"settle-check-{state or 'none'}"
+        result = _snapshot(templates, name, CHECK, {
+            "aio": _writer("1.4.73", state=state)["aio"], "identity": IDENTITY, "broker": REPLICATED,
+            "aioVersion": "1.4.112", "aioTrain": "stable",
+        })
+        assert result.returncode != 0
+        assert _unsettled(state) in result.stderr
+        assert not (templates / f"{name}.snapshot.json").exists()
+
+    def test_a_snapshot_without_the_field_stops_the_check_and_the_writer(self, templates):
+        result = _snapshot(templates, "settle-check-missing", CHECK, {
+            "aio": _writer("1.4.73", state=None)["aio"], "identity": IDENTITY, "broker": REPLICATED,
+            "aioVersion": "1.4.112", "aioTrain": "stable",
+        })
+        assert result.returncode != 0 and _unsettled("") in result.stderr
+        result = _snapshot(templates, "settle-writer-missing", TestWriter.TEMPLATE, _writer(
+            "1.4.73", state=None, aioVersion="1.4.112", aioTrain="stable",
+        ))
+        assert result.returncode != 0 and _unsettled("") in result.stderr
+        assert not (templates / "settle-writer-missing.snapshot.json").exists()
+
+    def test_the_settle_refusal_follows_the_identity_and_precedes_every_decision(self, templates):
+        result = _snapshot(templates, "settle-after-identity", CHECK, {
+            "aio": _writer("1.4.73", state="Updating")["aio"], "broker": REPLICATED, "aioVersion": "1.4.112",
+            "aioTrain": "stable", "identity": _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"),
+        })
+        assert "The custom location's host cluster is" in result.stderr and "provisioning state" not in result.stderr
+        for name, parameters in {
+            "settle-before-target": {"aioVersion": "latest", "aioTrain": "stable", "broker": REPLICATED},
+            "settle-before-broker": {"aioVersion": "1.4.112", "aioTrain": "stable", "broker": SINGLE},
+            "settle-before-path": {"aioVersion": "1.4.41", "aioTrain": "stable", "broker": REPLICATED},
+        }.items():
+            result = _snapshot(templates, name, CHECK, {
+                "aio": _writer("1.4.73", state="Updating")["aio"], "identity": IDENTITY, **parameters,
+            })
+            assert result.returncode != 0 and _unsettled("Updating") in result.stderr, name
+            assert SINGLE_REPLICA not in result.stderr and DOWNGRADE not in result.stderr, name
+
+    def test_the_writer_refuses_a_change_in_progress_and_repairs_a_failed_one(self, templates):
+        result = _snapshot(templates, "settle-writer-updating", TestWriter.TEMPLATE, _writer(
+            "1.4.112", "1.4.73", state="Updating", aioVersion="1.4.112", aioTrain="stable",
+        ))
+        assert result.returncode != 0 and _unsettled("Updating") in result.stderr
+        assert not (templates / "settle-writer-updating.snapshot.json").exists()
+        document = _snapshot_document(templates, "settle-writer-failed", TestWriter.TEMPLATE, _writer(
+            "1.4.112", "1.4.73", state="Failed", aioVersion="1.4.112", aioTrain="stable",
+        ))
+        versions = {resource["name"]: resource["properties"]["version"] for resource in document["predictedResources"]}
+        assert versions["azure-iot-operations-abcde"] == "1.4.112"
+
+    def test_both_reads_carry_the_provisioning_state(self, templates):
+        for name, properties, expected in (
+            ("settle-snapshot-state", {"extensionType": "microsoft.iotoperations", "provisioningState": "Updating"},
+             "Updating"),
+            ("settle-snapshot-none", {"extensionType": "microsoft.iotoperations"}, ""),
+        ):
+            snapshot = _snapshot_document(templates, name, "snapshot.bicep", {"properties": properties})
+            assert snapshot["outputs"]["aio"]["provisioningState"] == expected, name
+
+
+RESOLVE_EXTENSIONS = (UPGRADE / "resolve-extensions.bicep").as_posix()
+RELEASE_RESOURCES = (UPGRADE / "deploy-release-resources.bicep").as_posix()
+OTHER_LOCATION = f"{OTHER_SCOPE}/Microsoft.ExtendedLocation/customLocations/plant-location"
+OTHER_CLUSTER = f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"
+
+
+class TestCustomLocationBinding:
+    """resolve-aio reads the instance again at the target's API version. When the custom location it read is
+    not the one the check verified, resolve-extensions stops before any extension write, and
+    deploy-release-resources stops before it writes through another custom location."""
+
+    @pytest.mark.parametrize(("binding", "message"), [
+        pytest.param({"resolvedCustomLocationId": OTHER_LOCATION, "resolvedClusterResourceId": CLUSTER},
+                     f"resolve-aio read the custom location {OTHER_LOCATION}, but check-upgrade-path checked {LOCATION}",
+                     id="custom-location"),
+        pytest.param({"resolvedCustomLocationId": LOCATION, "resolvedClusterResourceId": OTHER_CLUSTER},
+                     f"resolve-aio read the Arc cluster {OTHER_CLUSTER}, but check-upgrade-path checked {CLUSTER}",
+                     id="cluster"),
+    ])
+    def test_another_custom_location_or_cluster_stops_the_dependency_read(self, templates, binding, message):
+        name = f"binding-read-{len(message)}"
+        result = _snapshot(templates, name, RESOLVE_EXTENSIONS, {
+            "connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER, "enableCertManager": True,
+            "checkedCustomLocationId": LOCATION, **binding,
+        })
+        assert result.returncode != 0
+        assert f"{message}, so aio-upgrade stopped before any change. Run aio-upgrade again." in result.stderr
+        assert not (templates / f"{name}.snapshot.json").exists()
+
+    @pytest.mark.parametrize("binding", [
+        pytest.param({"resolvedCustomLocationId": LOCATION.upper(), "resolvedClusterResourceId": CLUSTER.lower(),
+                      "checkedCustomLocationId": LOCATION}, id="same-ids-in-another-case"),
+        pytest.param({"resolvedCustomLocationId": OTHER_LOCATION}, id="no-check"),
+    ])
+    def test_the_checked_or_an_unchecked_binding_reads_the_dependencies(self, templates, binding):
+        document = _snapshot_document(templates, f"binding-read-ok-{len(binding)}", RESOLVE_EXTENSIONS, {
+            "connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER, "enableCertManager": True,
+            **binding,
+        })
+        assert document["predictedResources"] == []
+
+    def test_a_release_resource_step_with_another_custom_location_writes_nothing(self, templates):
+        name = "binding-write"
+        result = _snapshot(templates, name, RELEASE_RESOURCES, {
+            "aioInstanceName": "plant-aio", "aioApiVersion": "2026-07-01", "customLocationId": OTHER_LOCATION,
+            "checkedCustomLocationId": LOCATION,
+        })
+        assert result.returncode != 0
+        assert (f"deploy-release-resources would write through the custom location {OTHER_LOCATION}, but "
+                f"check-upgrade-path checked {LOCATION}, so it stopped before it wrote any release resource. "
+                "Earlier steps may have updated the AIO extensions.") in result.stderr
+        assert not (templates / f"{name}.snapshot.json").exists()
+
+    @pytest.mark.parametrize("checked", [LOCATION.lower(), ""], ids=["checked", "no-check"])
+    def test_a_release_resource_step_writes_through_the_checked_or_an_unchecked_custom_location(self, templates,
+                                                                                              checked):
+        document = _snapshot_document(templates, f"binding-write-{len(checked)}", RELEASE_RESOURCES, {
+            "aioInstanceName": "plant-aio", "aioApiVersion": "2026-07-01", "customLocationId": LOCATION,
+            "checkedCustomLocationId": checked,
+            "aioReleaseConfiguration": {"resources": {"opcUaConnector": {"version": "1.4.0"}}},
+        })
+        assert [resource["extendedLocation"]["name"] for resource in document["predictedResources"]] == [LOCATION]
+
+
 def test_the_early_check_and_the_writer_decide_from_the_same_versions(templates, workspace):
     cases = {
         ("1.4.112", "stable", "1.4.112", "", ""): "unchanged",
@@ -1446,9 +1602,8 @@ def _reference(value) -> tuple[str, tuple[str, ...]]:
     pytest.param("old-arc", id="stale"), pytest.param("PLANT-ARC", id="differently-cased"), pytest.param(None, id="missing"),
 ])
 def test_the_cluster_name_on_the_site_cannot_change_the_checked_extension(workspace, tmp_path, monkeypatch, cluster):
-    """resolve-aio-extension finds the cluster through the instance's custom location, and the check
-    and the writer use the AIO extension and the cluster it found there. The dependency reads use
-    the cluster that resolve-aio finds through the same custom location."""
+    """resolve-aio-extension finds the cluster through the instance's custom location, and the check,
+    the dependency reads and the writer use the AIO extension and the cluster it found there."""
     plan = _plan(workspace, tmp_path, monkeypatch, cluster=cluster)
     identity = _parameters(plan, "resolve-aio-extension")
     resolve = _parameters(plan, "resolve-extensions")
@@ -1456,7 +1611,10 @@ def test_the_cluster_name_on_the_site_cannot_change_the_checked_extension(worksp
     writer = _parameters(plan, "update-extensions")
     assert set(identity) == {"aioInstanceName"}
     for name in ("connectedClusterName", "connectedClusterResourceId"):
-        assert _reference(resolve[name]) == ("resolve-aio", (name,)), name
+        assert _reference(resolve[name]) == ("resolve-aio-extension", (name,)), name
+    assert _reference(resolve["checkedCustomLocationId"]) == ("resolve-aio-extension", ("identity", "customLocationId"))
+    assert _reference(resolve["resolvedCustomLocationId"]) == ("resolve-aio", ("customLocationId",))
+    assert _reference(resolve["resolvedClusterResourceId"]) == ("resolve-aio", ("connectedClusterResourceId",))
     assert _reference(writer["connectedClusterName"]) == ("resolve-aio-extension", ("connectedClusterName",))
     assert "clusterName" not in check
     assert _reference(check["aio"]) == _reference(writer["aio"]) == ("resolve-aio-extension", ("aio",))

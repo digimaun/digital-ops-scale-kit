@@ -34,6 +34,13 @@
 // it when the installed version is unreadable or an earlier change did not
 // complete, so the operator selects the target explicitly.
 //
+// settleProblem refuses an extension whose provisioning state is not
+// settled: Creating, Updating, Deleting, any other state ARM reports while a
+// change runs, or none. Succeeded, Failed and Canceled are settled, so an
+// explicit target over a failed or canceled change repairs it. Both
+// check-upgrade-path and update-extensions apply it to the same snapshot,
+// before the decision.
+//
 // checkDecision adds the default broker that resolve-aio-extension read.
 // After the target's own refusals, for no target to keep, an invalid version
 // or a train that contradicts it, a version change stops when the broker runs
@@ -80,6 +87,15 @@ func upgradeDecision(installedVersion string, installedTrain string, targetVersi
           : isBelowOldestSource(installedVersion, paths)
             ? refuseOldSource(installedVersion, paths.oldestSource, rowsOf(paths))
             : decideFromInstalled(installedVersion, toLower(installedTrain), targetVersion, toLower(targetTrain), rowsOf(paths))
+
+@export()
+@description('Why aio-upgrade must not change the extension while its provisioning state is not settled, or empty when it is Succeeded, Failed or Canceled, compared without regard to case.')
+func settleProblem(extensionName string, provisioningState string) string =>
+  contains(['succeeded', 'failed', 'canceled'], toLower(provisioningState))
+    ? ''
+    : empty(provisioningState)
+      ? 'The AIO extension \'${extensionName}\' reports no provisioning state, so aio-upgrade stopped before any change. Inspect the extension in Azure, then run aio-upgrade again.'
+      : 'The AIO extension \'${extensionName}\' reports provisioning state ${provisioningState}, so aio-upgrade stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.'
 
 @export()
 @description('Returns the target value, or the installed value when the target is empty, as the extension update applies it.')

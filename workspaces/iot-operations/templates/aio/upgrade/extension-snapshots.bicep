@@ -9,7 +9,7 @@
 import { aioExtensionSuffix } from '../../common/extension-names.bicep'
 
 @export()
-@description('Snapshot of the AIO Arc extension. version is the version the extension requests and currentVersion the version it runs, which the upgrade path decision starts from. releaseNamespace is forwarded so the upgrade PUT keeps the namespace that the install stamped.')
+@description('Snapshot of the AIO Arc extension. version is the version the extension requests and currentVersion the version it runs, which the upgrade path decision starts from. provisioningState is empty when the extension reports none, and aio-upgrade stops unless it is settled. releaseNamespace is forwarded so the upgrade PUT keeps the namespace that the install stamped.')
 func aioExtensionSnapshot(id string, name string, properties object, identity object, clusterResourceId string) object => {
   id: id
   name: name
@@ -17,6 +17,7 @@ func aioExtensionSnapshot(id string, name string, properties object, identity ob
   version: properties.?version ?? ''
   currentVersion: properties.?currentVersion ?? ''
   releaseTrain: properties.?releaseTrain ?? ''
+  provisioningState: properties.?provisioningState ?? ''
   configurationSettings: properties.?configurationSettings ?? {}
   identity: identity
   releaseNamespace: properties.?scope.?cluster.?releaseNamespace ?? 'azure-iot-operations'

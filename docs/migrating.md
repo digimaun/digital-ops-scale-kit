@@ -180,6 +180,19 @@ release 2606 with AIO CLI v2.7.0, as Microsoft's
 `aio-upgrade`. See
 [choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
 
+```text
+The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updating, so aio-upgrade stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.
+```
+
+`aio-upgrade` also stops while the AIO extension reports a change in
+progress, such as `Creating`, `Updating` or `Deleting`, where earlier
+releases updated it anyway. Wait for the change to finish, then run
+`aio-upgrade` again. After a `Failed` or `Canceled` change, select the
+target AIO release explicitly to repair it. When the extension reports no
+provisioning state, inspect it in Azure. Custom content that passes its own
+AIO extension snapshot to `check-upgrade-path` or `update-extensions` must
+include its `provisioningState`.
+
 ### Instance resources in the Site's resource group
 
 ```text

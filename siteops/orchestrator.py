@@ -1824,13 +1824,13 @@ class Orchestrator:
             raise ValueError(f"Circular inheritance detected: {cycle_path}")
         seen.append(normalized)
 
-        # Cache hit returns a deep copy so callers may mutate freely. Layers
-        # are shared, since nothing changes them.
+        # The cache keeps its own copy of the data and layers, and a hit
+        # returns a deep copy of both, so callers may mutate freely.
         # Skip cache when prov is supplied because each provenance call
         # mutates the caller's prov dict and is not idempotent.
         if prov is None and sources is None and normalized in self._inherited_data_cache:
             cached, cached_layers = self._inherited_data_cache[normalized]
-            return copy.deepcopy(cached), cached_layers
+            return copy.deepcopy(cached), copy.deepcopy(cached_layers)
 
         if not path.exists():
             raise FileNotFoundError(f"Inherited file not found: {path}")
@@ -1885,7 +1885,7 @@ class Orchestrator:
                 data = leaf_data
 
         if prov is None and sources is None:
-            self._inherited_data_cache[normalized] = (copy.deepcopy(data), layers)
+            self._inherited_data_cache[normalized] = (copy.deepcopy(data), copy.deepcopy(layers))
 
         logger.debug("Loaded inherited Site data." if is_redaction_enabled() else f"Loaded inherited data from: {path}")
         return data, layers
@@ -2200,13 +2200,25 @@ class Orchestrator:
             name: Basename, relative path, OR internal `name:` value.
 
         Returns:
-            Fully resolved Site instance.
+            Fully resolved Site instance. Each call returns a new copy of
+            the cached Site, so a caller can change it without changing
+            what a later call returns.
 
         Raises:
             ValueError: If the site file is invalid, missing required
                 fields, references a non-existent inherited file, or two
                 files in the workspace would resolve to the same name.
             FileNotFoundError: If no form matches.
+        """
+        return copy.deepcopy(self._cached_site(name))
+
+    def _cached_site(self, name: str) -> Site:
+        """Load a site as `load_site` does, returning the cached instance itself.
+
+        The cache holds one instance under each name it knows for a Site, so
+        callers in this class compare instances to tell two names of one Site
+        from two Sites. Nothing may change it. A Site that leaves this class
+        is a copy.
         """
         # Normalize path-form identifiers (forward-slash separators) so
         # the cache lookup is consistent across `regions/eu/munich` and
@@ -2341,20 +2353,22 @@ class Orchestrator:
 
         Memoized for the orchestrator's lifetime. The result is a stable
         snapshot of every site once the workspace finishes loading.
-        Subsequent commands like `explain_no_match` reuse it.
+        Subsequent commands like `explain_no_match` reuse it. Each call
+        returns a new list of new copies, so a caller can change the list
+        or a Site in it without changing what a later call returns.
 
         Returns:
             List of all Site instances found (with merged configuration).
         """
         if self._all_sites_cache is not None:
-            return self._all_sites_cache
+            return copy.deepcopy(self._all_sites_cache)
 
         sites: list[Site] = []
         skipped = []
 
         for name in self._get_all_site_names():
             try:
-                site = self.load_site(name)
+                site = self._cached_site(name)
                 sites.append(site)
             except (ValueError, yaml.YAMLError, OSError) as e:
                 skipped.append(SiteLoadFailure(
@@ -2366,7 +2380,7 @@ class Orchestrator:
         # against a smaller fleet is reporting success for work it did not do.
         self.skipped_sites = list(skipped)
         self._all_sites_cache = sites
-        return sites
+        return copy.deepcopy(sites)
 
     def load_parameters(self, path: Path) -> dict[str, Any]:
         """Load parameters from a YAML/JSON file with caching.
@@ -3570,7 +3584,7 @@ class Orchestrator:
             duplicates: list[str] = []
             for name in manifest.sites:
                 try:
-                    site = self.load_site(name)
+                    site = self._cached_site(name)
                 except FileNotFoundError:
                     missing.append(name)
                     continue
@@ -3578,7 +3592,7 @@ class Orchestrator:
                     duplicates.append(name)
                     continue
                 seen.add(id(site))
-                sites.append(site)
+                sites.append(copy.deepcopy(site))
             if missing:
                 names = ", ".join(missing)
                 raise FileNotFoundError(

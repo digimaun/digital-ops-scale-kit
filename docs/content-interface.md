@@ -47,6 +47,8 @@ files set under it. Both are
 the meaning it had, for every value, and each Site warns once for each renamed
 setting it uses with
 [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed).
+Sites that share the warning's text, such as Sites that inherit the old name
+from one template, print it once.
 Across a Site's files, the last value under either name that the merge keeps
 gives the value, so a file that clears a mapping with `null` also clears an
 old name that earlier files set under it.

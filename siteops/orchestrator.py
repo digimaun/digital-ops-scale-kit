@@ -181,7 +181,7 @@ from siteops.sanitize import (
     scrub_site_for_output,
     site_name_for_output,
 )
-from siteops.site_admission import Admission, admit_site, site_near_misses
+from siteops.site_admission import Admission, admit_site, changed_settings, site_near_misses
 from siteops.step_reports import publish_step_warnings
 from siteops.workspace_compatibility import (
     CONTENT_INTERFACE_FEATURE,
@@ -3696,6 +3696,7 @@ class Orchestrator:
                 logger, SITE_PATH_RENAMED,
                 "A Site uses a setting name that the selected content renamed. The old name still works."
                 if is_redaction_enabled() else message,
+                site=site.name,
             )
         return admission
 
@@ -5650,6 +5651,7 @@ class Orchestrator:
         # Validation admitted each Site, so the plan reads the admitted values,
         # with each renamed setting under its new name.
         sites = [self._admit(site).site or site for site in sites]
+        interface = self.content_interface()
         plan_steps = tuple(
             self._build_plan_step(step, sequence)
             for sequence, step in enumerate(manifest.steps, 1)
@@ -5766,6 +5768,8 @@ class Orchestrator:
                 operations=tuple(operations),
                 composition=plan_composition,
                 diagnostics=tuple(target_diagnostics),
+                features=site.required_features,
+                changed_settings=changed_settings(site, interface),
             )
             targets.append(target)
             diagnostics.extend(target_diagnostics)

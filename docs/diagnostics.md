@@ -208,7 +208,10 @@ A Site sets a setting under a name that the selected content has renamed. The
 old name still works and keeps its meaning: Site Ops carries the value under
 the new name, and a `{{ site.* }}` reference to the old name still reads it.
 Each selected Site warns once for each renamed setting it uses, on
-`validate`, `plan` and `deploy`. Use the new name in the file that the local
+`validate`, `plan` and `deploy`, and a JSON result counts each Site. Sites
+that share the warning's text, such as Sites that inherit the setting from
+one template, print it once, and a plain plan labels it with the number of
+Sites. Use the new name in the file that the local
 output names. When the local output also names a feature, add it to the
 Site's `requiredFeatures`, since the new name with that value needs it. Run
 `validate` locally to see the Site file in the command log on stderr. A file
@@ -231,8 +234,8 @@ once for each Site and key. A top level parameter warns only when a
 deployment step runs for the Site and none of its templates accepts the key.
 A Site whose preparation or template compilation failed is not checked.
 `validate` and `plan --describe` compile no templates and do not check. Run
-`plan` locally to see the Site, the key and the suggested name in the command
-log on stderr.
+`plan` locally to see the Site, the key and the suggested name under the
+plan's `Diagnostics:`.
 
 ## warning.cleanup-incomplete
 

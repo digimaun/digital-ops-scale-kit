@@ -746,3 +746,89 @@ def test_a_misspelled_engine_feature_suggests_the_supported_one(root):
     assert "which this Site Ops engine does not provide. Did you mean step-reports/v1? Install" in (
         diagnostic.private_detail
     )
+
+
+def _fleet_of_three(root):
+    """Three Sites that inherit the old name from one template. plant-a also sets listed settings."""
+    _fleet(root, parameters={OLD: True})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", requiredFeatures=[FEATURE],
+                                                  parameters={ALL: True, "skipAllWidgetGrant": True}))
+    _write(root / "sites" / "plant-b.yaml", _site("plant-b", inherits="fleet.yaml", requiredFeatures=[FEATURE]))
+    _write(root / "sites" / "plant-c.yaml", _site("plant-c", inherits="fleet.yaml", requiredFeatures=[FEATURE],
+                                                  parameters={ALL: False}))
+
+
+SHARED = (f"sites/fleet.yaml sets parameters.{OLD}, renamed parameters.{VAULT}. The old name still works. "
+          "Use the new name.")
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_plain_plan_shows_its_warnings_once_and_each_sites_features_and_changed_settings(
+    root, monkeypatch, capsys, stderr_log,
+):
+    _fleet_of_three(root)
+    assert _inputs(monkeypatch, "-w", str(root), "plan", "manifests/widget.yaml") == 0
+    output = capsys.readouterr().out
+    assert (
+        "    plant-a (eastus)\n"
+        "      Subscription: 00000000-0000-0000-0000-000000000001\n"
+        "      Resource group: rg-plant-a\n"
+        f"      Required features: {FEATURE}\n"
+        "      Settings changed from their defaults:\n"
+        f"        parameters.{ALL}: true\n"
+        f"        parameters.{VAULT}: true\n"
+        "    plant-b (eastus)\n"
+        "      Subscription: 00000000-0000-0000-0000-000000000001\n"
+        "      Resource group: rg-plant-b\n"
+        f"      Required features: {FEATURE}\n"
+        "      Settings changed from their defaults:\n"
+        f"        parameters.{VAULT}: true\n"
+        "    plant-c (eastus)\n"
+    ) in output
+    flowing = " ".join(output.split())
+    near_miss = (f"Warning: Site 'plant-a' sets parameters.skipAllWidgetGrant, which no template accepts. "
+                 f"Did you mean parameters.{ALL}?")
+    assert flowing.count(f"Warning (3 Sites): {SHARED}") == 1 and flowing.count(near_miss) == 1
+    assert flowing.index("Diagnostics:") < flowing.index("Warning (3 Sites)") < flowing.index("Operations:")
+    assert stderr_log.getvalue() == ""
+
+
+def test_validate_prints_a_warning_that_several_sites_share_once_and_counts_each_site(
+    root, monkeypatch, capsys, stderr_log,
+):
+    _fleet_of_three(root)
+    assert _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml", "--output", "json") == 0
+    (record,) = [item for item in json.loads(capsys.readouterr().out)["diagnostics"]
+                 if item["code"] == SITE_PATH_RENAMED]
+    assert record["occurrences"] == 3
+    assert stderr_log.getvalue().splitlines() == [SHARED]
+
+
+def test_the_local_plan_json_carries_each_sites_features_and_changed_settings_and_the_published_one_does_not(
+    root, monkeypatch, capsys,
+):
+    _fleet_of_three(root)
+    documents = {}
+    for projection in ("local-private", "publishable"):
+        assert _inputs(monkeypatch, "-w", str(root), "plan", "manifests/widget.yaml", "--describe",
+                       "--output", "json", "--projection", projection) == 0
+        documents[projection] = capsys.readouterr().out
+    targets = json.loads(documents["local-private"])["plan"]["targets"]
+    assert [(target["requiredFeatures"], target["changedSettings"]) for target in targets] == [
+        ([FEATURE], [{"path": f"parameters.{ALL}", "value": True}, {"path": f"parameters.{VAULT}", "value": True}]),
+        ([FEATURE], [{"path": f"parameters.{VAULT}", "value": True}]),
+        ([FEATURE], [{"path": f"parameters.{VAULT}", "value": True}]),
+    ]
+    published = documents["publishable"]
+    assert all(text not in published for text in (FEATURE, '"requiredFeatures"', "changedSettings", ALL, VAULT))
+
+
+def test_setup_logging_filters_its_stderr_handler(monkeypatch):
+    root_logger = logging.getLogger()
+    monkeypatch.setattr(root_logger, "handlers", [])
+    monkeypatch.setattr(root_logger, "level", root_logger.level)
+    executor = logging.getLogger("siteops.executor")
+    monkeypatch.setattr(executor, "level", executor.level)
+    cli.setup_logging()
+    (handler,) = root_logger.handlers
+    assert [type(item) for item in handler.filters] == [cli._StderrWarnings]

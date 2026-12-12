@@ -125,9 +125,20 @@ selected, an `Execution:` line shows how many Sites deploy at once:
 `one Site at a time`, `all Sites at once` or `up to N Sites at once`.
 A `Selector:` line follows the heading when you pass `-l`.
 
+Under each Site, `Required features:` lists the Site's `requiredFeatures`.
+`Settings changed from their defaults:` lists, one per line, each setting in
+the content's [content interface](content-interface.md) that the Site sets to
+a value other than its neutral one, such as
+`parameters.skipAllRoleAssignments: true`. A value is shown in JSON form, so a
+string is quoted. Neither line appears when the Site has nothing to list.
+
 A plan without `--describe` replaces the `Plan shape only.` lines with `Status:`,
 `Executable:` and `Submission:` lines. Problems found while planning are
-listed under `Diagnostics:`, each labeled `Error:` or `Warning:`. When no plan
+listed under `Diagnostics:`, each labeled `Error:` or `Warning:`. Warnings
+logged while the plan is prepared, such as for a renamed or misspelled Site
+setting, are listed there too, rather than on stderr. A warning that several
+Sites share is shown once and labeled `Warning (N Sites):`. The plan that
+`deploy` asks you to confirm shows the same list. When no plan
 can be prepared, the output is `Deployment plan is unavailable.` followed by
 those labeled lines.
 
@@ -177,7 +188,7 @@ Two projections are available:
 
 | Projection | Intended destination | Detail |
 |---|---|---|
-| `local-private` | An authorized local terminal or private file | Site, operation, path, condition, composition, and deferred reference detail |
+| `local-private` | An authorized local terminal or private file | Site, operation, path, condition, composition, and deferred reference detail, and each Site's required features and changed settings |
 | `publishable` | CI logs, summaries, artifacts, and reports | Aggregate counts and typed diagnostics with fixed guidance |
 
 Choose one explicitly when needed:
@@ -206,6 +217,12 @@ The publishable projection omits:
 It is constructed from an allowlist rather than by redacting the
 `local-private` document.
 
+In `local-private`, each target carries `requiredFeatures`, the Site's list,
+and `changedSettings`, with a `path` and a `value` for each setting that the
+plain plan lists under `Settings changed from their defaults:`. Both are
+empty lists when the Site has nothing to list. The publishable projection
+carries neither, since a setting's value can identify a resource.
+
 When redaction is enabled, plain plans render the same allowlisted fields as
 the publishable JSON projection. They show status, intent, aggregate activity,
 and typed diagnostics rather than manifest names, descriptions, individual
@@ -218,7 +235,9 @@ publication projection. Do not combine the two streams into a plan artifact.
 
 ## Parameter values
 
-Structured plan output never serializes parameter values.
+Structured plan output never serializes template parameter values. The one
+exception is `changedSettings` in `local-private`, which holds the value that
+a Site file sets for each changed content interface setting.
 
 The `local-private` projection can list a parameter name, whether its value is
 known or deferred, and the outputs of prior operations that it reads. Each descriptor

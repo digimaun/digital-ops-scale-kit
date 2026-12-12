@@ -60,6 +60,7 @@ from siteops.command_context import (
 from siteops.composition import CompositionError, report_composition_error
 from siteops.diagnostics import (
     EXECUTION_SETTING_INVALID,
+    SITE_PATH_RENAMED,
     SOURCE_UNAVAILABLE,
     ContentDiagnostic,
     ContentError,
@@ -69,6 +70,8 @@ from siteops.diagnostics import (
     is_source_code,
     recording_warnings,
     render_diagnostics,
+    warning_code,
+    warning_site,
 )
 from siteops.executor import ExecutionSettingError
 from siteops.guided_inputs import (
@@ -147,12 +150,101 @@ from siteops.workspace_package import MaterializedPackageBinding
 def setup_logging(verbose: bool = False) -> None:
     """Configure logging based on verbosity level."""
     level = logging.DEBUG if verbose else logging.INFO
+    root = logging.getLogger()
+    configured = not root.handlers
     logging.basicConfig(
         level=level,
         format="%(message)s",
     )
+    if configured:
+        for handler in root.handlers:
+            handler.addFilter(_StderrWarnings())
     if not verbose:
         logging.getLogger("siteops.executor").setLevel(logging.WARNING)
+
+
+# Registered warnings whose identical text stderr prints once per command, however many Sites share it.
+_ONCE_PER_COMMAND = frozenset({SITE_PATH_RENAMED})
+_HELD_WARNINGS: list["_PlanWarnings"] = []
+
+
+class _StderrWarnings(logging.Filter):
+    """Decide which registered warnings the stderr handler prints.
+
+    While a plain plan collects the warnings to show them itself, stderr
+    prints none. A renamed-setting warning that several Sites share prints
+    once, while the JSON result still counts each Site.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._printed: set[str] = set()
+        self._lock = threading.Lock()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        code = warning_code(record)
+        if code is None:
+            return True
+        if _HELD_WARNINGS:
+            return False
+        if code in _ONCE_PER_COMMAND:
+            message = record.getMessage()
+            with self._lock:
+                if message in self._printed:
+                    return False
+                self._printed.add(message)
+        return True
+
+
+class _PlanWarnings(logging.Handler):
+    """Registered warnings logged while a plain plan is prepared, for the plan to show."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.records: list[logging.LogRecord] = []
+        self.shown = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if warning_code(record) is not None:
+            self.records.append(record)
+
+    def lines(self) -> tuple[tuple[str, int], ...]:
+        """Return each distinct warning once, in the order first logged, with the number of Sites it names."""
+        with self.lock:
+            records = list(self.records)
+        self.shown = len(records)
+        sites: dict[str, set[str]] = {}
+        for record in records:
+            named = sites.setdefault(record.getMessage(), set())
+            site = warning_site(record)
+            if site is not None:
+                named.add(site)
+        return tuple((message, len(named)) for message, named in sites.items())
+
+
+@contextmanager
+def _plan_warnings(active: bool) -> Iterator[_PlanWarnings | None]:
+    """Hold registered warnings back from stderr while a plain plan is prepared, so the plan shows them.
+
+    Warnings that no plan showed print to stderr when the block exits.
+    """
+    if not active:
+        yield None
+        return
+    collector = _PlanWarnings()
+    logger = logging.getLogger("siteops")
+    logger.addHandler(collector)
+    _HELD_WARNINGS.append(collector)
+    try:
+        yield collector
+    finally:
+        _HELD_WARNINGS.remove(collector)
+        logger.removeHandler(collector)
+        unshown = collector.records[collector.shown:]
+        for handler in logging.getLogger().handlers:
+            if any(isinstance(item, _StderrWarnings) for item in handler.filters):
+                for record in unshown:
+                    handler.handle(record)
 
 
 @dataclass
@@ -791,6 +883,7 @@ def _write_plan_result(
     *,
     json_output: bool,
     projection: PlanProjection,
+    warnings: _PlanWarnings | None = None,
 ) -> None:
     if json_output:
         print(
@@ -805,7 +898,8 @@ def _write_plan_result(
         return
     redacted = is_redaction_enabled()
     if not redacted:
-        print(render_plain_plan(result, redacted=False), end="")
+        shown = warnings.lines() if warnings is not None else ()
+        print(render_plain_plan(result, redacted=False, warnings=shown), end="")
         return
     print(render_plain_plan(replace(result, diagnostics=()), redacted=redacted), end="")
     if result.diagnostics:
@@ -1453,6 +1547,24 @@ def cmd_plan(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
         _write_plan_result(result, json_output=json_output, projection=projection)
         return 1
 
+    with _plan_warnings(not json_output and not is_redaction_enabled()) as warnings:
+        return _plan_manifest(
+            args, orchestrator, manifest_path,
+            intent=intent, json_output=json_output, projection=projection, warnings=warnings,
+        )
+
+
+def _plan_manifest(
+    args: argparse.Namespace,
+    orchestrator: Orchestrator,
+    manifest_path: Path,
+    *,
+    intent: PlanIntent,
+    json_output: bool,
+    projection: PlanProjection,
+    warnings: _PlanWarnings | None,
+) -> int:
+    """Prepare and write the plan for a selected Manifest, with the warnings preparation logged."""
     selector = getattr(args, "selector", None)
     if _names_explicit_site(args):
         # Read first, so an invalid interface is refused as validation refuses it, not as an input failure.
@@ -1463,7 +1575,7 @@ def cmd_plan(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
         if json_output and not _diagnosed(error, reading_content=True):
             raise
         result = _explicit_site_failure(args, error, intent=intent)
-        _write_plan_result(result, json_output=json_output, projection=projection)
+        _write_plan_result(result, json_output=json_output, projection=projection, warnings=warnings)
         return 130 if _is_cancelled_read(error) else 1
     try:
         site_options = {"sites": [explicit_site]} if explicit_site is not None else {}
@@ -1501,6 +1613,7 @@ def cmd_plan(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
         result,
         json_output=json_output,
         projection=projection,
+        warnings=warnings,
     )
     return 0 if result.status is PlanStatus.PLANNED else 1
 
@@ -1827,27 +1940,32 @@ def cmd_deploy(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
 
     # Preparation: everything that can refuse the deployment before anything
     # is submitted. Its expected errors produce an invalid result.
+    confirming = not getattr(args, "yes", False)
     try:
         _progress(args)(ProgressEvent(
             kind=ProgressEventKind.PHASE_STARTED, phase=ProgressPhase.PREPARATION,
         ))
         site_options = {"sites": [explicit_site]} if explicit_site is not None else {}
-        with _preparation_heartbeat(args):
-            prepared = orchestrator.build_plan(
-                manifest_path,
-                selector=getattr(args, "selector", None),
-                parallel_override=getattr(args, "parallel", None),
-                intent=PlanIntent.EXECUTABLE,
-                **site_options,
-            )
-        if not prepared.executable:
-            raise PlanNotExecutableError(prepared)
-        orchestrator.check_execution(prepared)
-        if not getattr(args, "yes", False) and prepared.plan.targets:
-            _require_interactive_deployment(args)
-            rendered = render_plain_plan(
-                prepared, redacted=False, width=terminal.line_width(sys.stderr),
-            )
+        with _plan_warnings(confirming and not is_redaction_enabled()) as warnings:
+            with _preparation_heartbeat(args):
+                prepared = orchestrator.build_plan(
+                    manifest_path,
+                    selector=getattr(args, "selector", None),
+                    parallel_override=getattr(args, "parallel", None),
+                    intent=PlanIntent.EXECUTABLE,
+                    **site_options,
+                )
+            if not prepared.executable:
+                raise PlanNotExecutableError(prepared)
+            orchestrator.check_execution(prepared)
+            confirming = confirming and bool(prepared.plan.targets)
+            if confirming:
+                _require_interactive_deployment(args)
+                rendered = render_plain_plan(
+                    prepared, redacted=False, width=terminal.line_width(sys.stderr),
+                    warnings=warnings.lines() if warnings is not None else (),
+                )
+        if confirming:
             print("\n".join(_content_text(line) for line in rendered.split("\n")), file=sys.stderr, end="")
             print("Deploy this plan? [y/N] ", file=sys.stderr, end="", flush=True)
             if sys.stdin.readline().strip().casefold() not in {"y", "yes"}:

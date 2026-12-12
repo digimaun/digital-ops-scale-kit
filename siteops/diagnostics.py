@@ -421,7 +421,7 @@ _WARNINGS = (
     (SITE_PATH_NEAR_MISS, "site",
      "A Site setting that no template accepts is close to a setting the selected content declares.",
      "Correct the name. A misspelled setting is ignored.\n"
-     "Run `siteops -w <workspace> plan <manifest>` locally to see the Site and the setting on stderr."),
+     "Run `siteops -w <workspace> plan <manifest>` locally to see the Site and the setting in the plan."),
     (CLEANUP_INCOMPLETE, None, "Site Ops could not remove some of its temporary or staging files.",
      "When no Site Ops command is running, remove the leftovers. They are usually in the Site Ops temporary "
      "directory, which is `SITEOPS_TEMP_DIR` or the system default, or in the cache's `staging` folder. A local "
@@ -833,15 +833,32 @@ def render_diagnostics(documents: Iterable[dict[str, Any]], *, indent: str = "  
 
 
 _WARNING_ATTRIBUTE = "siteops_diagnostic"
+_WARNING_SITE = "siteops_site"
 
 
-def warn(logger: logging.Logger, code: str, message: str, *args: Any) -> None:
+def warn(logger: logging.Logger, code: str, message: str, *args: Any, site: str | None = None) -> None:
     """Log a private warning and tag it with its registered public code.
 
     The message keeps its local detail on stderr. A result document publishes
-    only the registry text for `code`.
+    only the registry text for `code`. `site` names the Site the warning is
+    for, so identical warnings for several Sites can be shown once.
     """
-    logger.warning(message, *args, extra={_WARNING_ATTRIBUTE: code}, stacklevel=2)
+    extra: dict[str, Any] = {_WARNING_ATTRIBUTE: code}
+    if site is not None:
+        extra[_WARNING_SITE] = site
+    logger.warning(message, *args, extra=extra, stacklevel=2)
+
+
+def warning_code(record: logging.LogRecord) -> str | None:
+    """Return the registered code that `warn` tagged a log record with, or None."""
+    code = getattr(record, _WARNING_ATTRIBUTE, None)
+    return code if type(code) is str and code in WARNING_CODES else None
+
+
+def warning_site(record: logging.LogRecord) -> str | None:
+    """Return the Site that `warn` named for a log record, or None."""
+    site = getattr(record, _WARNING_SITE, None)
+    return site if type(site) is str else None
 
 
 class WarningRecorder(logging.Handler):
@@ -852,8 +869,8 @@ class WarningRecorder(logging.Handler):
         self._counts: Counter[str] = Counter()
 
     def emit(self, record: logging.LogRecord) -> None:
-        code = getattr(record, _WARNING_ATTRIBUTE, None)
-        if type(code) is str and code in WARNING_CODES:
+        code = warning_code(record)
+        if code is not None:
             self._counts[code] += 1
 
     def documents(self) -> list[dict[str, Any]]:

@@ -355,6 +355,20 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
     return Admission(None if diagnostics else admitted_site, tuple(diagnostics), tuple(warnings), tuple(needed))
 
 
+def changed_settings(site: Site, interface: ContentInterface) -> tuple[tuple[str, Any], ...]:
+    """Return each listed setting that an admitted Site sets to a value other than its neutral one.
+
+    The pairs are a path and its value, in the order the interface lists them.
+    """
+    containers = site_containers(site)
+    changed = []
+    for path, (_feature, neutral) in interface.listed_paths.items():
+        value = read_site_value(containers, site_path_segments(path))
+        if value is not SITE_VALUE_ABSENT and not _same(value, neutral):
+            changed.append((path, copy.deepcopy(value)))
+    return tuple(changed)
+
+
 def _kind(value: Any) -> str:
     return {
         str: "a string", bool: "a boolean", int: "a number", float: "a number", list: "a list", dict: "a mapping",

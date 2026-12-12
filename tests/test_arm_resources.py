@@ -2585,6 +2585,8 @@ def json_body(code, message):
                  id="forbidden-code-in-a-body-without-a-reason"),
     pytest.param(rest_form("", body="Please run 'az login' to setup account."), "FAILED",
                  id="az-login-in-a-text-body-without-a-reason"),
+    pytest.param(rest_form("", body="ResourceNotFound)Synthetic."), "FAILED",
+                 id="code-then-text-in-a-body-without-a-reason"),
     pytest.param(b"ERROR: Conflict(1) (ResourceNotFound))\n", "FAILED", id="json-number-then-a-parenthesis"),
     pytest.param(b'ERROR: Unauthorized("err") AuthorizationFailed)\n', "FAILED", id="json-text-then-a-parenthesis"),
     pytest.param(

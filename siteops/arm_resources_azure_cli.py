@@ -268,8 +268,9 @@ def _https_origin(url: str) -> tuple[str, int]:
     """The host and port of an `https` URL without user information or fragment, 443 when it names none."""
     if not isinstance(url, str) or not _VISIBLE_ASCII.fullmatch(url) or "#" in url:
         raise ArmResourceError("INVALID_OBSERVATION")
-    parts = urlsplit(url)
     try:
+        # Both raise ValueError, such as for an unclosed bracket in the host or a port out of range.
+        parts = urlsplit(url)
         port = parts.port
     except ValueError:
         raise ArmResourceError("INVALID_OBSERVATION") from None

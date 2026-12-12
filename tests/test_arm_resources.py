@@ -1756,6 +1756,7 @@ def test_lists_on_parallel_site_threads_share_one_reader(azure_cli):
         pytest.param(next_link("{subscriptionId}"), id="placeholder"),
         pytest.param(next_link("x://y"), id="absolute-url-inside"),
         pytest.param(next_link("t", origin="https://management.azure.com:0"), id="port-zero"),
+        pytest.param(next_link("t", origin="https://[management.azure.com"), id="unclosed-bracket"),
         pytest.param(next_link("t\u00e9"), id="not-ascii"),
         pytest.param(next_link("t" * 8 * 1024), id="over-the-input-limit"),
         pytest.param(" \t", id="only-white-space"),
@@ -1788,6 +1789,7 @@ def test_a_request_path_azure_cli_would_send_elsewhere_is_refused(path):
     pytest.param("https://management.azure.com/", ("management.azure.com", 443), id="default-port"),
     pytest.param("https://management.azure.com:8443/", ("management.azure.com", 8443), id="own-port"),
     pytest.param("https://management.azure.com:0/", None, id="port-zero"),
+    pytest.param("https://[::1/", None, id="unclosed-bracket"),
 ])
 def test_an_origin_keeps_its_port_and_port_zero_is_none(url, origin):
     if origin is None:
@@ -1815,6 +1817,7 @@ def test_a_repeated_continuation_fails_the_list(azure_cli):
         pytest.param({"endpoints": {}}, "INVALID_OBSERVATION", id="no-endpoint"),
         pytest.param(cloud("http://management.azure.com"), "INVALID_OBSERVATION", id="http-endpoint"),
         pytest.param(cloud("https://management.azure.com:0/"), "INVALID_OBSERVATION", id="port-zero-endpoint"),
+        pytest.param(cloud("https://[management.azure.com/"), "INVALID_OBSERVATION", id="unclosed-bracket-endpoint"),
         pytest.param((0, b"not json", b""), "INVALID_OBSERVATION", id="not-json"),
     ],
 )

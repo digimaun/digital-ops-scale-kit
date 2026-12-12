@@ -218,15 +218,17 @@ def _renamed_warning(
         f"{_files(files)} {'sets' if len(files) == 1 else 'set'} {item.path}, renamed {item.replacement}. "
         "The old name still works."
     )
+    # A selector that names the old label matches only Sites that still set it.
+    rename = "Use the new name, in the Site and in selectors" if item.path.startswith("labels.") else "Use the new name"
     if listing is None:
-        return f"{text} Use the new name."
+        return f"{text} {rename}."
     feature, neutral = listing
     if type(value) is not type(neutral):
         phrase = _KINDS[type(neutral)][1]
         return f"{text} The new name takes {phrase}, so set {phrase} or remove the setting when you rename it."
     if _same(value, neutral) or feature in features:
-        return f"{text} Use the new name."
-    return f"{text} Use the new name, and add {feature} to the Site's requiredFeatures."
+        return f"{text} {rename}."
+    return f"{text} {rename}, and add {feature} to the Site's requiredFeatures."
 
 
 def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]) -> Admission:
@@ -367,6 +369,31 @@ def changed_settings(site: Site, interface: ContentInterface) -> tuple[tuple[str
         if value is not SITE_VALUE_ABSENT and not _same(value, neutral):
             changed.append((path, copy.deepcopy(value)))
     return tuple(changed)
+
+
+def selection_labels(site: Site, interface: ContentInterface) -> dict[str, Any]:
+    """Return a Site's labels as a selector reads them, which is as the content reads them.
+
+    A renamed label is read under its new name, and under its old name too
+    when the Site sets the old name, as a step condition reads it. A Site that
+    the content refuses is read with each old label under its new name as
+    well, unless the Site sets the new name, so a selector on either name
+    still reaches the Site and validation reports why it is refused.
+    """
+    renamed = [
+        (site_path_segments(item.path)[1], site_path_segments(item.replacement)[1])
+        for item in interface.renamed if site_path_segments(item.path)[0] == "labels"
+    ]
+    if not renamed:
+        return site.labels
+    admitted = admit_site(site, interface, interface.feature_names).site
+    if admitted is not None:
+        return admitted.reference_view().labels
+    labels = dict(site.labels)
+    for old, new in renamed:
+        if old in labels and new not in labels:
+            labels[new] = labels[old]
+    return labels
 
 
 def _kind(value: Any) -> str:

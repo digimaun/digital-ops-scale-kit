@@ -254,6 +254,111 @@ def test_references_to_a_renamed_setting_resolve_through_its_replacement(root):
     assert _parameters(result.plan) == {"widgetName": "premium-gold", ALL: True, VAULT: True}
 
 
+def _tiered(root, *extra):
+    """Content that renames labels.tier to labels.widgetTier, with Sites that set each name."""
+    _interface(root, {"labels.widgetTier": "basic"}, [("labels.tier", "labels.widgetTier")])
+    _write(root / "sites" / "plant-a.yaml", _site("plant-a", labels={"environment": "dev", "tier": "gold"}))
+    _write(root / "sites" / "plant-b.yaml", _site(
+        "plant-b", labels={"environment": "dev", "widgetTier": "gold"}, requiredFeatures=[FEATURE],
+    ))
+    _write(root / "sites" / "plant-c.yaml", _site("plant-c", labels={"environment": "dev", "tier": "silver"}))
+    for name, fields in extra:
+        _write(root / "sites" / f"{name}.yaml", _site(name, **fields))
+    return root / "manifests" / "widget.yaml"
+
+
+def _selected(orchestrator, manifest, selector):
+    return sorted(site.name for site in orchestrator.resolve_sites(orchestrator.load_manifest(manifest), selector))
+
+
+@pytest.mark.parametrize("where", ["manifest", "cli"])
+def test_a_selector_on_a_renamed_label_selects_the_sites_that_set_either_name(root, caplog, where):
+    manifest = _tiered(root)
+    selector = "widgetTier=gold"
+    if where == "manifest":
+        document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        document["selector"] = selector
+        _write(manifest, document)
+        selector = None
+    orchestrator = Orchestrator(root)
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        assert _selected(orchestrator, manifest, selector) == ["plant-a", "plant-b"]
+        result = orchestrator.build_plan(manifest, selector)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert sorted(target.name for target in result.plan.targets) == ["plant-a", "plant-b"]
+    # Selection reads plant-c too, and only a targeted Site warns about the name it uses.
+    assert [record.getMessage().split(" ")[0] for record in caplog.records if "renamed" in record.getMessage()] == [
+        "sites/plant-a.yaml",
+    ]
+
+
+def test_the_old_name_of_a_renamed_label_selects_the_sites_a_condition_reads_it_on(root):
+    manifest = _tiered(root)
+    orchestrator = Orchestrator(root)
+    selected = _selected(orchestrator, manifest, "tier=gold")
+    assert selected == ["plant-a"]
+    for site in orchestrator.load_all_sites():
+        admitted = orchestrator.admitted_site(site)
+        assert orchestrator._evaluate_condition("{{ site.labels.tier == 'gold' }}", admitted) is (site.name in selected)
+
+
+def test_a_refused_site_that_sets_the_old_label_is_still_selected_and_refused(root):
+    manifest = _tiered(root, ("plant-d", {"labels": {"environment": "dev", "tier": "gold"}, "parameters": {ALL: True}}))
+    orchestrator = Orchestrator(root)
+    assert _selected(orchestrator, manifest, "widgetTier=gold") == ["plant-a", "plant-b", "plant-d"]
+    assert _codes(orchestrator.validate(manifest, "widgetTier=gold")) == ["content.site-feature-undeclared"]
+
+
+def test_the_no_match_diagnostic_lists_renamed_label_values_under_the_new_name(root):
+    _tiered(root)
+    detail = Orchestrator(root).explain_no_match("widgetTier=bronze")
+    assert "Workspace `widgetTier` values: 'gold', 'silver'." in detail
+
+
+def test_sites_lists_the_sites_a_renamed_label_selects(root, monkeypatch, capsys):
+    _tiered(root)
+    assert _inputs(monkeypatch, "-w", str(root), "sites", "-l", "widgetTier=gold", "--output", "json") == 0
+    assert sorted(site["name"] for site in json.loads(capsys.readouterr().out)) == ["plant-a", "plant-b"]
+
+
+def test_an_explicit_site_meets_a_label_requirement_under_the_renamed_name(root, tmp_path, monkeypatch, capsys):
+    manifest = _tiered(root)
+    site_file = _write(tmp_path / "plant.yaml", _site("plant-x", labels={"environment": "dev", "tier": "gold"}))
+    plan = ["-w", str(root), "plan", "manifests/widget.yaml", "--describe", "--site-file", str(site_file)]
+    assert _inputs(monkeypatch, *plan, "-l", "widgetTier=gold") == 0
+    assert _inputs(monkeypatch, *plan, "-l", "widgetTier=silver") == 1
+    assert "does not match -l widgetTier=silver (its widgetTier label is gold)" in capsys.readouterr().out
+    contract_path = manifest.with_name("widget.inputs.yaml")
+    contract = yaml.safe_load(contract_path.read_text(encoding="utf-8"))
+    contract["inputs"].append({"name": "tier", "type": "string", "description": "Tier.", "sitePath": "labels.tier"})
+    _write(contract_path, contract)
+    typed = ["-w", str(root), "plan", "manifests/widget.yaml", "--describe", *ANSWERS, "--input", "tier=gold"]
+    assert _inputs(monkeypatch, *typed, "-l", "widgetTier=gold") == 0
+
+
+@pytest.mark.parametrize("labels,pending", [({"tier": "gold"}, frozenset()), ({}, frozenset({"tier"}))],
+                         ids=["answered", "read"])
+def test_answers_that_read_a_resource_meet_a_renamed_label_requirement_before_the_read(root, monkeypatch, labels,
+                                                                                      pending):
+    class Reader:
+        identity = SimpleNamespace(name="fake", version="1")
+
+    _tiered(root)
+    contract = MagicMock()
+    contract.known_identity.return_value = ("plant-a", labels, pending)
+    contract.resource_fields.return_value = []
+    contract.build_site.return_value = Site(
+        "plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"tier": "gold"},
+    )
+    monkeypatch.setattr(cli, "new_arm_reader", Reader)
+    arguments = argparse.Namespace(command="plan", input_file=None, input_values=["x=y"], read_resources=False)
+    site, _ = cli._resolve_typed_site(
+        contract, arguments, manifest_path=root / "manifests" / "widget.yaml", orchestrator=Orchestrator(root),
+        requirement={"widgetTier": ["gold"]},
+    )
+    assert site.labels == {"tier": "gold"}
+
+
 def test_composition_origins_compare_the_admitted_site_with_the_admitted_site(root):
     _write(root / "parameters" / "sets" / "one.yaml", {"widgetSize": 2})
     _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True}, properties={"sets": ["one"]}))
@@ -593,6 +698,21 @@ def test_the_renamed_warning_says_what_renaming_the_value_takes(root, caplog, va
         # Either way the renamed Site lists the feature: the advice adds it, or the Site already did.
         _write(root / "sites" / "plant-a.yaml", _site(parameters={VAULT: True}, requiredFeatures=[FEATURE]))
         assert _codes(_validate(root)) == []
+
+
+@pytest.mark.parametrize("tier,advice", [
+    ("gold", f"Use the new name, in the Site and in selectors, and add {FEATURE} to the Site's requiredFeatures."),
+    ("basic", "Use the new name, in the Site and in selectors."),
+])
+def test_the_renamed_label_warning_says_to_rename_it_in_selectors_too(root, caplog, tier, advice):
+    """A selector that names the old label matches only Sites that still set it."""
+    manifest = _tiered(root)
+    _write(root / "sites" / "plant-a.yaml", _site("plant-a", labels={"environment": "dev", "tier": tier}))
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        Orchestrator(root).validate(manifest, "name=plant-a")
+    assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == [
+        f"sites/plant-a.yaml sets labels.tier, renamed labels.widgetTier. The old name still works. {advice}",
+    ]
 
 
 @pytest.mark.parametrize("path,value,phrase", [

@@ -181,7 +181,13 @@ from siteops.sanitize import (
     scrub_site_for_output,
     site_name_for_output,
 )
-from siteops.site_admission import Admission, admit_site, changed_settings, site_near_misses
+from siteops.site_admission import (
+    Admission,
+    admit_site,
+    changed_settings,
+    selection_labels,
+    site_near_misses,
+)
 from siteops.step_reports import publish_step_warnings
 from siteops.workspace_compatibility import (
     CONTENT_INTERFACE_FEATURE,
@@ -3478,6 +3484,22 @@ class Orchestrator:
 
         return groups
 
+    def selection_labels(self, site: Site) -> dict[str, Any]:
+        """Return a Site's labels as `-l` and a Manifest `selector:` read them.
+
+        A selector reads labels as the selected content does, so a label the
+        content renamed matches under its new name, whichever name the Site
+        sets. The Site is admitted only to read them, with no warning and
+        nothing recorded, since a selector reads Sites it does not target.
+        """
+        return selection_labels(site, self.content_interface())
+
+    def _selects(self, site: Site, selector: dict[str, list[str]]) -> bool:
+        """Whether a parsed selector matches a Site, reading labels as the content does."""
+        if set(selector) <= {"name"}:
+            return site.matches_selector(selector)
+        return replace(site, labels=self.selection_labels(site)).matches_selector(selector)
+
     def filter_sites(self, selector: dict[str, list[str]]) -> list[Site]:
         """Apply a parsed selector to the workspace's sites.
 
@@ -3485,7 +3507,8 @@ class Orchestrator:
         basename, or internal name) and falls back to a full-sweep
         attribute match for the remaining selector keys. Used by both
         `resolve_sites` (manifest deploy) and `cmd_sites` (CLI listing)
-        so the two commands accept identical selector grammar.
+        so the two commands accept identical selector grammar. Labels are
+        read as the selected content reads them (`selection_labels`).
 
         Args:
             selector: Parsed selector dict (from `parse_selector`).
@@ -3519,7 +3542,7 @@ class Orchestrator:
             for n in requested_names:
                 if self._find_trusted_site_file(n) is not None:
                     site = self.load_site(n)
-                    if not other_selector or site.matches_selector(other_selector):
+                    if not other_selector or self._selects(site, other_selector):
                         trusted_results.append(site)
                 else:
                     untrusted_names.append(n)
@@ -3530,7 +3553,7 @@ class Orchestrator:
                 sweep_selector = {**selector, "name": untrusted_names}
                 fallback = [
                     s for s in self.load_all_sites()
-                    if s.matches_selector(sweep_selector)
+                    if self._selects(s, sweep_selector)
                 ]
                 seen = {s.name for s in trusted_results}
                 for s in fallback:
@@ -3540,7 +3563,7 @@ class Orchestrator:
             trusted_results.sort(key=lambda s: s.name)
             return trusted_results
         all_sites = self.load_all_sites()
-        return [s for s in all_sites if s.matches_selector(selector)]
+        return [s for s in all_sites if self._selects(s, selector)]
 
     def resolve_sites(self, manifest: Manifest, cli_selector: str | None = None) -> list[Site]:
         """Resolve sites from manifest, applying selectors.
@@ -3624,7 +3647,7 @@ class Orchestrator:
         if manifest.site_selector:
             all_sites = self.load_all_sites()
             selector = parse_selector(manifest.site_selector)
-            return [s for s in all_sites if s.matches_selector(selector)]
+            return [s for s in all_sites if self._selects(s, selector)]
 
         return []
 
@@ -3681,9 +3704,11 @@ class Orchestrator:
                         f"another selector key filtered it out."
                     )
             else:
-                values_in_ws = sorted(
-                    {str(s.labels[key]) for s in all_sites if key in s.labels}
-                )
+                values_in_ws = sorted({
+                    str(labels[key])
+                    for labels in (self.selection_labels(s) for s in all_sites)
+                    if key in labels
+                })
                 requested_str = ",".join(requested)
                 if not values_in_ws:
                     parts.append(

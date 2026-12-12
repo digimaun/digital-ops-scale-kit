@@ -1335,6 +1335,17 @@ class TestOldestSource:
         assert max(older, key=lambda name: _version_key(table["releases"][name]["version"])) == "2606"
         assert {"1.1.69", "1.1.59"} <= set(_sources(table["releases"]["2606"]))
 
+    def test_the_migration_summary_leads_with_why_the_upgrade_stops(self):
+        """The summary row states why aio-upgrade refuses before it gives either path, and names the AIO
+        release and CLI version that the upgrade data gives for AIO 1.1."""
+        upgrade_with = _table()["oldestSource"]["upgradeWith"]
+        guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
+        (row,) = [line for line in guide.splitlines() if line.startswith("| Upgrade AIO with `aio-upgrade` |")]
+        cell = row.split(" | ")[1]
+        why = cell.split(". ")[0]
+        assert why.startswith("`aio-upgrade` now stops before any change") and "AIO 1.1" in why, why
+        assert f"AIO release {upgrade_with['release']} with AIO CLI {upgrade_with['aioCli']}" in cell
+
     def test_the_guide_gives_the_aio_cli_commands_that_upgrade_an_aio_1_1_instance(self, workspace):
         upgrade_with = _table()["oldestSource"]["upgradeWith"]
         guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")

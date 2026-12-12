@@ -2036,7 +2036,10 @@ def test_a_caller_deadline_before_the_list_bound_wins(azure_cli):
     assert error.value.code == "TIMEOUT" and len(azure_cli.calls) == 1
 
 
-@pytest.mark.parametrize("deadline", [math.nan, True, "1010"], ids=["nan", "bool", "text"])
+@pytest.mark.parametrize(
+    "deadline", [math.nan, math.inf, -math.inf, 10**400, True, "1010"],
+    ids=["nan", "inf", "minus-inf", "too-large", "bool", "text"],
+)
 def test_a_deadline_that_is_not_a_time_starts_no_call(azure_cli, deadline):
     with pytest.raises(ValueError) as error:
         list_extensions(deadline=deadline)
@@ -2044,9 +2047,9 @@ def test_a_deadline_that_is_not_a_time_starts_no_call(azure_cli, deadline):
     assert type(error.value) is ValueError and azure_cli.calls == []
 
 
-def test_an_endless_deadline_leaves_the_list_bound(azure_cli):
+def test_a_deadline_past_the_list_bound_leaves_the_list_bound(azure_cli):
     azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page())
-    assert list_extensions(deadline=math.inf).pages == 1
+    assert list_extensions(deadline=10**18).pages == 1
     assert [call.timeout for call in azure_cli.calls] == [60, 60]
 
 
@@ -2179,7 +2182,9 @@ def test_a_list_definition_is_closed(changes):
 
 
 @pytest.mark.parametrize("bound", ["seconds", "call_seconds"])
-@pytest.mark.parametrize("value", [True, math.inf, math.nan, 0, "60"], ids=["bool", "inf", "nan", "zero", "text"])
+@pytest.mark.parametrize(
+    "value", [True, math.inf, math.nan, 10**400, 0, "60"], ids=["bool", "inf", "nan", "too-large", "zero", "text"],
+)
 def test_a_list_budget_needs_a_finite_positive_number_of_seconds(bound, value):
     bounds = {"calls": 5, "children": 64, "output_bytes": 1, "seconds": 120, "call_seconds": 60.5}
     arm_resources.ListBudget(**bounds)

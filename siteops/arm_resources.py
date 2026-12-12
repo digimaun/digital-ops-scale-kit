@@ -220,6 +220,20 @@ def ascii_fold(value: str) -> str:
     return value.translate(_ASCII_LOWER)
 
 
+def finite_seconds(value: object) -> float | None:
+    """`value` as a float when it is an int or a float, not a bool, and finite as a float, else None.
+
+    An int too large for a float is not finite here, since it could not be added to a clock reading.
+    """
+    if type(value) not in (int, float):
+        return None
+    try:
+        seconds = float(value)
+    except OverflowError:
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
 @dataclass(frozen=True)
 class ListBudget:
     """What one list may use: Azure calls, children, stdout bytes, seconds in all and per call."""
@@ -235,10 +249,7 @@ class ListBudget:
         if (
             any(type(value) is not int for value in (self.calls, self.children, self.output_bytes))
             or self.calls < 2 or self.children < 1 or self.output_bytes < 1
-            or not all(
-                type(value) in (int, float) and math.isfinite(value) and value > 0
-                for value in (self.seconds, self.call_seconds)
-            )
+            or not all((finite_seconds(value) or 0) > 0 for value in (self.seconds, self.call_seconds))
         ):
             raise ValueError("A list budget needs positive, finite bounds and at least two calls.")
 

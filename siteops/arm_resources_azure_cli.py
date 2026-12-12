@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import subprocess
@@ -26,6 +25,7 @@ from siteops.arm_resources import (
     ListResult,
     _validate_requested_facts,
     ascii_fold,
+    finite_seconds,
     normalize_arm_resource_facts,
     normalize_arm_resource_references,
     parse_arm_resource_id,
@@ -212,7 +212,8 @@ class AzureCliArmReader:
         exactly `api-version` and the definition's continuation parameter,
         whose value never repeats. Errors carry the number of `az rest`
         calls the list started as `attempts`. A `deadline` that is not a
-        number, or is NaN, raises `ValueError`.
+        finite number raises `ValueError`. None, not infinity, leaves the
+        list to its own bound.
         """
         listing: _Listing | None = None
         try:
@@ -289,8 +290,8 @@ class _Listing:
     ) -> None:
         if not isinstance(request, ListRequest):
             raise ArmResourceError("INVALID_ID")
-        if deadline is not None and (type(deadline) not in (int, float) or math.isnan(deadline)):
-            raise ValueError("A list deadline is a time.monotonic() value or None.")
+        if deadline is not None and finite_seconds(deadline) is None:
+            raise ValueError("A list deadline is a finite time.monotonic() value or None.")
         self.reader, self.definition, self.parent = reader, request.definition, request.parent
         budget = self.definition.budget
         own = time.monotonic() + budget.seconds

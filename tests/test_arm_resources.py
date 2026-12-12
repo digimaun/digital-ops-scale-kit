@@ -1151,6 +1151,7 @@ def test_windows_stop_cannot_confirm_a_listed_process_that_does_not_end(monkeypa
     assert kernel.waited == [101] and kernel.closed == [101]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows error codes")
 def test_windows_stop_passes_over_a_listed_process_that_ended():
     process = FakeProcess(running=True)
     # 101's ID names no process now, and 102's names one outside the job.
@@ -1159,6 +1160,7 @@ def test_windows_stop_passes_over_a_listed_process_that_ended():
     assert kernel.waited == [103] and sorted(kernel.closed) == [102, 103]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows error codes")
 def test_windows_stop_cannot_confirm_a_listed_process_it_cannot_open():
     process = FakeProcess(running=True)
     kernel = _MemberJob(process, [101, 102], denied={102})

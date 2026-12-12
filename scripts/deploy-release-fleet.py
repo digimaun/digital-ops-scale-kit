@@ -25,8 +25,8 @@ from siteops.artifacts import load_artifact_json, open_regular_file  # noqa: E40
 
 RELEASES = {"one": "2607", "two": "2609"}
 SELECTOR = "name=fleet-one,name=fleet-two"
-# The outcome of each aio-install step in order, for a fleet Site without the global Site, the Edge
-# Site or Secret Sync. tests/workspace/test_fleet_steps.py keeps this map equal to the installation.
+# The outcome of each aio-install step in order, for a Site saved from fleet_answers. The test
+# tests/workspace/test_fleet_steps.py keeps this map equal to the plan of those answers.
 EXPECTED_OPERATIONS = {
     "global-edge-site": "skipped", "check-aio": "succeeded", "edge-site": "skipped",
     "schema-registry": "succeeded", "adr-ns": "succeeded", "aio-enablement": "succeeded",
@@ -36,6 +36,12 @@ EXPECTED_OPERATIONS = {
 EXPECTED_COUNTS = {
     status: len(RELEASES) * list(EXPECTED_OPERATIONS.values()).count(status) for status in ("succeeded", "skipped")
 }
+
+
+def fleet_answers(slot: str, release: str, cluster_id: str) -> dict:
+    """The aio-install answers that save one fleet Site. Inputs they omit take the contract's defaults."""
+    return {"cluster": cluster_id, "siteName": f"fleet-{slot}", "environment": "fleet",
+            "aioRelease": release, "enableSecretSync": False, "brokerMemoryProfile": "Low"}
 
 
 class FleetRunError(ValueError):
@@ -219,8 +225,7 @@ def main() -> int:
             answers = logs / f"{slot}-answers.json"
             write_private(answers, {
                 "apiVersion": "siteops.inputs/v1", "kind": "SiteInputValues",
-                "values": {"cluster": cluster_id, "siteName": f"fleet-{slot}", "environment": "fleet",
-                           "aioRelease": release, "enableSecretSync": False, "brokerMemoryProfile": "Low"},
+                "values": fleet_answers(slot, release, cluster_id),
             })
             execute(f"save-{slot}", [
                 *common, "inputs", "aio-install", "--offline-content", "--input-file", str(answers),

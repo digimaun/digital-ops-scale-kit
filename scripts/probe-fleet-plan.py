@@ -12,8 +12,8 @@ import re
 import sys
 from pathlib import Path
 
-# The steps of aio-install in order, for a fleet Site without the global Site, the Edge Site or Secret
-# Sync. tests/workspace/test_fleet_steps.py keeps this map equal to the installation.
+# The disposition of each aio-install step in order, for a Site saved from the fleet answers in
+# deploy-release-fleet.py. tests/workspace/test_fleet_steps.py keeps this map equal to their plan.
 EXPECTED_STEPS = {
     "global-edge-site": "skip", "check-aio": "execute", "edge-site": "skip", "schema-registry": "execute",
     "adr-ns": "execute", "aio-enablement": "execute", "aio-instance": "execute",

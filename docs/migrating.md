@@ -315,6 +315,12 @@ These need action only in uncommon cases.
   share a name. Match a deployment by its `<manifest>-<Site>-<step>` prefix
   rather than its whole name. When that prefix is longer than 40 characters,
   the name keeps 29 characters of it and adds a 10 character SHA-256 suffix.
+- The nested deployments that templates create inside a step now end with
+  a suffix unique to the Site, such as `aio-resources-2026-07-01-<suffix>`
+  in the `aio-instance` step, so Sites can deploy into one resource group at
+  the same time. Match a nested deployment by its prefix.
+  Nested deployments from earlier runs keep their names in the deployment
+  history.
 - A step output reference such as `{{ steps.<step>.outputs.<output> }}` now
   unwraps the ARM output envelope once, on the named output. An object inside
   an output that has its own `type` and `value` keys resolves as written. Add

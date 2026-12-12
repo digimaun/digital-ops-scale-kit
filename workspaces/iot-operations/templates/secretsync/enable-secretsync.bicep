@@ -197,7 +197,7 @@ resource newKeyVault 'Microsoft.KeyVault/vaults@2023-07-01' = if (!useExistingKv
 // =====================================================================================
 
 module kvRoles './modules/keyvault-roles.bicep' = if (!skipRoleAssignments) {
-  name: 'kv-roles-${uniqueString(resolvedKvName, aioInstanceName)}'
+  name: 'kv-roles-${uniqueString(resourceGroup().id, resolvedKvName, aioInstanceName)}'
   scope: resourceGroup(kvRgName)
   params: {
     keyVaultName: resolvedKvName
@@ -248,7 +248,7 @@ var existingSpcRgName = preserveExistingObjects ? split(existingSpcResourceId, '
 var existingSpcName = preserveExistingObjects ? last(split(existingSpcResourceId, '/')) : ''
 
 module readExistingObjects './modules/read-spc-objects.bicep' = if (preserveExistingObjects) {
-  name: 'read-spc-objects-${uniqueString(aioInstanceName)}'
+  name: 'read-spc-objects-${uniqueString(resourceGroup().id, aioInstanceName)}'
   scope: resourceGroup(existingSpcSubscriptionId, existingSpcRgName)
   params: {
     spcName: existingSpcName

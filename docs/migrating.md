@@ -273,6 +273,8 @@ These need action only in uncommon cases.
   the PATH unchanged when that would change which command a user entry
   runs today, and says
   `Your user PATH is unchanged because adding <directory> would change which <name> runs.`
+  Run `siteops` by the full path that follows, or add the directory to
+  your user PATH after the folder that the next line names.
   See [install Site Ops](install-siteops.md#common-problems).
 - `Moving the existing Site Ops installation from CPython`: a rerun of the
   bootstrap, or an upgrade with `--replace` or `-Replace`, moves the

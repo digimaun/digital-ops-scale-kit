@@ -3223,9 +3223,19 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
     assert result.returncode == 0, result.stdout + result.stderr
     lines = [line.removeprefix("STAGE ") for line in result.stdout.splitlines()]
     assert lines[0].startswith(reason)
+    exact = f"To run siteops, use its full path, for example: & '{tmp_path / 'bin' / 'siteops.exe'}' --version"
     if state == "separator":
         # A directory that contains ; cannot be a PATH entry, so the only step runs siteops by its full path.
-        assert lines[1:] == [f"To run siteops, use its full path, for example: & '{tmp_path / 'bin' / 'siteops.exe'}' --version"]
+        assert lines[1:] == [exact]
+        return
+    if state == "shadowed":
+        # Adding the directory to this session would change which uv runs here, so siteops runs by its full path,
+        # and new terminals keep today's uv when the directory follows its entry.
+        assert lines[1:] == [
+            exact,
+            "For new terminals, add the directory to your user PATH after C:\\Other yourself, for example in Edit "
+            "environment variables for your account.",
+        ]
         return
     assert lines[1].startswith("To use siteops in this terminal, run: ")
     assert ("tool update-shell" in lines[2]) is uv_step

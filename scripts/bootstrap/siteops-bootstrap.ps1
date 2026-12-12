@@ -1741,12 +1741,17 @@ try {
         } else {
             Stage 'Your user PATH could not be updated.'
         }
-        if ($pathState -ceq 'separator') {
-            # A directory that contains ; cannot be a PATH entry, so siteops runs by its full path.
+        if ($pathState -cin @('separator', 'shadowed')) {
+            # A directory that contains ; cannot be a PATH entry, and adding a shadowing one to this session would
+            # change which command runs here, so siteops runs by its full path.
             $exact = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($expectedCommand)
             Stage "To run siteops, use its full path, for example: & '$exact' --version"
+            if ($pathState -ceq 'shadowed') {
+                # Placed after the entry that provides that command, the directory leaves it running.
+                Stage "For new terminals, add the directory to your user PATH after $([IO.Path]::GetDirectoryName($script:ShadowedCommand.Path)) yourself, for example in Edit environment variables for your account."
+            }
         } else {
-            Write-PathSteps $uv $commandDirectory -WithoutUv:($pathState -cin @('literal', 'directory', 'unchanged', 'shadowed'))
+            Write-PathSteps $uv $commandDirectory -WithoutUv:($pathState -cin @('literal', 'directory', 'unchanged'))
         }
     }
     $earlier = $null

@@ -92,9 +92,16 @@ it whatever the target, even a rerun at its installed version:
 The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrade it to AIO release 2606 (1.3.137) with AIO CLI v2.7.0, which runs the migrations AIO 1.1 needs, then run aio-upgrade.
 ```
 
-Upgrade such an instance to AIO release 2606 with the AIO CLI version that
+Upgrade such an instance to AIO release 2606 with AIO CLI v2.7.0, as
 Microsoft's [IoT Operations versions](https://aka.ms/aio-versions) page
-lists for it, then run `aio-upgrade` to your target.
+lists:
+
+```bash
+az extension add --upgrade --name azure-iot-ops --version 2.7.0
+az iot ops upgrade --resource-group <resource-group> --name <instance>
+```
+
+Then run `aio-upgrade` to your target.
 
 The check also stops before any change when the Arc cluster does not report
 connectivity status `Connected` and provisioning state `Succeeded`, with the
@@ -108,15 +115,19 @@ provisioning state:
 The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updating, so aio-upgrade stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.
 ```
 
-Wait for the change to finish, then run `aio-upgrade` again. A `Failed` or
-`Canceled` change is settled, so the check decides on it, and a target
-selected explicitly repairs it. The extension update applies the same rule
-to the same extension before it writes.
+Wait for the change to finish, then run `aio-upgrade` again. This shows the
+state of the extension that the message names:
 
-`resolve-aio` reads the instance again at the target's API version. When
-the custom location or Arc cluster it reads is not the one the check
-verified, `resolve-extensions` stops the upgrade before any change. Run
-`aio-upgrade` again.
+```bash
+az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> --resource-group <resource-group> --name <extension> --query provisioningState
+```
+
+A `Failed` or `Canceled` change is settled, so the check decides on it, and
+a target selected explicitly repairs it. The extension update applies the
+same rule to the same extension before it writes.
+
+If the instance changes during the upgrade, the upgrade stops before any
+change. Run `aio-upgrade` again.
 
 The check compares full resource IDs as ARM does, so IDs that differ only in
 letter case name the same resource. A resource URL, or an ID with a query

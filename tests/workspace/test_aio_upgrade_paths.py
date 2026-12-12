@@ -1335,6 +1335,15 @@ class TestOldestSource:
         assert max(older, key=lambda name: _version_key(table["releases"][name]["version"])) == "2606"
         assert {"1.1.69", "1.1.59"} <= set(_sources(table["releases"]["2606"]))
 
+    def test_the_guide_gives_the_aio_cli_commands_that_upgrade_an_aio_1_1_instance(self, workspace):
+        upgrade_with = _table()["oldestSource"]["upgradeWith"]
+        guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
+        assert (f"```bash\naz extension add --upgrade --name azure-iot-ops --version {upgrade_with['aioCli'][1:]}\n"
+                "az iot ops upgrade --resource-group <resource-group> --name <instance>\n```") in guide.replace("\r\n", "\n")
+        prose = " ".join(guide.split())
+        assert (f"Upgrade such an instance to AIO release {upgrade_with['release']} with AIO CLI "
+                f"{upgrade_with['aioCli']}") in prose
+
     @pytest.mark.parametrize("target", [{}, {"aioVersion": "1.1.69", "aioTrain": "stable"}],
                              ids=["empty-target", "same-version"])
     def test_the_check_and_the_writer_refuse_a_settled_aio_1_1_rerun(self, templates, target):

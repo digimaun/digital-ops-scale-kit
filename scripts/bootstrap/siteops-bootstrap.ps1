@@ -1043,7 +1043,8 @@ function Select-BoundRuntime([string]$Directory, [string]$Tools) {
 # Before any download, the helper reports on the bound runtime, without uv, whether the tool
 # holds the selected bundle. -Replace accepts another selection.
 function Confirm-Selection([string]$Python, [string]$Tools, [switch]$Replace) {
-    $run = Invoke-Helper $Python @('selection', $archive, $bundle, $Repository, $engineCommit, $engineRef, $Tools)
+    $run = Invoke-Helper $Python @('selection', $archive, $bundle, $Repository, $engineCommit, $engineRef, $Tools,
+        $bundleStaging)
     $codeExit = $run.Code
     if ($codeExit -eq 0 -or ($Replace -and $codeExit -eq 2)) { return }
     if ($codeExit -eq 2) { Fail 'Another Site Ops selection is installed. Use -Replace after review.' }
@@ -1452,6 +1453,7 @@ try {
     Fail "The installation lock in $data could not be opened. Inspect it before retrying."
 }
 $download = $null
+$bundleStaging = $null
 $callerTemp = @($env:TEMP, $env:TMP, $env:TMPDIR)
 try {
     $staging = Join-Path $data 'install-staging'
@@ -1612,11 +1614,15 @@ try {
     $root = Join-Path $data 'bundles'
     Require-PrivateDataRoot $root
     $bundle = Join-Path $root $bundleId
-    # A missing bundle starts as an empty directory the user owns. The helper extracts into it as
-    # staging and publishes it with one rename, so an elevated helper never assigns it to Administrators.
-    Require-PrivateDataRoot $bundle
-    # A reused bundle is private to its last file.
-    Require-PrivateDescendants $bundle 'BUNDLE' 'A retained bundle'
+    if (Test-Path -LiteralPath $bundle) {
+        Require-PrivateDataRoot $bundle
+        # A reused bundle is private to its last file.
+        Require-PrivateDescendants $bundle 'BUNDLE' 'A retained bundle'
+    }
+    # The helper extracts a missing bundle into this empty directory, which the user owns, and publishes
+    # it with one rename, so an elevated helper never assigns the bundle to Administrators.
+    $bundleStaging = Join-Path $root ('bundle-staging-' + [guid]::NewGuid().ToString('N'))
+    Require-PrivateDataRoot $bundleStaging
     $script:UvCacheDir = Join-Path $download 'uv-cache'
     Ensure-UvStorage $script:UvCacheDir
     foreach ($name in @('UV_TOOL_DIR', 'UV_TOOL_BIN_DIR', 'UV_PYTHON_INSTALL_DIR')) {
@@ -1657,7 +1663,7 @@ try {
     $earlier = if ($bound -and $python -cne $bound.Python) { $bound.Home } else { '-' }
     $mode = if ($Replace) { 'replace' } else { 'install' }
     $installed = Check-Payload @($mode, $archive, $bundle, $Repository, $engineCommit,
-        $engineRef, $uv, $toolDirectory, $commandDirectory, $earlier)
+        $engineRef, $uv, $toolDirectory, $commandDirectory, $earlier, $bundleStaging)
     $version = $installed.version
     if ($engineVersion -and $version -cne $engineVersion) {
         Fail 'The installed version differs from the signed content selection.'
@@ -1752,6 +1758,8 @@ finally {
             Remove-Item -LiteralPath $download -Recurse -Force -ErrorAction Stop
         }
     } catch { }
+    # The helper consumes the bundle staging when it publishes a bundle. An unused one is empty.
+    try { if ($bundleStaging) { Remove-EmptyDirectory $bundleStaging } } catch { }
     $installLock.Dispose()
 }
 }

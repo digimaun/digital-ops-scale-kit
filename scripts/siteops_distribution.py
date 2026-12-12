@@ -332,12 +332,14 @@ def _zip_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
 
 def admit_bundle(
     archive: Path, destination: Path, *, repository: str, source_sha: str, source_ref: str,
+    staging: Path | None = None,
 ) -> BundleManifest:
     """Admit bytes whose external provenance the caller has already verified.
 
-    A missing bundle, or the empty directory a bootstrap creates for it, is extracted into private
-    staging beside it, verified and published with one rename, so an interrupted extraction never
-    leaves a partial bundle. A bundle that is already there must be complete.
+    A missing bundle is extracted into private staging beside it, verified and published with one rename,
+    so an interrupted extraction never leaves a partial bundle. staging can name an empty directory that
+    the caller created beside the bundle for this, which then becomes the bundle. A bundle that is
+    already there must be complete, and is never moved.
     """
     _require_node(archive, directory=False, label="authenticated archive")
     published = False
@@ -355,7 +357,7 @@ def admit_bundle(
         if set(members) != {_MANIFEST_NAME, *(item.path for item in manifest.files)}:
             raise DistributionError("The authenticated archive differs from its payload inventory.")
         if not os.path.lexists(destination) or _empty_directory(destination):
-            published = _publish_bundle(package, members, destination, manifest)
+            published = _publish_bundle(package, members, destination, manifest, staging)
     _require_node(destination, directory=True, label="retained bundle")
     if not published and _partial_bundle(destination, manifest):
         raise InstallationError(_INCOMPLETE_BUNDLE, exit_code=6)
@@ -387,36 +389,20 @@ def _empty_directory(path: Path) -> bool:
 
 def _publish_bundle(
     package: zipfile.ZipFile, members: Mapping[str, zipfile.ZipInfo], destination: Path,
-    manifest: BundleManifest,
+    manifest: BundleManifest, prepared: Path | None = None,
 ) -> bool:
-    """Extract, verify and publish with one rename. Returns False when another writer published first."""
-    staging = Path(tempfile.mkdtemp(prefix="bundle-staging-", dir=destination.parent))
-    borrowed = False
+    """Extract, verify and publish with one rename. Returns False when another writer published first.
+
+    A writer only ever renames its own staging, so a bundle that another writer published stays in place.
+    """
+    if os.path.lexists(destination) and not _empty_directory(destination):
+        return False
+    if prepared is not None and prepared.parent == destination.parent and _empty_directory(prepared):
+        # The caller created this directory as the user, so the published bundle keeps that owner.
+        staging = prepared
+    else:
+        staging = Path(tempfile.mkdtemp(prefix="bundle-staging-", dir=destination.parent))
     try:
-        if os.path.lexists(destination):
-            if not _empty_directory(destination):
-                # Another writer published after admission looked. Its bundle stays, and admission checks it.
-                return False
-            # The empty directory a bootstrap created becomes the staging directory, so the
-            # published bundle keeps the owner the bootstrap gave it.
-            staging.rmdir()
-            try:
-                os.rename(destination, staging)
-            except FileNotFoundError:
-                staging.mkdir(mode=0o700)
-            except PermissionError:
-                # Windows refuses to move a directory that another writer holds open.
-                if not _empty_directory(destination):
-                    return False
-                staging.mkdir(mode=0o700)
-            else:
-                if not _empty_directory(staging):
-                    # Another writer published between the checks, so its bundle goes back in place.
-                    # If that fails, the bundle stays in staging rather than being removed.
-                    borrowed = True
-                    os.rename(staging, destination)
-                    borrowed = False
-                    return False
         for name, member in members.items():
             target = staging.joinpath(*name.split("/"))
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -425,6 +411,11 @@ def _publish_bundle(
                 while block := incoming.read(1024 * 1024):
                     output.write(block)
         verify_payload(staging, manifest)
+        if _empty_directory(destination):
+            # An earlier bootstrap created this directory for the bundle. Only an empty directory can be
+            # removed, so a bundle that another writer published meanwhile stays.
+            with contextlib.suppress(OSError):
+                os.rmdir(destination)
         try:
             os.rename(staging, destination)
         except OSError:
@@ -434,7 +425,7 @@ def _publish_bundle(
             return False
         return True
     finally:
-        if not borrowed and os.path.lexists(staging):
+        if os.path.lexists(staging):
             shutil.rmtree(staging, ignore_errors=True)
 
 
@@ -571,15 +562,18 @@ def _uv_matches_selection(environment: Path, bundle: Path, manifest: BundleManif
         raise DistributionError("The native tool receipt exceeds its byte limit.")
     configuration = _uv_configuration(environment)
     hooks = _uv_startup_files(configuration)
+    if configuration.get("include-system-site-packages") != "false":
+        raise DistributionError("The installed environment differs from the selected runtime or tool.")
     version = re.match(r"^(3\.[0-9]{1,2})\.", configuration.get("version_info", ""))
     if version is None:
         raise DistributionError("The existing native runtime identity is invalid.")
     packages = _uv_package_directory(environment, version[1])
     for path in packages.iterdir():
-        # Each uv writes only its own startup files. Any other .pth file runs at Python startup.
+        # Each uv writes only its own startup files. Any other .pth file runs at Python startup, and so
+        # does a sitecustomize or usercustomize module as source, bytecode, package or extension module.
         if (
             path.name not in hooks and (path.suffix == ".pth" or path.name in _UV_STARTUP_NAMES)
-            or path.stem in {"sitecustomize", "usercustomize"}
+            or path.name.split(".", 1)[0] in {"sitecustomize", "usercustomize"}
         ):
             raise InstallationError(
                 "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.",
@@ -643,12 +637,13 @@ def install_verified_bundle(
     archive: Path, bundle: Path, *, uv: Path, tool_directory: Path, command_directory: Path,
     repository: str, source_sha: str, source_ref: str, replace: bool = False,
     earlier_home: Path | None = None, environment: Mapping[str, str] | None = None,
+    staging: Path | None = None,
 ) -> BundleManifest:
     """Use native uv after caller-owned provenance, tool and storage admission.
 
     earlier_home names the runtime the caller moves the tool from. A tool bound to it is rebuilt on
     the selected runtime, the interpreter running this helper. The selection rules still apply first,
-    so a different selection needs replace.
+    so a different selection needs replace. staging is passed to admit_bundle.
     """
     if not all(path.is_absolute() for path in (archive, bundle, uv, tool_directory, command_directory)):
         raise InstallationError("Native installation requires absolute tool, bundle and storage paths.")
@@ -658,6 +653,7 @@ def install_verified_bundle(
         raise DistributionError("The earlier runtime must be absolute and differ from the selected runtime.")
     manifest = admit_bundle(
         archive, bundle, repository=repository, source_sha=source_sha, source_ref=source_ref,
+        staging=staging,
     )
     python = f"{sys.version_info.major}.{sys.version_info.minor}"
     platform = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
@@ -963,25 +959,33 @@ def main() -> None:
     """Run the shared helper only after external archive and storage admission.
 
     install and replace take an optional fourth path, the runtime the tool moves from, or - for
-    none. selection exits 0 when the tool in the given tool directory holds the selected bundle,
-    2 when it holds another selection, 4 for unrecognized startup files and 5 for a tool with missing
-    files, without running uv. install and replace also exit 5 when uv does not finish. Every mode
-    exits 6 when a retained bundle that it did not publish is missing some of its files.
+    none, and then an optional empty directory beside the bundle that a missing bundle is extracted
+    into. selection takes the tool directory and that optional directory. selection exits 0 when the
+    tool in the given tool directory holds the selected bundle, 2 when it holds another selection, 4
+    for unrecognized startup files and 5 for a tool with missing files, without running uv. install
+    and replace also exit 5 when uv does not finish. Every mode exits 6 when a retained bundle that it
+    did not publish is missing some of its files.
     """
     try:
         mode, archive, bundle, repository, commit, ref, *remaining = sys.argv[1:]
         counts = {
-            "admit": {0}, "installed": {1}, "selection": {1}, "install": {3, 4}, "replace": {3, 4},
+            "admit": {0}, "installed": {1}, "selection": {1, 2}, "install": {3, 4, 5}, "replace": {3, 4, 5},
         }
         if mode not in counts or len(remaining) not in counts[mode]:
             raise DistributionError("Unsupported installer helper operation.")
         root = Path(bundle)
+        prepared = None
+        if (mode == "selection" and len(remaining) == 2) or len(remaining) == 5:
+            prepared = Path(remaining[-1])
+            if not prepared.is_absolute():
+                raise DistributionError("The bundle staging directory must be absolute.")
         if mode == "selection":
             tool = Path(remaining[0]) / "siteops"
             if not tool.is_absolute():
                 raise DistributionError("The selection check requires an absolute tool directory.")
             manifest = admit_bundle(
                 Path(archive), root, repository=repository, source_sha=commit, source_ref=ref,
+                staging=prepared,
             )
             with _inspecting_tool():
                 matching = _uv_matches_selection(tool, root, manifest)
@@ -996,7 +1000,7 @@ def main() -> None:
             manifest = install_verified_bundle(
                 Path(archive), root, repository=repository, source_sha=commit, source_ref=ref,
                 uv=uv, tool_directory=tools, command_directory=commands, replace=mode == "replace",
-                earlier_home=earlier,
+                earlier_home=earlier, staging=prepared,
             )
         else:
             manifest = admit_bundle(

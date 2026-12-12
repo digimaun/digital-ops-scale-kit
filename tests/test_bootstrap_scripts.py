@@ -751,14 +751,17 @@ def test_windows_bootstrap_saves_the_command_directory_after_consent_and_verific
     assert "Invoke-Uv $Uv @('tool', 'update-shell')" in saver
 
 
-def test_windows_bootstrap_creates_retained_bundle_as_user_before_helper_extraction():
+def test_windows_bootstrap_creates_bundle_staging_as_user_before_helper_extraction():
     powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
     lines = [line.strip() for line in powershell.splitlines()]
     declared = lines.index("$bundle = Join-Path $root $bundleId")
     helper = next(index for index, line in enumerate(lines) if line.startswith("$installed = Check-Payload @("))
-    # The helper would otherwise create the bundle with the elevated token's default owner.
-    assert "Require-PrivateDataRoot $bundle" in lines[declared + 1:helper]
-    assert not any("Test-Path -LiteralPath $bundle" in line for line in lines)
+    # The helper would otherwise create the bundle with the elevated token's default owner. It extracts a
+    # missing bundle into this staging, and never creates or moves the bundle directory itself.
+    assert "Require-PrivateDataRoot $bundleStaging" in lines[declared + 1:helper]
+    assert lines[helper + 1].endswith("$earlier, $bundleStaging)")
+    confirm = powershell.split("function Confirm-Selection(", 1)[1].split("\n}\n", 1)[0]
+    assert "$Tools,\n        $bundleStaging)" in confirm
 
 def test_windows_bootstrap_checks_managed_executables_before_running_them():
     powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")

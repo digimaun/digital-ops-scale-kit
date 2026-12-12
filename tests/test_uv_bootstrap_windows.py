@@ -3738,6 +3738,7 @@ def _gate_wrapper(tmp_path: Path) -> Path:
 $installerHelper = $env:TEST_HELPER
 $archive = $env:TEST_ARCHIVE
 $bundle = $env:TEST_BUNDLE
+$bundleStaging = $env:TEST_BUNDLE_STAGING
 $toolHome = Join-Path $env:TEST_TOOLS 'siteops'
 $uv = 'C:\\uv\\uv.exe'
 $download = $env:TEST_DOWNLOAD
@@ -3786,7 +3787,7 @@ def test_windows_selection_gate_reads_the_tool_before_any_download(tmp_path, she
         _gate_wrapper(tmp_path), tmp_path, program=program, TEST_HELPER=helper, TEST_PYTHON=python,
         TEST_TOOLS=tmp_path / "tools", TEST_ARCHIVE=tmp_path / "siteops-install.zip",
         TEST_BUNDLE=tmp_path / "bundle", TEST_RECORD=record, TEST_REPLACE="1" if replace else "",
-        TEST_DOWNLOAD=tmp_path / "run",
+        TEST_DOWNLOAD=tmp_path / "run", TEST_BUNDLE_STAGING=tmp_path / "bundle-staging-run",
     )
     assert "HELPER_STDOUT" not in result.stdout + result.stderr
     if expected:
@@ -3804,6 +3805,7 @@ def test_windows_selection_gate_reads_the_tool_before_any_download(tmp_path, she
         assert json.loads(record.read_text(encoding="utf-8")) == [
             "selection", str(tmp_path / "siteops-install.zip"), str(tmp_path / "bundle"),
             "example/publisher", "a" * 40, "refs/heads/main", str(tmp_path / "tools"),
+            str(tmp_path / "bundle-staging-run"),
         ]
 
 

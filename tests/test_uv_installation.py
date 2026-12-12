@@ -203,17 +203,71 @@ def test_an_interrupted_extraction_publishes_nothing_and_the_next_run_completes(
     assert [path.name for path in bundles.iterdir()] == ["selected"]
 
 
-def test_the_empty_directory_a_bootstrap_creates_becomes_the_bundle(bundle, tmp_path):
+def test_an_empty_directory_an_earlier_bootstrap_created_becomes_the_bundle(bundle, tmp_path):
     _, manifest, archive = bundle
     bundles = tmp_path / "bundles"
     bundles.mkdir()
     destination = bundles / "selected"
     destination.mkdir()
-    # The same directory, which keeps the owner the bootstrap gave it, now holds the bundle.
-    identity = os.stat(destination).st_ino
     assert _admit(archive, destination, manifest) == manifest
+    distribution.verify_payload(destination, manifest)
+    assert [path.name for path in bundles.iterdir()] == ["selected"]
+
+
+def test_the_staging_a_bootstrap_prepares_becomes_the_bundle(bundle, tmp_path):
+    _, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    destination = bundles / "selected"
+    prepared = bundles / "bundle-staging-prepared"
+    prepared.mkdir()
+    # The same directory, which keeps the owner the bootstrap gave it, now holds the bundle.
+    identity = os.stat(prepared).st_ino
+    assert distribution.admit_bundle(
+        archive, destination, repository=manifest.repository, source_sha=manifest.source_sha,
+        source_ref=manifest.source_ref, staging=prepared,
+    ) == manifest
     assert os.stat(destination).st_ino == identity
     assert [path.name for path in bundles.iterdir()] == ["selected"]
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_a_bundle_published_during_extraction_is_never_moved(bundle, tmp_path, monkeypatch, earlier):
+    root, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    destination = bundles / "selected"
+    if earlier:
+        # An earlier bootstrap created the directory, which an older writer then fills.
+        destination.mkdir()
+    checked = distribution._empty_directory
+    published = []
+
+    def another_writer(path):
+        # Another writer publishes its complete bundle just after this one looks.
+        observed = checked(path)
+        if Path(path) == destination and not published:
+            if destination.exists():
+                destination.rmdir()
+            shutil.copytree(root, destination)
+            published.append(True)
+            return True
+        return observed
+
+    def guarded(source, target, *arguments, **keywords):
+        assert Path(source) != destination, "The published bundle was moved."
+        return os.rename(source, target, *arguments, **keywords)
+
+    monkeypatch.setattr(distribution, "_empty_directory", another_writer)
+    monkeypatch.setattr(distribution, "os", SimpleNamespace(**{**vars(os), "rename": guarded}))
+    with zipfile.ZipFile(archive) as package:
+        assert distribution._publish_bundle(
+            package, distribution._zip_members(package), destination, manifest,
+        ) is False
+    monkeypatch.undo()
+    assert published
+    assert [path.name for path in bundles.iterdir()] == ["selected"]
+    distribution.verify_payload(destination, manifest)
 
 
 def test_a_writer_that_finds_the_bundle_published_leaves_it_in_place(bundle, tmp_path, monkeypatch):
@@ -773,6 +827,11 @@ def test_helper_refuses_an_unknown_creator_before_uv(bundle, synthetic_state, cr
     pytest.param("0.13.14", {"extra.pth": b"import os\n"}, id="extra-pth"),
     pytest.param("0.13.14", {"sitecustomize.py": b""}, id="sitecustomize"),
     pytest.param("0.13.14", {"usercustomize.py": b""}, id="usercustomize"),
+    # An extension module or bytecode runs at startup as well as source does.
+    pytest.param("0.13.14", {"sitecustomize.cpython-314-x86_64-linux-gnu.so": b""}, id="sitecustomize-linux-extension"),
+    pytest.param("0.13.14", {"sitecustomize.cp314-win_amd64.pyd": b""}, id="sitecustomize-windows-extension"),
+    pytest.param("0.13.14", {"usercustomize.abi3.so": b""}, id="usercustomize-stable-abi"),
+    pytest.param("0.13.14", {"sitecustomize.pyc": b""}, id="sitecustomize-bytecode"),
 ])
 def test_helper_refuses_startup_files_the_creator_does_not_write_before_uv(
     bundle, synthetic_state, creator, startup,
@@ -789,15 +848,37 @@ def test_helper_refuses_startup_files_the_creator_does_not_write_before_uv(
     assert all((_packages(tool) / name).exists() for name in startup)
 
 
+@pytest.mark.parametrize("value", ["true", None])
+def test_helper_refuses_system_site_packages_before_uv(bundle, synthetic_state, value):
+    root, manifest, _ = bundle
+    lines = [
+        f"home = {synthetic_state.selected}", "version_info = {}.{}.{}".format(*sys.version_info[:3]), "uv = 0.13.14",
+    ]
+    if value is not None:
+        lines.append(f"include-system-site-packages = {value}")
+    tool = _synthetic_tool(
+        synthetic_state.tools, home=synthetic_state.selected, wheel=synthetic_state.wheel, configuration=lines,
+    )
+    for check in (
+        lambda: distribution._uv_matches_selection(tool, root, manifest),
+        lambda: _install(bundle, synthetic_state.state, replace=True),
+    ):
+        with pytest.raises(distribution.DistributionError, match="differs from the selected runtime or tool"):
+            check()
+    assert synthetic_state.calls == []
+
+
 @pytest.mark.parametrize(("values", "earlier"), [
     (["uv", "tools", "bin"], None),
     (["uv", "tools", "bin", "-"], None),
     (["uv", "tools", "bin", "earlier"], "earlier"),
+    (["uv", "tools", "bin", "-", "staging"], None),
+    (["uv", "tools", "bin", "earlier", "staging"], "earlier"),
     (["uv", "tools"], "refused"),
-    (["uv", "tools", "bin", "earlier", "extra"], "refused"),
+    (["uv", "tools", "bin", "earlier", "staging", "extra"], "refused"),
 ])
 @pytest.mark.parametrize("mode", ["install", "replace"])
-def test_helper_takes_three_or_four_installation_values(bundle, tmp_path, monkeypatch, capsys, mode, values, earlier):
+def test_helper_takes_three_to_five_installation_values(bundle, tmp_path, monkeypatch, capsys, mode, values, earlier):
     root, manifest, archive = bundle
     paths = [value if value == "-" else str(tmp_path / value) for value in values]
     recorded = []
@@ -820,6 +901,7 @@ def test_helper_takes_three_or_four_installation_values(bundle, tmp_path, monkey
     assert json.loads(capsys.readouterr().out)["version"] == manifest.version
     assert recorded[0]["replace"] is (mode == "replace")
     assert recorded[0]["earlier_home"] == (None if earlier is None else tmp_path / earlier)
+    assert recorded[0]["staging"] == (tmp_path / "staging" if "staging" in values else None)
 
 
 @pytest.mark.parametrize("earlier", ["relative", "selected"])

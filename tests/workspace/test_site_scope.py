@@ -18,7 +18,8 @@ from tests.workspace.conftest import WORKSPACE_PATH, az_path
 from tests.workspace.test_aio_upgrade_paths import _bicep
 
 LIBRARY = "templates/common/site-scope.bicep"
-SITE_SUBSCRIPTION = "00000000-0000-0000-0000-000000000001"
+# Letters in the Site's subscription let a test change the case of every segment that is compared.
+SITE_SUBSCRIPTION = "aaaaaaaa-0000-0000-0000-000000000001"
 VAULT_SUBSCRIPTION = "00000000-0000-0000-0000-000000000002"
 SITE_GROUP = f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg-plant"
 LOCATION_TYPE = "Microsoft.ExtendedLocation/customLocations"
@@ -137,13 +138,26 @@ class TestForm:
         outputs = _document(site, "form-site", "probe.bicep", {"cases": cases})["outputs"]
         assert outputs == {"shapes": [True] * 4, "problems": [""] * 4}
 
-    def test_an_id_outside_the_sites_group_names_both(self, site):
-        other = _id(LOCATION_TYPE, "plant-location", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg-other")
-        outputs = _document(site, "form-other", "probe.bicep", {"cases": [[other, LOCATION_TYPE]]})["outputs"]
-        assert outputs["problems"] == [
-            f"The custom location is {other}, which is not {_id(LOCATION_TYPE, 'plant-location')} in the Site's "
-            "subscription and resource group. S."
+    def test_an_id_outside_the_sites_group_is_named_with_the_stop_and_nothing_it_did_not_read(self, site):
+        """The refusal names the ID it was given and says that the Site stopped before the read, without
+        an ID of a resource with the same name in the Site's group, which Site Ops never read."""
+        others = [
+            _id(LOCATION_TYPE, "plant-location", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg-other"),
+            _id(LOCATION_TYPE, "plant-location", f"/subscriptions/{VAULT_SUBSCRIPTION}/resourceGroups/rg-plant"),
         ]
+        outputs = _document(site, "form-other", "probe.bicep", {"cases": [[other, LOCATION_TYPE] for other in others]})
+        assert outputs["outputs"]["problems"] == [
+            f"The custom location {other} is outside the Site's subscription and resource group, so Site Ops stopped "
+            "this Site before it read it. S." for other in others
+        ]
+
+    def test_the_migration_guide_quotes_the_refusal(self, site):
+        guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
+        section = guide.replace("\r\n", "\n").split("### Instance resources in the Site's resource group\n", 1)[1]
+        (quoted,) = re.findall(r"```text\n(.*?)\n```", section.split("\n### ", 1)[0], re.DOTALL)
+        named = re.match(r"The custom location (\S+) ", quoted).group(1)
+        outputs = _document(site, "form-guide", "probe.bicep", {"cases": [[named, LOCATION_TYPE]]})["outputs"]
+        assert outputs["problems"] == [quoted.replace(LAYOUT, "S.")]
 
 
 class TestResolvers:
@@ -157,8 +171,8 @@ class TestResolvers:
         other = _id(kind, name, group)
         message = _refused(site, f"resolver-{name}-{group.split('/')[-1]}-{group.split('/')[2][-1]}", template,
                            {parameter: other})
-        assert (f"The {what} is {other}, which is not {_id(kind, name)} in the Site's subscription and resource "
-                f"group. {LAYOUT}") in message
+        assert (f"The {what} {other} is outside the Site's subscription and resource group, so Site Ops stopped this "
+                f"Site before it read it. {LAYOUT}") in message
 
     @pytest.mark.parametrize("what", RESOLVERS)
     @pytest.mark.parametrize("value", ["", "/", "?api-version=2024-07-15-preview"],

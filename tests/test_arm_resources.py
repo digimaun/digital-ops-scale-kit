@@ -1077,6 +1077,113 @@ def test_windows_job_failed_termination_is_bounded_and_explicit(monkeypatch):
     assert job._kernel.queried and job._kernel.termination_attempted
 
 
+class _MemberJob:
+    """A job kernel that lists `ids`, each of which opens to a handle that has ended unless in `running`.
+
+    `totals` gives the job's count of processes so far for each accounting query, repeating the last.
+    `gone` IDs name no process, `others` name a process outside the job, and `denied` refuse to open.
+    """
+
+    def __init__(self, process, ids, *, totals=(1,), running=(), gone=(), others=(), denied=()):
+        self.process, self.ids, self.totals = process, ids, totals
+        self.running, self.gone, self.others, self.denied = set(running), set(gone), set(others), set(denied)
+        self.queries = self.lists = 0
+        self.terminated = False
+        self.waited, self.closed = [], []
+
+    def QueryInformationJobObject(self, _handle, info_class, buffer, size, _returned):
+        if info_class == 3:
+            self.lists += 1
+            listed = ctypes.cast(buffer, ctypes.POINTER(process_supervision._ProcessIds)).contents
+            listed.assigned = listed.listed = len(self.ids)
+            for index, pid in enumerate(self.ids):
+                listed.ids[index] = pid
+            return True
+        _set_fake_active_process_count(buffer, size, 0 if self.terminated else 1)
+        assert process_supervision.JobAccounting.total_processes.offset == 36
+        ctypes.cast(buffer, ctypes.POINTER(ctypes.c_uint32))[9] = self.totals[min(self.queries, len(self.totals) - 1)]
+        self.queries += 1
+        return True
+
+    def TerminateJobObject(self, _handle, _exit_code):
+        self.terminated = True
+        self.process.kill()
+        return True
+
+    def OpenProcess(self, _access, _inherit, pid):
+        if pid in self.gone | self.denied:
+            ctypes.set_last_error(87 if pid in self.gone else 5)
+            return 0
+        return 1000 + pid
+
+    def IsProcessInJob(self, handle, _job, member):
+        member._obj.value = handle - 1000 not in self.others
+        return True
+
+    def WaitForSingleObject(self, handle, _milliseconds):
+        self.waited.append(handle - 1000)
+        return 0x102 if handle - 1000 in self.running else 0
+
+    def CloseHandle(self, handle):
+        self.closed.append(handle - 1000)
+        return True
+
+
+def _stop_member_job(kernel, process):
+    job = object.__new__(process_supervision.WindowsJob)
+    job._kernel, job._handle, job._assigned = kernel, 1, True
+    job.stop(process)
+
+
+def test_windows_stop_waits_for_each_process_its_job_listed():
+    process = FakeProcess(running=True)
+    kernel = _MemberJob(process, [101, 102])
+    _stop_member_job(kernel, process)
+    assert kernel.terminated and kernel.waited == [101, 102] and sorted(kernel.closed) == [101, 102]
+
+
+def test_windows_stop_cannot_confirm_a_listed_process_that_does_not_end(monkeypatch):
+    monkeypatch.setattr(process_supervision, "STOP_SECONDS", 0)
+    process = FakeProcess(running=True)
+    kernel = _MemberJob(process, [101], running={101})
+    with pytest.raises(process_supervision.ProcessSupervisionError):
+        _stop_member_job(kernel, process)
+    assert kernel.waited == [101] and kernel.closed == [101]
+
+
+def test_windows_stop_passes_over_a_listed_process_that_ended():
+    process = FakeProcess(running=True)
+    # 101's ID names no process now, and 102's names one outside the job.
+    kernel = _MemberJob(process, [101, 102, 103], gone={101}, others={102})
+    _stop_member_job(kernel, process)
+    assert kernel.waited == [103] and sorted(kernel.closed) == [102, 103]
+
+
+def test_windows_stop_cannot_confirm_a_listed_process_it_cannot_open():
+    process = FakeProcess(running=True)
+    kernel = _MemberJob(process, [101, 102], denied={102})
+    with pytest.raises(process_supervision.ProcessSupervisionError):
+        _stop_member_job(kernel, process)
+    assert kernel.terminated and kernel.waited == [] and kernel.closed == [101]
+
+
+def test_windows_stop_lists_again_when_a_process_joins_while_it_lists():
+    process = FakeProcess(running=True)
+    # The count moves from 2 to 3 during the first list, then holds.
+    kernel = _MemberJob(process, [101], totals=(2, 2, 3, 3))
+    _stop_member_job(kernel, process)
+    assert kernel.lists == 2 and kernel.waited == [101] and kernel.closed == [101, 101]
+
+
+def test_windows_stop_cannot_confirm_a_process_that_joined_after_its_list():
+    process = FakeProcess(running=True)
+    # The count holds during the list and moves before the termination is checked.
+    kernel = _MemberJob(process, [101], totals=(2, 2, 2, 3))
+    with pytest.raises(process_supervision.ProcessSupervisionError):
+        _stop_member_job(kernel, process)
+    assert kernel.terminated and kernel.closed == [101]
+
+
 def test_posix_group_stops_only_the_selected_process_group(monkeypatch):
     process = PosixLauncher()
     system = PosixSystem(monkeypatch, process, {process.pid + 1: (process.pid + 1, "S")})
@@ -2393,6 +2500,10 @@ def json_body(code, message):
     pytest.param(
         b'ERROR: Unauthorized({"error": {"code": "InvalidAuthenticationToken"}})\nPlease run az login)\n', "FAILED",
         id="json-object-then-a-line-the-body-closes",
+    ),
+    pytest.param(
+        b'ERROR: Unauthorized({"error": {"code": "InvalidAuthenticationToken"}}) Please run az login\n', "FAILED",
+        id="json-object-then-text-on-its-line",
     ),
 ])
 def test_only_azure_cli_text_outside_a_body_names_a_local_failure(stderr, code):

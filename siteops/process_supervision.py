@@ -545,7 +545,9 @@ class WindowsJob:
         The job stops counting a process as soon as its termination is asked
         for, while the process can still finish a system call it began, such
         as a write. So the stop opens every process before it ends them and
-        waits for each, all within `STOP_SECONDS`, and raises
+        waits for each. The list, the termination and the waits share one
+        deadline, `STOP_SECONDS` from the start of the stop, and the job is
+        ended even when the list took all of it. The stop raises
         `ProcessSupervisionError` when it cannot confirm that each ended.
         """
         if not self._assigned:
@@ -557,6 +559,7 @@ class WindowsJob:
             except (OSError, subprocess.TimeoutExpired):
                 raise ProcessSupervisionError(_unconfirmed("the process")) from None
             return
+        deadline = time.monotonic() + STOP_SECONDS
         query_failed = False
         members: list[int] = []
         total: int | None = None
@@ -569,7 +572,6 @@ class WindowsJob:
             query_failed = True
         try:
             termination_failed = not done and not self._kernel.TerminateJobObject(self._handle, 1)
-            deadline = time.monotonic() + STOP_SECONDS
             if total is not None:
                 # A process that joined after the list is not among those the stop waits for.
                 try:

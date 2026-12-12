@@ -1084,16 +1084,18 @@ class _MemberJob:
     `gone` IDs name no process, `others` name a process outside the job, and `denied` refuse to open.
     """
 
-    def __init__(self, process, ids, *, totals=(1,), running=(), gone=(), others=(), denied=()):
+    def __init__(self, process, ids, *, totals=(1,), running=(), gone=(), others=(), denied=(), listing=None):
         self.process, self.ids, self.totals = process, ids, totals
         self.running, self.gone, self.others, self.denied = set(running), set(gone), set(others), set(denied)
+        self.listing = listing or (lambda: None)
         self.queries = self.lists = 0
         self.terminated = False
-        self.waited, self.closed = [], []
+        self.waited, self.closed, self.timeouts = [], [], []
 
     def QueryInformationJobObject(self, _handle, info_class, buffer, size, _returned):
         if info_class == 3:
             self.lists += 1
+            self.listing()
             listed = ctypes.cast(buffer, ctypes.POINTER(process_supervision._ProcessIds)).contents
             listed.assigned = listed.listed = len(self.ids)
             for index, pid in enumerate(self.ids):
@@ -1120,8 +1122,9 @@ class _MemberJob:
         member._obj.value = handle - 1000 not in self.others
         return True
 
-    def WaitForSingleObject(self, handle, _milliseconds):
+    def WaitForSingleObject(self, handle, milliseconds):
         self.waited.append(handle - 1000)
+        self.timeouts.append(milliseconds)
         return 0x102 if handle - 1000 in self.running else 0
 
     def CloseHandle(self, handle):
@@ -1175,6 +1178,29 @@ def test_windows_stop_lists_again_when_a_process_joins_while_it_lists():
     kernel = _MemberJob(process, [101], totals=(2, 2, 3, 3))
     _stop_member_job(kernel, process)
     assert kernel.lists == 2 and kernel.waited == [101] and kernel.closed == [101, 101]
+
+
+@pytest.mark.parametrize("ends", [True, False], ids=["ended", "still-running"])
+def test_windows_stop_charges_its_list_to_its_one_deadline(monkeypatch, ends):
+    clock = SimpleNamespace(now=100.0)
+    clock.monotonic = lambda: clock.now
+    clock.sleep = lambda seconds: setattr(clock, "now", clock.now + seconds)
+    monkeypatch.setattr(process_supervision, "time", clock)
+    process = FakeProcess(running=True)
+
+    def slow_list():
+        # The list alone takes longer than the whole stop may.
+        clock.now += process_supervision.STOP_SECONDS + 0.25
+
+    kernel = _MemberJob(process, [101], running=() if ends else {101}, listing=slow_list)
+    if ends:
+        _stop_member_job(kernel, process)
+    else:
+        with pytest.raises(process_supervision.ProcessSupervisionError):
+            _stop_member_job(kernel, process)
+    # The job was still ended, then checked once without waiting.
+    assert kernel.terminated and kernel.timeouts == [0]
+    assert clock.now == pytest.approx(100.0 + process_supervision.STOP_SECONDS + 0.25)
 
 
 def test_windows_stop_cannot_confirm_a_process_that_joined_after_its_list():

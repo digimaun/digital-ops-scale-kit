@@ -2419,6 +2419,22 @@ def test_azure_cli_s_own_message_with_a_parenthesis_names_its_local_failure(stde
     assert azure_cli_errors.classify(stderr) == code
 
 
+@pytest.mark.parametrize("message", [
+    process_supervision._unconfirmed("Azure CLI"),
+    process_supervision._sigpipe_refusal("Azure CLI"),
+    process_supervision._input_failed("Azure CLI"),
+], ids=["unconfirmed-stop", "sigpipe-refusal", "input-failed"])
+def test_a_failed_read_keeps_the_reason_site_ops_gave_for_its_call(monkeypatch, message):
+    def refused(*_args, **_kwargs):
+        raise process_supervision.ProcessSupervisionError(message)
+
+    monkeypatch.setattr(process_supervision, "run", refused)
+    with pytest.raises(ArmResourceError) as error:
+        arm_resources_azure_cli._run_az(["az"], input=b"/")
+    assert error.value.code == "FAILED"
+    assert str(error.value) == f"The ARM resource read failed. {message}"
+
+
 @pytest.mark.parametrize(("stderr", "code"), SDK_FORMS)
 def test_a_failed_read_reports_its_category(controlled_process, stderr, code):
     run, _, _, _ = controlled_process

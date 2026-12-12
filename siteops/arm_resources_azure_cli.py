@@ -98,8 +98,9 @@ def _run_az(
         # the deadline does.
         code = azure_cli_errors.classify(error.stderr or b"")
         raise ArmResourceError("TIMEOUT" if code == "FAILED" else code) from None
-    except process_supervision.ProcessSupervisionError:
-        raise ArmResourceError("FAILED") from None
+    except process_supervision.ProcessSupervisionError as error:
+        # Site Ops wrote this message, about the Azure CLI call itself.
+        raise ArmResourceError("FAILED", detail=str(error)) from None
     return completed.returncode, completed.stdout, completed.stderr
 
 

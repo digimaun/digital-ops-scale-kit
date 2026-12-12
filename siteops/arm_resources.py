@@ -104,15 +104,18 @@ class ArmResourceError(ValueError):
     """A stable error category whose text cannot contain untrusted values.
 
     `attempts` counts the calls a list started against its budget before it
-    failed, so a caller can report them apart from what it read.
+    failed, so a caller can report them apart from what it read. `detail` is
+    a sentence of Site Ops' own that follows the category's text and names a
+    local cause, such as a process Site Ops could not confirm had stopped. It
+    never holds text from Azure, a tool or an input.
     """
 
-    def __init__(self, code: str, *, attempts: int = 0):
+    def __init__(self, code: str, *, attempts: int = 0, detail: str | None = None):
         if code not in _ERROR_TEXT:
             raise ValueError("Unsupported ARM resource error code.")
         self.code = code
         self.attempts = attempts
-        super().__init__(_ERROR_TEXT[code])
+        super().__init__(_ERROR_TEXT[code] if detail is None else f"{_ERROR_TEXT[code]} {detail}")
 
 
 def _validated_api_version(api_version: str) -> None:

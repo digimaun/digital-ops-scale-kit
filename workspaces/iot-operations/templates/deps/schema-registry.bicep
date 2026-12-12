@@ -34,7 +34,7 @@ param location string = resourceGroup().location
 @description('Tags to apply to resources')
 param tags object = {}
 
-@description('Assign no role anywhere in this content. Set true when the deployment identity cannot create role assignments, then grant each role yourself.')
+@description('Create none of the role assignments in this workspace\'s Manifests and samples. Set true when the deployment identity cannot create role assignments. An administrator grants each role afterwards, as Deploy without role assignment rights in the CI/CD setup guide lists.')
 param skipAllRoleAssignments bool = false
 
 @description('Assign the schema registry no role on its storage container. Set true only when the registry identity already has Storage Blob Data Contributor, or an equivalent role, on the container.')

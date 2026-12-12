@@ -51,7 +51,7 @@ param defaultDataflowProfileName string = 'default'
 @description('Whether to create the Event Hubs Data Sender role assignment for the AIO extension principal. Disable when the principal already has the role at a higher scope.')
 param createRoleAssignment bool = true
 
-@description('Assign no role anywhere in this content, this sample\'s Event Hubs Data Sender role included. Set true when the deployment identity cannot create role assignments, then grant each role yourself.')
+@description('Create none of the role assignments in this workspace\'s Manifests and samples, this sample\'s Event Hubs Data Sender role included. Set true when the deployment identity cannot create role assignments. An administrator grants each role afterwards, as Deploy without role assignment rights in the CI/CD setup guide lists.')
 param skipAllRoleAssignments bool = false
 
 @description('Name of the ADR namespace where assets will be created.')

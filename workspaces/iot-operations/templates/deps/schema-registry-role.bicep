@@ -30,7 +30,7 @@ param aioExtensionPrincipalId string
 @description('Assign no schema registry role. Set true only when the AIO extension identity already has Azure Device Registry Administrator, or an equivalent role, on the schema registry.')
 param skipSchemaRegistryRoleAssignments bool = false
 
-@description('Assign no role anywhere in this content. Set true when the deployment identity cannot create role assignments, then grant each role yourself.')
+@description('Create none of the role assignments in this workspace\'s Manifests and samples. Set true when the deployment identity cannot create role assignments. An administrator grants each role afterwards, as Deploy without role assignment rights in the CI/CD setup guide lists.')
 param skipAllRoleAssignments bool = false
 
 /*****************************************************************************/

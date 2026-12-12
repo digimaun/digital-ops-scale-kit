@@ -119,7 +119,7 @@ param skipKeyVaultRoleAssignments bool?
 @description('Earlier name of skipKeyVaultRoleAssignments, with the same meaning. Set one of the two.')
 param skipRoleAssignments bool?
 
-@description('Assign no role anywhere in this content. Set true when the deployment identity cannot create role assignments, then grant each role yourself.')
+@description('Create none of the role assignments in this workspace\'s Manifests and samples. Set true when the deployment identity cannot create role assignments. An administrator grants each role afterwards, as Deploy without role assignment rights in the CI/CD setup guide lists.')
 param skipAllRoleAssignments bool = false
 
 @description('Key Vault secrets this site synchronizes, the same array the sync step consumes. Both writers derive the Secret Provider Class object list from this one declaration. Leave empty to keep whatever the cluster already has.')

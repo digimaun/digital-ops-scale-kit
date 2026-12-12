@@ -2558,6 +2558,8 @@ def test_only_azure_cli_text_outside_a_body_names_a_local_failure(stderr, code):
                  "SUBSCRIPTION_MISSING", id="subscription-not-found"),
     pytest.param(b"ERROR: Failed to authenticate (token expired). Please run 'az login' to setup account.\n",
                  "NOT_LOGGED_IN", id="token-expired"),
+    pytest.param(b"ERROR: Sign in failed (1). Please run 'az login' to setup account.\n",
+                 "NOT_LOGGED_IN", id="number-in-parentheses"),
 ])
 def test_azure_cli_s_own_message_with_a_parenthesis_names_its_local_failure(stderr, code):
     assert azure_cli_errors.classify(stderr) == code

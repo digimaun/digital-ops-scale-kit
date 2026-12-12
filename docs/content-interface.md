@@ -70,10 +70,13 @@ feature, as when a child sets `skipVaultWidgetGrant: false` over a parent's
 Keep each `deprecatedSitePaths` entry in every later release of the content.
 Without it, Site Ops no longer carries a Site's value under the old name to
 the new name, so the setting can silently stop applying. Deleting an entry
-never retires an old name. An old name is retired only by an explicit removal
-record in a later version of this document, which makes validation refuse a
-Site that still sets the old name with an error that names the replacement.
-This version has no removal record, so every entry stays.
+never retires an old name. Retiring one needs an explicit removal record, a
+field that a later Site Ops adds to the content interface. With that record,
+Site Ops refuses a Site that still sets the old name, and the error names the
+replacement. Site Ops refuses a content interface with a field it does not
+know, so an older Site Ops refuses that content rather than ignoring the
+record. The content interface has no removal record yet, so every entry
+stays.
 
 ## Misspelled settings
 

@@ -236,13 +236,14 @@ publication projection. Do not combine the two streams into a plan artifact.
 
 ## Parameter values
 
-Structured plan output never serializes resolved template parameter values,
-which parameter files and expressions produce. The one exception is
+Structured plan output never serializes parameter values, with one exception:
 `changedSettings` in `local-private`. It holds the admitted Site's effective
 value for each content interface setting that differs from its neutral value,
-whichever source set it: a Site file, a parent template, a `sites.local`
-overlay, or typed `--input` answers without a Site file. A renamed setting is
-listed under its new name.
+whichever source set it: a Site file, a parent the Site inherits, a
+`sites.local` overlay, or typed `--input` answers without a Site file. A
+renamed setting is listed under its new name. The value comes from the Site,
+never from a resolved template parameter, which parameter files and
+expressions produce.
 
 The `local-private` projection can list a parameter name, whether its value is
 known or deferred, and the outputs of prior operations that it reads. Each descriptor

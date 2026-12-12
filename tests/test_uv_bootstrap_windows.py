@@ -616,6 +616,8 @@ def _bound_entry(tmp_path):
         + "    Release = $Release; ContentRelease = $ContentRelease; SourceCommit = $SourceCommit\n"
         + "    Repository = $Repository; SourceRef = $SourceRef; Caller = $Caller; EnrollSource = $EnrollSource\n"
         + "    Yes = [bool]$Yes; DryRun = [bool]$DryRun; Replace = [bool]$Replace; NoModifyPath = [bool]$NoModifyPath\n"
+        + "    Common = @($PSBoundParameters.Keys | Where-Object {\n"
+        + "        [Management.Automation.Cmdlet]::CommonParameters -contains $_ } | Sort-Object)\n"
         + "}))\n}\n"
         + source[end:],
         encoding="utf-8",
@@ -627,7 +629,7 @@ def _bound_entry(tmp_path):
 _UNSET = {
     "Release": "", "ContentRelease": "", "SourceCommit": "", "Repository": "Azure/digital-ops-scale-kit",
     "SourceRef": "refs/heads/main", "Caller": "release.yaml", "EnrollSource": "",
-    "Yes": False, "DryRun": False, "Replace": False, "NoModifyPath": False,
+    "Yes": False, "DryRun": False, "Replace": False, "NoModifyPath": False, "Common": [],
 }
 
 
@@ -4179,22 +4181,44 @@ def test_windows_kept_runtime_needs_its_version(tmp_path):
     assert "RETURNED" not in result.stdout and not called.exists()
 
 
-# PowerShell's common parameters could hide the consent preview, so any name that would select one is refused as
-# binding refuses an undeclared option, while the installation's own abbreviations still bind first.
+# The installation takes the common parameters that only add or record output, such as -Verbose and -Debug. It
+# refuses -InformationAction, which could hide its consent preview, by any name that selects it, and an -ErrorAction
+# value that would hide or ignore errors, in PowerShell's own words. A name that several common parameters share is
+# ambiguous to binding, while the installation's own abbreviations still bind first.
+_ERROR_ACTIONS = {"powershell.exe": "Stop,Continue,Inquire", "pwsh": "Stop,Continue,Inquire,Break"}
+
+
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
 @pytest.mark.parametrize("launch", ["-Command", "-File"])
-@pytest.mark.parametrize(("options", "refused"), [
-    pytest.param("-InformationAction Ignore", "InformationAction", id="information-action"),
-    pytest.param("-Verbose", "Verbose", id="verbose"),
-    pytest.param("-ea Stop", "ea", id="alias"),
-    pytest.param("-ea SilentlyContinue -ErrorAction:Stop", "ea", id="alias-then-name"),
+@pytest.mark.parametrize(("options", "expected"), [
+    pytest.param("-Verbose -Debug -D", ["Debug", "Verbose"], id="verbose-debug"),
+    pytest.param("-ea Stop -wa SilentlyContinue -ev errors -iv information -ov output -D",
+                 ["ErrorAction", "ErrorVariable", "InformationVariable", "OutVariable", "WarningAction"],
+                 id="recording"),
+    pytest.param("-ErrorA Inquire -D", ["ErrorAction"], id="error-action-prefix"),
+    pytest.param("-ErrorAction:Continue -D", ["ErrorAction"], id="error-action-colon"),
+    pytest.param("-InformationAction Continue", "A parameter cannot be found that matches parameter name "
+                 "'InformationAction'.", id="information-action"),
+    pytest.param("-infa Ignore", "A parameter cannot be found that matches parameter name 'infa'.",
+                 id="information-alias"),
+    pytest.param("-InformationA SilentlyContinue", "A parameter cannot be found that matches parameter name "
+                 "'InformationA'.", id="information-prefix"),
+    pytest.param("-ea SilentlyContinue -ErrorAction:Stop", "SilentlyContinue", id="silently-continue"),
+    pytest.param("-ErrorAction Ignore", "Ignore", id="ignore"),
+    pytest.param("-ErrorAction:Ignore", "Ignore", id="ignore-colon"),
+    pytest.param("-ea 0", "0", id="silently-continue-number"),
+    pytest.param("-ErrorA Suspend", "Suspend", id="suspend-prefix"),
     # A prefix that several common parameters share, as -ErrorAction and -ErrorVariable do.
-    pytest.param("-Error Stop", "Error", id="ambiguous-error"),
-    pytest.param("-Info Ignore", "Info", id="ambiguous-information"),
-    pytest.param("-D -E official", None, id="own-abbreviations"),
+    pytest.param("-Error Stop", "Parameter cannot be processed because the parameter name 'Error' is ambiguous.",
+                 id="ambiguous-error"),
+    pytest.param("-Info Ignore", "Parameter cannot be processed because the parameter name 'Info' is ambiguous.",
+                 id="ambiguous-information"),
+    pytest.param("-I Ignore", "Parameter cannot be processed because the parameter name 'I' is ambiguous.",
+                 id="ambiguous-i"),
+    pytest.param("-D -E official", [], id="own-abbreviations"),
 ])
-def test_native_common_parameters_are_refused_before_the_installation_runs(
-    tmp_path, shell, launch, options, refused,
+def test_native_common_parameters_bind_unless_they_could_hide_the_preview_or_errors(
+    tmp_path, shell, launch, options, expected,
 ):
     entry, out = _bound_entry(tmp_path), tmp_path / "bound.json"
     command = (
@@ -4206,13 +4230,24 @@ def test_native_common_parameters_are_refused_before_the_installation_runs(
         env={**os.environ, "TEST_ENTRY": str(entry), "TEST_OUT": str(out)},
         cwd=tmp_path, capture_output=True, text=True, timeout=60,
     )
-    if refused is None:
+    if isinstance(expected, list):
         assert result.returncode == 0, result.stdout + result.stderr
-        assert json.loads(out.read_text(encoding="utf-8")) == {**_UNSET, "DryRun": True, "EnrollSource": "official"}
+        enrolled = {"EnrollSource": "official"} if "-E official" in options else {}
+        assert json.loads(out.read_text(encoding="utf-8")) == {
+            **_UNSET, "DryRun": True, **enrolled, "Common": expected,
+        }
         return
     assert result.returncode == 1 and not out.exists(), result.stdout + result.stderr
-    message = f"A parameter cannot be found that matches parameter name '{refused}'."
-    assert message in " ".join(result.stderr.split()), result.stderr
+    if " " not in expected:
+        # The refused value, as binding reports one outside a ValidateSet.
+        expected = (
+            f"Cannot validate argument on parameter 'ErrorAction'. The argument \"{expected}\" does not belong to "
+            f"the set \"{_ERROR_ACTIONS[shell]}\" specified by the ValidateSet attribute. Supply an argument that "
+            "is in the set and then try the command again."
+        )
+    # PowerShell 7 colors an error and wraps it at the console width inside a frame of | characters.
+    shown = "".join(re.sub(r"\x1b\[[0-9;]*m|\|", "", result.stderr).split())
+    assert "".join(expected.split()) in shown, result.stderr
 
 
 @pytest.mark.parametrize(("planted", "expected"), [

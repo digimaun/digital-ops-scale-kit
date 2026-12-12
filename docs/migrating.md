@@ -247,16 +247,20 @@ These need action only in uncommon cases.
   as in a container, still installs for root. On Windows an elevated
   terminal still works, and the bootstrap says that it is elevated. See
   [before you start](install-siteops.md#before-you-start).
-- `A positional parameter cannot be found that accepts argument`: the
-  PowerShell bootstrap now takes each option only by its name. It refuses a
-  value without an option, including the value of a switch written as
-  `-Yes:false` under `powershell.exe -File`, and an option it does not
-  declare. It also refuses PowerShell's common parameters, such as
-  `-Verbose`, `-ErrorAction` or `-InformationAction`, their aliases such as
-  `-ea`, and any abbreviation that could name one, such as `-Info`, with
-  `A parameter cannot be found that matches parameter name`. Name each option
-  as the installation commands do, and leave out `-Yes` to be asked for
-  consent.
+- `A positional parameter cannot be found that accepts argument`: so that
+  no value is taken for another option and the consent preview always
+  shows, the PowerShell bootstrap now takes each option only by its name. It
+  refuses a value without an option, including the value of a switch written
+  as `-Yes:false` under `powershell.exe -File`, and an option it does not
+  declare. Of PowerShell's common parameters, it refuses
+  `-InformationAction`, which could hide the preview, with
+  `A parameter cannot be found that matches parameter name`, and an
+  `-ErrorAction` value that hides or ignores errors, such as
+  `SilentlyContinue`, with `Cannot validate argument on parameter 'ErrorAction'`.
+  A name that several common parameters share, such as `-Info`, is
+  ambiguous. `-Verbose`, `-Debug` and the other common parameters work as
+  usual. Name each option as the installation commands do, and leave out
+  `-Yes` to be asked for consent.
 - `Cache paths need trusted ownership and access controls.`: on Windows,
   Site Ops now makes you the owner of each cache, project and approved source
   file it creates. In an elevated terminal, earlier releases left the
@@ -1062,7 +1066,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `requires a different Python` or `Site Ops needs Python 3.11 or newer` | v1.0.0b8 | [Python 3.11 or newer](#python-311-or-newer) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
-| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `is incomplete`, `was built by a uv release that this installer does not recognize`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `A parameter cannot be found that matches parameter name`, `Keep: the other uv installation unchanged.`, `stays unchanged because it is not uv 0.13.14`, `Your user PATH is unchanged because adding`, `Another Site Ops installation`, `which an interrupted earlier installation can leave`, `The base system tool`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `is incomplete`, `was built by a uv release that this installer does not recognize`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `A parameter cannot be found that matches parameter name`, `Cannot validate argument on parameter 'ErrorAction'`, `Keep: the other uv installation unchanged.`, `stays unchanged because it is not uv 0.13.14`, `Your user PATH is unchanged because adding`, `Another Site Ops installation`, `which an interrupted earlier installation can leave`, `The base system tool`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |
 | `Azure CLI 2.70.0 or newer is required` or `A required local tool is unavailable` | v1.0.0b7 | [Azure CLI and local tools](#azure-cli-and-local-tools) |
 | `Noninteractive deployment requires --yes` | v1.0.0b7 | [Deployment confirmation](#deployment-confirmation) |

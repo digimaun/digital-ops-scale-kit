@@ -1820,28 +1820,46 @@ try {
     # abbreviation, is refused as binding the options directly refused it. As binding does, a name
     # resolves among the installation's own options first, so -D is -DryRun rather than ambiguous
     # with -Debug, and among the common parameters and their aliases, such as -ea, only after.
+    # Binding refuses a name that several common parameters share, such as -Info.
     $private:named = @{}
     $private:arguments = @()
     $private:given = @{}
     $private:common = @([Management.Automation.Cmdlet]::CommonParameters) + @([Management.Automation.Cmdlet]::OptionalCommonParameters)
     $private:declared = @((Get-Command Install-SiteOps).Parameters.Values)
     $private:groups = @(@($declared | Where-Object { $common -notcontains $_.Name }), @($declared | Where-Object { $common -contains $_.Name }))
+    # An -ErrorAction value that hides or ignores errors is refused, and Suspend serves only workflows.
+    $private:actions = @([Enum]::GetNames([Management.Automation.ActionPreference]) |
+        Where-Object { @('SilentlyContinue', 'Ignore', 'Suspend') -notcontains $_ })
     for ($private:index = 0; $index -lt $args.Count; $index++) {
         $private:parameter = if ($null -ne $args[$index]) { $args[$index].PSObject.Properties['<CommandParameterName>'] }
         if ($parameter) {
             $private:written = [string]$parameter.Value
             $private:option = $written
-            $private:refused = $false
             for ($private:rank = 0; $rank -lt $groups.Count; $rank++) {
                 $private:exact = @($groups[$rank] | Where-Object { $_.Name -eq $written -or $_.Aliases -contains $written })
                 $private:prefixed = @($groups[$rank] | Where-Object { $_.Name.StartsWith($written, [StringComparison]::OrdinalIgnoreCase) })
                 if ($exact.Count) { $option = $exact[0].Name } elseif ($prefixed.Count -eq 1) { $option = $prefixed[0].Name }
                 # A name that matches here, or matches several, is not looked up any further.
-                if ($exact.Count -or $prefixed.Count) { $refused = $rank -eq 1; break }
+                if ($exact.Count -or $prefixed.Count) { break }
             }
-            # The installation takes no common parameter, such as -InformationAction, which could hide
-            # its consent preview. Any name that would select one is refused as binding refuses others.
-            if ($refused) { throw "A parameter cannot be found that matches parameter name '$written'." }
+            # PowerShell writes the consent preview and every outcome as information, which
+            # -InformationAction could hide, so the installation does not take it.
+            if ($option -ceq 'InformationAction') { throw "A parameter cannot be found that matches parameter name '$written'." }
+            $private:next = if ($index + 1 -lt $args.Count -and $null -ne $args[$index + 1]) {
+                $args[$index + 1].PSObject.Properties['<CommandParameterName>']
+            }
+            if ($option -ceq 'ErrorAction' -and $index + 1 -lt $args.Count -and -not $next) {
+                $private:action = $null
+                try {
+                    $action = [Management.Automation.LanguagePrimitives]::ConvertTo($args[$index + 1], [Management.Automation.ActionPreference])
+                } catch { $action = $null }
+                # A value that is not an action at all is left for binding to refuse.
+                if ($null -ne $action -and $actions -notcontains [string]$action) {
+                    throw ("Cannot validate argument on parameter 'ErrorAction'. The argument `"$($args[$index + 1])`" does not " +
+                        "belong to the set `"$($actions -join ',')`" specified by the ValidateSet attribute. Supply an " +
+                        'argument that is in the set and then try the command again.')
+                }
+            }
             if ($given.ContainsKey($option)) {
                 throw "Cannot bind parameter because parameter '$option' is specified more than once."
             }

@@ -354,17 +354,18 @@ class _Listing:
         returned, kind, name = document.get("id"), document.get("type"), document.get("name")
         if not isinstance(returned, str) or not isinstance(kind, str) or not isinstance(name, str):
             raise ArmResourceError("INVALID_OBSERVATION")
-        if ascii_fold(kind) != ascii_fold(definition.parent_type):
-            raise ArmResourceError("TYPE_MISMATCH")
+        # The request was checked, so a response of another resource is the response's fault, as for a read.
         try:
             parse_arm_resource_id(
                 returned, expected_type=definition.parent_type, api_version=definition.parent_api_version,
             )
-        except ArmResourceError as error:
-            raise ArmResourceError("TYPE_MISMATCH" if error.code == "TYPE_MISMATCH" else "INVALID_ID") from None
-        if ascii_fold(returned) != ascii_fold(parent.resource_id):
-            raise ArmResourceError("INVALID_ID")
-        if ascii_fold(name) != ascii_fold(parent.name):
+        except ArmResourceError:
+            raise ArmResourceError("INVALID_OBSERVATION") from None
+        if (
+            ascii_fold(kind) != ascii_fold(definition.parent_type)
+            or ascii_fold(returned) != ascii_fold(parent.resource_id)
+            or ascii_fold(name) != ascii_fold(parent.name)
+        ):
             raise ArmResourceError("INVALID_OBSERVATION")
         return returned
 

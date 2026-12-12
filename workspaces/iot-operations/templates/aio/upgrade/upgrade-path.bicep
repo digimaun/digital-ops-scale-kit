@@ -8,7 +8,12 @@
 //
 // The data is upgrade-paths.yaml: each AIO release in this content with
 // Microsoft's "Upgrade From (AIO)" list for it, and any versions another
-// Microsoft source adds. Both lists are supported sources.
+// Microsoft source adds. Both lists are supported sources. Its oldestSource
+// is the oldest AIO version that aio-upgrade upgrades from. An older GA
+// version needs migrations that only the AIO CLI runs, so the decision
+// refuses it whatever the target, a rerun at that version included, and names
+// the AIO release and AIO CLI version that upgrade it when that release lists
+// the installed version. A table without oldestSource sets no floor.
 //
 // Versions follow Semantic Versioning 2.0.0 (https://semver.org). Precedence
 // compares MAJOR.MINOR.PATCH, then the prerelease identifiers, and ignores
@@ -42,6 +47,7 @@
 //   target version unreadable                 refused
 //   recorded train contradicts installed      refused
 //   target train contradicts its version      refused
+//   installed GA version below oldestSource   refused
 //   installed equals target, known train      unchanged   pass
 //   switch between preview and GA             refused
 //   target older than installed               refused
@@ -69,9 +75,11 @@ func upgradeDecision(installedVersion string, installedTrain string, targetVersi
       ? result('refused', 'The AIO extension records the ${toLower(installedTrain)} train, but the installed AIO ${installedVersion} is a ${channelOf(installedVersion)} version. Make the extension\'s release train match the installed version, then run aio-upgrade again.', '')
       : contradicts(targetVersion, toLower(targetTrain))
         ? result('refused', 'The target AIO ${targetVersion} is a ${channelOf(targetVersion)} version, but the target train is ${toLower(targetTrain)}. Set aioVersion and aioTrain to a matching pair.', '')
-        : isReadableVersion(installedVersion)
-          ? decideFromInstalled(installedVersion, toLower(installedTrain), targetVersion, toLower(targetTrain), rowsOf(paths))
-          : result('unverified', 'aio-upgrade could not read the installed AIO version, so it did not check the upgrade path.', '')
+        : !isReadableVersion(installedVersion)
+          ? result('unverified', 'aio-upgrade could not read the installed AIO version, so it did not check the upgrade path.', '')
+          : isBelowOldestSource(installedVersion, paths)
+            ? refuseOldSource(installedVersion, paths.oldestSource, rowsOf(paths))
+            : decideFromInstalled(installedVersion, toLower(installedTrain), targetVersion, toLower(targetTrain), rowsOf(paths))
 
 @export()
 @description('Returns the target value, or the installed value when the target is empty, as the extension update applies it.')
@@ -168,6 +176,24 @@ func decideFromInstalled(installed string, installedTrain string, target string,
               : lists(rowsFor(rows, target, targetTrain)[0], installed)
                 ? result('supported', '', '')
                 : refusePath(installed, rowsFor(rows, target, targetTrain)[0], nextHop(installed, rows, hopsTo(rows, rowsFor(rows, target, targetTrain)[0].name)))
+
+func isBelowOldestSource(installed string, paths object) bool =>
+  contains(paths, 'oldestSource') && !isPreviewVersion(installed) && compareVersions(installed, paths.oldestSource.version) < 0
+
+// The release that upgrades an older source runs its migrations only through
+// the AIO CLI version that oldestSource names, and only from a version that
+// the release lists.
+func refuseOldSource(installed string, oldest object, rows array) object =>
+  empty(filter(rows, row => row.name == oldest.upgradeWith.release && lists(row, installed)))
+    ? result('refused', 'The instance runs AIO ${installed}, and aio-upgrade supports AIO ${minorOf(oldest.version)} and later. Choose a path at https://aka.ms/aio-versions, then run aio-upgrade.', '')
+    : result(
+        'refused',
+        'The instance runs AIO ${installed}, and aio-upgrade supports AIO ${minorOf(oldest.version)} and later. Upgrade it to AIO release ${oldest.upgradeWith.release} (${filter(rows, row => row.name == oldest.upgradeWith.release)[0].version}) with AIO CLI ${oldest.upgradeWith.aioCli}, which runs the migrations AIO ${minorOf(installed)} needs, then run aio-upgrade.',
+        oldest.upgradeWith.release
+      )
+
+// MAJOR.MINOR of a readable version, such as 1.2 for 1.2.0.
+func minorOf(version string) string => join(take(split(coreOf(version), '.'), 2), '.')
 
 func refusePath(installed string, row object, hop string) object =>
   result(

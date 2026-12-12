@@ -156,7 +156,11 @@ and 2602 are 1.2, 2603 to 2606 are 1.3, 2607 to 2609 are 1.4, and 2610 is
 so an instance on AIO 1.2 upgrades to 2609 before 2610. 2512 and 2602 are
 deprecated, so a successful deploy that selects one shows a warning. A
 downgrade, or a switch between preview and GA, needs an uninstall and
-reinstall. Confirm the current and target AIO releases with the user.
+reinstall. `aio-upgrade` upgrades instances on AIO 1.2 and later. For an
+instance on AIO 1.1, stop and explain that Microsoft's route upgrades it to
+AIO release 2606 with AIO CLI v2.7.0 first, as
+[IoT Operations versions](https://aka.ms/aio-versions) lists. Confirm the
+current and target AIO releases with the user.
 
 `aio-upgrade` checks the path before any change and stops when the target's
 list does not include the installed version. When a release in the content

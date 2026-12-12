@@ -78,7 +78,7 @@ use Scale Kit.
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or set `skipSchemaRegistryRoleAssignment`. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
-| Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. See [upgrade path check](#upgrade-path-check). |
+| Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. Upgrade an instance on AIO 1.1 to AIO release 2606 with the AIO CLI first. See [upgrade path check](#upgrade-path-check). |
 | Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Keep them in the Site's subscription and resource group. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
@@ -161,7 +161,8 @@ See [the default broker](https://learn.microsoft.com/azure/iot-operations/manage
 ### Upgrade path check
 
 ```text
-Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include AIO 1.1.69. Upgrade to AIO release 2606 first.
+Microsoft's supported upgrade list for AIO release 2610 (1.5.45) does not include AIO 1.2.189. Upgrade to AIO release 2609 first.
+The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrade it to AIO release 2606 (1.3.137) with AIO CLI v2.7.0, which runs the migrations AIO 1.1 needs, then run aio-upgrade.
 ```
 
 `aio-upgrade` now checks the upgrade path before it changes anything. It
@@ -169,7 +170,14 @@ stops when the target AIO release does not list the installed AIO version as
 a supported upgrade, or when the change is a downgrade or a switch between
 preview and GA. Upgrade to the AIO release that the message names, then to
 your target. A downgrade or a switch needs an uninstall and a new
-installation. See
+installation.
+
+`aio-upgrade` upgrades instances on AIO 1.2 and later. An instance on AIO
+1.1 needs one time migrations that the AIO CLI runs, so `aio-upgrade` stops
+for it whatever the target, even at its installed version. Upgrade it to AIO
+release 2606 with AIO CLI v2.7.0, as Microsoft's
+[IoT Operations versions](https://aka.ms/aio-versions) page lists, then run
+`aio-upgrade`. See
 [choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
 
 ### Instance resources in the Site's resource group

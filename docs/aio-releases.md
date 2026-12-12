@@ -234,6 +234,7 @@ Microsoft lists, for each AIO version, the versions that can upgrade to it, in t
 
 `aio-upgrade` reads the instance and its default broker at one chosen AIO API version, currently 2026-07-01, and the AIO Arc extension through the instance's custom location, then checks the installed AIO version against that list before any read that the target release selects and before any change. It compares versions by [Semantic Versioning](https://semver.org) precedence, without build metadata. A listed version and a rerun match the exact version, so a build such as `1.4.112+support.1` is not the listed `1.4.112`. It stops in these cases:
 
+- The installed version is a GA version older than AIO 1.2, whatever the target. An AIO 1.1 instance needs the one time migrations that the AIO CLI runs, so the message names AIO release 2606 and AIO CLI v2.7.0, which upgrade it to AIO 1.3.
 - The target's list does not include the installed version. The message names the AIO release to upgrade to first, or says that no AIO release in this workspace offers a path and points to Microsoft's versions page.
 - The target is older than the installed version, because Azure IoT Operations does not support a downgrade.
 - The version change is a switch between preview and GA, in either direction. A version with a prerelease label, such as `1.6.0-preview.60`, is a preview version whatever its release train.
@@ -339,7 +340,7 @@ Release misconfigurations surface at these points:
 | Workspace unit tests | `TestUpdateInstanceDispatch`: parameter parity between callers and the dispatcher | Every CI run |
 | Workspace unit tests | `upgrade-paths.yaml` rows equal the release files, and the upgrade decision for every listed pair | Every CI run |
 | Maintainer check | Release file pins equal Microsoft's release templates at tag `v<aioVersion>` | By hand with `scripts/check-aio-release-pins.py` when adding or changing an AIO release |
-| `aio-upgrade` | The installed AIO version is in the target's upgrade list, with no downgrade and no switch between preview and GA | After the instance and extension reads and before any change, and again before the extension update |
+| `aio-upgrade` | The installed AIO version is AIO 1.2 or later and in the target's upgrade list, with no downgrade and no switch between preview and GA | After the instance and extension reads and before any change, and again before the extension update |
 | Live integration | The AIO extension's `currentVersion`, read from ARM, equals the release's `aioVersion` after installation and after an upgrade | E2E matrix (per cell) |
 
 ## See also

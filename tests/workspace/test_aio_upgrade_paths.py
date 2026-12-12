@@ -120,6 +120,17 @@ def _no_path(release: str, version: str, installed: str) -> str:
             "Choose a path at https://aka.ms/aio-versions.")
 
 
+def _too_old(installed: str) -> str:
+    """The refusal of a GA source older than the table's oldest source, AIO 1.2."""
+    minor = ".".join(installed.split(".")[:2])
+    if minor == "1.1":
+        return (f"The instance runs AIO {installed}, and aio-upgrade supports AIO 1.2 and later. Upgrade it to AIO "
+                f"release 2606 (1.3.137) with AIO CLI v2.7.0, which runs the migrations AIO {minor} needs, then run "
+                "aio-upgrade.")
+    return (f"The instance runs AIO {installed}, and aio-upgrade supports AIO 1.2 and later. Choose a path at "
+            "https://aka.ms/aio-versions, then run aio-upgrade.")
+
+
 def _unchecked_target(version: str, train: str, checked: str, checked_train: str) -> str:
     return (f"update-extensions would apply AIO {version} on the {train} train, but check-upgrade-path checked "
             f"AIO {checked} on the {checked_train} train. Set the AIO target on the Site, or on the "
@@ -186,8 +197,13 @@ def _hops(rows: dict, target: str) -> dict[str, int]:
     return hops
 
 
-def _expected(rows: dict, source: str, source_train: str, name: str) -> tuple[str, str]:
-    """The status and next hop that the design gives a listed target, from the path oracle."""
+def _expected(rows: dict, source: str, source_train: str, name: str, oldest: dict | None = None) -> tuple[str, str]:
+    """The status and next hop that the design gives a listed target, from the path oracle. A GA
+    source older than the table's oldest source is refused first, naming the release that the
+    oldest source names when that release lists the source."""
+    if oldest and _train_for(source) == "stable" and _version_key(source) < _version_key(oldest["version"]):
+        release = oldest["upgradeWith"]["release"]
+        return "refused", release if release in rows and source in _sources(rows[release]) else ""
     row = rows[name]
     if source == row["version"] and source_train == row["train"]:
         return "unchanged", ""
@@ -374,14 +390,11 @@ class TestTable:
 class TestDecision:
     def test_every_status_and_message(self, templates):
         cases = {
-            ("1.1.69", "stable", "1.4.112", "stable"): ("refused", "2606", (
-                "Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include "
-                "AIO 1.1.69. Upgrade to AIO release 2606 first."
-            )),
-            ("1.0.34", "stable", "1.4.112", "stable"): ("refused", "", (
-                "Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include "
-                "AIO 1.0.34, and the AIO releases in this content offer no path from it. "
-                "Choose a path at https://aka.ms/aio-versions."
+            ("1.1.69", "stable", "1.4.112", "stable"): ("refused", "2606", _too_old("1.1.69")),
+            ("1.0.34", "stable", "1.4.112", "stable"): ("refused", "", _too_old("1.0.34")),
+            ("1.2.112", "stable", "1.5.45", "stable"): ("refused", "2609", (
+                "Microsoft's supported upgrade list for AIO release 2610 (1.5.45) does not include "
+                "AIO 1.2.112. Upgrade to AIO release 2609 first."
             )),
             ("1.4.112", "stable", "1.4.73", "stable"): ("refused", "", (
                 "AIO release 2608 (1.4.73) is older than the installed AIO 1.4.112. Azure IoT "
@@ -529,6 +542,8 @@ class TestDecision:
     def test_every_listed_pair_matches_an_independent_oracle(self, templates, paths):
         """Each source the table names, on its own train, against each listed target on its train."""
         rows = (paths or _table())["releases"]
+        oldest = (paths or _table()).get("oldestSource")
+        assert (oldest is None) is (paths is not None)
         trains = {row["version"]: row["train"] for row in rows.values()}
         sources = sorted({row["version"] for row in rows.values()} | {
             version for row in rows.values() for version in _sources(row)
@@ -538,7 +553,7 @@ class TestDecision:
         decisions = _decide(templates, f"pairs-{'fixture' if paths else 'shipped'}", cases, paths)
         for case, decision in zip(cases, decisions, strict=True):
             name = next(key for key, row in rows.items() if (row["version"], row["train"]) == case[2:])
-            assert (decision["status"], decision["nextHop"]) == _expected(rows, case[0], case[1], name), case
+            assert (decision["status"], decision["nextHop"]) == _expected(rows, case[0], case[1], name, oldest), case
 
     def test_the_next_hop_follows_a_path_that_reaches_the_target(self, templates):
         paths = {"releases": {
@@ -892,7 +907,8 @@ class TestBroker:
         pytest.param("1.4.73", None, "1.4.112", "stable", SINGLE_REPLICA, id="supported-move"),
         pytest.param("1.4.112", "1.2.189", "1.4.112", "stable", f"{PENDING} {SINGLE_REPLICA}", id="incomplete-change"),
         pytest.param("1.4.112", None, "1.4.73", "stable", SINGLE_REPLICA, id="before-a-downgrade-refusal"),
-        pytest.param("1.1.69", None, "1.4.112", "stable", SINGLE_REPLICA, id="before-next-hop-advice"),
+        pytest.param("1.2.189", None, "1.5.45", "stable", SINGLE_REPLICA, id="before-next-hop-advice"),
+        pytest.param("1.1.69", None, "1.4.112", "stable", SINGLE_REPLICA, id="before-the-oldest-source-refusal"),
         pytest.param("1.4.112", "1.4.73", "1.4.73", "stable",
                      "An earlier change to AIO 1.4.112 did not complete, and the instance still runs AIO 1.4.73. "
                      f"{SINGLE_REPLICA}", id="replacing-a-pending-request"),
@@ -908,6 +924,7 @@ class TestBroker:
         assert result.returncode != 0
         assert message in result.stderr
         assert "first." not in result.stderr and DOWNGRADE not in result.stderr
+        assert "aio-upgrade supports AIO 1.2 and later" not in result.stderr
         assert not (templates / f"{name}.snapshot.json").exists()
 
     @pytest.mark.parametrize(("requested", "installed", "target", "train", "message"), [
@@ -1180,8 +1197,7 @@ class TestWriter:
         ))
         assert result.returncode != 0
         assert ("An earlier change to AIO 1.4.112 did not complete, and the instance still runs AIO 1.1.69. "
-                "Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include AIO 1.1.69. "
-                "Upgrade to AIO release 2606 first.") in result.stderr
+                f"{_too_old('1.1.69')}") in result.stderr
         assert not (templates / "writer-incomplete.snapshot.json").exists()
 
     def test_an_incomplete_move_to_preview_writes_nothing(self, templates):
@@ -1263,6 +1279,67 @@ class TestWriter:
         versions = {resource["name"]: resource["properties"]["version"] for resource in document["predictedResources"]}
         assert versions["azure-iot-operations-abcde"] == "1.4.112"
         assert document["outputs"]["warnings"] == []
+
+
+class TestOldestSource:
+    """aio-upgrade starts at AIO 1.2. A GA source older than that needs the one time migrations that the
+    AIO CLI runs, so it is refused for every target, a settled rerun at its own version included."""
+
+    @pytest.mark.parametrize("installed", ["1.1.69", "1.1.59"])
+    def test_an_aio_1_1_source_is_refused_for_every_target(self, templates, installed):
+        targets = [(row["version"], row["train"]) for row in _table()["releases"].values()]
+        targets += [("", ""), (installed, "stable"), ("1.4.150", "stable"), ("1.0.34", "stable"),
+                    ("1.6.0-preview.60", "preview")]
+        cases = [(installed, "stable", installed, version, train) for version, train in targets]
+        cases.append((installed, "stable", "", "", ""))
+        decisions = _decide(templates, f"oldest-{installed}", cases, raw=True)
+        for case, decision in zip(cases, decisions, strict=True):
+            assert decision == {
+                "status": "refused", "message": _too_old(installed), "nextHop": "2606", "warnings": [],
+            }, case
+
+    def test_aio_1_2_is_the_oldest_source(self, templates):
+        cases = {
+            ("1.2.112", "stable", "1.2.112", "", ""): "unchanged",
+            ("1.2.112", "stable", "1.2.112", "1.2.112", "stable"): "unchanged",
+            ("1.2.112", "stable", "1.2.112", "1.4.112", "stable"): "supported",
+            ("1.2.112", "stable", "1.2.112", "1.4.150", "stable"): "unverified",
+        }
+        decisions = _decide(templates, "oldest-1.2", list(cases), raw=True)
+        assert [decision["status"] for decision in decisions] == list(cases.values())
+
+    def test_a_preview_source_keeps_the_preview_rules(self, templates):
+        """The floor applies to GA versions. A preview build is never upgraded to GA in place."""
+        decisions = _decide(templates, "oldest-preview", [("1.1.0-preview.5", "preview", "1.4.112", "stable")])
+        assert decisions == [{
+            "status": "refused", "nextHop": "",
+            "message": _move("1.1.0-preview.5", "preview", "AIO release 2609 (1.4.112)", "GA"),
+        }]
+
+    def test_2606_is_the_newest_release_that_lists_a_source_older_than_aio_1_2(self):
+        table = _table()
+        assert table["oldestSource"] == {"version": "1.2.0", "upgradeWith": {"release": "2606", "aioCli": "v2.7.0"}}
+        older = [name for name, row in table["releases"].items()
+                 if any(_version_key(source) < _version_key("1.2.0") for source in _sources(row))]
+        assert max(older, key=lambda name: _version_key(table["releases"][name]["version"])) == "2606"
+        assert {"1.1.69", "1.1.59"} <= set(_sources(table["releases"]["2606"]))
+
+    @pytest.mark.parametrize("target", [{}, {"aioVersion": "1.1.69", "aioTrain": "stable"}],
+                             ids=["empty-target", "same-version"])
+    def test_the_check_and_the_writer_refuse_a_settled_aio_1_1_rerun(self, templates, target):
+        name = f"oldest-check-{len(target)}"
+        result = _snapshot(templates, name, CHECK, {
+            "aio": _writer("1.1.69")["aio"], "identity": IDENTITY, "broker": REPLICATED,
+            "aioVersion": target.get("aioVersion", ""), "aioTrain": target.get("aioTrain", ""),
+        })
+        assert result.returncode != 0
+        assert _too_old("1.1.69") in " ".join(result.stderr.split())
+        assert not (templates / f"{name}.snapshot.json").exists()
+        name = f"oldest-writer-{len(target)}"
+        result = _snapshot(templates, name, TestWriter.TEMPLATE, _writer("1.1.69", **target))
+        assert result.returncode != 0
+        assert _too_old("1.1.69") in " ".join(result.stderr.split())
+        assert not (templates / f"{name}.snapshot.json").exists()
 
 
 def test_the_early_check_and_the_writer_decide_from_the_same_versions(templates, workspace):

@@ -65,7 +65,7 @@ the instance's own in the Site's subscription and resource group. The message na
 in this workspace offers a path, for example:
 
 ```text
-Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include AIO 1.1.69. Upgrade to AIO release 2606 first.
+Microsoft's supported upgrade list for AIO release 2610 (1.5.45) does not include AIO 1.2.189. Upgrade to AIO release 2609 first.
 ```
 
 Upgrade to the AIO release that the message names, then to your target.
@@ -83,6 +83,18 @@ that starts `update-extensions would apply AIO`. Set the AIO target on the
 Site, or on the `check-upgrade-path` step in custom content. To target an extension version or release train other than the
 AIO release's, see
 [Pin an extension version or train](../../../../docs/aio-releases.md#pin-an-extension-version-or-train).
+
+`aio-upgrade` upgrades instances on AIO 1.2 and later. An instance on AIO
+1.1 needs one time migrations that the AIO CLI runs, so the check stops for
+it whatever the target, even a rerun at its installed version:
+
+```text
+The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrade it to AIO release 2606 (1.3.137) with AIO CLI v2.7.0, which runs the migrations AIO 1.1 needs, then run aio-upgrade.
+```
+
+Upgrade such an instance to AIO release 2606 with the AIO CLI version that
+Microsoft's [IoT Operations versions](https://aka.ms/aio-versions) page
+lists for it, then run `aio-upgrade` to your target.
 
 The check compares full resource IDs as ARM does, so IDs that differ only in
 letter case name the same resource. A resource URL, or an ID with a query

@@ -80,12 +80,18 @@ identity signed in to Azure CLI, needs Contributor and Role Based Access
 Control Administrator at the deployment scope, the cluster's resource
 group, with a condition that allows only the roles the content assigns.
 Owner also works. Mention this once, with a link to
-[Assign Azure roles](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#3-assign-azure-roles),
-which lists the roles and the condition. With v1.0.0b7, link the role setup
+[Assign Azure roles](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#assign-azure-roles),
+which lists the roles and the condition. With v1.0.0b8 and later, a user
+whose identity cannot assign roles can add
+`--input skipAllRoleAssignments=true` and have an administrator grant the
+roles, as
+[deploy without role assignment rights](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows. With v1.0.0b7, link the role setup
 in
 [that release's CI/CD setup guide](https://github.com/Azure/digital-ops-scale-kit/blob/v1.0.0b7/docs/ci-cd-setup.md#3-assign-azure-roles)
 instead, because its `aio-install` also assigns Contributor on the schema
-registry. Site Ops does not check these roles before the deployment starts.
+registry and has no skip. Site Ops does not check these roles before the
+deployment starts.
 
 ## 3. Choose an approved source and release
 

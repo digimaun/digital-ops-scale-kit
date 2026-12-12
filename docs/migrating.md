@@ -75,8 +75,10 @@ use Scale Kit.
 | If you... | Do this |
 |---|---|
 | Use Site Ops in any way | Install the v1.0.0b8 engine, and take workspace content, Azure Pipelines templates and helper scripts from the same release. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
+| Return to v1.0.0b7 with a Site that lists `requiredFeatures` | Use the v1.0.0b8 engine and content, or remove the field and the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
-| Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or set `skipSchemaRegistryRoleAssignment`. See [schema registry role](#schema-registry-role). |
+| Set `skipRoleAssignments` | Rename it `skipKeyVaultRoleAssignments`, and when it is `true`, add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`. The old name still works. See [Key Vault role skip](#key-vault-role-skip). |
+| Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
 | Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. See [upgrade path check](#upgrade-path-check). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
@@ -98,6 +100,17 @@ naming `requiredFeatures`, or with
 `type must be string, boolean or azureResourceId`. Take the Azure Pipelines
 templates and their helper scripts, such as
 `scripts/render-siteops-output.py`, from the same release.
+
+```text
+Site 'plant-a' has unknown top-level key(s): `requiredFeatures`.
+Use a supported field in the correct container. Put operator metadata in labels or properties.
+```
+
+A Site that lists `requiredFeatures` needs the v1.0.0b8 engine. v1.0.0b7
+refuses it with the messages above, or with `has unknown spec key(s)` for a
+Site in the `metadata` and `spec` shape. The advice about operator metadata
+does not apply. Keep the field and use the v1.0.0b8 engine and content. To
+return to v1.0.0b7, remove the field and the settings that need it.
 
 ### Unknown step fields and types
 
@@ -121,19 +134,46 @@ or `when`, applies it for the first time, so review the plan before you
 deploy. If the content was written for a newer Site Ops engine, install that
 engine.
 
+### Key Vault role skip
+
+```text
+sites/plant-a.yaml sets parameters.skipRoleAssignments, renamed parameters.skipKeyVaultRoleAssignments. The old name still works. Use the new name, and add aio.role-assignment-control/v1 to the Site's requiredFeatures.
+Site 'plant-a' sets parameters.skipKeyVaultRoleAssignments, which needs aio.role-assignment-control/v1. Add aio.role-assignment-control/v1 to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site.
+Set skipKeyVaultRoleAssignments or skipRoleAssignments, not both with different values.
+```
+
+Deprecated, with the old name still working: `skipRoleAssignments` is now
+`skipKeyVaultRoleAssignments`. A Site that sets the old name keeps its
+meaning, and each selected Site warns once on `validate`, `plan` and
+`deploy` with
+[`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed),
+without changing the status or exit code.
+
+Rename it in the file that the warning names. When the value is `true`, also
+add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`, or
+validation refuses the Site with
+[`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared),
+the second message above. A file that sets both names is refused with
+[`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict). If
+both names reach the template with different values, such as one from a step
+parameter file, the deployment fails with the third message. Keep one name.
+
 ### Schema registry role
 
 `aio-install` now gives the AIO extension the Azure Device Registry
 Administrator role (`12675fd7-7f59-493f-9201-f7944860a2f1`) on the schema
 registry, instead of Contributor. If a condition limits the roles your
 deployment identity can assign, allow this role, as
-[Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) shows.
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) shows.
 
 To manage the role yourself, set
-`parameters.skipSchemaRegistryRoleAssignment: true` on the Site, or pass
-`--input skipSchemaRegistryRoleAssignment=true`. Set it also when
-`aio-install` fails with `RoleAssignmentExists`, which means the extension
-already has this role under another assignment.
+`parameters.skipSchemaRegistryRoleAssignments: true` on the Site and add
+`aio.role-assignment-control/v1` to its `requiredFeatures`, or pass
+`--input skipSchemaRegistryRoleAssignments=true`, which adds the feature.
+Without the feature, validation refuses the Site with
+[`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
+Set it also when `aio-install` fails with `RoleAssignmentExists`, which
+means the extension already has this role under another assignment.
 
 An existing instance keeps Contributor. To replace it with the narrower
 role, see the
@@ -296,9 +336,10 @@ These need action only in uncommon cases.
   Read the exit code and `status`, not whether stdout is empty.
 - `which its release declaration does not list`: if you build your own
   packages, the producer now records each feature the content uses, such as
-  `typed-input-maps/v1` and `step-reports/v1`. A release declaration must
-  list them in `requiredFeatures`, and the release build names a missing one
-  before it compiles any template. See
+  `typed-input-maps/v1`, `step-reports/v1` and, for content with
+  `contracts/content-interface.yaml`, `content-interface/v1`. A release
+  declaration must list them in `requiredFeatures`, and the release build
+  names a missing one before it compiles any template. See
   [workspace packages](workspace-packages.md#build-workspaces-declared-by-a-release).
 - `may have reached Azure, and Azure could not confirm whether it exists`:
   when a deployment submission fails with a transient error, Site Ops now
@@ -329,6 +370,17 @@ These need action only in uncommon cases.
   a pin now suggests
   `siteops --approved-source NAME project pin DIRECTORY --release RELEASE`.
   Its code stays `project.pin-missing`.
+- `A field that a newer Site Ops engine added needs that engine.`: a Site that
+  `content.unknown-field` refuses now gets this guidance first, as a Manifest
+  already did, followed by
+  `Otherwise, put operator metadata in labels or properties.` The code stays
+  `content.unknown-field`. Match the code rather than the text.
+- `Warning (3 Sites):`: a plain `plan`, and the plan that `deploy` asks you to
+  confirm, now list the warnings logged while the plan is prepared under
+  `Diagnostics:`, rather than on stderr. A warning that several Sites share
+  is shown once, with the number of Sites. With `--output json` or output
+  redaction on, the warnings stay on stderr, and the JSON result counts each
+  Site.
 
 ## To v1.0.0b7
 
@@ -989,9 +1041,10 @@ Find text from the message in the first column, then follow the link.
 
 | Message contains | Release | See |
 |---|---|---|
-| `This package requires unsupported Site Ops features.`, or `has unknown top-level key(s)` naming `requiredFeatures` | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
+| `This package requires unsupported Site Ops features.`, or `has unknown top-level key(s)` or `has unknown spec key(s)` naming `requiredFeatures` | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
 | `has unknown step`, `has unsupported type` or `to text, one of:` | v1.0.0b8 | [Unknown step fields and types](#unknown-step-fields-and-types) |
 | `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [Schema registry role](#schema-registry-role) |
+| `renamed parameters.skipKeyVaultRoleAssignments`, `which needs aio.role-assignment-control/v1` or `Set skipKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Key Vault role skip](#key-vault-role-skip) |
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |
 | `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |

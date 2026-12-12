@@ -89,6 +89,10 @@ on:
         description: "Source AIO scenario only: Stable,Disabled. Disabled requires explicit tests limited to aio-install,enable-secretsync,sync-secrets,aio-upgrade."
         type: string
         default: "Stable"
+      role-assignment-modes:
+        description: "Source AIO scenario only: managed, skip-all or storage-existing, one per run. skip-all needs secret-sync-modes=enabled and storage-existing needs disabled, each with one AIO release, opcua-modes=Stable and empty tests."
+        type: string
+        default: "managed"
       tests:
         description: "Subset of integration test files to run, comma-separated. Each value maps to one tests/integration/test_<value>_manifest.py file and narrows which manifest gets deployed onto the cluster. Empty = run all. Valid values: aio-install, enable-secretsync, sync-secrets, opc-ua-solution, dataflow-sample, aio-resources, resource-set-samples, aio-upgrade. Useful for demos and focused debugging when paired with keep-cluster-alive-minutes."
         type: string
@@ -316,6 +320,7 @@ jobs:
       published-journey: ${{ steps.v.outputs.published_journey }}
       secret-sync-steps: ${{ steps.v.outputs.secret_sync_steps }}
       candidate-mode: ${{ steps.v.outputs.candidate_mode }}
+      role-assignment-mode: ${{ steps.v.outputs.role_assignment_mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -341,6 +346,7 @@ jobs:
           INPUT_UPGRADE_FIRST_HOP: "${{ inputs.upgrade-first-hop }}"
           INPUT_SECRET_SYNC_MODES: "${{ inputs.secret-sync-modes }}"
           INPUT_OPCUA_MODES: "${{ inputs.opcua-modes }}"
+          INPUT_ROLE_ASSIGNMENT_MODES: "${{ inputs.role-assignment-modes }}"
           INPUT_TESTS: "${{ inputs.tests }}"
           INPUT_PUBLISHED_RELEASE: "${{ inputs.published-release }}"
           INPUT_PUBLISHED_SOURCE_SHA: "${{ inputs.published-source-sha }}"
@@ -491,6 +497,32 @@ jobs:
           # deployed onto the cluster (e.g. `aio-install,secretsync` keeps
           # OPC UA off the cluster for a focused demo session).
           tests_in = [s.strip() for s in os.environ["INPUT_TESTS"].split(",") if s.strip()]
+          # A role assignment mode other than managed fixes its Secret Sync mode
+          # and its tests, so one run checks one mode, with checkout content.
+          role_modes = list(dict.fromkeys(
+              mode.strip()
+              for mode in (os.environ.get("INPUT_ROLE_ASSIGNMENT_MODES") or "managed").split(",")
+              if mode.strip()
+          ))
+          if len(role_modes) != 1 or role_modes[0] not in {"managed", "skip-all", "storage-existing"}:
+              sys.exit("role-assignment-modes must select one of managed, skip-all or storage-existing.")
+          role_mode = role_modes[0]
+          if role_mode != "managed":
+              role_secret_sync = "enabled" if role_mode == "skip-all" else "disabled"
+              if (
+                  published_mode or os.environ["INPUT_CANDIDATE_SET"] == "true" or upgrade_to
+                  or len(rs) != 1 or opcua_modes != ["Stable"] or tests_in
+                  or secret_sync_modes != [role_secret_sync]
+              ):
+                  sys.exit(
+                      f"role-assignment-modes={role_mode} needs secret-sync-modes={role_secret_sync}, "
+                      "one AIO release, opcua-modes=Stable and empty tests, without upgrade-to, "
+                      "published-release or candidate."
+                  )
+              tests_in = (
+                  ["aio-install", "enable-secretsync", "sync-secrets", "opc-ua-solution"]
+                  if role_mode == "skip-all" else ["aio-install"]
+              )
           # Map of test phase -> integration test file. The convention
           # `<phase>` -> `tests/integration/test_<phase_underscored>_manifest.py`
           # is enforced by the integration suite layout. Keep this list in
@@ -552,6 +584,9 @@ jobs:
               pytest_paths = "tests/integration/"
           selected_tests = set(tests_in) if tests_in else set(test_map)
           isolate_dataflow_sample = profile_heavy.issubset(selected_tests)
+          # The mode's own module grants what the later modules need, so it runs first.
+          if role_mode != "managed":
+              pytest_paths = f"tests/integration/test_role_assignment_modes.py {pytest_paths}"
           if "disabled" in secret_sync_modes and not published_mode:
               secret_sync_tests = {"enable-secretsync", "sync-secrets"}
               if not tests_in or secret_sync_tests.intersection(tests_in):
@@ -621,6 +656,7 @@ jobs:
           print(f"published_mode={'true' if published_mode or candidate_mode else 'false'}")
           print(f"published_journey={'guided' if candidate_mode else published_journey}")
           print(f"candidate_mode={'true' if candidate_mode else 'false'}")
+          print(f"role_assignment_mode={role_mode}")
           print(f"published_release={published_release}")
           # Secret Sync steps that the selected content gates. This checkout and
           # releases after v1.0.0b7 add the prerequisite guard. Published
@@ -747,7 +783,7 @@ jobs:
           print(f"Site cases use {mode} resource groups.")
 
   e2e:
-    name: ${{ needs.prep.outputs.candidate-mode == 'true' && format('Site case ({0})', fromJSON('{"disabled":"site-aio","enabled":"site-combined","existing":"site-existing-secretsync"}')[matrix.secret-sync-mode]) || format('e2e ({0}, {1}{2})', matrix.aio-release, matrix.secret-sync-mode, matrix.opcua-mode == 'Disabled' && ', OPC UA Disabled' || '') }}
+    name: ${{ needs.prep.outputs.candidate-mode == 'true' && format('Site case ({0})', fromJSON('{"disabled":"site-aio","enabled":"site-combined","existing":"site-existing-secretsync"}')[matrix.secret-sync-mode]) || format('e2e ({0}, {1}{2}{3})', matrix.aio-release, matrix.secret-sync-mode, matrix.opcua-mode == 'Disabled' && ', OPC UA Disabled' || '', (needs.prep.outputs.role-assignment-mode == 'skip-all' || needs.prep.outputs.role-assignment-mode == 'storage-existing') && format(', roles {0}', needs.prep.outputs.role-assignment-mode) || '') }}
     needs: [prep, site-groups]
     if: ${{ !cancelled() && needs.prep.result == 'success' && needs.site-groups.result == 'success' }}
     runs-on: ubuntu-latest
@@ -788,6 +824,8 @@ jobs:
       E2E_SECRET_SYNC_STEPS: ${{ needs.prep.outputs.secret-sync-steps }}
       CANDIDATE_MODE: ${{ needs.prep.outputs.candidate-mode }}
       E2E_OPCUA_MODE: ${{ matrix.opcua-mode }}
+      # Read by the Site renderer and the integration tests. One mode serves every cell of a run.
+      E2E_ROLE_ASSIGNMENT_MODE: ${{ needs.prep.outputs.role-assignment-mode }}
       DEBUG_USER_OID: ${{ secrets.DEBUG_USER_OID }}
       FLEET_CANDIDATE: ${{ inputs.candidate }}
       FLEET_RUN_ID: ${{ github.run_id }}
@@ -1960,7 +1998,7 @@ jobs:
           install-dev: "true"
 
       - name: Render E2E site
-        if: needs.prep.outputs.published-mode != 'true'
+        if: needs.prep.outputs.published-mode != 'true' && env.E2E_ROLE_ASSIGNMENT_MODE != 'skip-all'
         shell: bash scripts/run-before-teardown.sh {0}
         env:
           E2E_SITE_NAME: ${{ steps.names.outputs.site_name }}
@@ -1982,6 +2020,43 @@ jobs:
           echo "::group::Rendered site (identifying values masked)"
           sed -E 's/^([[:space:]]*(subscription|resourceGroup|location|clusterName)):.*/\1: <masked>/' \
             "$RUNNER_TEMP/e2e-sites/${E2E_SITE_NAME}.yaml"
+          echo "::endgroup::"
+
+      # The skip-all cell deploys the Site that guided inputs save, so the cell
+      # also proves that the saved Site lists the feature its skip needs. The
+      # cluster ID lets Site Ops read the workload identity facts that Secret Sync needs.
+      - name: Save the guided Site without role assignments
+        if: needs.prep.outputs.published-mode != 'true' && env.E2E_ROLE_ASSIGNMENT_MODE == 'skip-all'
+        shell: bash scripts/run-before-teardown.sh {0}
+        env:
+          E2E_SITE_NAME: ${{ steps.names.outputs.site_name }}
+          E2E_SUBSCRIPTION: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          E2E_RESOURCE_GROUP: ${{ steps.names.outputs.rg }}
+          E2E_CLUSTER_NAME: ${{ steps.names.outputs.cluster }}
+          E2E_AIO_RELEASE: ${{ matrix.aio-release }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cluster_id="/subscriptions/$E2E_SUBSCRIPTION/resourceGroups/$E2E_RESOURCE_GROUP/providers/Microsoft.Kubernetes/connectedClusters/$E2E_CLUSTER_NAME"
+          echo "::add-mask::$cluster_id"
+          mkdir -p "$RUNNER_TEMP/e2e-sites"
+          site="$RUNNER_TEMP/e2e-sites/$E2E_SITE_NAME.yaml"
+          if ! siteops -w workspaces/iot-operations inputs aio-install \
+            --input "siteName=$E2E_SITE_NAME" \
+            --input "cluster=$cluster_id" \
+            --input environment=e2e --input country=US \
+            --input "aioRelease=$E2E_AIO_RELEASE" \
+            --input brokerMemoryProfile=Low \
+            --input enableSecretSync=true \
+            --input skipAllRoleAssignments=true \
+            --read-resources \
+            --save-site "$site" \
+            > "$RUNNER_TEMP/e2e-guided-site.out" 2> "$RUNNER_TEMP/e2e-guided-site.err"; then
+            echo "::error::The guided Site without role assignments could not be saved."
+            exit 1
+          fi
+          echo "::group::Saved Site (identifying values masked)"
+          sed -E 's/^([[:space:]]*(subscription|resourceGroup|location|clusterName)):.*/\1: <masked>/' "$site"
           echo "::endgroup::"
 
       - name: Run E2E integration tests
@@ -3134,6 +3209,126 @@ jobs:
           if-no-files-found: error
           overwrite: false
           retention-days: 30
+
+  # A Site that lists the role control feature must not deploy through content
+  # that cannot honor its skip. Without a cluster or an Azure sign-in, v1.0.0b7,
+  # the last release before the feature, receives the Site that guided inputs
+  # save with the run's role skip, and must refuse it before any operation.
+  # The job installs the official release, so it runs from a fork too.
+  role-rollback:
+    name: Refuse a Site with a role skip on v1.0.0b7
+    needs: prep
+    if: ${{ !cancelled() && needs.prep.result == 'success' && (needs.prep.outputs.role-assignment-mode == 'skip-all' || needs.prep.outputs.role-assignment-mode == 'storage-existing') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      ROLLBACK_REPOSITORY: Azure/digital-ops-scale-kit
+      ROLLBACK_RELEASE: v1.0.0b7
+      ROLLBACK_SOURCE_SHA: 19c8fefb1080f89eba31325449c77c4f00f93890
+      E2E_ROLE_ASSIGNMENT_MODE: ${{ needs.prep.outputs.role-assignment-mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-siteops
+
+      - name: Save a Site with the run's role skip
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          case "$E2E_ROLE_ASSIGNMENT_MODE" in
+            skip-all) skip=skipAllRoleAssignments ;;
+            storage-existing) skip=skipStorageRoleAssignments ;;
+            *) echo "::error::Unexpected role assignment mode."; exit 1 ;;
+          esac
+          mkdir "$RUNNER_TEMP/rollback"
+          if ! siteops -w workspaces/iot-operations inputs aio-install \
+            --input siteName=rollback-check \
+            --input subscription=00000000-0000-0000-0000-000000000000 \
+            --input resourceGroup=rg-rollback-check --input location=eastus2 \
+            --input clusterName=arc-rollback-check --input aioRelease=2609 \
+            --input "$skip=true" \
+            --save-site "$RUNNER_TEMP/rollback/rollback-check.yaml" > /dev/null; then
+            echo "::error::The Site with the role skip could not be saved."
+            exit 1
+          fi
+
+      - uses: ./.github/actions/setup-published-siteops
+        with:
+          repository: ${{ env.ROLLBACK_REPOSITORY }}
+          release: ${{ env.ROLLBACK_RELEASE }}
+          source-sha: ${{ env.ROLLBACK_SOURCE_SHA }}
+          official-baseline: "true"
+          github-token: ${{ github.token }}
+          state: ${{ runner.temp }}/rollback-siteops
+
+      # The configured Site and the Site file are the two routes an operator
+      # uses with a saved Site. Each result stays in a private runner file.
+      - name: Refuse the Site on v1.0.0b7
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ "$(siteops --version)" != "siteops $SITEOPS_E2E_ENGINE_VERSION" ]]; then
+            echo "::error::The published v1.0.0b7 engine is not the one on PATH."
+            exit 1
+          fi
+          project="$RUNNER_TEMP/rollback-project"
+          export SITEOPS_CACHE_DIR="$RUNNER_TEMP/rollback-cache" GH_CONFIG_DIR="$RUNNER_TEMP/rollback-gh"
+          mkdir "$project" "$GH_CONFIG_DIR"
+          unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+          trust=(--trust-policy "$SITEOPS_E2E_POLICY" --trusted-root "$SITEOPS_E2E_TRUSTED_ROOT")
+          if ! siteops "${trust[@]}" project pin "$project" \
+            --source "github:$ROLLBACK_REPOSITORY" --release "$ROLLBACK_RELEASE" \
+            --release-workspace workspaces/iot-operations \
+            > "$RUNNER_TEMP/rollback-pin.log" 2>&1; then
+            echo "::error::The v1.0.0b7 workspace could not be pinned."
+            exit 1
+          fi
+          mkdir "$project/sites"
+          cp "$RUNNER_TEMP/rollback/rollback-check.yaml" "$project/sites/"
+          attempt() {
+            local route=$1 status=0
+            shift
+            siteops --project "$project" "${trust[@]}" "$@" --output json \
+              > "$RUNNER_TEMP/rollback-$route.json" 2> "$RUNNER_TEMP/rollback-$route.err" || status=$?
+            echo "$status" > "$RUNNER_TEMP/rollback-$route.exit"
+          }
+          attempt plan plan aio-install --describe --offline-content -l name=rollback-check
+          attempt deploy deploy aio-install --yes --offline-content -l name=rollback-check
+          attempt site-file deploy aio-install --yes --offline-content \
+            --site-file "$RUNNER_TEMP/rollback/rollback-check.yaml"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          for route in ("plan", "deploy", "site-file"):
+              try:
+                  status = int((root / f"rollback-{route}.exit").read_text(encoding="utf-8"))
+                  result = json.loads((root / f"rollback-{route}.json").read_text(encoding="utf-8"))
+                  codes = {item["code"] for item in result["diagnostics"]}
+                  summary = result["summary"]
+                  operations = summary.get("operationCount", 0) + summary.get("operations", {}).get("total", 0)
+              except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                  raise SystemExit(f"v1.0.0b7 gave no readable result on the {route} route.") from None
+              if (
+                  status != 1
+                  or result.get("engine", {}).get("version") != os.environ["SITEOPS_E2E_ENGINE_VERSION"]
+                  or result.get("status") != "invalid"
+                  or "content.unknown-field" not in codes
+                  or operations != 0
+                  or result.get("sites")
+              ):
+                  raise SystemExit(f"v1.0.0b7 did not refuse the Site on the {route} route before any operation.")
+          print("v1.0.0b7 refused the Site on the configured and Site file routes before any operation.")
+          PY
 
   acceptance:
     name: Release acceptance result

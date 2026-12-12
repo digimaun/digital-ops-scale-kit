@@ -850,7 +850,7 @@ def test_two_named_resources_bind_independently_without_forcing_same_group(tmp_p
         contract.bind(inline=[
             "enableSecretSync=true", f"cluster={cluster_id}", f"existingVault={conflicting}",
         ])
-    with pytest.raises(ValueError, match="inactive"):
+    with pytest.raises(ValueError, match="applies only when 'enableSecretSync' is true"):
         contract.bind(inline=[f"cluster={cluster_id}", f"existingVault={vault_id}"])
 
 
@@ -1904,9 +1904,9 @@ def test_inactive_string_map_rejects_explicit_answers_including_an_empty_map(tmp
     )
     assert "settings" not in contract.resolve().parameters
     for number, text in enumerate(("  settings: {}\n", '  settings:\n    "k": "v"\n')):
-        with pytest.raises(GuidedInputError, match="Input 'settings' was supplied while its condition is inactive."):
+        with pytest.raises(GuidedInputError, match="Input 'settings' applies only when 'enabled' is true. Remove it, or set 'enabled' to true."):
             contract.resolve(values_file=_map_answers(tmp_path, text, name=f"inactive-{number}.yaml"))
-    with pytest.raises(GuidedInputError, match="Input 'settings' was supplied while its condition is inactive."):
+    with pytest.raises(GuidedInputError, match="Input 'settings' applies only when 'enabled' is true. Remove it, or set 'enabled' to true."):
         contract.resolve(inline=["settings=k=v"])
     assert contract.resolve(inline=["enabled=true"]).parameters == {}
     assert contract.resolve(inline=["enabled=true", "settings=k=v"]).parameters == {"settings": {"k": "v"}}

@@ -27,6 +27,99 @@ ADO deployment pipelines.
 2. GitHub repository with Actions enabled **or** Azure DevOps project with Pipelines enabled
 3. Microsoft Entra application for OIDC or Workload Identity Federation
 
+## Azure roles
+
+The identity that deploys needs the same Azure roles on every route: your
+own sign-in for a local deployment, the GitHub Actions application, or the
+Azure DevOps service connection. The examples assign them to `$APP_ID`,
+the application that [Create a Microsoft Entra application](#1-create-a-microsoft-entra-application)
+creates. For another identity, pass its client ID or object ID.
+
+### Assign Azure roles
+
+Give the deployment identity Contributor at the narrowest scope that covers what it deploys, usually the Site resource groups. A step at subscription scope, such as a global Edge Site, needs Contributor on the subscription. Contributor alone is enough when the manifests you deploy create no role assignments:
+
+```bash
+az role assignment create \
+  --assignee $APP_ID \
+  --role "Contributor" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group>
+```
+
+**For AIO deployments:** the content assigns roles to the managed identities it uses, so the deployment identity also needs Role Based Access Control Administrator at the same scope. Add a condition that lets it assign and remove only these roles, and only for service principals:
+
+| Role | ID | Assigned by |
+| ---- | -- | ----------- |
+| Storage Blob Data Contributor | `ba92f5b4-2d11-453d-a403-e96b0029c9fe` | `aio-install`, to the schema registry on its storage container |
+| Azure Device Registry Administrator | `12675fd7-7f59-493f-9201-f7944860a2f1` | `aio-install`, to the AIO extension on the schema registry |
+| Key Vault Secrets User | `4633458b-17de-408a-b874-0445c86b69e6` | Secret Sync, to its managed identity on the Key Vault |
+| Key Vault Reader | `21090545-7ca7-4776-b22c-e363652d74d2` | Secret Sync, to its managed identity on the Key Vault |
+
+The OPC UA solution sample also assigns Azure Event Hubs Data Sender (`2b629674-e913-4c01-ae53-ef4638d8f975`) to the AIO extension, unless you set `createRoleAssignment: false` or `skipAllRoleAssignments: true`. Add that ID to both role lists in the condition when you deploy the sample.
+
+```bash
+az role assignment create \
+  --assignee $APP_ID \
+  --role "Role Based Access Control Administrator" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group> \
+  --condition $'((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/write\'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe, 12675fd7-7f59-493f-9201-f7944860a2f1, 4633458b-17de-408a-b874-0445c86b69e6, 21090545-7ca7-4776-b22c-e363652d74d2} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'})) AND ((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/delete\'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe, 12675fd7-7f59-493f-9201-f7944860a2f1, 4633458b-17de-408a-b874-0445c86b69e6, 21090545-7ca7-4776-b22c-e363652d74d2} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'}))' \
+  --condition-version "2.0"
+```
+
+The condition follows Microsoft's [example that constrains roles and principal types](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-principal-types). When Secret Sync uses an existing Key Vault in another resource group, the deployment creates its role assignments through a deployment in that resource group. Grant Contributor and the same constrained role on that resource group too, or assign the two Key Vault roles yourself and set `skipKeyVaultRoleAssignments: true`. Likewise, to assign Azure Device Registry Administrator on the schema registry yourself, set `skipSchemaRegistryRoleAssignments: true`, and to assign Storage Blob Data Contributor on the registry's container yourself, set `skipStorageRoleAssignments: true`. A Site that sets a skip to `true` lists the feature it needs, as the next section shows.
+
+### Deploy without role assignment rights
+
+A deployment identity with Contributor alone can install AIO and enable Secret Sync when the Site skips every role assignment. Set `skipAllRoleAssignments: true` in the Site's parameters, and list the feature that the skip needs:
+
+```yaml
+requiredFeatures: [aio.role-assignment-control/v1]
+parameters:
+  skipAllRoleAssignments: true
+```
+
+With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs --save-site` then writes the Site with the feature. Content without the skips, such as v1.0.0b7, refuses a Site that lists the feature instead of creating the grants. Validation refuses a Site that sets a skip to `true` without the feature, with [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
+
+To skip one grant, such as one that already exists under another name, set its own skip instead: `skipStorageRoleAssignments`, `skipSchemaRegistryRoleAssignments` or `skipKeyVaultRoleAssignments`. Each needs the same feature. `skipRoleAssignments`, the earlier name of `skipKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
+
+Installation does not wait for the grants. They are used only when AIO writes schemas and Secret Sync reads secrets, so an administrator grants each role after the deployment and before you add a workload:
+
+| Role | Principal | Scope |
+| ---- | --------- | ----- |
+| Storage Blob Data Contributor | The schema registry's identity | The schema registry's storage container |
+| Azure Device Registry Administrator | The AIO extension's identity | The schema registry |
+| Key Vault Secrets User and Key Vault Reader | The Secret Sync managed identity | The Key Vault, only with Secret Sync |
+| Azure Event Hubs Data Sender | The AIO extension's identity | The OPC UA solution sample's Event Hubs namespace, only with that sample |
+
+Look up each principal and scope:
+
+```bash
+# The schema registry's identity and the container that it uses. The registry is named <site>-sr unless the Site sets schemaRegistryName
+az resource show --resource-type Microsoft.DeviceRegistry/schemaRegistries --resource-group "<resource-group>" --name "<schema-registry>" --query "{principalId: identity.principalId, registry: id, container: properties.storageAccountContainerUrl}"
+# The storage account named in that container URL
+az storage account show --resource-group "<resource-group>" --name "<storage-account>" --query id -o tsv
+# The AIO extension's identity
+az k8s-extension list --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --query "[?extensionType=='microsoft.iotoperations'].identity.principalId" -o tsv
+# The Secret Sync managed identity, named mi-aio-... unless the Site sets managedIdentityName
+az identity list --resource-group "<resource-group>" --query "[?starts_with(name, 'mi-aio-')].{name: name, principalId: principalId}"
+# The Key Vault that Secret Sync created, named kvaio... unless the Site sets keyVaultName.
+# With existingKeyVaultResourceId, that ID is the scope.
+az keyvault list --resource-group "<resource-group>" --query "[?starts_with(name, 'kvaio')].id" -o tsv
+# The OPC UA solution sample's Event Hubs namespace, named aio-eh-... unless the Site sets eventHubName
+az eventhubs namespace list --resource-group "<resource-group>" --query "[?starts_with(name, 'aio-eh-')].id" -o tsv
+```
+
+Grant each role with its ID from the table in [Assign Azure roles](#assign-azure-roles), or the sample's Azure Event Hubs Data Sender ID below it. The container's scope is `<storage-account-ID>/blobServices/default/containers/<container>`. Then confirm the grants:
+
+```bash
+az role assignment create --assignee-object-id "<principal-ID>" --assignee-principal-type ServicePrincipal --role "<role-ID>" --scope "<scope>"
+az role assignment list --assignee "<principal-ID>" --scope "<scope>" --query "[].roleDefinitionName" -o tsv
+```
+
+A new grant can take several minutes to take effect. Then observe AIO readiness, as the [`aio-install` guide](../workspaces/iot-operations/manifests/aio-install/README.md) describes, before you add a workload.
+
+A skip leaves grants made earlier in place, because Site Ops deletes nothing. If you later deploy without the skip, the content's own assignment for a role you granted under another name fails with `RoleAssignmentExists`. Keep the skip, or remove your assignment first.
+
 ## GitHub Actions
 
 ### Workflows
@@ -86,40 +179,12 @@ Alternatively, configure the subject to match a branch (`ref:refs/heads/main`), 
 
 #### 3. Assign Azure roles
 
-Give the deployment identity Contributor at the narrowest scope that covers what it deploys, usually the Site resource groups. A step at subscription scope, such as a global Edge Site, needs Contributor on the subscription. Contributor alone is enough when the manifests you deploy create no role assignments:
-
-```bash
-az role assignment create \
-  --assignee $APP_ID \
-  --role "Contributor" \
-  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group>
-```
-
-**For AIO deployments:** the content assigns roles to the managed identities it uses, so the deployment identity also needs Role Based Access Control Administrator at the same scope. Add a condition that lets it assign and remove only these roles, and only for service principals:
-
-| Role | ID | Assigned by |
-| ---- | -- | ----------- |
-| Storage Blob Data Contributor | `ba92f5b4-2d11-453d-a403-e96b0029c9fe` | `aio-install`, to the schema registry on its storage container |
-| Azure Device Registry Administrator | `12675fd7-7f59-493f-9201-f7944860a2f1` | `aio-install`, to the AIO extension on the schema registry |
-| Key Vault Secrets User | `4633458b-17de-408a-b874-0445c86b69e6` | Secret Sync, to its managed identity on the Key Vault |
-| Key Vault Reader | `21090545-7ca7-4776-b22c-e363652d74d2` | Secret Sync, to its managed identity on the Key Vault |
-
-The OPC UA solution sample also assigns Azure Event Hubs Data Sender (`2b629674-e913-4c01-ae53-ef4638d8f975`) to the AIO extension, unless you set `createRoleAssignment: false`. Add that ID to both role lists in the condition when you deploy the sample.
-
-```bash
-az role assignment create \
-  --assignee $APP_ID \
-  --role "Role Based Access Control Administrator" \
-  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group> \
-  --condition $'((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/write\'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe, 12675fd7-7f59-493f-9201-f7944860a2f1, 4633458b-17de-408a-b874-0445c86b69e6, 21090545-7ca7-4776-b22c-e363652d74d2} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'})) AND ((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/delete\'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe, 12675fd7-7f59-493f-9201-f7944860a2f1, 4633458b-17de-408a-b874-0445c86b69e6, 21090545-7ca7-4776-b22c-e363652d74d2} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'}))' \
-  --condition-version "2.0"
-```
-
-The condition follows Microsoft's [example that constrains roles and principal types](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-principal-types). When Secret Sync uses an existing Key Vault in another resource group, the deployment creates its role assignments through a deployment in that resource group. Grant Contributor and the same constrained role on that resource group too, or assign the two Key Vault roles yourself and set `skipRoleAssignments: true`. Likewise, to assign Azure Device Registry Administrator on the schema registry yourself, set `skipSchemaRegistryRoleAssignment: true`.
+Give the deployment identity the roles that [Azure roles](#azure-roles)
+describes.
 
 #### Kubernetes RBAC for Arc proxy operations
 
-If your manifests include `kubectl` steps that execute via Arc proxy (Cluster Connect), the CI/CD service principal needs authorization to perform operations inside the Kubernetes cluster. The Azure roles above control access to Azure resources. They do not grant permissions within Kubernetes itself.
+If your manifests include `kubectl` steps that execute via Arc proxy (Cluster Connect), the CI/CD service principal needs authorization to perform operations inside the Kubernetes cluster. The [Azure roles](#azure-roles) control access to Azure resources. They do not grant permissions within Kubernetes itself.
 
 There are two approaches to grant this access:
 
@@ -961,7 +1026,7 @@ In ADO → **Pipelines → New pipeline** → **Azure Repos Git** (or GitHub, if
 
 #### 5. Assign Azure roles
 
-Same as GitHub Actions, see [Assign Azure roles](#3-assign-azure-roles). The service connection's managed identity needs the same Contributor assignment and, for AIO deployments, the same constrained Role Based Access Control Administrator assignment.
+See [Azure roles](#azure-roles). The service connection's managed identity needs the same Contributor assignment and, for AIO deployments, the same constrained Role Based Access Control Administrator assignment.
 
 ### Running ADO deployments
 

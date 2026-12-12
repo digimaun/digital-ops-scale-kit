@@ -46,6 +46,13 @@ instance's Secret Sync configuration. Review the
 cover an existing vault, permissions and object preservation.
 
 Use an identity authorized for the selected resources and role assignments.
+An identity that cannot assign roles sets `skipAllRoleAssignments` or
+`skipKeyVaultRoleAssignments`, with `aio.role-assignment-control/v1` in the
+Site's `requiredFeatures`, and an administrator grants the two Key Vault
+roles, as
+[deploy without role assignment rights](../../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows. `skipRoleAssignments`, the earlier name of
+`skipKeyVaultRoleAssignments`, still works.
 Resource creation can incur Azure charges. Planning does not establish
 effective authorization or cluster readiness.
 

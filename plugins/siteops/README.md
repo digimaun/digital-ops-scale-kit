@@ -62,7 +62,7 @@ does not roll back or delete resources after a failure.
   Contributor and Role Based Access Control Administrator at the deployment
   scope, with a condition that allows only the roles the content assigns.
   Owner also works.
-  [Assign Azure roles](../../docs/ci-cd-setup.md#3-assign-azure-roles) lists
+  [Assign Azure roles](../../docs/ci-cd-setup.md#assign-azure-roles) lists
   the roles and the condition. With v1.0.0b7, use the role setup in
   [that release's CI/CD setup guide](https://github.com/Azure/digital-ops-scale-kit/blob/v1.0.0b7/docs/ci-cd-setup.md#3-assign-azure-roles),
   because its `aio-install` also assigns Contributor on the schema registry.

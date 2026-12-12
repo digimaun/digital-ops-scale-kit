@@ -1099,7 +1099,13 @@ class PreparedOperation:
 
 @dataclass(frozen=True)
 class PreparedTarget:
-    """Resolved private execution target and its ordered operations."""
+    """Resolved private execution target and its ordered operations.
+
+    `features` lists the Site's `requiredFeatures`, and `changed_settings`
+    holds each setting the content interface lists that the Site sets to a
+    value other than its neutral one, as path and value pairs. Both are
+    local detail that no publishable output carries.
+    """
 
     name: str
     kind: TargetKind
@@ -1109,10 +1115,14 @@ class PreparedTarget:
     operations: tuple[PreparedOperation, ...]
     composition: PlanComposition | None = None
     diagnostics: tuple[PlanDiagnostic, ...] = ()
+    features: tuple[str, ...] = ()
+    changed_settings: tuple[tuple[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "operations", tuple(self.operations))
         object.__setattr__(self, "diagnostics", tuple(self.diagnostics))
+        object.__setattr__(self, "features", tuple(self.features))
+        object.__setattr__(self, "changed_settings", tuple(self.changed_settings))
         _require_text(self.name, "Target name")
         _require_text(self.subscription, "Target subscription")
         _require_text(self.location, "Target location")
@@ -1406,22 +1416,28 @@ def render_plain_plan(
     *,
     redacted: bool,
     width: int | None = None,
+    warnings: Iterable[tuple[str, int]] = (),
 ) -> str:
     """Render the plain deployment plan deterministically.
 
     Authored and Site text is shown with control characters escaped. `width`
     sets the prose wrap width, defaulting to the width resolved for stdout.
+    `warnings` holds the local warnings logged while the plan was prepared,
+    each with the number of Sites that share it. The redacted plan omits
+    them, as it omits Site detail.
     """
     if redacted:
         return _render_publishable_plan(
             _publishable_plan_document(result, __version__)
         )
 
+    warnings = tuple(warnings)
     plan = result.plan
     if plan is None:
         lines = ["Deployment plan is unavailable."]
         for diagnostic in _distinct_local_diagnostics(result.diagnostics):
             lines.extend(_diagnostic_lines(diagnostic, indent="  "))
+        lines.extend(_warning_lines(warnings, indent="  ", width=width))
         lines.append("")
         return _plain_text(lines)
 
@@ -1434,6 +1450,7 @@ def render_plain_plan(
             lines.append(f"  Selector: {plan.cli_selector}")
         elif plan.manifest_selector:
             lines.append(f"  Manifest selector: {plan.manifest_selector}")
+        lines.extend(_warning_lines(warnings, indent="  ", width=width))
         lines.append("")
         return _plain_text(lines)
 
@@ -1485,6 +1502,13 @@ def render_plain_plan(
             f"      Resource group: {target.resource_group}"
             if target.kind is TargetKind.RESOURCE_GROUP else "      Scope: subscription",
         ))
+        if target.features:
+            lines.append(f"      Required features: {', '.join(target.features)}")
+        if target.changed_settings:
+            lines.append("      Settings changed from their defaults:")
+            lines.extend(
+                f"        {path}: {_setting_text(value)}" for path, value in target.changed_settings
+            )
 
     presented_details: set[str] = set()
     if plan.composition_enabled:
@@ -1510,10 +1534,11 @@ def render_plain_plan(
         diagnostic for diagnostic in _distinct_local_diagnostics(result.diagnostics)
         if (diagnostic.detail or diagnostic.summary) not in presented_details
     )
-    if remaining_diagnostics:
+    if remaining_diagnostics or warnings:
         lines.extend(("", "  Diagnostics:"))
         for diagnostic in remaining_diagnostics:
             lines.extend(_diagnostic_lines(diagnostic, indent="    "))
+        lines.extend(_warning_lines(warnings, indent="    ", width=width))
 
     disposition_counts = {
         disposition.value: sum(
@@ -1561,6 +1586,20 @@ def _diagnostic_lines(diagnostic: PlanDiagnostic, *, indent: str) -> list[str]:
         f"{indent}{diagnostic.severity.value.capitalize()}: {first}",
         *(f"{indent}  {line}" for line in rest),
     ]
+
+
+def _warning_lines(warnings: tuple[tuple[str, int], ...], *, indent: str, width: int | None) -> list[str]:
+    """Label each local warning, with the number of Sites that share it when more than one does."""
+    lines = []
+    for message, sites in warnings:
+        label = f"Warning ({sites} Sites)" if sites > 1 else "Warning"
+        lines.extend(terminal.wrap(f"{label}: {message}", indent=indent, hanging=f"{indent}  ", width=width))
+    return lines
+
+
+def _setting_text(value: Any) -> str:
+    """Show a setting's value in JSON form, so the string "true" never reads as the boolean."""
+    return json.dumps(value, ensure_ascii=False, default=str)
 
 
 def _distinct_local_diagnostics(diagnostics: tuple[PlanDiagnostic, ...]) -> tuple[PlanDiagnostic, ...]:
@@ -2100,6 +2139,11 @@ def _local_target_document(
         "subscription": target.subscription,
         "resourceGroup": target.resource_group,
         "location": target.location,
+        "requiredFeatures": list(target.features),
+        "changedSettings": [
+            {"path": path, "value": json.loads(_setting_text(value))}
+            for path, value in target.changed_settings
+        ],
         "operations": [
             _local_operation_document(operation, template_units)
             for operation in target.operations

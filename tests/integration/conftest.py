@@ -87,6 +87,7 @@ _UPGRADE_PHASE_INSTALL_SENTINEL = {"_upgrade_phase_sentinel": True}
 _UPGRADE_PHASE_ALLOWED_CLASSES = frozenset({
     "TestAioUpgradeDeployment",
     "TestAioUpgradeOidcOptionality",
+    "TestAioUpgradeResolveAioExtension",
     "TestAioUpgradeResolveExtensions",
     "TestAioUpgradeSelfConsistency",
     "TestAioUpgradeIdempotency",

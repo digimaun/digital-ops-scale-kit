@@ -114,6 +114,33 @@ class TestAioUpgradeDeployment:
                 assert_step_succeeded(aio_upgrade_result, name, step_name)
 
 
+class TestAioUpgradeResolveAioExtension:
+    """resolve-aio-extension outputs the states that check-upgrade-path and
+    update-extensions refuse on, so a passing upgrade read them settled."""
+
+    def test_aio_extension_is_settled(self, aio_upgrade_result):
+        for name in site_names(aio_upgrade_result):
+            step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
+            aio = assert_output_exists(step, "aio")
+            assert aio.get("provisioningState") == "Succeeded", (
+                f"Site '{name}': the AIO extension reports provisioning state "
+                f"{aio.get('provisioningState')!r}"
+            )
+
+    def test_arc_cluster_is_ready(self, aio_upgrade_result):
+        for name in site_names(aio_upgrade_result):
+            step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
+            identity = assert_output_exists(step, "identity")
+            assert identity.get("clusterConnectivityStatus") == "Connected", (
+                f"Site '{name}': the Arc cluster reports connectivity status "
+                f"{identity.get('clusterConnectivityStatus')!r}"
+            )
+            assert identity.get("clusterProvisioningState") == "Succeeded", (
+                f"Site '{name}': the Arc cluster reports provisioning state "
+                f"{identity.get('clusterProvisioningState')!r}"
+            )
+
+
 class TestAioUpgradeOidcOptionality:
     """resolve-aio supports connected clusters with and without OIDC."""
 

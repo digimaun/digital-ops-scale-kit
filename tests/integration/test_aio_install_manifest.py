@@ -80,6 +80,16 @@ class TestAioInstallDeployment:
                 f"{site.failure_reason()}"
             )
 
+    def test_arc_cluster_readiness_check_passes(self, aio_install_result):
+        """check-aio reads the Arc cluster before any AIO write and returns its ID
+        only when the cluster is connected and provisioned."""
+        for name in site_names(aio_install_result):
+            step = assert_step_succeeded(aio_install_result, name, "check-aio")
+            cluster_id = assert_output_exists(step, "clusterId")
+            assert "/providers/Microsoft.Kubernetes/connectedClusters/" in cluster_id, (
+                f"Site '{name}': check-aio returned {cluster_id!r}, not an Arc cluster ID."
+            )
+
     def test_schema_registry_outputs(self, aio_install_result):
         for name in site_names(aio_install_result):
             step = assert_step_succeeded(aio_install_result, name, "schema-registry")

@@ -1434,7 +1434,14 @@ Require-PrivateDataRoot $data
 # One installation runs at a time for this account. Windows releases the lock when this process ends,
 # however it ends.
 try {
-    $installLock = [IO.File]::Open((Join-Path $data 'install.lock'), [IO.FileMode]::OpenOrCreate,
+    $lockPath = Join-Path $data 'install.lock'
+    $lockPresent = $true
+    try { $lockAttributes = [IO.File]::GetAttributes($lockPath) } catch [IO.FileNotFoundException] { $lockPresent = $false }
+    # The lock is a plain file, never a link or directory that would open something else.
+    if ($lockPresent -and ($lockAttributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))) {
+        throw [IO.IOException]::new('The installation lock is not a plain file.')
+    }
+    $installLock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate,
         [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 } catch {
     $reason = $_.Exception

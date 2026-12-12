@@ -691,8 +691,8 @@ def test_linux_move_reuses_a_present_target_after_admission(tmp_path):
 
 
 BASE_TOOLS = (
-    "cat", "chmod", "curl", "cut", "env", "find", "flock", "getconf", "getent", "head", "id", "ln", "mkdir",
-    "mktemp", "mv", "readlink", "rm", "sha256sum", "stat", "tar", "timeout", "uname", "wc",
+    "cat", "chmod", "curl", "cut", "env", "find", "flock", "getconf", "getent", "gzip", "head", "id", "ln",
+    "mkdir", "mktemp", "mv", "readlink", "rm", "sha256sum", "stat", "tar", "timeout", "uname", "wc",
 )
 
 
@@ -754,25 +754,105 @@ def test_linux_path_keeps_only_directories_with_trusted_writers(tmp_path):
 
 
 @linux_only
-def test_linux_base_tools_are_required(tmp_path):
-    result = _base_tools(tmp_path, [], skip=("flock",))
+# tar starts gzip by name for the uv archive, so gzip is required and admitted like the tools it names.
+@pytest.mark.parametrize("tool", ["flock", "gzip"])
+def test_linux_base_tools_are_required(tmp_path, tool):
+    result = _base_tools(tmp_path, [], skip=(tool,))
     assert result.returncode == 1
-    assert result.stdout.splitlines()[-1] == "FAIL: The base system tool flock is required."
+    assert result.stdout.splitlines()[-1] == f"FAIL: The base system tool {tool} is required."
 
 
 @linux_only
-def test_linux_base_tool_link_must_resolve_to_a_protected_file(tmp_path):
+@pytest.mark.parametrize("tool", ["stat", "gzip"])
+def test_linux_base_tool_link_must_resolve_to_a_protected_file(tmp_path, tool):
     shared = tmp_path / "shared"
     shared.mkdir()
     shared.chmod(0o777)
-    copy = shared / "stat"
-    shutil.copy2(shutil.which("stat"), copy)
-    result = _base_tools(tmp_path, [], replace={"stat": copy})
+    copy = shared / tool
+    shutil.copy2(shutil.which(tool), copy)
+    result = _base_tools(tmp_path, [], replace={tool: copy})
     assert result.returncode == 1
     assert result.stdout.splitlines()[-1] == (
-        f"FAIL: The base system tool stat at {copy} must be owned by an administrator or the current user "
+        f"FAIL: The base system tool {tool} at {copy} must be owned by an administrator or the current user "
         "and protected from other users."
     )
+
+
+def _main_lines(start: str, end: str) -> str:
+    """Return the production script's lines from the one that starts with start up to the one that starts with end."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    found = re.search(rf"(?ms)^{re.escape(start)}.*?(?=^{re.escape(end)})", text)
+    assert found, f"The production lines from {start} are missing."
+    return found.group(0)
+
+
+@linux_only
+@pytest.mark.parametrize("status", [0, 3])
+def test_linux_cleanup_keeps_the_exit_status(tmp_path, status):
+    # The staging removal fails, as for an entry the user cannot remove, and the maintenance copy still goes.
+    trap = _main_lines("trap ", "staging=\"$(mktemp")
+    staging = tmp_path / "staging"
+    (staging / "entry").mkdir(parents=True)
+    temporary = tmp_path / "maintenance.tmp"
+    temporary.write_bytes(b"partial")
+    script = tmp_path / "cleanup.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        'rm() { if [[ "$*" == *"$TEST_STAGING"* ]]; then echo "rm: cannot remove" >&2; return 1; fi; command rm "$@"; }\n'
+        'staging="$TEST_STAGING"\nmaintenance_temp="$TEST_TEMPORARY"\n' + trap + 'exit "$TEST_STATUS"\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["bash", str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "TEST_STAGING": str(staging), "TEST_TEMPORARY": str(temporary),
+             "TEST_STATUS": str(status)},
+    )
+    assert result.returncode == status, result.stdout + result.stderr
+    assert result.stderr == ""
+    assert staging.is_dir() and not temporary.exists()
+
+
+@linux_only
+@pytest.mark.parametrize("lock", ["absent", "file", "link", "dangling-link", "directory"])
+def test_linux_install_lock_is_a_plain_file(tmp_path, lock):
+    tmp_path.chmod(0o700)
+    data = tmp_path / "data"
+    data.mkdir(mode=0o700)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("unchanged\n", encoding="utf-8")
+    path = data / "install.lock"
+    if lock == "file":
+        path.write_bytes(b"")
+    elif lock == "link":
+        path.symlink_to(outside)
+    elif lock == "dangling-link":
+        path.symlink_to(tmp_path / "created-elsewhere")
+    elif lock == "directory":
+        path.mkdir()
+    text = SCRIPT.read_text(encoding="utf-8")
+    function = re.search(r"(?ms)^lock_installation\(\) \{.*?^\}", text)
+    assert function, "The production lock_installation function is missing."
+    script = tmp_path / "lock.sh"
+    script.write_text(
+        "set -euo pipefail\nfail() { printf 'FAIL: %s\\n' \"$1\"; exit 1; }\n" + function.group(0)
+        + '\ndata="$TEST_DATA"\nlock_installation\necho LOCKED\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["bash", str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "TEST_DATA": str(data)},
+    )
+    if lock in {"absent", "file"}:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines()[-1] == "LOCKED"
+        assert path.is_file() and not path.is_symlink()
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert result.stdout.splitlines()[-1] == (
+            f"FAIL: The installation lock in {data} could not be opened. Inspect it before retrying."
+        )
+    assert outside.read_text(encoding="utf-8") == "unchanged\n"
+    assert not (tmp_path / "created-elsewhere").exists()
 
 
 @linux_only

@@ -185,11 +185,12 @@ trust_path() {
 }
 # Each named base tool, or every one, is the first one the trusted PATH selects, and the file its link
 # resolves to is admitted. A multicall program runs by the name it is called with, so the link runs.
+# tar starts gzip by name for the uv archive, so gzip is admitted as well.
 admit_base_tools() {
   local tool directory link target
   local -a selected=("$@")
-  ((${#selected[@]})) || selected=(cat chmod curl cut env find flock getconf getent head id ln mkdir mktemp mv
-    readlink rm sha256sum stat tar timeout uname wc)
+  ((${#selected[@]})) || selected=(cat chmod curl cut env find flock getconf getent gzip head id ln mkdir mktemp
+    mv readlink rm sha256sum stat tar timeout uname wc)
   for tool in "${selected[@]}"; do
     link=""
     for directory in "${trusted_path[@]}"; do
@@ -782,11 +783,16 @@ fi
 admit_directory "$data" private || refuse_data_root
 data="$admitted"
 # One installation runs at a time for this account. Every program this run starts inherits the lock,
-# so a uv that an interrupted run left running keeps it until that uv ends.
-exec 9>>"$data/install.lock" ||
-  fail "The installation lock in $data could not be opened. Inspect it before retrying."
-flock -n 9 ||
-  fail "Another Site Ops installation is running for this account. Wait for it to finish, then run this command again."
+# so a uv that an interrupted run left running keeps it until that uv ends. The lock is a plain file,
+# never a link that would open a file elsewhere.
+lock_installation() {
+  [[ ! -L "$data/install.lock" && ( ! -e "$data/install.lock" || -f "$data/install.lock" ) ]] &&
+    exec 9>>"$data/install.lock" ||
+    fail "The installation lock in $data could not be opened. Inspect it before retrying."
+  flock -n 9 ||
+    fail "Another Site Ops installation is running for this account. Wait for it to finish, then run this command again."
+}
+lock_installation
 
 # Staged files rely on umask 077. Inherited access rules can override it, so
 # check what new entries in private storage actually get.
@@ -810,7 +816,8 @@ if [[ -d "$data/bundles" && ! -L "$data/bundles" ]]; then
 fi
 staging=""
 maintenance_temp=""
-trap '[[ -z "$staging" ]] || rm -rf -- "$staging"; [[ -z "$maintenance_temp" ]] || rm -f -- "$maintenance_temp"' EXIT
+# A failed removal never replaces the run's own exit status. The next run removes what is left.
+trap '[[ -z "$staging" ]] || rm -rf -- "$staging" 2>/dev/null || true; [[ -z "$maintenance_temp" ]] || rm -f -- "$maintenance_temp" 2>/dev/null || true' EXIT
 staging="$(mktemp -d "$staging_root/run.XXXXXXXXXX")" && admit_directory "$staging" private existing &&
   keeps_private "$admitted" ||
   fail "New files in the Site Ops data root do not stay private. Remove inherited access rules from it, then retry."

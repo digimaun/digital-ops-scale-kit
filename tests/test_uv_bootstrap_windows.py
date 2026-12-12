@@ -2817,6 +2817,52 @@ def test_native_a_stopped_installation_releases_the_lock_for_the_next_run(tmp_pa
     assert list((data / "install-staging").iterdir()) == []
 
 
+@pytest.mark.parametrize("kind", ["file-link", "junction"])
+def test_native_install_lock_is_never_a_link(tmp_path, kind):
+    source = SCRIPT.read_text(encoding="utf-8")
+    prefix = "# One installation runs at a time for this account."
+    setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
+    cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
+    wrapper = tmp_path / "linked-lock.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot")
+        + "\n$data = $env:TEST_DATA\nRequire-PrivateDataRoot $data\n"
+        + setup
+        + "\n    'RUN=' + $download\n}\n"
+        + cleanup,
+        encoding="utf-8",
+    )
+    data = tmp_path / "siteops"
+    first = _run(wrapper, tmp_path, TEST_DATA=data, TEMP=tmp_path, TMP=tmp_path)
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock = data / "install.lock"
+    lock.unlink()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "kept.txt"
+    target.write_text("unchanged", encoding="ascii")
+    if kind == "file-link":
+        try:
+            lock.symlink_to(target)
+        except OSError as error:
+            if error.winerror == 1314 and os.environ.get("SITEOPS_REQUIRE_WINDOWS_SYMLINK_REJECTION") != "1":
+                pytest.skip("This host cannot create the required file link.")
+            raise
+    else:
+        subprocess.run(
+            ["cmd.exe", "/c", "mklink", "/J", str(lock), str(outside)],
+            capture_output=True, text=True, check=True, timeout=20,
+        )
+    result = _run(wrapper, tmp_path, TEST_DATA=data, TEMP=tmp_path, TMP=tmp_path)
+    assert result.returncode != 0
+    # Windows PowerShell wraps the message at the console width.
+    expected = "".join(f"The installation lock in {data} could not be opened.".split())
+    assert expected in "".join((result.stdout + result.stderr).split())
+    assert "RUN=" not in result.stdout
+    assert target.read_text(encoding="ascii") == "unchanged"
+    assert [path.name for path in outside.iterdir()] == ["kept.txt"]
+
+
 @pytest.mark.parametrize("occupied", [False, True, "partial"])
 def test_native_retained_downloads_move_into_new_private_caches(tmp_path, occupied):
     source = SCRIPT.read_text(encoding="utf-8")

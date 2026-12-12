@@ -85,6 +85,8 @@ A Site that declares no secrets keeps whatever object list the cluster already c
 
 The read requires the bound class to exist. When an instance points at a class that was deleted out of band, the read fails and the deployment stops rather than writing over the reference. Set `preserveExistingSpcObjects: false` in the Site's `parameters` to skip the read and let enablement create the class fresh. It belongs on the Site rather than in a parameter file, because the chaining file that supplies the class reference attaches at step level and outranks a Site value.
 
+Enablement also stops before the read when the instance's class reference is not a full Secret Provider Class resource ID. Declare the Site's secrets, or set `preserveExistingSpcObjects: false` to write the class with no objects.
+
 ## Enabling Secret Sync
 
 ### Option 1: Integrated deployment (new instances)

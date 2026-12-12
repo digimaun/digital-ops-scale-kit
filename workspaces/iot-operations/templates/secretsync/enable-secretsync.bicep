@@ -252,11 +252,22 @@ resource federatedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/f
 var declaredObjects = renderSpcObjects(secrets)
 var preserveExistingObjects = preserveExistingSpcObjects && empty(declaredObjects) && !empty(existingSpcResourceId)
 
-// Segment 2 is the subscription and segment 4 the resource group, so the class is read
-// from where it lives. Guarded like kvRgName above, so the splits skip an empty id.
-var existingSpcSubscriptionId = preserveExistingObjects ? split(existingSpcResourceId, '/')[2] : subscription().subscriptionId
-var existingSpcRgName = preserveExistingObjects ? split(existingSpcResourceId, '/')[4] : resourceGroup().name
-var existingSpcName = preserveExistingObjects ? last(split(existingSpcResourceId, '/')) : ''
+// The bound class's ID is checked before any segment of it is read, like an existing
+// vault's above. Segment 2 is its subscription, 4 its resource group and 8 its name,
+// so the class is read from where it lives.
+var existingSpcType = 'Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses'
+var existingSpcRefusal = preserveExistingObjects && !isResourceIdOf(existingSpcResourceId, existingSpcType)
+  ? 'The instance\'s Secret Provider Class ID \'${existingSpcResourceId}\' does not have the form ${resourceIdForm(existingSpcType)}, so Secret Sync cannot read its objects. Declare the Site\'s secrets, or set preserveExistingSpcObjects to false in the Site\'s parameters to skip the read and write the class with no objects.'
+  : ''
+var existingSpcSubscriptionId = !preserveExistingObjects
+  ? subscription().subscriptionId
+  : empty(existingSpcRefusal) ? split(existingSpcResourceId, '/')[2] : fail(existingSpcRefusal)
+var existingSpcRgName = !preserveExistingObjects
+  ? resourceGroup().name
+  : empty(existingSpcRefusal) ? split(existingSpcResourceId, '/')[4] : fail(existingSpcRefusal)
+var existingSpcName = !preserveExistingObjects
+  ? ''
+  : empty(existingSpcRefusal) ? split(existingSpcResourceId, '/')[8] : fail(existingSpcRefusal)
 
 module readExistingObjects './modules/read-spc-objects.bicep' = if (preserveExistingObjects) {
   name: 'read-spc-objects-${uniqueString(resourceGroup().id, aioInstanceName)}'

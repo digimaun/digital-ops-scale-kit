@@ -252,6 +252,34 @@ class TestEnablementVault:
         assert len(roles) == 2 and all(f"'{vault['id']}'" in role["id"] for role in roles), roles
 
 
+SPC_TYPE = "Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses"
+
+
+class TestEnablementBoundClass:
+    @pytest.mark.parametrize("value", [
+        pytest.param(_id(SPC_TYPE, "spc-plant") + "/", id="trailing-slash"),
+        pytest.param(_id(LOCATION_TYPE, "spc-plant"), id="another-type"),
+        pytest.param("spc-plant", id="name-only"),
+        pytest.param(_id(SPC_TYPE, "spc-plant", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/.."),
+                     id="dot-dot-group"),
+    ])
+    def test_a_bound_class_id_of_another_form_is_refused_before_the_read(self, site, value):
+        message = _refused(site, f"enable-spc-{zlib.crc32(value.encode())}", SECRETSYNC,
+                           {**ENABLEMENT, "existingSpcResourceId": value})
+        assert (f"The instance's Secret Provider Class ID '{value}' does not have the form {_form(SPC_TYPE)}, so "
+                "Secret Sync cannot read its objects. Declare the Site's secrets, or set preserveExistingSpcObjects "
+                "to false in the Site's parameters to skip the read and write the class with no objects.") in message
+
+    @pytest.mark.parametrize("parameters", [
+        pytest.param({"preserveExistingSpcObjects": False}, id="read-skipped"),
+        pytest.param({"secrets": [{"secretName": "declared"}]}, id="secrets-declared"),
+    ])
+    def test_a_bound_class_id_that_is_not_read_is_not_checked(self, site, parameters):
+        document = _document(site, f"enable-spc-unread-{zlib.crc32(json.dumps(parameters).encode())}", SECRETSYNC,
+                             {**ENABLEMENT, "existingSpcResourceId": "spc-plant", **parameters})
+        assert len(_resources(document, SPC_TYPE)) == 1
+
+
 class TestSyncSecretsVault:
     def test_without_a_vault_id_secrets_are_written_in_the_sites_group(self, site):
         document = _document(site, "sync-name", SYNC, SECRETS)
@@ -331,7 +359,9 @@ def test_every_reader_of_a_named_id_checks_its_form_first(workspace):
         "templates/aio/upgrade/resolve-aio-extension.bicep": [
             "siteResourceProblem(\n  'instance\\'s custom location'", "siteResourceProblem(\n  'custom location\\'s host cluster'",
         ],
-        "templates/secretsync/enable-secretsync.bicep": ["isResourceIdOf(existingKeyVaultResourceId"],
+        "templates/secretsync/enable-secretsync.bicep": [
+            "isResourceIdOf(existingKeyVaultResourceId", "isResourceIdOf(existingSpcResourceId",
+        ],
         "templates/secretsync/sync-secrets.bicep": ["isResourceIdOf(keyVaultResourceId"],
     }.items():
         source = (workspace / relative).read_text(encoding="utf-8").replace("\r\n", "\n")

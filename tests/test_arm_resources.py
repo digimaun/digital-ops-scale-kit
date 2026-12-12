@@ -19,6 +19,7 @@ from siteops import (
     arm_resources,
     arm_resources_azure_cli,
     azure_cli_errors,
+    diagnostics,
     process_supervision,
 )
 from siteops.arm_resources import (
@@ -2433,6 +2434,17 @@ def test_a_failed_read_keeps_the_reason_site_ops_gave_for_its_call(monkeypatch, 
         arm_resources_azure_cli._run_az(["az"], input=b"/")
     assert error.value.code == "FAILED"
     assert str(error.value) == f"The ARM resource read failed. {message}"
+
+
+def test_every_reader_error_has_a_guided_code():
+    # Only a list can stop before its last page, and no guided read lists.
+    list_only = {"READ_INCOMPLETE"}
+    guided = {code for code in diagnostics.REGISTRY if code.startswith("inputs.resource.")}
+    unregistered = {
+        code for code in arm_resources._ERROR_TEXT
+        if f"inputs.resource.{code.lower().replace('_', '-')}" not in guided
+    }
+    assert unregistered == list_only
 
 
 @pytest.mark.parametrize(("stderr", "code"), SDK_FORMS)

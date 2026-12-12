@@ -823,6 +823,15 @@ def test_the_local_plan_json_carries_each_sites_features_and_changed_settings_an
     assert all(text not in published for text in (FEATURE, '"requiredFeatures"', "changedSettings", ALL, VAULT))
 
 
+def test_the_local_plan_json_lists_a_setting_that_typed_answers_set_without_a_site_file(root, monkeypatch, capsys):
+    assert _inputs(monkeypatch, "-w", str(root), "plan", "manifests/widget.yaml", "--describe", *ANSWERS,
+                   "--input", f"{ALL}=true", "--output", "json", "--projection", "local-private") == 0
+    (target,) = json.loads(capsys.readouterr().out)["plan"]["targets"]
+    assert (target["requiredFeatures"], target["changedSettings"]) == (
+        [FEATURE], [{"path": f"parameters.{ALL}", "value": True}],
+    )
+
+
 def test_setup_logging_filters_its_stderr_handler(monkeypatch):
     root_logger = logging.getLogger()
     monkeypatch.setattr(root_logger, "handlers", [])

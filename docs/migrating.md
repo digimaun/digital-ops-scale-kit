@@ -103,17 +103,17 @@ templates and their helper scripts, such as
 
 ```text
 Manifest 'manifests/main.yaml' has unknown step 'deploy' key(s): `parmeters` (did you mean `parameters`?). Allowed: ['name', 'parameters', 'reports', 'scope', 'template', 'type', 'when']. This content may need a newer Site Ops engine.
-Step 'deploy' in 'manifests/main.yaml' has unsupported type `wiat`. Did you mean `wait`? Supported: deployment, kubectl, wait. This content may need a newer Site Ops engine.
+Step 'deploy' in 'manifests/main.yaml' has unsupported type `wiat`. Did you mean `wait`? Supported: deployment, kubectl, wait, read. This content may need a newer Site Ops engine.
 ```
 
 Site Ops now refuses a step field or `type` that it does not define, with
 [`content.unknown-field`](diagnostics.md#contentunknown-field) or
 [`content.step-type-unsupported`](diagnostics.md#contentstep-type-unsupported).
-This covers the fields of a step, of a kubectl step's `arc` and of a wait
-step's `condition`. Earlier engines ignored an unknown field and ran a step
-with an unknown type as a template deployment. This affects custom Manifests
-and partials, in a workspace or a package you build. Official Scale Kit
-content from every release passes.
+This covers the fields of a step, of a kubectl step's `arc`, of a wait
+step's `condition` and of a read step's `arc` and `filter`. Earlier engines
+ignored an unknown field and ran a step with an unknown type as a template
+deployment. This affects custom Manifests and partials, in a workspace or a
+package you build. Official Scale Kit content from every release passes.
 
 Correct or remove the field or type. Removing an unknown field or `type` keeps
 what earlier engines did. Correcting a misspelled field, such as `parameters`

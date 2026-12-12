@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import re
+import string
 import threading
 import time
 import uuid
@@ -89,6 +90,7 @@ from siteops.models import (
     ParallelConfig,
     ParameterSelectionError,
     ParameterSource,
+    ReadStep,
     SelectorParseError,
     Site,
     WaitStep,
@@ -240,6 +242,20 @@ UNRESOLVED_SITE_TEMPLATE_PATTERN = re.compile(r"\{\{\s*site\.")
 OPTIONAL_LABEL_VALUE_PATTERN = re.compile(
     r"\{\{\s*site\.labels\.([A-Za-z_][A-Za-z0-9_-]*)\?\s*\}\}"
 )
+# The shape of an Arc cluster ID that a read step names. The read itself
+# checks each segment when it runs.
+_ARC_CLUSTER_ID = re.compile(
+    r"/subscriptions/(?P<subscription>[^/]+)/resourceGroups/(?P<resource_group>[^/]+)"
+    r"/providers/Microsoft\.Kubernetes/connectedClusters/(?P<name>[^/]+)",
+    re.IGNORECASE,
+)
+_ASCII_LOWERCASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _fold_ascii(text: str) -> str:
+    """Lowercase only ASCII letters, so names compare without case and other characters compare as written."""
+    return text.translate(_ASCII_LOWERCASE)
+
 
 # Bounds on the data a parameter file may hold. Plan resolves it recursively, and shipped files
 # nest about a dozen levels with fewer than a hundred values.
@@ -3218,6 +3234,9 @@ class Orchestrator:
 
         # Check scope/site level compatibility
         is_sub_level = site.is_subscription_level
+        # A read step reads an Arc cluster in the Site's resource group.
+        if isinstance(step, ReadStep):
+            return "Runs in a resource group. This Site has none." if is_sub_level else None
         if step.scope == "subscription" and not is_sub_level:
             return "Runs at subscription scope. This Site has a resource group."
         if step.scope == "resourceGroup" and is_sub_level:
@@ -3854,6 +3873,10 @@ class Orchestrator:
                                 f"Step '{step.name}' wait condition references step '{ref_step}' "
                                 f"which does not execute before it"
                             )
+            elif isinstance(step, ReadStep):
+                errors = errors.extend(
+                    self._validate_read_step(step, manifest.steps[:step_index], all_step_names, sites)
+                )
             else:
                 try:
                     template_path, _ = self._deployment_template_paths(
@@ -4079,6 +4102,114 @@ class Orchestrator:
         if path.is_absolute():
             return f"<extra-sites>/{path.name}"
         return origin
+
+    def _validate_read_step(
+        self,
+        step: ReadStep,
+        prior_steps: list[ManifestStep],
+        all_step_names: set[str],
+        sites: list[Site],
+    ) -> tuple[ContentDiagnostic, ...]:
+        """Check the Arc cluster a read step names, against earlier steps and each Site it applies to.
+
+        `arc.id` may take one output of an earlier deployment step, which the
+        read resolves when it runs. A value from Site variables must name an
+        Arc cluster in that Site's subscription and resource group.
+        """
+        errors = DiagnosticCollector()
+        arc = step.arc
+        reference = STEP_OUTPUT_PATTERN.fullmatch(arc.resource_id.strip()) if arc.resource_id else None
+        if reference is not None:
+            producer_name = reference.group(1)
+            producer = next((prior for prior in prior_steps if prior.name == producer_name), None)
+            if producer_name not in all_step_names:
+                errors = errors.add(f"Step '{step.name}' `arc.id` references unknown step '{producer_name}'")
+            elif producer is None:
+                errors = errors.add(
+                    f"Step '{step.name}' `arc.id` references step '{producer_name}' which does not execute before it"
+                )
+            elif not isinstance(producer, DeploymentStep):
+                kind = {KubectlStep: "kubectl", WaitStep: "wait", ReadStep: "read"}[type(producer)]
+                errors = errors.add(
+                    f"Step '{step.name}' (type: read) takes `arc.id` from step '{producer_name}', which is a "
+                    f"{kind} step. Take `arc.id` from an output of an earlier deployment step, or from Site values.",
+                    code="content.read-step-invalid", subject="manifest",
+                )
+            return errors.diagnostics
+        for site in sites:
+            if self._static_step_skip_reason(step, site) is not None:
+                continue
+            values: dict[str, str] = {}
+            for field_name, authored in (
+                ("arc.name", arc.name), ("arc.resourceGroup", arc.resource_group), ("arc.id", arc.resource_id),
+            ):
+                if authored is None:
+                    continue
+                try:
+                    resolved = self._resolve_template_strings(authored, site)
+                except ValueError as error:
+                    errors = errors.error(
+                        error, subject="manifest", detail=f"Step '{step.name}' (type: read) `{field_name}`: {error}",
+                    )
+                    break
+                if not isinstance(resolved, str):
+                    errors = errors.add(
+                        f"Step '{step.name}' (type: read) `{field_name}` resolved to a non-string value for "
+                        f"Site '{site.name}'.",
+                        code="content.invalid-type", subject="manifest",
+                    )
+                    break
+                if UNRESOLVED_SITE_TEMPLATE_PATTERN.search(resolved):
+                    errors = errors.add(
+                        f"Step '{step.name}' (type: read) `{field_name}` did not resolve for Site '{site.name}'."
+                    )
+                    break
+                values[field_name] = resolved
+            else:
+                problem = self._read_cluster_problem(step, values, site)
+                if problem is not None:
+                    errors = errors.add(problem, code="content.read-step-invalid", subject="manifest")
+        return errors.diagnostics
+
+    @staticmethod
+    def _read_cluster_problem(step: ReadStep, values: dict[str, str], site: Site) -> str | None:
+        """Say why the Arc cluster a read step names for a Site is not one it can read, or return None.
+
+        `values` holds the step's `arc` fields with Site variables resolved. A
+        value that still holds a step output is checked when the plan prepares
+        the step, not here.
+        """
+        if any("{{" in value for value in values.values()):
+            return None
+        prefix = f"Step '{step.name}' (type: read) gives"
+        name = values.get("arc.name")
+        if name is not None and "/" in name:
+            return (
+                f"{prefix} `arc.name` '{name}' for Site '{site.name}', which is not a single name. Give the "
+                "Arc cluster's name, or its full ID as `arc.id`."
+            )
+        resource_group = values.get("arc.resourceGroup")
+        if resource_group is not None and _fold_ascii(resource_group) != _fold_ascii(site.resource_group or ""):
+            return (
+                f"{prefix} `arc.resourceGroup` '{resource_group}' for Site '{site.name}', whose resource group "
+                f"is '{site.resource_group}'. A read step reads an Arc cluster in the Site's resource group, so "
+                f"leave out `arc.resourceGroup` or give '{site.resource_group}'."
+            )
+        resource_id = values.get("arc.id")
+        if resource_id is None:
+            return None
+        parts = _ARC_CLUSTER_ID.fullmatch(resource_id)
+        if (
+            parts is None
+            or _fold_ascii(parts.group("subscription")) != _fold_ascii(site.subscription)
+            or _fold_ascii(parts.group("resource_group")) != _fold_ascii(site.resource_group or "")
+        ):
+            return (
+                f"{prefix} `arc.id` '{resource_id}' for Site '{site.name}', which is not an Arc cluster in the "
+                f"Site's subscription and resource group '{site.resource_group}'. Give the ID of a "
+                "`Microsoft.Kubernetes/connectedClusters` resource there, or the cluster's name as `arc.name`."
+            )
+        return None
 
     def _validate_output_references(
         self,

@@ -526,7 +526,7 @@ Error: Step 'aio-instance' references unknown step 'schema-reg' in parameters/p.
 ### "This content may need a newer Site Ops engine"
 
 ```
-Step 'deploy' in 'manifests/main.yaml' has unsupported type `wiat`. Did you mean `wait`? Supported: deployment, kubectl, wait. This content may need a newer Site Ops engine.
+Step 'deploy' in 'manifests/main.yaml' has unsupported type `wiat`. Did you mean `wait`? Supported: deployment, kubectl, wait, read. This content may need a newer Site Ops engine.
 ```
 
 **Cause**: A step uses a field or `type` that this engine does not define,

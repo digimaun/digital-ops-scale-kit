@@ -24,8 +24,10 @@ from typing import Any, ClassVar, Protocol, TypeVar
 
 from siteops import yamlio
 from siteops.diagnostics import ContentError, diagnostic_from_error, warn
+from siteops.planning import STEP_OUTPUT_PATTERN
 from siteops.sanitize import is_redaction_enabled
 from siteops.workspace_compatibility import (
+    READ_STEPS_FEATURE,
     STEP_REPORTS_FEATURE,
     feature_inventory_problem,
     unsupported_features,
@@ -56,13 +58,21 @@ _PARAMETER_SOURCE_KEYS = {"path", "forEach", "collections"}
 
 # Closed keys for each step type. A later engine may add a type or a field, so
 # an unknown one says the content may need that engine.
-STEP_TYPES = ("deployment", "kubectl", "wait")
+STEP_TYPES = ("deployment", "kubectl", "wait", "read")
 _STEP_KEYS = {
     "deployment": {"name", "type", "template", "parameters", "scope", "when", "reports"},
     "kubectl": {"name", "type", "operation", "arc", "files", "when"},
     "wait": {"name", "type", "condition", "timeoutMinutes", "pollIntervalSeconds", "when"},
+    "read": {"name", "type", "list", "arc", "filter", "when"},
 }
 _ARC_CLUSTER_KEYS = {"name", "resourceGroup"}
+# A read step names its Arc cluster with kubectl's `arc` block, or with the cluster's full ID.
+_READ_ARC_KEYS = {"name", "resourceGroup", "id"}
+READ_LISTS = ("arc-cluster-extensions",)
+# Filter fields in the order plans show them.
+READ_FILTER_FIELDS = ("extensionType", "name")
+_READ_FILTER_LABELS = {"extensionType": "extension type", "name": "extension name"}
+_STEP_REFERENCE_CANDIDATE = re.compile(r"\{\{\s*steps\.")
 _ARM_TAG_CONDITION_KEYS = {"type", "resourceId", "tagKey", "expectedValue", "failurePattern"}
 NEWER_ENGINE_HINT = "This content may need a newer Site Ops engine."
 
@@ -1452,8 +1462,135 @@ class WaitStep:
         self.when = parse_when_condition(self.when, f"step '{self.name}'")
 
 
+@dataclass(frozen=True)
+class ReadCluster:
+    """The Arc cluster a read step names.
+
+    A step gives `name`, with an optional `resource_group` that must be the
+    Site's, or `resource_id` alone. Each supports Site variables, and only
+    `resource_id` may be one whole output of an earlier deployment step.
+    """
+
+    name: str | None = None
+    resource_group: str | None = None
+    resource_id: str | None = None
+
+
+@dataclass
+class ReadStep:
+    """A read step: an allowlisted Azure read whose `result` later deployment steps consume.
+
+    The step reads during `deploy` only. A later deployment step receives
+    `{{ steps.<name>.outputs.result }}` whole, as one object parameter.
+
+    Attributes:
+        name: Unique name for the step.
+        list_name: The list to read, one of `READ_LISTS`.
+        arc: The Arc cluster whose children the list reads.
+        filter: Literal values a child must match, keyed by field in
+            `READ_FILTER_FIELDS` order, or None to keep every child.
+        when: Optional condition expression (same syntax as other steps).
+
+    Example manifest usage:
+        ```yaml
+        - name: read-cluster-extensions
+          type: read
+          list: arc-cluster-extensions
+          arc:
+            name: "{{ site.parameters.clusterName }}"
+          filter:
+            extensionType: microsoft.iotoperations
+        ```
+    """
+
+    name: str
+    list_name: str
+    arc: ReadCluster
+    filter: dict[str, str] | None = None
+    when: WhenCondition | dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        _check_read_step(self.list_name, self.arc, self.filter, f"Step '{self.name}' (type: read)")
+        if self.filter is not None:
+            self.filter = {
+                field_name: self.filter[field_name] for field_name in READ_FILTER_FIELDS if field_name in self.filter
+            }
+        self.when = parse_when_condition(self.when, f"step '{self.name}'")
+
+
+def _is_literal_text(value: Any) -> bool:
+    """Whether a value is nonblank printable text with no surrounding spaces and no `{{` reference."""
+    return (
+        isinstance(value, str) and bool(value) and value == value.strip() and "{{" not in value
+        and not any(
+            unicodedata.category(character).startswith("C")
+            or unicodedata.category(character) in {"Zl", "Zp"}
+            for character in value
+        )
+    )
+
+
+def _check_read_step(
+    list_name: str, arc: ReadCluster, filter_values: dict[str, str] | None, location: str,
+    *, source: Path | None = None,
+) -> None:
+    """Refuse a read step this engine cannot read as written, naming the field to correct.
+
+    Args:
+        location: How messages name the step, such as "Step 'x' (type: read) in 'manifest.yaml'".
+        source: The file that declares the step, for local diagnostic context.
+    """
+    def refuse(message: str, code: str = "content.read-step-invalid") -> ContentError:
+        return ContentError(f"{location} {message}", code=code, subject="manifest", source=source)
+
+    if list_name not in READ_LISTS:
+        suggestion = _suggest_known_key(list_name, set(READ_LISTS)) if isinstance(list_name, str) else None
+        hint = f" Did you mean `{suggestion}`?" if suggestion else ""
+        raise refuse(
+            f"has unknown list `{list_name}`.{hint} Supported: {', '.join(READ_LISTS)}. {NEWER_ENGINE_HINT}"
+        )
+    if arc.resource_id is not None and (arc.name is not None or arc.resource_group is not None):
+        raise refuse(
+            "gives `arc.id` with `arc.name` or `arc.resourceGroup`. Give `arc.id` alone, or `arc.name` with "
+            "an optional `arc.resourceGroup`."
+        )
+    if arc.resource_id is None and arc.name is None:
+        raise refuse("needs `arc.name` or `arc.id`.")
+    for field_name, value in (
+        ("arc.name", arc.name), ("arc.resourceGroup", arc.resource_group), ("arc.id", arc.resource_id),
+    ):
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise refuse(f"must set `{field_name}` to text.", "content.invalid-type")
+        if not value.strip():
+            raise refuse(f"gives an empty `{field_name}`.", "content.required-value-empty")
+        if not _STEP_REFERENCE_CANDIDATE.search(value):
+            continue
+        if field_name != "arc.id":
+            raise refuse(
+                f"sets `{field_name}` from a step output. Only `arc.id` takes a step output, as one whole "
+                "`{{ steps.<step>.outputs.<name> }}` reference to a full Arc cluster ID."
+            )
+        if not STEP_OUTPUT_PATTERN.fullmatch(value.strip()):
+            raise refuse(
+                "builds `arc.id` from part of a step output. Give `arc.id` as one whole "
+                "`{{ steps.<step>.outputs.<name> }}` reference, or build it from Site values."
+            )
+    if filter_values is None:
+        return
+    if not filter_values or any(field_name not in READ_FILTER_FIELDS for field_name in filter_values):
+        raise refuse("needs `filter` to give `extensionType`, `name` or both, each as literal text.")
+    for field_name, value in filter_values.items():
+        if not _is_literal_text(value):
+            raise refuse(
+                f"sets `filter.{field_name}` to a value that is not literal text. Give the exact "
+                f"{_READ_FILTER_LABELS[field_name]} as text, with no `{{{{ }}}}` reference and no "
+                "surrounding spaces."
+            )
+
 # Union type for manifest steps - allows type checking to distinguish step types
-ManifestStep = DeploymentStep | KubectlStep | WaitStep
+ManifestStep = DeploymentStep | KubectlStep | WaitStep | ReadStep
 
 
 @dataclass(frozen=True)
@@ -1475,7 +1612,7 @@ class Manifest:
 
     A manifest defines:
     - Which sites to deploy to (explicit list or label selector)
-    - What steps to execute (Bicep/ARM deployments, kubectl operations, or waits)
+    - What steps to execute (Bicep/ARM deployments, kubectl operations, waits, or reads)
     - The order of deployment (steps execute sequentially per site)
     - Whether to deploy to sites in parallel
     - Shared parameters applied to all steps (with auto-filtering)
@@ -1484,7 +1621,7 @@ class Manifest:
         name: Unique identifier for the manifest
         description: Human-readable description
         sites: Explicit list of site names to deploy to
-        steps: Ordered list of deployment, kubectl, and wait steps
+        steps: Ordered list of deployment, kubectl, wait, and read steps
         site_selector: Label selector string (e.g., 'environment=prod')
         parallel: Parallelization config (int, bool, or object with 'sites' key)
         parameters: Manifest-level parameter sources, each a path string or a
@@ -1782,6 +1919,10 @@ def _check_manifest_references(manifest: Manifest) -> None:
         elif isinstance(step, WaitStep):
             condition = step.condition
             texts = (condition.resource_id, condition.tag_key, condition.expected_value, condition.failure_pattern or "")
+        elif isinstance(step, ReadStep):
+            texts = tuple(
+                value for value in (step.arc.name, step.arc.resource_group, step.arc.resource_id) if value is not None
+            )
         else:
             continue
         for text in texts:
@@ -1956,7 +2097,7 @@ def _parse_step_type(step_data: dict[str, Any], source_path: Path) -> str:
 
 
 def _parse_inline_step(step_data: dict[str, Any], source_path: Path, index: int) -> "ManifestStep":
-    """Parse one deployment, kubectl, or wait step."""
+    """Parse one deployment, kubectl, wait, or read step."""
     if "name" not in step_data:
         raise ValueError(f"Step {index + 1} missing required field 'name' in manifest: {source_path}")
 
@@ -2007,6 +2148,9 @@ def _parse_inline_step(step_data: dict[str, Any], source_path: Path, index: int)
 
     if step_type == "wait":
         return _parse_wait_step(step_data, source_path)
+
+    if step_type == "read":
+        return _parse_read_step(step_data, source_path)
 
     if "template" not in step_data:
         raise ValueError(f"Step '{step_data['name']}' missing 'template' in manifest: {source_path}")
@@ -2078,6 +2222,8 @@ def infer_step_features(steps: Iterable["ManifestStep"]) -> tuple[str, ...]:
     for step in steps:
         if isinstance(step, DeploymentStep) and step.reports_warnings is not None:
             features.add(STEP_REPORTS_FEATURE)
+        if isinstance(step, ReadStep):
+            features.add(READ_STEPS_FEATURE)
     return tuple(sorted(features))
 
 
@@ -2175,6 +2321,48 @@ def _parse_arm_tag_condition(step_name: str, condition_data: dict[str, Any], sou
         expected_value=str(condition_data["expectedValue"]),
         failure_pattern=str(failure_pattern) if failure_pattern is not None else None,
     )
+
+
+def _parse_read_step(step_data: dict[str, Any], source_path: Path) -> "ReadStep":
+    """Parse a `type: read` step, refusing a list, `arc` or `filter` this engine cannot read as written."""
+    name = step_data["name"]
+    location = f"Step '{name}' (type: read) in '{source_path}'"
+    if "list" not in step_data or "arc" not in step_data:
+        raise ContentError(
+            f"{location} requires `list` and `arc`.",
+            code="content.required-field-missing", subject="manifest", source=source_path,
+        )
+    list_name = step_data["list"]
+    if not isinstance(list_name, str):
+        raise ContentError(
+            f"{location} must set `list` to text, one of: {', '.join(READ_LISTS)}.",
+            code="content.invalid-type", subject="manifest", source=source_path,
+        )
+    arc_data = step_data["arc"]
+    if not isinstance(arc_data, dict):
+        raise ContentError(
+            f"{location} must set `arc` to a mapping with `name` or `id`.",
+            code="content.invalid-type", subject="manifest", source=source_path,
+        )
+    _validate_known_keys(arc_data, _READ_ARC_KEYS, source_path, f"step '{name}' arc", newer_engine=True)
+    arc = ReadCluster(
+        name=arc_data.get("name"), resource_group=arc_data.get("resourceGroup"), resource_id=arc_data.get("id"),
+    )
+    filter_values = None
+    if "filter" in step_data:
+        filter_data = step_data["filter"]
+        if filter_data is not None and not isinstance(filter_data, dict):
+            raise ContentError(
+                f"{location} must set `filter` to a mapping of `extensionType`, `name` or both.",
+                code="content.invalid-type", subject="manifest", source=source_path,
+            )
+        filter_data = filter_data or {}
+        _validate_known_keys(
+            filter_data, set(READ_FILTER_FIELDS), source_path, f"step '{name}' filter", newer_engine=True,
+        )
+        filter_values = dict(filter_data)
+    _check_read_step(list_name, arc, filter_values, location, source=source_path)
+    return ReadStep(name=name, list_name=list_name, arc=arc, filter=filter_values, when=step_data.get("when"))
 
 
 def _parse_parameter_source(

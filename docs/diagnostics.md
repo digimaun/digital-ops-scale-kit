@@ -127,6 +127,18 @@ A step's `type` is not one the installed Site Ops engine supports. Correct the
 type, or omit it for a deployment step. See
 [step types](manifest-reference.md#step-types).
 
+## content.read-step-invalid
+
+Correct the read step's `list`, `arc` or `filter` as the detailed error names.
+`list` names a list this engine reads, `arc-cluster-extensions`. A list that a
+newer Site Ops engine added needs that engine. `arc` gives `name`, with an
+optional `resourceGroup` equal to the Site's resource group, or `id` alone,
+the full ID of an Arc cluster in the Site's subscription and resource group.
+Only `arc.id` takes a step output, as one whole reference to an output of an
+earlier deployment step. `filter` gives `extensionType`, `name` or both, each
+as literal text. Checks of values from Site variables run for each Site the
+step applies to.
+
 ## content.other
 
 Inspect the detailed error locally, correct the content, and validate again.

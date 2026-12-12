@@ -14,6 +14,7 @@ from siteops.artifacts import ArtifactError
 COMPILED_TEMPLATE_FEATURE = "compiled-templates/v1"
 TYPED_INPUT_MAPS_FEATURE = "typed-input-maps/v1"
 STEP_REPORTS_FEATURE = "step-reports/v1"
+READ_STEPS_FEATURE = "read-steps/v1"
 SUPPORTED_FEATURES = frozenset({
     "manifest/v1",
     "composition/v1",
@@ -21,6 +22,7 @@ SUPPORTED_FEATURES = frozenset({
     COMPILED_TEMPLATE_FEATURE,
     TYPED_INPUT_MAPS_FEATURE,
     STEP_REPORTS_FEATURE,
+    READ_STEPS_FEATURE,
 })
 MAX_REQUIRED_FEATURES = 64
 MAX_FEATURE_LENGTH = 128

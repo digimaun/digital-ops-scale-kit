@@ -145,6 +145,9 @@ _CONTENT = (
     ("step-type-unsupported", "A step names a type that this engine does not support.",
      "Use a supported step type, or omit type for a deployment step. Content written for a newer "
      "Site Ops engine needs that engine."),
+    ("read-step-invalid", "A read step names an unsupported list, or an invalid Arc cluster or filter.",
+     "Correct the read step's list, arc or filter as the detailed error names. Content written for a "
+     "newer Site Ops engine needs that engine."),
     ("other", "Configuration validation reported an unclassified problem.",
      "Inspect the detailed error locally, correct the content, and validate again."),
 )

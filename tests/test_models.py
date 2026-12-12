@@ -1360,6 +1360,7 @@ _KUBECTL = {"name": "apply", "type": "kubectl", "operation": "apply",
 _WAIT = {"name": "settle", "type": "wait", "condition": {
     "type": "arm-tag", "resourceId": "/subscriptions/s/resourceGroups/rg", "tagKey": "k", "expectedValue": "v",
 }}
+_READ = {"name": "inspect", "type": "read", "list": "arc-cluster-extensions", "arc": {"name": "c"}}
 
 
 class TestClosedStepSchema:
@@ -1371,7 +1372,8 @@ class TestClosedStepSchema:
         ({**_KUBECTL, "fles": ["b.yaml"]}, "fles", "files"),
         ({**_KUBECTL, "scope": "resourceGroup"}, "scope", None),
         ({**_WAIT, "timeoutMinute": 5}, "timeoutMinute", "timeoutMinutes"),
-    ], ids=["deployment-typo", "deployment-novel", "kubectl-typo", "kubectl-misplaced", "wait-typo"])
+        ({**_READ, "fliter": {"name": "x"}}, "fliter", "filter"),
+    ], ids=["deployment-typo", "deployment-novel", "kubectl-typo", "kubectl-misplaced", "wait-typo", "read-typo"])
     def test_an_unknown_step_key_is_refused(self, tmp_path, step, unknown, suggestion):
         error = _load_error(_manifest_file(tmp_path, [step]))
         message = str(error)
@@ -1385,8 +1387,11 @@ class TestClosedStepSchema:
 
     @pytest.mark.parametrize(("step", "context"), [
         ({**_KUBECTL, "arc": {"name": "c", "resourceGroup": "rg", "subscription": "s"}}, "step 'apply' arc"),
+        ({**_KUBECTL, "arc": {"name": "c", "resourceGroup": "rg", "id": "x"}}, "step 'apply' arc"),
         ({**_WAIT, "condition": {**_WAIT["condition"], "tagValue": "v"}}, "step 'settle' condition"),
-    ], ids=["arc", "condition"])
+        ({**_READ, "arc": {"name": "c", "subscription": "s"}}, "step 'inspect' arc"),
+        ({**_READ, "filter": {"version": "1.0"}}, "step 'inspect' filter"),
+    ], ids=["arc", "kubectl-arc-id", "condition", "read-arc", "read-filter"])
     def test_an_unknown_nested_step_key_is_refused(self, tmp_path, step, context):
         error = _load_error(_manifest_file(tmp_path, [step]))
         assert error.diagnostic.code == "content.unknown-field"
@@ -1394,7 +1399,7 @@ class TestClosedStepSchema:
         assert str(error).endswith(NEWER_ENGINE_HINT)
 
     @pytest.mark.parametrize(("step_type", "suggestion"), [
-        ("wiat", "wait"), ("read", None), ("Deployment", "deployment"),
+        ("wiat", "wait"), ("check", None), ("Deployment", "deployment"),
     ])
     def test_an_unsupported_step_type_is_refused(self, tmp_path, step_type, suggestion):
         error = _load_error(_manifest_file(tmp_path, [{"name": "s", "type": step_type, "template": "t.json"}]))
@@ -1405,7 +1410,7 @@ class TestClosedStepSchema:
             assert "did you mean" not in message.lower()
         else:
             assert f"Did you mean `{suggestion}`?" in message
-        assert "Supported: deployment, kubectl, wait." in message
+        assert "Supported: deployment, kubectl, wait, read." in message
         assert message.endswith(NEWER_ENGINE_HINT)
 
     @pytest.mark.parametrize(("nested", "extra", "context"), [
@@ -1460,7 +1465,9 @@ class TestClosedStepSchema:
         {**_KUBECTL, "when": None},
         {**_WAIT, "timeoutMinutes": 5, "pollIntervalSeconds": 10,
          "condition": {**_WAIT["condition"], "failurePattern": "Failed"}},
-    ], ids=["deployment", "kubectl", "wait"])
+        {**_READ, "arc": {"name": "c", "resourceGroup": "rg"}, "filter": {"extensionType": "t", "name": "n"},
+         "when": None},
+    ], ids=["deployment", "kubectl", "wait", "read"])
     def test_every_supported_key_still_loads(self, tmp_path, step):
         manifest = Manifest.from_file(_manifest_file(tmp_path, [step]), workspace_root=tmp_path)
         assert [loaded.name for loaded in manifest.steps] == [step["name"]]

@@ -375,6 +375,12 @@ These need action only in uncommon cases.
   already did, followed by
   `Otherwise, put operator metadata in labels or properties.` The code stays
   `content.unknown-field`. Match the code rather than the text.
+- `Warning (3 Sites):`: a plain `plan`, and the plan that `deploy` asks you to
+  confirm, now list the warnings logged while the plan is prepared under
+  `Diagnostics:`, rather than on stderr. A warning that several Sites share
+  is shown once, with the number of Sites. With `--output json` or output
+  redaction on, the warnings stay on stderr, and the JSON result counts each
+  Site.
 
 ## To v1.0.0b7
 

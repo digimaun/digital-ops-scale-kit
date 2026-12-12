@@ -241,20 +241,22 @@ These need action only in uncommon cases.
   directory and repeat `siteops source enroll`. To pin such a project again,
   delete its `.siteops` directory and repeat `siteops project pin`.
 - `This read did not start. It needs Azure CLI's TLS certificate verification`:
-  `inputs --read-resources`, and `plan` or `deploy` with a resource ID answer,
-  now stop before the read while `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION`
-  has a nonempty value, including `0` and `false`, because Azure CLI then skips
-  TLS certificate verification. Unset it. Behind a proxy that inspects TLS,
-  set `REQUESTS_CA_BUNDLE` to a CA bundle that also holds the proxy's
-  certificate, as
+  resource reads use only verified TLS, so the Site values they derive come
+  only from a verified Azure endpoint. `inputs --read-resources`, and `plan`
+  or `deploy` with a resource ID answer, stop before the read while
+  `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION` has a nonempty value, including
+  `0` and `false`. Unset it. Behind a proxy that inspects TLS, set
+  `REQUESTS_CA_BUNDLE` to a CA bundle that also holds the proxy's certificate,
+  as
   [Work behind a proxy](https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy)
   describes. The code is
   [`inputs.resource.tls-verification-disabled`](diagnostics.md#inputsresourcetls-verification-disabled).
-- `inputs.resource.throttled` and `inputs.resource.server-error`:
+- `inputs.resource.throttled` and `inputs.resource.server-error`: a read that
+  Azure throttles or fails with a server error has its own code, so output and
+  CI logs say to wait or to run the command again later.
   `inputs --read-resources`, and `plan` or `deploy` with a resource ID answer,
-  report these codes when Azure throttles the read or reports a server error,
-  in place of `inputs.resource.failed`. If your automation matches
-  `inputs.resource.failed`, match these too. See
+  report these codes in place of `inputs.resource.failed`. If your automation
+  matches `inputs.resource.failed`, match these too. See
   [throttled reads](diagnostics.md#inputsresourcethrottled).
 - `Warning: new terminals run`: the PowerShell bootstrap now adds uv's
   command directory to your user PATH, and warns when another `siteops`

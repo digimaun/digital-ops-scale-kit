@@ -275,10 +275,11 @@ def test_sample_caller_validation_stages_accept_their_inputs(monkeypatch, capsys
 
 
 def test_published_content_features_keep_their_settings():
-    """Each feature the workspace provides is recorded, and a recorded feature keeps its settings and neutral values.
+    """The workspace provides exactly the recorded features, and each keeps its settings and neutral values.
 
     Older content that provides a feature admits a Site that lists it, so a setting added to a published feature
-    would be silently ignored there. A new setting goes in a new feature, which is recorded when it is added.
+    would be silently ignored there. A new setting goes in a new feature, which is recorded when it is added, and a
+    recorded feature is never removed.
     """
     record = json.loads((ROOT / "tests" / "fixtures" / "compatibility" / "content-features.json").read_text(
         encoding="utf-8"))
@@ -292,6 +293,7 @@ def test_published_content_features_keep_their_settings():
         name: {site_path: (type(neutral), neutral) for site_path, neutral in feature["sitePaths"].items()}
         for name, feature in record["features"].items()
     }
-    assert set(current) <= set(recorded), "Record each new feature in content-features.json."
-    for name, site_paths in current.items():
-        assert site_paths == recorded[name], name
+    assert set(current) - set(recorded) == set(), "Record each new feature in content-features.json."
+    assert set(recorded) - set(current) == set(), "Keep providing each recorded feature."
+    for name, site_paths in recorded.items():
+        assert current[name] == site_paths, name

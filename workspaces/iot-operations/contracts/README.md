@@ -32,5 +32,6 @@ A template in this workspace that creates a role assignment declares
 A skip for one grant is named `skip<Target>RoleAssignments`, plural and named
 by the resource that the grant is on, such as
 `skipSchemaRegistryRoleAssignments`. A new skip goes in a new feature, since
-a published feature's settings never change. The OPC UA solution sample's
+a published feature's settings never change, and every later release keeps
+providing each published feature. The OPC UA solution sample's
 `createRoleAssignment` setting predates these skips and keeps its name.

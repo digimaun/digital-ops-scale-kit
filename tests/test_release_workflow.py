@@ -2102,7 +2102,7 @@ function pipx { throw 'Unexpected legacy manager invocation.' }
 function bash { throw 'Unexpected shell invocation.' }
 """
 POWERSHELL_VERIFY_FAILURES = {
-    "installer-failed": "Site Ops installation did not complete.",
+    "installer-failed": "The installer stopped. See its last message.",
     "script-download-failed": "could not be downloaded.",
     "proof-download-failed": "could not be downloaded.",
     "gh-failed": "Script verification failed.",

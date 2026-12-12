@@ -33,14 +33,25 @@ PREVIOUS_KEY = f"cpython-{PREVIOUS_PYTHON}-windows-x86_64-none"
 MOVED_KEY = f"cpython-{MOVED_PYTHON}-windows-x86_64-none"
 END_OF_LIFE_KEY = f"cpython-{END_OF_LIFE_PYTHON}-windows-x86_64-none"
 # The incomplete tool message names the tool, then the command that removes it.
-_INCOMPLETE_TOOL = " is incomplete. Run & '"
+_INCOMPLETE_TOOL = " is incomplete. Close every running siteops command, run & '"
+
+
+def _removal_command(uv, **storage):
+    command = f"& '{uv}' tool uninstall siteops"
+    if not storage:
+        return command
+    # The uv storage settings apply to the command alone, and the terminal keeps its own values.
+    settings = "; ".join(f"$env:{name} = '{value}'" for name, value in storage.items())
+    return (
+        f"& {{ $saved = $env:UV_TOOL_DIR, $env:UV_TOOL_BIN_DIR; {settings}; try {{ {command} }} "
+        "finally { $env:UV_TOOL_DIR, $env:UV_TOOL_BIN_DIR = $saved } }"
+    )
 
 
 def _incomplete_tool(tool, uv, **storage):
-    settings = "".join(f"$env:{name} = '{value}'; " for name, value in storage.items())
     return (
-        f"The Site Ops tool in {tool} is incomplete. Run {settings}& '{uv}' tool uninstall siteops, "
-        "then run this command again."
+        f"The Site Ops tool in {tool} is incomplete. Close every running siteops command, run "
+        f"{_removal_command(uv, **storage)}, then run this command again."
     )
 
 
@@ -66,7 +77,7 @@ def _functions(*names):
     for name in dict.fromkeys(
         ("Read-NodeAcl", "Invoke-Tool", "Get-SystemTool", "Fail-Incomplete", "Remove-EmptyDirectory",
          "Expose-MaintenanceUv", "Require-PrivateDescendants", "Invoke-Helper", "Get-RemovalCommand",
-         "Fail-IncompleteTool", *names),
+         "Fail-IncompleteTool", "Fail-ToolReview", *names),
     ):
         found = re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", source)
         assert found, f"The production {name} helper is missing."
@@ -357,8 +368,9 @@ Write-Host "PATH_KEPT=$([string]::Equals($env:PATH, $callerPath, [StringComparis
     expected = {
         None: "BLOCK_COMPLETED",
         "version": "BLOCK_FAILED: The exposed siteops command does not match the selected build.",
-        "enrollment": "BLOCK_FAILED: Site Ops 1.2.3 is installed, but source demo was not enrolled. "
-                      "Run siteops source enroll demo --source github:example/publisher to retry.",
+        # Site Ops is installed, so the outcome carries no failure prefix, and names the exact command to retry.
+        "enrollment": f"BLOCK_FAILED: Site Ops 1.2.3 is installed, but source demo was not enrolled. To retry, run: "
+                      f"& '{tool}' source enroll demo --source github:example/publisher",
     }[fault]
     assert expected in result.stdout, result.stdout + result.stderr
     # The release is retained before enrollment, so a failed enrollment keeps it for the next run.
@@ -840,7 +852,7 @@ def test_windows_install_uses_the_authenticated_helper_and_native_uv():
     assert source.index("$installerHelper = Get-InstallerHelper") < source.index(
         "Check-Payload @($mode, $archive, $bundle"
     )
-    assert "uv tool uninstall siteops" in source
+    assert "tool uninstall siteops" in source
     assert "pipx" not in source.lower()
     assert "Python.Python." not in source
 
@@ -955,8 +967,8 @@ Assert-PinnedUv $target $env:TEST_HOME
     assert expected in (result.stdout if not tamper else result.stderr)
 
 
-_OTHER_UV = "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy."
-_OCCUPIED_UV = "belongs to another installation and is unchanged. Use "
+_OTHER_UV = "Keep: the other uv installation unchanged. Use the pinned uv copy."
+_OCCUPIED_UV = "stays unchanged because it is not uv 0.13.14 protected from other users."
 
 
 # Anything already at the maintenance location stays as it is, never runs and is never selected.
@@ -1292,10 +1304,11 @@ if ($python -cne $env:TEST_CONCRETE) { throw 'The minor alias was selected.' }
         (0, "HELPER_INSTALLED"),
         (2, "Use -Replace"),
         (3, "exposed command belongs"),
-        (4, "unrecognized Python startup"),
+        (4, " has Python startup files that its uv release does not write. Review it, then run & '"),
         (5, _INCOMPLETE_TOOL),
+        (7, " uses a runtime other than the selected one. Review it, then run & '"),
         (1, "FAIL: The installed runtime differs. Inspect the tool."),
-        (7, "FAIL: The bundle or installed payload failed validation."),
+        (8, "FAIL: The bundle or installed payload failed validation."),
         ("long", "FAIL: " + "x" * 1024 + "\n"),
     ],
 )
@@ -1574,9 +1587,9 @@ if ($bound) {
     if existing == "soft-hyphen":
         assert result.returncode == 1, result.stdout + result.stderr
         assert (
-            "FAIL: The existing Site Ops runtime is not an available uv-managed Python."
+            "FAIL: The Site Ops tool in "
             in result.stdout
-        )
+        ) and " uses a runtime that is not an available uv-managed Python. Review it, then run " in result.stdout
         assert "ADMIT" not in result.stdout
         return
     assert result.returncode == 0, result.stdout + result.stderr
@@ -2087,8 +2100,8 @@ def test_native_rerun_moves_an_end_of_life_installation_to_the_pinned_runtime(bu
     assert refused.returncode != 0
     output = " ".join(refused.stdout.split())
     assert (
-        f"FAIL: Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython "
-        f"{MANAGED_PYTHON}. CPython {MANAGED_PYTHON} could not be downloaded."
+        f"FAIL: Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython "
+        f"{MANAGED_PYTHON}. It stays unchanged until then. CPython {MANAGED_PYTHON} could not be downloaded."
     ) in output, output
     assert "Keep: CPython" not in output and "127.0.0.1" not in output
     assert (tool / "pyvenv.cfg").read_bytes() == configuration
@@ -2167,11 +2180,11 @@ def test_native_move_while_the_tool_runs_fails_closed_with_the_uninstall_remedy(
     removal = {"UV_TOOL_DIR": storage / "tools", "UV_TOOL_BIN_DIR": storage / "bin"}
     assert f"FAIL: {_incomplete_tool(tool, executable, **removal)}" in locked.stdout
     assert "PRODUCTION_INSTALL_ACCEPTED" not in locked.stdout and "Keep: CPython" not in locked.stdout
-    # The next run reports the tool that the stopped change left, before any uv change.
+    # The next run reports the tool that the stopped change left, before any uv change, with the same remedy
+    # whichever of its files the change removed.
     leftover = _run(current, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-leftover")
     assert leftover.returncode != 0
-    assert (f"FAIL: {_incomplete_tool(tool, executable, **removal)}" in leftover.stdout
-            or "Use uv tool uninstall siteops after review." in leftover.stdout), leftover.stdout
+    assert f"FAIL: {_incomplete_tool(tool, executable, **removal)}" in leftover.stdout, leftover.stdout
     # The remedy works: native removal, then a fresh installation.
     environment = {key: value for key, value in os.environ.items() if not key.upper().startswith(("UV_", "PYTHON"))}
     environment.update(UV_TOOL_DIR=str(storage / "tools"), UV_TOOL_BIN_DIR=str(storage / "bin"))
@@ -2338,6 +2351,7 @@ $expectedCommand = $env:TEST_COMMAND
 $Replace = $true
 $archive = 'unused'
 $bundle = 'unused'
+$bundleStaging = 'bundle-staging-run'
 $Repository = 'example/publisher'
 $engineCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 $engineRef = 'refs/heads/main'
@@ -2362,16 +2376,18 @@ $engineRef = 'refs/heads/main'
         if previous == "safe":
             assert result.returncode == 0, result.stdout + result.stderr
             arguments = marker.read_text(encoding="utf-8").split("|")
+            # The helper takes the earlier runtime, then the bundle staging the bootstrap created.
+            assert arguments[-1] == "bundle-staging-run"
             if bound == PREVIOUS_PYTHON:
                 assert gate.read_text(encoding="utf-8") == f"{concrete / 'python.exe'}|True"
                 assert (
                     f"Moving the existing Site Ops installation from CPython {PREVIOUS_PYTHON} to {MOVED_PYTHON}."
                     in result.stdout
                 )
-                assert arguments[-1] == str(home)
+                assert arguments[-2] == str(home)
             else:
                 assert not gate.exists() and "Moving" not in result.stdout
-                assert arguments[-1] == "-"
+                assert arguments[-2] == "-"
         else:
             # The tool and its runtime are refused before the selection gate and before uv.
             assert result.returncode != 0
@@ -3196,6 +3212,7 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
         + "    return $env:TEST_STATE\n}\n"
         + "$NoModifyPath = $env:TEST_STATE -ceq 'kept'\n"
         + "$uv = $env:TEST_UV\n$commandDirectory = $env:TEST_DIRECTORY\n"
+        + "$expectedCommand = Join-Path $commandDirectory 'siteops.exe'\n"
         + block.group(),
         encoding="utf-8",
     )
@@ -3205,6 +3222,10 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
     assert result.returncode == 0, result.stdout + result.stderr
     lines = [line.removeprefix("STAGE ") for line in result.stdout.splitlines()]
     assert lines[0].startswith(reason)
+    if state == "separator":
+        # A directory that contains ; cannot be a PATH entry, so the only step runs siteops by its full path.
+        assert lines[1:] == [f"To run siteops, use its full path, for example: & '{tmp_path / 'bin' / 'siteops.exe'}' --version"]
+        return
     assert lines[1].startswith("To use siteops in this terminal, run: ")
     assert ("tool update-shell" in lines[2]) is uv_step
     assert len(lines) == 3
@@ -3770,10 +3791,13 @@ Confirm-Selection $env:TEST_PYTHON $env:TEST_TOOLS -Replace:($env:TEST_REPLACE -
     pytest.param(0, False, None, id="same"),
     pytest.param(2, False, "Another Site Ops selection is installed. Use -Replace after review.", id="other"),
     pytest.param(2, True, None, id="other-replace"),
-    pytest.param(4, False, "The tool has unrecognized Python startup files.", id="startup"),
-    pytest.param(4, True, "The tool has unrecognized Python startup files.", id="startup-replace"),
-    pytest.param(5, True, "The Site Ops tool in {tools}\\siteops is incomplete. Run & 'C:\\uv\\uv.exe' tool "
-                 "uninstall siteops, then run this command again.", id="incomplete-replace"),
+    pytest.param(4, False, "The Site Ops tool in {tools}\\siteops has Python startup files that its uv release does "
+                 "not write. Review it, then run & 'C:\\uv\\uv.exe' tool uninstall siteops and run this command again.",
+                 id="startup"),
+    pytest.param(4, True, "The Site Ops tool in {tools}\\siteops has Python startup files that its uv release does "
+                 "not write.", id="startup-replace"),
+    pytest.param(5, True, "The Site Ops tool in {tools}\\siteops is incomplete. Close every running siteops command, "
+                 "run & 'C:\\uv\\uv.exe' tool uninstall siteops, then run this command again.", id="incomplete-replace"),
     # An older helper refuses the selection operation, so it never reaches uv.
     pytest.param(1, True, "The bundle or installed payload failed validation.", id="older-helper-replace"),
     pytest.param("text", True, "Refused by the helper.", id="helper-refusal"),
@@ -3849,14 +3873,23 @@ foreach ($version in $env:TEST_VERSIONS.Split(',')) {
     assert result.stdout.splitlines() == [f"{version} {outcome}" for version, outcome in cases.items()]
 
 
+_REMOVAL = "& 'C:\\uv\\uv.exe' tool uninstall siteops"
+_TOOL_REVIEW = "Review it, then run " + _REMOVAL + " and run this command again."
+
+
 @pytest.mark.parametrize(("case", "expected"), [
     ("absent", "NO_TOOL"),
     ("dangling", "ROOT_DATA"),
-    ("missing-configuration", "The current Site Ops tool needs inspection. Use uv tool uninstall siteops after review."),
-    ("directory-configuration", "The current Site Ops tool needs inspection. Use uv tool uninstall siteops after review."),
-    ("oversized", "The current Site Ops runtime configuration exceeds its byte limit."),
-    ("unknown-version", "The current Site Ops runtime configuration needs inspection."),
-    ("other-home", "The existing Site Ops runtime is not an available uv-managed Python."),
+    ("missing-configuration", "The Site Ops tool in {tool} is incomplete. Close every running siteops command, run "
+     + _REMOVAL + ", then run this command again."),
+    ("directory-configuration",
+     "The Site Ops tool in {tool} has a runtime configuration that this installer cannot read safely. " + _TOOL_REVIEW),
+    ("oversized",
+     "The Site Ops tool in {tool} has a runtime configuration that this installer cannot read safely. " + _TOOL_REVIEW),
+    ("unknown-version",
+     "The Site Ops tool in {tool} uses a runtime that is not an available uv-managed Python. " + _TOOL_REVIEW),
+    ("other-home",
+     "The Site Ops tool in {tool} uses a runtime that is not an available uv-managed Python. " + _TOOL_REVIEW),
 ])
 def test_windows_bound_runtime_is_read_and_admitted_before_it_runs(tmp_path, case, expected):
     tools = tmp_path / "tools"
@@ -3889,6 +3922,7 @@ def test_windows_bound_runtime_is_read_and_admitted_before_it_runs(tmp_path, cas
 function Require-ManagedRuntime([string]$Directory, [string]$Version, [string]$Python) {
     [IO.File]::WriteAllText($env:TEST_MARKER, 'admitted')
 }
+$uv = 'C:\\uv\\uv.exe'
 $bound = Select-BoundRuntime $env:TEST_MANAGED $env:TEST_TOOLS
 if (-not $bound) { 'NO_TOOL' }
 """,
@@ -3905,7 +3939,7 @@ if (-not $bound) { 'NO_TOOL' }
         assert "NO_TOOL" in result.stdout
         return
     assert result.returncode != 0
-    assert expected in result.stdout + result.stderr
+    assert expected.format(tool=tool) in result.stdout + result.stderr
     assert "NO_TOOL" not in result.stdout
     assert not marker.exists()
 
@@ -4104,7 +4138,10 @@ def test_windows_end_of_life_runtime_moves_or_stops_with_the_remedy(tmp_path, sh
     # The installation cannot stay on 3.10, so a failed provision stops instead of keeping it.
     assert result.returncode == 1, result.stdout + result.stderr
     output = " ".join(result.stdout.split())
-    assert f"FAIL: Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython {MANAGED_PYTHON}. CPython {MANAGED_PYTHON} could not be downloaded." in output
+    assert (
+        f"FAIL: Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython "
+        f"{MANAGED_PYTHON}. It stays unchanged until then. CPython {MANAGED_PYTHON} could not be downloaded."
+    ) in output
     assert "Keep:" not in output and "SELECTED" not in output and "private.example.invalid" not in output
 
 
@@ -4245,8 +4282,11 @@ def test_native_removal_command_runs_as_printed(tmp_path, shell):
 $printed = Get-RemovalCommand $env:TEST_UV
 Write-Host "PRINTED $printed"
 function TestUv { Write-Host "RAN $args TOOLS=$env:UV_TOOL_DIR BIN=$env:UV_TOOL_BIN_DIR" }
-Remove-Item Env:UV_TOOL_DIR, Env:UV_TOOL_BIN_DIR
+# The terminal that runs the command has its own value for one setting and none for the other.
+$env:UV_TOOL_DIR = 'terminal-value'
+Remove-Item Env:UV_TOOL_BIN_DIR
 Invoke-Expression ($printed -replace "& '(?:[^']|'')*'", 'TestUv')
+Write-Host "AFTER TOOLS=$env:UV_TOOL_DIR BIN=$([string]::IsNullOrEmpty($env:UV_TOOL_BIN_DIR))"
 """,
         encoding="utf-8",
     )
@@ -4257,7 +4297,10 @@ Invoke-Expression ($printed -replace "& '(?:[^']|'')*'", 'TestUv')
     assert result.returncode == 0, result.stdout + result.stderr
     quoted = str(tools).replace("'", "''")
     assert (
-        f"PRINTED $env:UV_TOOL_DIR = '{quoted}'; $env:UV_TOOL_BIN_DIR = '{commands}'; "
-        "& 'C:\\Program Files\\o''uv\\uv.exe' tool uninstall siteops"
+        f"PRINTED & {{ $saved = $env:UV_TOOL_DIR, $env:UV_TOOL_BIN_DIR; $env:UV_TOOL_DIR = '{quoted}'; "
+        f"$env:UV_TOOL_BIN_DIR = '{commands}'; try {{ & 'C:\\Program Files\\o''uv\\uv.exe' tool uninstall siteops }} "
+        "finally { $env:UV_TOOL_DIR, $env:UV_TOOL_BIN_DIR = $saved } }"
     ) in result.stdout
     assert f"RAN tool uninstall siteops TOOLS={tools} BIN={commands}" in result.stdout
+    # The settings applied to the command alone.
+    assert "AFTER TOOLS=terminal-value BIN=True" in result.stdout

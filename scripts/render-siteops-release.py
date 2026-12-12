@@ -114,7 +114,7 @@ def bootstrap_commands(
     & "$system\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
       -Release '{tag}' -SourceCommit '{commit}' `
       -Repository '{repository}' -SourceRef '{source_ref}' -Caller '{caller}'
-    if ($LASTEXITCODE -ne 0) {{ throw 'Site Ops installation did not complete.' }}
+    if ($LASTEXITCODE -ne 0) {{ throw 'The installer stopped. See its last message.' }}
   }} finally {{
     if (Test-Path -LiteralPath $script) {{ Remove-Item -LiteralPath $script }}
     [IO.Directory]::Delete($download)
@@ -251,7 +251,7 @@ def verified_bootstrap_commands(
     & "$system\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
       -Release $tag -SourceCommit $sha `
       -Repository $repository -SourceRef $sourceRef -Caller '{caller}'
-    if ($LASTEXITCODE -ne 0) {{ throw 'Site Ops installation did not complete.' }}
+    if ($LASTEXITCODE -ne 0) {{ throw 'The installer stopped. See its last message.' }}
   }} finally {{
     foreach ($path in @($script, $proof)) {{
       if (Test-Path -LiteralPath $path) {{ Remove-Item -LiteralPath $path }}

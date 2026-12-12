@@ -151,7 +151,7 @@ Set-Location $HOME
     if ($LASTEXITCODE -ne 0) { throw 'The bootstrap script could not be downloaded.' }
     & "$system\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
       -Release "<release>" -Yes
-    if ($LASTEXITCODE -ne 0) { throw 'Site Ops installation did not complete.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The installer stopped. See its last message.' }
   } finally {
     if (Test-Path -LiteralPath $script) { Remove-Item -LiteralPath $script }
     [IO.Directory]::Delete($download)
@@ -180,15 +180,15 @@ installation succeeded on its existing runtime because a newer patch release
 could not be installed. Show the user that line and the next one, which names
 the cause and its remedy.
 
-If the installer stops with a message that starts with `The Site Ops tool`
-and says that it `is incomplete`, ask the user to close every running
-`siteops` command. Run the removal command that the message names, or
-`uv tool uninstall siteops` when it names none, and the install command again
-only with their agreement.
+If the installer stops with a message that contains `The Site Ops tool in`,
+show it to the user. When it says that the tool `is incomplete`, ask the
+user to close every running `siteops` command. Run the removal command that
+the message names, or `uv tool uninstall siteops` when it names none, and the
+install command again only with their agreement.
 
 If the installer stops with `is installed, but source`, Site Ops is
-installed. Show the user that line, and run the enroll command that it names
-only with their agreement.
+installed. Show the user that line, and run the command after
+`To retry, run:` only with their agreement.
 
 If the installer stops with any other error, show it and use the
 [installation problems guide](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/install-siteops.md#common-problems).
@@ -253,8 +253,8 @@ siteops source enroll official
 If the user has not agreed yet, explain what enrolling does and ask before
 enrolling. If they declined, tell them that deploying needs an approved
 source. Renew an enrollment before its date with
-`siteops source enroll <source>`. Remove Site Ops with
-`uv tool uninstall siteops`.
+`siteops source enroll <source>`. To remove Site Ops, run the command that
+the installer printed after `To remove Site Ops, run:`.
 
 This skill is then done. If another skill sent the user here, return to it
 and continue.

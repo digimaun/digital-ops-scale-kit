@@ -83,7 +83,11 @@ removal_command() {
   printf '%s%s tool uninstall siteops\n' "$prefix" "$(quoted "$uv")"
 }
 incomplete_tool() {
-  fail "The Site Ops tool in $tools/siteops is incomplete. Run $(removal_command), then run this command again."
+  fail "The Site Ops tool in $tools/siteops is incomplete. Close every running siteops command, run $(removal_command), then run this command again."
+}
+# Every other refusal of an existing tool names it and the exact command that removes it.
+tool_review() {
+  fail "The Site Ops tool in $tools/siteops $1. Review it, then run $(removal_command) and run this command again."
 }
 
 # A user private group (pam_umask with USERGROUPS_ENAB) holds only this user,
@@ -252,10 +256,10 @@ select_uv() {
       stage "Keep: the selected qualified uv installation."
       return
     fi
-    stage "Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy."
+    stage "Keep: the other uv installation unchanged. Use the pinned uv copy."
   fi
   admit_directory "$data/tools/uv" private ||
-    fail "The native uv tooling cache must be private. Inspect it before repair."
+    fail "The pinned uv copy must use private storage. Inspect it before repair."
   tooling="$admitted/0.13.14"
   cached="$tooling/uv"
   if [[ -e "$tooling" || -L "$tooling" ]] && ! empty_directory "$tooling"; then
@@ -263,7 +267,7 @@ select_uv() {
       [[ "$(find "$tooling" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 1 ]] &&
       admit_file "$cached" private && pinned_uv "$cached" || retained_incomplete "$tooling"
   else
-    stage "Downloading pinned native uv 0.13.14."
+    stage "Downloading uv 0.13.14 for the pinned uv copy."
     curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 17687260 -o "$staging/uv.tar.gz" \
       https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz ||
@@ -276,7 +280,7 @@ select_uv() {
       pinned_uv "$staging/uv-tooling/uv" || fail "The native uv executable differs from the selected release."
     chmod 0700 -- "$staging/uv-tooling/uv" && mv -T -- "$staging/uv-tooling" "$tooling" &&
       admit_file "$cached" private && pinned_uv "$cached" ||
-      fail "The pinned uv tooling copy could not be retained."
+      fail "The pinned uv copy could not be retained."
   fi
   uv="$cached"
 }
@@ -287,7 +291,7 @@ expose_uv() {
   [[ -z "$path_uv" ]] || return 0
   if [[ -e "$maintenance" || -L "$maintenance" ]]; then
     { admit_file "$maintenance" && pinned_uv "$maintenance"; } ||
-      stage "uv maintenance command: $maintenance belongs to another installation and is unchanged. Use $uv for uv tool uninstall siteops."
+      stage "Maintenance uv: $maintenance stays unchanged because it is not uv 0.13.14 protected from other users."
     return 0
   fi
   # A complete copy appears under its name with one link, which never replaces an existing file.
@@ -295,8 +299,8 @@ expose_uv() {
     chmod 0755 -- "$maintenance_temp" && ln -- "$maintenance_temp" "$maintenance" &&
     rm -f -- "$maintenance_temp" && maintenance_temp="" &&
     admit_file "$maintenance" && pinned_uv "$maintenance" ||
-    fail "The uv maintenance command could not be exposed."
-  stage "uv maintenance directory: $bin. Add it to your PATH if needed."
+    fail "The maintenance uv could not be added."
+  stage "Maintenance uv: $maintenance."
 }
 # Admit a whole concrete runtime tree before any of its files execute.
 admit_runtime_tree() {
@@ -390,8 +394,10 @@ select_runtime() {
   bound_version=""
   bound_home=""
   if [[ -e "$tools/siteops" || -L "$tools/siteops" ]]; then
+    # A rebuild that did not finish can leave the tool without its configuration or interpreter.
+    [[ -e "$tools/siteops/pyvenv.cfg" || -L "$tools/siteops/pyvenv.cfg" ]] || incomplete_tool
     admit_file "$tools/siteops/pyvenv.cfg" && (( $(stat -c %s -- "$admitted") <= 65536 )) ||
-      fail "The current Site Ops tool needs inspection. Use uv tool uninstall siteops after review."
+      tool_review "has a runtime configuration that this installer cannot read safely"
     while IFS= read -r line || [[ -n "$line" ]]; do
       case "$line" in
         "version_info = "*) bound_version="${line#version_info = }" ;;
@@ -401,8 +407,7 @@ select_runtime() {
     [[ "cpython-$bound_version-linux-x86_64-gnu" =~ $key &&
        "$bound_home" == "$pydir/cpython-$bound_version-linux-x86_64-gnu/bin" &&
        -e "$pydir/cpython-$bound_version-linux-x86_64-gnu" ]] ||
-      fail "The existing Site Ops runtime is not an available uv-managed Python. Inspect it or run uv tool uninstall siteops after review, then retry."
-    # A rebuild that did not finish can leave the tool without its interpreter.
+      tool_review "uses a runtime that is not an available uv-managed Python"
     [[ -e "$tools/siteops/bin/python" || -L "$tools/siteops/bin/python" ]] || incomplete_tool
     admit_bound_runtime
     admit_runtime "$bound_version"
@@ -422,7 +427,7 @@ admit_bound_runtime() {
   local bound=""
   bound="$(readlink -e -- "$tools/siteops/bin/python")" || bound=""
   [[ -n "$bound" && "$bound" == "$pydir/cpython-$bound_version-linux-x86_64-gnu/bin/python${bound_version%.*}" ]] ||
-    fail "The current Site Ops tool uses an unsafe runtime. Inspect it before using uv tool uninstall siteops."
+    tool_review "uses an unsafe runtime"
 }
 # Move an existing installation to the newest supported patch release of its minor version, upward
 # only, after the helper confirms the selection on the bound runtime. A failed provision keeps it.
@@ -439,7 +444,7 @@ select_move() {
   case "$status" in
     0) ;;
     2) $replace || fail "Another Site Ops selection is installed. Use --replace after review." ;;
-    4) fail "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops." ;;
+    4) tool_review "has Python startup files that its uv release does not write" ;;
     5) incomplete_tool ;;
     6) retained_incomplete "$bundle" ;;
     *) fail "$(helper_failure)" ;;
@@ -451,7 +456,7 @@ select_move() {
   if [[ ! -e "$pydir/cpython-$target-linux-x86_64-gnu" && ! -L "$pydir/cpython-$target-linux-x86_64-gnu" ]]; then
     stage "Provisioning uv-managed CPython $target without command aliases."
     if ! install_runtime "$target"; then
-      [[ "${bound_version%.*}" != 3.10 ]] || fail "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython $target. $(runtime_failure "$target")"
+      [[ "${bound_version%.*}" != 3.10 ]] || fail "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython $target. It stays unchanged until then. $(runtime_failure "$target")"
       stage "Keep: CPython $bound_version for the existing Site Ops installation."
       stage "$(runtime_failure "$target")"
       return 0
@@ -740,7 +745,7 @@ else
   stage "Release: $release from $repository. The source commit will be discovered."
 fi
 stage "Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python."
-stage "A new installation uses CPython 3.14.10. An existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime if that release cannot be installed."
+stage "A new installation uses CPython 3.14.10. An existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime if that release cannot be installed. An installation on CPython 3.10 moves to CPython 3.14.10 instead, and stays unchanged if that cannot be installed."
 stage "No administrator rights or OS packages are used. No account is signed in."
 stage "Existing uv and Python installations are not upgraded."
 stage "Managed Python downloads use uv's HTTPS runtime source or an approved HTTPS mirror."
@@ -748,7 +753,7 @@ stage "Shell profiles are not edited. Add the reported command directory to PATH
 if user_command uv >/dev/null; then
   stage "Check: the existing uv executable. Preserve it if another version is installed."
 else
-  stage "Add: pinned native uv in protected tooling storage and expose it for maintenance."
+  stage "Add: the pinned uv copy in private storage, and the maintenance uv in the command directory if nothing is there."
 fi
 stage "Check: ordinary uv tool, command, and managed Python storage."
 if $replace; then
@@ -792,7 +797,7 @@ lock_installation() {
     exec 9>>"$data/install.lock" ||
     fail "The installation lock in $data could not be opened. Inspect it before retrying."
   flock -n 9 ||
-    fail "Another Site Ops installation is running for this account. Wait for it to finish, then run this command again."
+    fail "Another Site Ops installation, or a uv that a stopped installation started, is running for this account. Wait for it to finish, then run this command again."
 }
 lock_installation
 
@@ -973,9 +978,10 @@ case "$helper_status" in
   0) ;;
   2) fail "Another Site Ops selection is installed. Use --replace after review." ;;
   3) fail "The exposed command belongs to another installation. Remove it with its original manager." ;;
-  4) fail "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops." ;;
+  4) tool_review "has Python startup files that its uv release does not write" ;;
   5) incomplete_tool ;;
   6) retained_incomplete "$bundle" ;;
+  7) tool_review "uses a runtime other than the selected one" ;;
   *) fail "$(helper_failure)" ;;
 esac
 (( $(wc -c < "$staging/installed.json") <= 4096 )) ||
@@ -1010,10 +1016,13 @@ stage "To remove Site Ops, run: $(removal_command)"
 if [[ -n "$enroll_name" ]]; then
   # Enrollment keeps the narrowed PATH, so a command beside siteops cannot replace an admitted tool.
   if ! "${siteops_env[@]}" "$siteops" source enroll "$enroll_name" --source "github:$repository"; then
+    # Site Ops is installed, so the outcome carries no failure prefix, and the run still exits 1.
     if [[ "${SITEOPS_REDACT_OUTPUT:-0}" == 1 ]]; then
-      fail "Site Ops $version is installed, but the selected source was not enrolled. Run siteops source enroll with that source to retry."
+      printf '%s\n' "Site Ops $version is installed, but the selected source was not enrolled. To retry, run $(quoted "$bin/siteops") source enroll with that source." >&2
+    else
+      printf '%s\n' "Site Ops $version is installed, but source $enroll_name was not enrolled. To retry, run: $(quoted "$bin/siteops") source enroll $enroll_name --source github:$repository" >&2
     fi
-    fail "Site Ops $version is installed, but source $enroll_name was not enrolled. Run siteops source enroll $enroll_name --source github:$repository to retry."
+    exit 1
   fi
 fi
 if [[ -n "$enroll_name" ]]; then

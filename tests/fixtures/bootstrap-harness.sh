@@ -345,7 +345,7 @@ scenario_concurrent() {
   flock -n 8 || die "The harness could not take the install lock."
   downloads="$(count "$logs/curl")"
   refuses concurrent-held \
-    "Another Site Ops installation is running for this account. Wait for it to finish, then run this command again." \
+    "Another Site Ops installation, or a uv that a stopped installation started, is running for this account. Wait for it to finish, then run this command again." \
     "${first[@]}"
   [[ "$(count "$logs/curl")" == "$downloads" && -d "$data/install-staging/held-run" ]] ||
     die "A run that found the lock held changed installation state."
@@ -516,7 +516,7 @@ PY
     die "An altered retained payload changed the native tool."
   cp -- "$root/license" "$second_bundle/LICENSE"
   printf 'import os\n' > "$tools/siteops/lib/python$python_minor/site-packages/extra.pth"
-  refuses startup "unrecognized Python startup files" "${second[@]}" --replace
+  refuses startup "The Site Ops tool in $tools/siteops has Python startup files that its uv release does not write. Review it, then run " "${second[@]}" --replace
   rm -- "$tools/siteops/lib/python$python_minor/site-packages/extra.pth"
   succeeds repaired "${second[@]}"
 
@@ -541,9 +541,12 @@ scenario_enrollment() {
   fresh_home enrollment
   extra=(TEST_ENROLL_FAIL=1)
   refuses enroll-failure \
-    "Site Ops $first_version is installed, but source demo was not enrolled. Run siteops source enroll demo --source github:example/publisher to retry." \
+    "Site Ops $first_version is installed, but source demo was not enrolled. To retry, run: '$bin/siteops' source enroll demo --source github:example/publisher" \
     "${first[@]}" --enroll-source demo
   extra=()
+  # Site Ops is installed, so the outcome carries no failure prefix.
+  ! grep -qF "Site Ops installation failed:" "$logs/enroll-failure.out" ||
+    die "A failed enrollment was reported as a failed installation."
   # The installation and its retained files stay, so the next run downloads nothing.
   [[ "$(installed_version "$bin")" == "siteops $first_version" ]] || die "A failed enrollment removed the installation."
   [[ "$(find "$data/install-downloads" -type f | wc -l)" == 2 ]] ||
@@ -725,7 +728,7 @@ scenario_tools() {
   planted "$bin/uv" "$root/occupied-ran"
   cp -- "$bin/uv" "$root/occupant"
   succeeds occupied "${first[@]}"
-  grep -qF "uv maintenance command: $bin/uv belongs to another installation and is unchanged. Use $data/tools/uv/0.13.14/uv for uv tool uninstall siteops." "$logs/occupied.out" ||
+  grep -qF "Maintenance uv: $bin/uv stays unchanged because it is not uv 0.13.14 protected from other users." "$logs/occupied.out" ||
     die "An occupied maintenance location was not reported."
   [[ ! -e "$root/occupied-ran" ]] && cmp -s -- "$bin/uv" "$root/occupant" ||
     die "An unrelated maintenance uv was executed or replaced."
@@ -737,7 +740,7 @@ scenario_tools() {
   mkdir -p "$bin"
   ln -s "$root/link-target/uv" "$bin/uv"
   succeeds occupied-link "${first[@]}"
-  grep -qF "uv maintenance command: $bin/uv belongs to another installation and is unchanged." "$logs/occupied-link.out" ||
+  grep -qF "Maintenance uv: $bin/uv stays unchanged because it is not uv 0.13.14 protected from other users." "$logs/occupied-link.out" ||
     die "A linked maintenance location was not reported."
   [[ ! -e "$root/link-ran" && "$(readlink "$bin/uv")" == "$root/link-target/uv" ]] &&
     cmp -s -- "$root/link-target/uv" "$root/link-occupant" ||
@@ -760,7 +763,7 @@ scenario_runtime() {
   [[ "$(count "$logs/mirror")" == "$mirrored" ]] || die "An existing managed runtime was not reused."
   cp "$tools/siteops/pyvenv.cfg" "$logs/original-pyvenv.cfg"
   sed -i "s#^home = .*#home = $root/missing-runtime#" "$tools/siteops/pyvenv.cfg"
-  refuses inconsistent-binding "Inspect it or run uv tool uninstall siteops after review" "${first[@]}" --replace
+  refuses inconsistent-binding "The Site Ops tool in $tools/siteops uses a runtime that is not an available uv-managed Python. Review it, then run " "${first[@]}" --replace
   grep -Fq "home = $root/missing-runtime" "$tools/siteops/pyvenv.cfg" ||
     die "A rejected runtime changed the tool configuration."
   cp "$logs/original-pyvenv.cfg" "$tools/siteops/pyvenv.cfg"
@@ -769,12 +772,12 @@ scenario_runtime() {
   chmod 0777 "$root/open-runtime"
   ln -sfn "$root/open-runtime/bin/python$python_minor" "$tools/siteops/bin/python"
   sed -i "s#^home = .*#home = $root/open-runtime/bin#" "$tools/siteops/pyvenv.cfg"
-  refuses bound-replace "Inspect it or run uv tool uninstall siteops after review" "${first[@]}" --replace
-  refuses bound-install "Inspect it or run uv tool uninstall siteops after review" "${first[@]}"
+  refuses bound-replace "The Site Ops tool in $tools/siteops uses a runtime that is not an available uv-managed Python." "${first[@]}" --replace
+  refuses bound-install "The Site Ops tool in $tools/siteops uses a runtime that is not an available uv-managed Python." "${first[@]}"
   # The recorded runtime is valid, but the tool's interpreter is planted outside uv's Python directory.
   cp "$logs/original-pyvenv.cfg" "$tools/siteops/pyvenv.cfg"
   mirrored="$(count "$logs/mirror")"
-  refuses planted-interpreter "The current Site Ops tool uses an unsafe runtime." "${first[@]}"
+  refuses planted-interpreter "The Site Ops tool in $tools/siteops uses an unsafe runtime. Review it, then run " "${first[@]}"
   [[ ! -e "$root/bound-ran" && "$(count "$logs/mirror")" == "$mirrored" ]] ||
     die "An unadmitted tool runtime was executed or a runtime was provisioned."
 
@@ -930,7 +933,7 @@ scenario_end_of_life() {
   # with its cause, rather than keeping the installation on CPython 3.10.
   extra=(UV_PYTHON_INSTALL_MIRROR=https://127.0.0.1:9)
   refuses end-of-life-unreachable \
-    "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython $python_version. CPython $python_version could not be downloaded." \
+    "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython $python_version. It stays unchanged until then. CPython $python_version could not be downloaded." \
     "${first[@]}" --replace
   extra=()
   ! grep -qF "Keep:" "$logs/end-of-life-unreachable.out" &&

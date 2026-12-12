@@ -351,7 +351,7 @@ Windows PowerShell:
   }
   & "$system\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
     -Release $tag -SourceCommit $sha
-  if ($LASTEXITCODE -ne 0) { throw "Site Ops installation did not complete." }
+  if ($LASTEXITCODE -ne 0) { throw "The installer stopped. See its last message." }
 }
 ```
 
@@ -368,7 +368,7 @@ already meet the supported versions are retained.
 ### Azure Cloud Shell and Codespaces
 
 Azure Cloud Shell provides `curl`, GitHub CLI and Azure CLI. The bootstrap
-acquires pinned native uv when needed and provisions Python managed by uv,
+acquires the pinned uv copy when needed and provisions Python managed by uv,
 without requiring a system Python, pipx or virtualenv installation.
 On every host it makes no OS package changes and fails with a remedy if
 `curl` or GitHub CLI is missing. It reports a missing Azure CLI without
@@ -411,14 +411,14 @@ Site Ops turns off GitHub CLI telemetry for the commands it runs. It also
 checks the complete path and ACL of selected uv tools, ordinary uv storage
 and the concrete Python that uv manages before running them. Existing qualified uv
 0.13.14 is reused when its executable bytes and path pass admission.
-Otherwise the script acquires the native archive pinned by checksum into a
-protected Site Ops tooling cache without changing another uv installation.
-When no uv is on `PATH`, both scripts also place the pinned uv in uv's
-command directory, beside `siteops`, for later `uv tool uninstall siteops`.
-When another file is already there, they leave it as it is without running
-it, print `uv maintenance command: <path> belongs to another installation and
-is unchanged.` with the tooling copy to use instead, and install with that
-copy. Both
+Otherwise the script acquires the native archive pinned by checksum and keeps
+the pinned uv copy in private Site Ops storage, without changing another uv
+installation. When no uv is on `PATH`, both scripts also place a copy of it,
+the maintenance uv, in uv's command directory beside `siteops`, for later
+`uv tool uninstall siteops`. When another file is already there, they leave
+it as it is without running it, print `Maintenance uv: <path> stays unchanged
+because it is not uv 0.13.14 protected from other users.`, and install with
+the pinned uv copy. Both
 scripts provision Python without command aliases, and the Windows
 bootstrap adds no Python registry entries. Explicit
 `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR` and `UV_PYTHON_INSTALL_DIR` are honored
@@ -550,7 +550,7 @@ centrally managed.
 |---|---|---|
 | Platform | Windows x64, or x64 Linux based on glibc such as Ubuntu 24.04, Ubuntu 26.04 or Azure Cloud Shell | Bootstrap |
 | Native manager | uv 0.13.14 from an approved channel. The bootstrap acquires a copy pinned by checksum when no qualified uv is on `PATH`. | Release wheel |
-| Python | CPython managed by uv, without a system Python installation. A new installation uses 3.14.10, and uv downloads it when it is absent. When you rerun the bootstrap or replace the installation, an existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime when that release cannot be installed. | Both routes, with no separate installation |
+| Python | CPython managed by uv, without a system Python installation. A new installation uses 3.14.10, and uv downloads it when it is absent. When you rerun the bootstrap or replace the installation, an existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime when that release cannot be installed. An installation on CPython 3.10 moves to 3.14.10 instead, and stays unchanged when that runtime cannot be installed. | Both routes, with no separate installation |
 | Package feed | An approved index that serves the required runtime wheels. Configure it in uv. | Online release wheel |
 | GitHub CLI | Version 2.95.0 or newer in the 2.x release line | Bootstrap, and Site Ops verification of published workspace content. No login. |
 
@@ -560,7 +560,7 @@ official instructions:
 [managed Python](https://docs.astral.sh/uv/guides/install-python/), and
 [GitHub CLI](https://cli.github.com/).
 The bootstrap preserves another uv installation and uses an admitted qualified
-executable or a pinned tooling copy. The application and runtime remain in
+executable or the pinned uv copy. The application and runtime remain in
 normal uv storage. It does not borrow Azure CLI's interpreter or change global
 Python aliases.
 
@@ -925,9 +925,9 @@ Remove the rest only after you confirm that nothing else uses it.
 
 | What stays | How to remove it |
 |---|---|
-| Retained files in the data root, such as release downloads, bundles and the pinned uv tooling copy, including `tools/uv/0.12.20` from earlier releases | Delete the data root that the `Retained files:` line names |
+| Retained files in the data root, such as release downloads, bundles and the pinned uv copy, including `tools/uv/0.12.20` from earlier releases | Delete the data root that the `Retained files:` line names |
 | uv-managed Python, including a runtime that a `Moving` line left behind | `uv python uninstall <version>` |
-| The uv maintenance command in uv's command directory | Delete that `uv` or `uv.exe` when no other tool uses it |
+| The maintenance uv in uv's command directory | Delete that `uv` or `uv.exe` when no other tool uses it |
 | The user PATH entry that the Windows bootstrap saved | Remove the command directory from your user PATH |
 | Approved sources | Run `siteops source remove <name>` before the removal command |
 
@@ -985,11 +985,12 @@ describes.
 | The installed build is not the one you selected | Use the intended release's bootstrap with `--replace` or `-Replace`, then check command ownership and version. |
 | `siteops` runs an unexpected program | Another command with that name is earlier in `PATH`. On Windows, the bootstrap names it in a warning that starts with `Warning: new terminals run`. Resolve the ownership of that command before retrying. |
 | The Windows bootstrap refuses a retained uv executable or Python directory | Inspect the selected path, ACL and pinned bytes before retrying. It preserves another uv installation and will not overwrite an unrelated command. |
-| The tool has unrecognized Python startup files | Inspect the environment before using native uninstall. Rerun the approved bootstrap after removing the tool with its manager. |
+| The Site Ops tool in `<path>` has Python startup files that its uv release does not write | A file in the tool's `site-packages` runs at Python startup, and the uv that built the tool does not write it. Review the tool, run the removal command that the message names, then rerun the bootstrap. |
 | `Keep: CPython <version> for the existing Site Ops installation.` | The installation works on its current runtime. The next line names why the newer patch release could not be installed and how to allow it. Follow it, then rerun the bootstrap to move. |
 | The Site Ops tool in `<path>` is incomplete | A running `siteops` command held the tool's files, or uv stopped during a change. Close every `siteops` command, run the removal command that the message names, then rerun the bootstrap. |
-| Site Ops `<version>` is installed, but source `<name>` was not enrolled | The installation succeeded and its files stay. Run the enroll command that the message names to retry enrollment. |
-| The current Site Ops tool needs inspection | The tool has no runtime configuration. Review it, run `uv tool uninstall siteops`, then rerun the bootstrap. |
+| Site Ops `<version>` is installed, but source `<name>` was not enrolled | The installation succeeded and its files stay. Run the command after `To retry, run:` to enroll the source. |
+| The Site Ops tool in `<path>` has a runtime configuration that this installer cannot read safely | The tool's `pyvenv.cfg` is not a plain file that only you and administrators can change, or it exceeds 64 KiB. Review the tool, run the removal command that the message names, then rerun the bootstrap. |
+| The Site Ops tool in `<path>` uses a runtime that is not an available uv-managed Python, an unsafe runtime, or a runtime other than the selected one | The tool is bound to a runtime that the bootstrap does not admit. Review the tool, run the removal command that the message names, then rerun the bootstrap. |
 | A retained bundle fails validation | Preserve it for private inspection. Acquire the selected release again in an approved private location rather than editing the lock or wheels. |
 
 ## Supported platforms

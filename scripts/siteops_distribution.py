@@ -74,6 +74,12 @@ _INCOMPLETE_TOOL = (
     "uv tool uninstall siteops after review and retry."
 )
 
+# Each uv writes only its own startup files, so any other file that runs at Python startup needs review.
+_UNRECOGNIZED_STARTUP = (
+    "The Site Ops tool has Python startup files that its uv release does not write. "
+    "Review them, then remove the tool with uv tool uninstall siteops and retry."
+)
+
 
 # Only an interrupted extraction by an earlier release leaves some of a retained bundle's files missing.
 _INCOMPLETE_BUNDLE = (
@@ -575,16 +581,10 @@ def _uv_matches_selection(environment: Path, bundle: Path, manifest: BundleManif
             path.name not in hooks and (path.suffix == ".pth" or path.name in _UV_STARTUP_NAMES)
             or path.name.split(".", 1)[0] in {"sitecustomize", "usercustomize"}
         ):
-            raise InstallationError(
-                "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.",
-                exit_code=4,
-            )
+            raise InstallationError(_UNRECOGNIZED_STARTUP, exit_code=4)
     for name, digest in hooks.items():
         if _hash_regular_file(packages / name)[1] != digest:
-            raise InstallationError(
-                "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.",
-                exit_code=4,
-            )
+            raise InstallationError(_UNRECOGNIZED_STARTUP, exit_code=4)
     metadata = [path for path in packages.iterdir() if path.name.startswith("siteops-")
                 and path.name.endswith(".dist-info")]
     if len(metadata) != 1:
@@ -628,8 +628,9 @@ def _uv_runtime_binding(environment: Path, earlier_home: Path | None = None) -> 
     if earlier_home is not None and home == earlier_home:
         return True
     raise InstallationError(
-        "The installed runtime differs from the selected runtime. "
-        "Inspect the tool before using uv tool uninstall siteops, then retry.",
+        "The Site Ops tool uses a runtime other than the selected one. "
+        "Review it, then remove it with uv tool uninstall siteops and retry.",
+        exit_code=7,
     )
 
 
@@ -963,8 +964,8 @@ def main() -> None:
     into. selection takes the tool directory and that optional directory. selection exits 0 when the
     tool in the given tool directory holds the selected bundle, 2 when it holds another selection, 4
     for unrecognized startup files and 5 for a tool with missing files, without running uv. install
-    and replace also exit 5 when uv does not finish. Every mode exits 6 when a retained bundle that it
-    did not publish is missing some of its files.
+    and replace also exit 5 when uv does not finish, and 7 for a tool bound to another runtime. Every
+    mode exits 6 when a retained bundle that it did not publish is missing some of its files.
     """
     try:
         mode, archive, bundle, repository, commit, ref, *remaining = sys.argv[1:]

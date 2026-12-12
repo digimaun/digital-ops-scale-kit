@@ -280,7 +280,7 @@ def _select_runtime(tmp_path: Path, run_uv: str) -> subprocess.CompletedProcess[
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file",
                  "admit_runtime_tree", "admit_tool_tree", "install_runtime", "runtime_failure",
                  "provision_runtime", "admit_runtime", "admit_bound_runtime", "select_runtime",
-                 "quoted", "removal_command", "incomplete_tool"):
+                 "quoted", "removal_command", "incomplete_tool", "tool_review"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
@@ -537,7 +537,7 @@ def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool =
     functions = []
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "admit_runtime_tree",
                  "runtime_patch", "install_runtime", "runtime_failure", "admit_runtime", "select_move",
-                 "check_payload", "helper_failure", "quoted", "removal_command", "incomplete_tool"):
+                 "check_payload", "helper_failure", "quoted", "removal_command", "incomplete_tool", "tool_review"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
@@ -621,9 +621,12 @@ def test_linux_move_is_upward_to_the_table_patch_only(tmp_path, bound, moved):
 @pytest.mark.parametrize(("status", "replace", "expected"), [
     pytest.param(2, False, "FAIL: Another Site Ops selection is installed. Use --replace after review.", id="other"),
     pytest.param(2, True, None, id="other-replace"),
-    pytest.param(4, True, "FAIL: The tool has unrecognized Python startup files.", id="startup-replace"),
-    pytest.param(5, True, "FAIL: The Site Ops tool in {root}/tools/siteops is incomplete. Run '{root}/uv' tool "
-                 "uninstall siteops, then run this command again.", id="incomplete-replace"),
+    pytest.param(4, True, "FAIL: The Site Ops tool in {root}/tools/siteops has Python startup files that its uv "
+                 "release does not write. Review it, then run '{root}/uv' tool uninstall siteops and run this command "
+                 "again.", id="startup-replace"),
+    pytest.param(5, True, "FAIL: The Site Ops tool in {root}/tools/siteops is incomplete. Close every running "
+                 "siteops command, run '{root}/uv' tool uninstall siteops, then run this command again.",
+                 id="incomplete-replace"),
     # An older helper refuses the selection operation, so it never reaches uv.
     pytest.param(1, True, "FAIL: The bundle or installed payload failed validation.", id="older-helper-replace"),
     # The helper's own refusal shows on one line, without its control characters.
@@ -676,7 +679,8 @@ def test_linux_end_of_life_runtime_stops_with_the_remedy_when_its_move_fails(tmp
     result = _select_move(tmp_path, "3.10.20", install="fail")
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[-1].startswith(
-        f"FAIL: Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython {MANAGED_PYTHON}. CPython {MANAGED_PYTHON} could not be downloaded.",
+        f"FAIL: Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython "
+        f"{MANAGED_PYTHON}. It stays unchanged until then. CPython {MANAGED_PYTHON} could not be downloaded.",
     )
     assert "Keep:" not in result.stdout and "private-source-detail" not in result.stdout + result.stderr
 
@@ -892,30 +896,41 @@ def test_linux_bound_interpreter_must_be_the_runtime_the_tool_records(tmp_path):
     result = _select_runtime(tmp_path, 'run_uv() { printf "%s\\n" "$*" >> "$TEST_ROOT/uv.log"; }\n')
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[-1] == (
-        "FAIL: The current Site Ops tool uses an unsafe runtime. Inspect it before using uv tool uninstall siteops."
+        f"FAIL: The Site Ops tool in {tmp_path}/tools/siteops uses an unsafe runtime. Review it, then run "
+        f"'{tmp_path}/uv' tool uninstall siteops and run this command again."
     )
     assert not list(tmp_path.glob("ran-*")) and not (tmp_path / "uv.log").exists()
 
 
 @linux_only
-def test_linux_tool_without_its_interpreter_is_incomplete(tmp_path):
+@pytest.mark.parametrize(("change", "expected"), [
+    # A rebuild that did not finish removed bin/python, or pyvenv.cfg.
+    pytest.param("interpreter", "is incomplete. Close every running siteops command, run ", id="interpreter"),
+    pytest.param("configuration", "is incomplete. Close every running siteops command, run ", id="configuration"),
+    pytest.param("writable-configuration", "has a runtime configuration that this installer cannot read safely. "
+                 "Review it, then run ", id="writable-configuration"),
+])
+def test_linux_tool_refusal_names_the_tool_and_its_removal(tmp_path, change, expected):
     tmp_path.chmod(0o700)
     pydir = tmp_path / "python"
     _fake_runtime(pydir, PREVIOUS_PYTHON, tmp_path)
     tool = tmp_path / "tools" / "siteops"
     for directory in (tool.parent, tool, tool / "bin"):
         directory.mkdir(mode=0o700)
-    configuration = tool / "pyvenv.cfg"
-    configuration.write_text(
-        f"home = {pydir}/cpython-{PREVIOUS_PYTHON}-linux-x86_64-gnu/bin\nversion_info = {PREVIOUS_PYTHON}\n",
-        encoding="utf-8",
-    )
-    configuration.chmod(0o600)
-    # A rebuild that did not finish removed bin/python.
+    if change != "configuration":
+        configuration = tool / "pyvenv.cfg"
+        configuration.write_text(
+            f"home = {pydir}/cpython-{PREVIOUS_PYTHON}-linux-x86_64-gnu/bin\nversion_info = {PREVIOUS_PYTHON}\n",
+            encoding="utf-8",
+        )
+        configuration.chmod(0o666 if change == "writable-configuration" else 0o600)
+    if change != "interpreter":
+        (tool / "bin" / "python").symlink_to(pydir / f"cpython-{PREVIOUS_PYTHON}-linux-x86_64-gnu" / "bin" / "python3.11")
     result = _select_runtime(tmp_path, 'run_uv() { printf "%s\\n" "$*" >> "$TEST_ROOT/uv.log"; }\n')
     assert result.returncode == 1, result.stdout + result.stderr
-    assert result.stdout.splitlines()[-1].startswith(f"FAIL: The Site Ops tool in {tool} is incomplete. ")
-    assert f"'{tmp_path}/uv' tool uninstall siteops" in result.stdout.splitlines()[-1]
+    assert result.stdout.splitlines()[-1].startswith(
+        f"FAIL: The Site Ops tool in {tool} {expected}'{tmp_path}/uv' tool uninstall siteops",
+    )
     assert not list(tmp_path.glob("ran-*")) and not (tmp_path / "uv.log").exists()
 
 

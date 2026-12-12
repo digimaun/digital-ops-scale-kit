@@ -43,13 +43,13 @@ the bootstrap again.
 | Retained release download | `<data>/install-downloads/<selection>/` | `siteops-install.zip` and its `.attestation.jsonl` proof | An installation succeeds. The next run with the same selection verifies them again instead of downloading. |
 | Engine reference | `<data>/engine-references/<selection>/` | `siteops-engine.json`, JSON `siteops.release.engine/v1` `EngineReference`, and its `.attestation.jsonl` proof | A content release selects its engine |
 | Installed bundle | `<data>/bundles/<bundle SHA-256>/` | The extracted bundle, described by `bundle.json` (`siteops.install/v1` `SiteOpsBundle`), with its wheels and `pylock.toml` | An installation succeeds. uv installs Site Ops from it. |
-| Native uv copy | `<data>/tools/uv/0.13.14/` | The pinned uv executable. Windows also keeps its archive. | No qualified uv 0.13.14 is on `PATH` |
+| Pinned uv copy | `<data>/tools/uv/0.13.14/` | The pinned uv executable. Windows also keeps its archive. | No qualified uv 0.13.14 is on `PATH` |
 | Installation staging | `<data>/install-staging/` | One private directory for each run | A run is interrupted. The next run removes it. |
 | Installation lock | `<data>/install.lock` | An empty file that a running installation holds open, so only one runs at a time for the account | Always. You can delete it when no installation runs. |
 
 A `<selection>` is the SHA-256 of the repository, release, source commit,
 source ref and calling workflow, each followed by a NUL byte.
-The bootstrap uses only the native uv copy for its own pin, so you can delete
+The bootstrap uses only the pinned uv copy for its own pin, so you can delete
 a copy that an earlier release kept, such as `<data>/tools/uv/0.12.20/`.
 A rerun that moves Site Ops to a newer CPython patch release leaves the earlier
 runtime in uv's Python directory. Remove it with `uv python uninstall` and its

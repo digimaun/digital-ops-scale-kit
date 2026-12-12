@@ -841,7 +841,7 @@ def test_helper_refuses_startup_files_the_creator_does_not_write_before_uv(
         creator=creator, startup=startup,
     )
     for replace in (False, True):
-        with pytest.raises(distribution.InstallationError, match="unrecognized Python startup files") as refused:
+        with pytest.raises(distribution.InstallationError, match="Python startup files that its uv release does not write") as refused:
             _install(bundle, synthetic_state.state, replace=replace)
         assert refused.value.exit_code == 4
     assert synthetic_state.calls == []
@@ -918,8 +918,9 @@ def test_helper_refuses_a_binding_to_neither_runtime_before_uv(bundle, synthetic
         synthetic_state.tools, home=synthetic_state.tools.parent / "third-runtime",
         wheel=synthetic_state.wheel,
     )
-    with pytest.raises(distribution.InstallationError, match="installed runtime differs"):
+    with pytest.raises(distribution.InstallationError, match="runtime other than the selected one") as refused:
         _install(bundle, synthetic_state.state, replace=replace, earlier_home=synthetic_state.earlier)
+    assert refused.value.exit_code == 7
     assert synthetic_state.calls == []
 
 
@@ -943,8 +944,9 @@ def test_helper_rebuilds_on_the_selected_runtime_when_bound_to_the_earlier_one(
         lambda arguments, **kwargs: calls.append(arguments) or subprocess.CompletedProcess(arguments, 0),
     ))
     # A uv that leaves the earlier binding in place does not complete the move.
-    with pytest.raises(distribution.InstallationError, match="installed runtime differs"):
+    with pytest.raises(distribution.InstallationError, match="runtime other than the selected one") as refused:
         _install(bundle, synthetic_state.state, earlier_home=synthetic_state.earlier)
+    assert refused.value.exit_code == 7
     assert len(calls) == 1
     assert "--reinstall" in calls[0]
     assert calls[0][calls[0].index("--python") + 1] == sys._base_executable

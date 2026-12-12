@@ -339,28 +339,35 @@ function Invoke-Helper([string]$Python, [string[]]$Arguments) {
     return [pscustomobject]@{ Code = $codeExit; Output = $output; Failure = $failure }
 }
 # The command that removes this installation, with the uv this run admitted and the uv storage
-# settings it honored.
+# settings it honored. Those settings apply to the command alone, and the terminal keeps its own.
 function Get-RemovalCommand([string]$Uv) {
     $command = "& '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Uv))' tool uninstall siteops"
-    foreach ($name in @('UV_TOOL_BIN_DIR', 'UV_TOOL_DIR')) {
+    $settings = @(foreach ($name in @('UV_TOOL_DIR', 'UV_TOOL_BIN_DIR')) {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($value) {
-            $command = "`$env:$name = '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($value))'; " + $command
+            "`$env:$name = '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($value))'"
         }
-    }
-    return $command
+    })
+    if (-not $settings) { return $command }
+    return "& { `$saved = `$env:UV_TOOL_DIR, `$env:UV_TOOL_BIN_DIR; $($settings -join '; '); " +
+        "try { $command } finally { `$env:UV_TOOL_DIR, `$env:UV_TOOL_BIN_DIR = `$saved } }"
 }
-function Fail-IncompleteTool() {
-    Fail "The Site Ops tool in $toolHome is incomplete. Run $(Get-RemovalCommand $uv), then run this command again."
+function Fail-IncompleteTool([string]$Tool = $toolHome) {
+    Fail "The Site Ops tool in $Tool is incomplete. Close every running siteops command, run $(Get-RemovalCommand $uv), then run this command again."
+}
+# Every other refusal of an existing tool names it and the exact command that removes it.
+function Fail-ToolReview([string]$Problem, [string]$Tool = $toolHome) {
+    Fail "The Site Ops tool in $Tool $Problem. Review it, then run $(Get-RemovalCommand $uv) and run this command again."
 }
 function Check-Payload([string[]]$Arguments) {
     $run = Invoke-Helper $python $Arguments
     $codeExit = $run.Code
     if ($codeExit -eq 2) { Fail 'Another Site Ops selection is installed. Use -Replace after review.' }
     if ($codeExit -eq 3) { Fail 'The exposed command belongs to another installation. Remove it with its original manager.' }
-    if ($codeExit -eq 4) { Fail 'The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.' }
+    if ($codeExit -eq 4) { Fail-ToolReview 'has Python startup files that its uv release does not write' }
     if ($codeExit -eq 5) { Fail-IncompleteTool }
     if ($codeExit -eq 6) { Fail-Incomplete $bundle }
+    if ($codeExit -eq 7) { Fail-ToolReview 'uses a runtime other than the selected one' }
     if ($codeExit -ne 0) { Fail $run.Failure }
     $text = $run.Output -join "`n"
     if ([Text.Encoding]::UTF8.GetByteCount($text) -gt 4096) {
@@ -855,7 +862,7 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
             Require-PrivateExecutablePath $available (Split-Path -Parent $available) -Optional
             $admitted = $true
         } catch [Security.SecurityException] {
-            Stage 'Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy.'
+            Stage 'Keep: the other uv installation unchanged. Use the pinned uv copy.'
         }
         if ($admitted) {
             if ((Get-Item -LiteralPath $available -Force).Length -eq 33782064 -and
@@ -864,7 +871,7 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
                 Stage 'Keep: the selected qualified uv installation.'
                 return $available
             }
-            Stage 'Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy.'
+            Stage 'Keep: the other uv installation unchanged. Use the pinned uv copy.'
         }
     }
     $parent = Join-Path $Data 'tools\uv'
@@ -897,7 +904,7 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
             [IO.File]::Move((Join-Path $Downloads 'uv.exe'), (Join-Path $assembly 'uv.exe'))
             [IO.Directory]::Move($assembly, $cache)
         } catch [IO.IOException] {
-            Fail 'The pinned uv tooling copy could not be retained.'
+            Fail 'The pinned uv copy could not be retained.'
         }
         Require-PrivateDataRoot $cache
         Require-PrivateExecutablePath $archive $cache
@@ -927,7 +934,7 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
                     '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e'
         } catch { }
         if (-not $identical) {
-            Stage "uv maintenance command: $maintenance belongs to another installation and is unchanged. Use $Uv for uv tool uninstall siteops."
+            Stage "Maintenance uv: $maintenance stays unchanged because it is not uv 0.13.14 protected from other users."
         }
         return
     }
@@ -937,12 +944,12 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
         [IO.File]::Copy($Uv, $incoming, $false)
         [IO.File]::Move($incoming, $maintenance)
     } catch [IO.IOException] {
-        Fail 'The uv maintenance command could not be exposed.'
+        Fail 'The maintenance uv could not be added.'
     } finally {
         if ([IO.File]::Exists($incoming)) { [IO.File]::Delete($incoming) }
     }
     Assert-PinnedUv $maintenance $Directory
-    Stage "uv maintenance directory: $Directory. Add it to your PATH if needed."
+    Stage "Maintenance uv: $maintenance."
 }
 function Get-ManagedPythonCandidates([string]$Directory) {
     Require-PrivateDataRoot $Directory -Managed
@@ -1014,18 +1021,20 @@ function Select-BoundRuntime([string]$Directory, [string]$Tools) {
     if (-not (Get-Item -LiteralPath $siteopsHome -Force -ErrorAction SilentlyContinue)) { return $null }
     Require-PrivateDataRoot $siteopsHome -Managed
     $configuration = Join-Path $siteopsHome 'pyvenv.cfg'
+    # A rebuild that did not finish can leave the tool without its configuration.
+    if (-not (Get-Item -LiteralPath $configuration -Force -ErrorAction SilentlyContinue)) { Fail-IncompleteTool $siteopsHome }
     if (-not (Test-Path -LiteralPath $configuration -PathType Leaf)) {
-        Fail 'The current Site Ops tool needs inspection. Use uv tool uninstall siteops after review.'
+        Fail-ToolReview 'has a runtime configuration that this installer cannot read safely' $siteopsHome
     }
     Require-PrivateExecutablePath $configuration $Tools
     if ((Get-Item -LiteralPath $configuration).Length -gt 65536) {
-        Fail 'The current Site Ops runtime configuration exceeds its byte limit.'
+        Fail-ToolReview 'has a runtime configuration that this installer cannot read safely' $siteopsHome
     }
     $text = [IO.File]::ReadAllText($configuration)
     $versionMatch = [regex]::Match($text, '(?m)^version_info\s*=\s*(3\.(?:10|11|12|13|14|15)\.[0-9]+)\s*$')
     $homeMatch = [regex]::Match($text, '(?m)^home\s*=\s*(.+?)\s*$')
     if (-not $versionMatch.Success -or -not $homeMatch.Success) {
-        Fail 'The current Site Ops runtime configuration needs inspection.'
+        Fail-ToolReview 'uses a runtime that is not an available uv-managed Python' $siteopsHome
     }
     $version = $versionMatch.Groups[1].Value
     $boundHome = $homeMatch.Groups[1].Value
@@ -1034,7 +1043,7 @@ function Select-BoundRuntime([string]$Directory, [string]$Tools) {
         [string]::Equals((Split-Path -Parent $_.Python), $boundHome, [StringComparison]::OrdinalIgnoreCase)
     })
     if ($records.Count -ne 1) {
-        Fail 'The existing Site Ops runtime is not an available uv-managed Python. Inspect it or run uv tool uninstall siteops after review, then retry.'
+        Fail-ToolReview 'uses a runtime that is not an available uv-managed Python' $siteopsHome
     }
     Require-ManagedRuntime $Directory $version $records[0].Python
     $parts = $version.Split('.')
@@ -1050,7 +1059,7 @@ function Confirm-Selection([string]$Python, [string]$Tools, [switch]$Replace) {
     $codeExit = $run.Code
     if ($codeExit -eq 0 -or ($Replace -and $codeExit -eq 2)) { return }
     if ($codeExit -eq 2) { Fail 'Another Site Ops selection is installed. Use -Replace after review.' }
-    if ($codeExit -eq 4) { Fail 'The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.' }
+    if ($codeExit -eq 4) { Fail-ToolReview 'has Python startup files that its uv release does not write' }
     if ($codeExit -eq 5) { Fail-IncompleteTool }
     if ($codeExit -eq 6) { Fail-Incomplete $bundle }
     Fail $run.Failure
@@ -1073,7 +1082,7 @@ function Select-ManagedPython([string]$Uv, [string]$Directory, $Bound, [string]$
         if ($Bound) {
             $outcome = Invoke-Uv $Uv $arguments -Runtime $version -KeepRuntime
             if (-not $outcome.Ok) {
-                if ($Bound.Minor -ceq '3.10') { Fail "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython $version. $($outcome.Failure)" }
+                if ($Bound.Minor -ceq '3.10') { Fail "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython $version. It stays unchanged until then. $($outcome.Failure)" }
                 Stage "Keep: CPython $($Bound.Version) for the existing Site Ops installation."
                 Stage $outcome.Failure
                 return $Bound.Python
@@ -1388,7 +1397,7 @@ if ($SourceCommit) {
     Stage "Release: $Release from $Repository. The source commit will be discovered."
 }
 Stage 'Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python.'
-Stage 'A new installation uses CPython 3.14.10. An existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime if that release cannot be installed.'
+Stage 'A new installation uses CPython 3.14.10. An existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime if that release cannot be installed. An installation on CPython 3.10 moves to CPython 3.14.10 instead, and stays unchanged if that cannot be installed.'
 Stage 'Existing uv and Python installations are not upgraded. No account is signed in.'
 if (Test-ElevatedToken) {
     Stage 'This terminal is elevated. Site Ops installs for the current user and needs no administrator rights.'
@@ -1396,7 +1405,7 @@ if (Test-ElevatedToken) {
 if (Get-Command 'uv.exe' -CommandType Application -ErrorAction SilentlyContinue) {
     Stage 'Check: the existing uv executable. Preserve it if another version is installed.'
 } else {
-    Stage 'Add: pinned native uv in protected tooling storage and expose it for maintenance.'
+    Stage 'Add: the pinned uv copy in private storage, and the maintenance uv in the command directory if nothing is there.'
 }
 Stage 'Check: ordinary uv tool, command, and managed Python storage.'
 if ($NoModifyPath) {
@@ -1727,7 +1736,13 @@ try {
         } else {
             Stage 'Your user PATH could not be updated.'
         }
-        Write-PathSteps $uv $commandDirectory -WithoutUv:($pathState -cin @('literal', 'directory', 'unchanged', 'separator', 'shadowed'))
+        if ($pathState -ceq 'separator') {
+            # A directory that contains ; cannot be a PATH entry, so siteops runs by its full path.
+            $exact = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($expectedCommand)
+            Stage "To run siteops, use its full path, for example: & '$exact' --version"
+        } else {
+            Write-PathSteps $uv $commandDirectory -WithoutUv:($pathState -cin @('literal', 'directory', 'unchanged', 'shadowed'))
+        }
     }
     $earlier = $null
     try { $earlier = Find-EarlierSiteOps $commandDirectory } catch {
@@ -1741,10 +1756,12 @@ try {
     if ($EnrollSource) {
         Invoke-Tool -Set $bytecode { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }
         if ($LASTEXITCODE -ne 0) {
+            # Site Ops is installed, so the outcome carries no failure prefix, and the run still stops with an error.
+            $exact = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($expectedCommand)
             if ($env:SITEOPS_REDACT_OUTPUT -eq '1') {
-                Fail "Site Ops $version is installed, but the selected source was not enrolled. Run siteops source enroll with that source to retry."
+                throw "Site Ops $version is installed, but the selected source was not enrolled. To retry, run & '$exact' source enroll with that source."
             }
-            Fail "Site Ops $version is installed, but source $EnrollSource was not enrolled. Run siteops source enroll $EnrollSource --source github:$Repository to retry."
+            throw "Site Ops $version is installed, but source $EnrollSource was not enrolled. To retry, run: & '$exact' source enroll $EnrollSource --source github:$Repository"
         }
     }
     if ($EnrollSource) {

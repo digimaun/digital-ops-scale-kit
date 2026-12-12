@@ -1824,12 +1824,26 @@ def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
     for message in (
         "Keep: CPython ", " for the existing Site Ops installation.",
         "Moving the existing Site Ops installation from CPython ",
-        "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython ",
-        "The Site Ops tool in ", " is incomplete. Run ", ", then run this command again.",
+        "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython ",
+        ". It stays unchanged until then. ",
+        "The Site Ops tool in ", " is incomplete. Close every running siteops command, run ",
+        ", then run this command again.", ". Review it, then run ", " and run this command again.",
+        "has Python startup files that its uv release does not write",
+        "uses a runtime that is not an available uv-managed Python", "uses a runtime other than the selected one",
+        "has a runtime configuration that this installer cannot read safely",
         "Retained files: ", ", reused by the next run.", "To remove Site Ops, run: ",
         "The release download was not retained, so the next run downloads it again.",
-        " is installed, but source ", " was not enrolled. Run siteops source enroll ",
+        " is installed, but source ", " was not enrolled. To retry, run: ",
         "An existing Site Ops installation moves to the newest supported patch release of its CPython minor "
-        "version, and keeps its runtime if that release cannot be installed.",
+        "version, and keeps its runtime if that release cannot be installed. An installation on CPython 3.10 "
+        "moves to CPython 3.14.10 instead, and stays unchanged if that cannot be installed.",
+        "Keep: the other uv installation unchanged. Use the pinned uv copy.",
+        "Maintenance uv: ", " stays unchanged because it is not uv 0.13.14 protected from other users.",
+        "The maintenance uv could not be added.", "The pinned uv copy could not be retained.",
+        "Add: the pinned uv copy in private storage, and the maintenance uv in the command directory if nothing is "
+        "there.",
     ):
         assert message in powershell and message in bash, message
+    # Site Ops is installed when only enrollment fails, so that outcome carries no failure prefix.
+    assert 'Fail "Site Ops $version is installed' not in powershell
+    assert 'fail "Site Ops $version is installed' not in bash

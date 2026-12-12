@@ -63,6 +63,7 @@ module customLocation '../../common/modules/resolve-custom-location.bicep' = {
   name: 'aio-extension-cl-${uniqueString(aioInstanceName)}'
   params: {
     customLocationResourceId: empty(locationOutsideSite) ? instance.extendedLocation.name : fail(locationOutsideSite)
+    subject: 'instance\'s custom location'
   }
 }
 

@@ -151,13 +151,15 @@ class TestForm:
             "this Site before it read it. S." for other in others
         ]
 
-    def test_the_migration_guide_quotes_the_refusal(self, site):
+    def test_the_migration_guide_quotes_the_refusal_of_the_resolve_aio_route(self, site, workspace):
         guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
         section = guide.replace("\r\n", "\n").split("### Instance resources in the Site's resource group\n", 1)[1]
         (quoted,) = re.findall(r"```text\n(.*?)\n```", section.split("\n### ", 1)[0], re.DOTALL)
-        named = re.match(r"The custom location (\S+) ", quoted).group(1)
-        outputs = _document(site, "form-guide", "probe.bicep", {"cases": [[named, LOCATION_TYPE]]})["outputs"]
-        assert outputs["problems"] == [quoted.replace(LAYOUT, "S.")]
+        subject = _resolve_aio_subjects(workspace)["resolvedCl"]
+        named = re.match(rf"The {re.escape(subject)} (\S+) ", quoted).group(1)
+        message = _refused(site, "resolver-guide", RESOLVERS["custom location"][0],
+                           {"customLocationResourceId": named, "subject": subject})
+        assert quoted in message
 
 
 class TestResolvers:
@@ -194,6 +196,27 @@ class TestResolvers:
         assert "module resolvedCl '../common/modules/resolve-custom-location.bicep'" in source
         assert "module resolvedCluster '../common/modules/resolve-cluster.bicep'" in source
         assert "connectedClusterResourceId: resolvedCl.outputs.hostResourceId" in source
+
+    def test_every_route_names_the_owner_of_the_id_it_refuses(self, workspace):
+        """Both routes that read an instance's custom location and its host cluster name what owns each ID,
+        as the upgrade checks do."""
+        assert _resolve_aio_subjects(workspace) == {
+            "resolvedCl": "instance's custom location", "resolvedCluster": "custom location's host cluster",
+        }
+        upgrade = _compiled_resources(workspace / "templates" / "aio" / "upgrade" / "resolve-aio-extension.bicep")
+        assert upgrade["customLocation"]["properties"]["parameters"]["subject"] == {
+            "value": "instance's custom location",
+        }
+
+    @pytest.mark.parametrize("what", RESOLVERS)
+    def test_a_subject_names_the_owner_in_each_refusal(self, site, what):
+        template, parameter, kind, name = RESOLVERS[what]
+        subject = f"instance's {what}"
+        other = _id(kind, name, f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg-other")
+        outside = _refused(site, f"resolver-subject-{name}", template, {parameter: other, "subject": subject})
+        assert f"The {subject} {other} is outside the Site's subscription and resource group" in outside
+        malformed = _refused(site, f"resolver-subject-form-{name}", template, {parameter: name, "subject": subject})
+        assert f"The {subject} ID '{name}' does not have the form {_form(kind)}." in malformed
 
 
 SECRETSYNC = "templates/secretsync/enable-secretsync.bicep"
@@ -364,12 +387,27 @@ def _compiled_resources(template: Path) -> dict:
     return resources if isinstance(resources, dict) else dict(enumerate(resources))
 
 
+def _resolve_aio_subjects(workspace: Path) -> dict:
+    """The subject that resolve-aio passes to each resolver module, by module."""
+    resources = _compiled_resources(workspace / "templates" / "aio" / "resolve-aio.bicep").values()
+    modules = {"resolvedCl": "'resolve-cl-", "resolvedCluster": "'resolve-cluster-"}
+    return {
+        module: next(resource for resource in resources if prefix in resource["name"])["properties"]["parameters"]
+        .get("subject", {}).get("value")
+        for module, prefix in modules.items()
+    }
+
+
 def test_every_reader_of_a_named_id_checks_its_form_first(workspace):
     """Each template that turns a full ID into a lookup or a scope checks the ID's form, and none
     reads a segment of an ID through `last(split(...))` alone."""
     for relative, expected in {
-        "templates/common/modules/resolve-custom-location.bicep": ["siteResourceProblem('custom location'"],
-        "templates/common/modules/resolve-cluster.bicep": ["siteResourceProblem('Arc cluster'"],
+        "templates/common/modules/resolve-custom-location.bicep": [
+            "param subject string = 'custom location'", "siteResourceProblem(subject, customLocationResourceId",
+        ],
+        "templates/common/modules/resolve-cluster.bicep": [
+            "param subject string = 'Arc cluster'", "siteResourceProblem(subject, connectedClusterResourceId",
+        ],
         "templates/aio/upgrade/resolve-aio-extension.bicep": [
             "siteResourceProblem(\n  'instance\\'s custom location'", "siteResourceProblem(\n  'custom location\\'s host cluster'",
         ],

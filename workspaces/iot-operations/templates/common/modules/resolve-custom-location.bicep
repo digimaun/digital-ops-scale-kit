@@ -21,7 +21,10 @@ import { siteResourceProblem, supportedInstanceLayout } from '../site-scope.bice
 @description('Full ARM resource ID of the custom location, in the Site\'s subscription and resource group.')
 param customLocationResourceId string
 
-var siteProblem = siteResourceProblem('custom location', customLocationResourceId, 'Microsoft.ExtendedLocation/customLocations', supportedInstanceLayout())
+@description('What owns the ID, as a refusal names it, such as "instance\'s custom location".')
+param subject string = 'custom location'
+
+var siteProblem = siteResourceProblem(subject, customLocationResourceId, 'Microsoft.ExtendedLocation/customLocations', supportedInstanceLayout())
 
 resource customLocation 'Microsoft.ExtendedLocation/customLocations@2021-08-31-preview' existing = {
   name: empty(siteProblem) ? last(split(customLocationResourceId, '/')) : fail(siteProblem)

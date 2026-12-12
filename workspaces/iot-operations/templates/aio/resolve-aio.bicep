@@ -157,6 +157,7 @@ module resolvedCl '../common/modules/resolve-custom-location.bicep' = {
   name: 'resolve-cl-${uniqueString(aioInstanceName)}'
   params: {
     customLocationResourceId: activeInstance.customLocationResourceId
+    subject: 'instance\'s custom location'
   }
 }
 
@@ -164,6 +165,7 @@ module resolvedCluster '../common/modules/resolve-cluster.bicep' = {
   name: 'resolve-cluster-${uniqueString(aioInstanceName)}'
   params: {
     connectedClusterResourceId: resolvedCl.outputs.hostResourceId
+    subject: 'custom location\'s host cluster'
   }
 }
 

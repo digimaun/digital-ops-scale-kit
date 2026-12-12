@@ -200,7 +200,7 @@ and `clusterProvisioningState`, as `resolve-aio-extension` outputs them.
 ### Instance resources in the Site's resource group
 
 ```text
-The custom location /subscriptions/<subscription>/resourceGroups/rg-iot-shared/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl is outside the Site's subscription and resource group, so Site Ops stopped this Site before it read it. Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and resource group.
+The instance's custom location /subscriptions/<subscription>/resourceGroups/rg-iot-shared/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl is outside the Site's subscription and resource group, so Site Ops stopped this Site before it read it. Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and resource group.
 ```
 
 Site Ops no longer acts on a resource that only shares a name with the

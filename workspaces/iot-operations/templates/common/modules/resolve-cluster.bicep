@@ -23,7 +23,10 @@ import { siteResourceProblem, supportedInstanceLayout } from '../site-scope.bice
 @description('Full ARM resource ID of the Arc-connected cluster, in the Site\'s subscription and resource group.')
 param connectedClusterResourceId string
 
-var siteProblem = siteResourceProblem('Arc cluster', connectedClusterResourceId, 'Microsoft.Kubernetes/connectedClusters', supportedInstanceLayout())
+@description('What owns the ID, as a refusal names it, such as "custom location\'s host cluster".')
+param subject string = 'Arc cluster'
+
+var siteProblem = siteResourceProblem(subject, connectedClusterResourceId, 'Microsoft.Kubernetes/connectedClusters', supportedInstanceLayout())
 
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-07-15-preview' existing = {
   name: empty(siteProblem) ? last(split(connectedClusterResourceId, '/')) : fail(siteProblem)

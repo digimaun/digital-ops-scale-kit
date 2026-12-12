@@ -1,5 +1,6 @@
 """Every Azure CLI call stops its whole process tree at its deadline, limit or interrupt."""
 
+import contextlib
 import ctypes
 import errno
 import io
@@ -167,6 +168,132 @@ def test_a_completed_call_ends_a_child_that_released_the_pipes(site, heartbeat, 
     # It returned once the launcher exited, not at its 20 second timeout.
     assert elapsed < 20
     assert not _beats(heartbeat, within=1.5), "the child outlived the call"
+
+
+class _DebugEvent(ctypes.Structure):
+    # DEBUG_EVENT: its code, process and thread IDs, then a union of at most 160 bytes, 8 byte aligned.
+    _fields_ = [
+        ("code", ctypes.c_uint32), ("pid", ctypes.c_uint32), ("tid", ctypes.c_uint32), ("union", ctypes.c_uint64 * 20),
+    ]
+
+
+class _JobProcessIds(ctypes.Structure):
+    _fields_ = [("assigned", ctypes.c_uint32), ("listed", ctypes.c_uint32), ("ids", ctypes.c_size_t * 8)]
+
+
+def _process_kernel():
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel.WaitForSingleObject.restype = ctypes.c_uint32
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel.QueryInformationJobObject.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+    ]
+    return kernel
+
+
+class _HeldExit(threading.Thread):
+    """Debug a process, so that once it begins to exit, it cannot end until `released` is set."""
+
+    def __init__(self, pid):
+        super().__init__(daemon=True)
+        self.pid, self.error = pid, None
+        self.attached, self.released = threading.Event(), threading.Event()
+
+    def run(self):
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.WaitForDebugEvent.argtypes = [ctypes.POINTER(_DebugEvent), ctypes.c_uint32]
+        kernel.ContinueDebugEvent.argtypes = [ctypes.c_uint32] * 3
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        if not kernel.DebugActiveProcess(self.pid):
+            self.error = ctypes.get_last_error()
+            self.attached.set()
+            return
+        kernel.DebugSetProcessKillOnExit(False)
+        event, pending, until = _DebugEvent(), None, time.monotonic() + 60
+
+        def resume(event):
+            breakpoint_hit = event.code == 1 and event.union[0] & 0xFFFFFFFF == 0x80000003
+            if event.code in (3, 6) and event.union[0]:
+                # The file handles of a process start and a module load belong to the debugger.
+                kernel.CloseHandle(event.union[0])
+            status = 0x00010002 if event.code != 1 or breakpoint_hit else 0x80010001
+            kernel.ContinueDebugEvent(event.pid, event.tid, status)
+            return breakpoint_hit
+
+        while time.monotonic() < until:
+            if pending is not None and self.released.is_set():
+                code = pending.code
+                resume(pending)
+                pending = None
+                if code == 5:
+                    return
+            if pending is not None or not kernel.WaitForDebugEvent(ctypes.byref(event), 20):
+                time.sleep(0.01 if pending is not None else 0)
+                continue
+            if not self.attached.is_set():
+                # Every event up to the break that attaching causes, so the process runs on.
+                if resume(event):
+                    self.attached.set()
+                continue
+            pending = _DebugEvent.from_buffer_copy(event)
+
+
+@contextlib.contextmanager
+def _a_job_whose_child_cannot_end_until_released(heartbeat):
+    """A job whose launcher has exited and whose beating child is held by a debugger once it begins to exit."""
+    kernel = _process_kernel()
+    job = process_supervision.WindowsJob()
+    launcher = subprocess.Popen(
+        [PYTHON, *_launcher_arguments(heartbeat, 0, "detached")], stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **job.popen_options(),
+    )
+    held, child = None, None
+    try:
+        job.assign_and_resume(launcher)
+        launcher.wait(30)
+        listed = _JobProcessIds()
+        assert kernel.QueryInformationJobObject(job._handle, 3, ctypes.byref(listed), ctypes.sizeof(listed), None)
+        assert listed.listed == 1, "the job should hold only the launcher's child"
+        child = kernel.OpenProcess(0x00100000 | 0x1000, False, listed.ids[0])
+        held = _HeldExit(listed.ids[0])
+        held.start()
+        assert held.attached.wait(30) and held.error is None, f"could not debug the child: {held.error}"
+        yield job, launcher, child, held
+    finally:
+        if held is not None:
+            held.released.set()
+            held.join(30)
+        if child:
+            kernel.WaitForSingleObject(child, 10_000)
+            kernel.CloseHandle(child)
+        job.close()
+
+
+def _ended(process_handle) -> bool:
+    return _process_kernel().WaitForSingleObject(process_handle, 0) == 0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+def test_a_windows_stop_returns_once_every_process_in_its_job_has_ended(heartbeat):
+    with _a_job_whose_child_cannot_end_until_released(heartbeat) as (job, launcher, child, held):
+        threading.Timer(0.3, held.released.set).start()
+        started = time.monotonic()
+        job.stop(launcher)
+        assert _ended(child), "the stop returned while the child it ended had not ended"
+        assert time.monotonic() - started >= 0.25
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+def test_a_windows_stop_that_cannot_see_every_process_end_says_so(heartbeat, monkeypatch):
+    monkeypatch.setattr(process_supervision, "STOP_SECONDS", 0.5)
+    with _a_job_whose_child_cannot_end_until_released(heartbeat) as (job, launcher, child, _held):
+        with pytest.raises(process_supervision.ProcessSupervisionError) as error:
+            job.stop(launcher)
+        assert not _ended(child)
+    assert str(error.value) == f"Site Ops could not confirm that the process and {process_supervision.TREE_SCOPE} stopped."
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job objects")

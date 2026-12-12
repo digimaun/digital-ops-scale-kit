@@ -53,6 +53,10 @@ _MIB = 1024 * 1024
 _POLL_SECONDS = 0.01
 _CREATE_SUSPENDED = 0x00000004
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
+_SYNCHRONIZE = 0x00100000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x00001000
+_ERROR_INVALID_PARAMETER = 87
+_WAIT_OBJECT_0 = 0
 
 
 class ProcessSupervisionError(subprocess.SubprocessError):
@@ -335,6 +339,15 @@ class _ThreadEntry(ctypes.Structure):
     ]
 
 
+class _ProcessIds(ctypes.Structure):
+    # Room for far more processes than an Azure CLI call runs at once.
+    _fields_ = [
+        ("assigned", wintypes.DWORD),
+        ("listed", wintypes.DWORD),
+        ("ids", ctypes.c_size_t * 256),
+    ]
+
+
 @lru_cache(maxsize=1)
 def _kernel32() -> Any:
     """Load the job and thread declarations once, since every Azure CLI call uses them."""
@@ -355,6 +368,9 @@ def _kernel32() -> Any:
         (kernel.Thread32Next, [wintypes.HANDLE, entry], wintypes.BOOL),
         (kernel.OpenThread, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
         (kernel.ResumeThread, [wintypes.HANDLE], wintypes.DWORD),
+        (kernel.OpenProcess, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
+        (kernel.IsProcessInJob, [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)], wintypes.BOOL),
+        (kernel.WaitForSingleObject, [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD),
     ):
         function.argtypes = arguments
         function.restype = result
@@ -458,20 +474,80 @@ class WindowsJob:
         process.send_signal(signal.CTRL_BREAK_EVENT)
         return True
 
-    def is_done(self, process: subprocess.Popen[Any]) -> bool:
-        # A job handle does not signal when its processes exit normally.
+    def _accounting(self) -> JobAccounting:
         accounting = JobAccounting()
         if not self._kernel.QueryInformationJobObject(
             self._handle, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None
         ):
             raise ProcessSupervisionError(_unconfirmed("the process"))
-        return accounting.active_processes == 0
+        return accounting
+
+    def is_done(self, process: subprocess.Popen[Any]) -> bool:
+        # A job handle does not signal when its processes exit normally.
+        return self._accounting().active_processes == 0
+
+    def _open_members(self) -> tuple[list[int], int]:
+        """Open every process in the job, and return the handles with the job's count of processes so far.
+
+        The count is the same before and after the list, so no process joined while it was read.
+        """
+        kernel = self._kernel
+        for _ in range(3):
+            total = self._accounting().total_processes
+            listed = _ProcessIds()
+            if not kernel.QueryInformationJobObject(
+                self._handle, 3, ctypes.byref(listed), ctypes.sizeof(listed), None
+            ) or listed.listed < listed.assigned:
+                raise ProcessSupervisionError(_unconfirmed("the process"))
+            handles: list[int] = []
+            try:
+                for pid in listed.ids[: listed.listed]:
+                    handle = kernel.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+                    if not handle:
+                        if ctypes.get_last_error() == _ERROR_INVALID_PARAMETER:
+                            # It ended, and its ID names no process.
+                            continue
+                        raise ProcessSupervisionError(_unconfirmed("the process"))
+                    handles.append(handle)
+                    member = wintypes.BOOL()
+                    if not kernel.IsProcessInJob(handle, self._handle, ctypes.byref(member)):
+                        raise ProcessSupervisionError(_unconfirmed("the process"))
+                    if not member.value:
+                        # Its ID names another process now, so the listed one ended.
+                        kernel.CloseHandle(handles.pop())
+                if self._accounting().total_processes == total:
+                    return handles, total
+            except BaseException:
+                self._close_handles(handles)
+                raise
+            self._close_handles(handles)
+        raise ProcessSupervisionError(_unconfirmed("the process"))
+
+    def _close_handles(self, handles: list[int]) -> None:
+        for handle in handles:
+            self._kernel.CloseHandle(handle)
+
+    def _ended(self, members: list[int], deadline: float) -> bool:
+        """Whether every process in `members` ends by `deadline`."""
+        for handle in members:
+            remaining = max(0, int((deadline - time.monotonic()) * 1000))
+            if self._kernel.WaitForSingleObject(handle, remaining) != _WAIT_OBJECT_0:
+                return False
+        return True
 
     def kill(self, process: subprocess.Popen[Any]) -> bool:
         """End every process in the job without waiting. Returns whether Windows accepted that."""
         return bool(self._handle and self._assigned and self._kernel.TerminateJobObject(self._handle, 1))
 
     def stop(self, process: subprocess.Popen[Any]) -> None:
+        """End every process in the job, and return once each has ended.
+
+        The job stops counting a process as soon as its termination is asked
+        for, while the process can still finish a system call it began, such
+        as a write. So the stop opens every process before it ends them and
+        waits for each, all within `STOP_SECONDS`, and raises
+        `ProcessSupervisionError` when it cannot confirm that each ended.
+        """
         if not self._assigned:
             # The launcher is still suspended, so no child can have been created.
             try:
@@ -482,31 +558,44 @@ class WindowsJob:
                 raise ProcessSupervisionError(_unconfirmed("the process")) from None
             return
         query_failed = False
+        members: list[int] = []
+        total: int | None = None
         try:
             done = self.is_done(process)
+            if not done:
+                members, total = self._open_members()
         except ProcessSupervisionError:
             done = False
             query_failed = True
-        termination_failed = not done and not self._kernel.TerminateJobObject(self._handle, 1)
-        deadline = time.monotonic() + STOP_SECONDS
-        while True:
-            try:
-                done = self.is_done(process)
-            except ProcessSupervisionError:
-                done = False
-                query_failed = True
-            if done and process.poll() is not None:
+        try:
+            termination_failed = not done and not self._kernel.TerminateJobObject(self._handle, 1)
+            deadline = time.monotonic() + STOP_SECONDS
+            if total is not None:
+                # A process that joined after the list is not among those the stop waits for.
                 try:
-                    process.wait(timeout=max(0, deadline - time.monotonic()))
-                except (OSError, subprocess.TimeoutExpired):
-                    raise ProcessSupervisionError(_unconfirmed("the process")) from None
-                if query_failed or termination_failed:
+                    query_failed = query_failed or self._accounting().total_processes != total
+                except ProcessSupervisionError:
+                    query_failed = True
+            while True:
+                try:
+                    done = self.is_done(process)
+                except ProcessSupervisionError:
+                    done = False
+                    query_failed = True
+                if done and process.poll() is not None:
+                    try:
+                        process.wait(timeout=max(0, deadline - time.monotonic()))
+                    except (OSError, subprocess.TimeoutExpired):
+                        raise ProcessSupervisionError(_unconfirmed("the process")) from None
+                    if query_failed or termination_failed or not self._ended(members, deadline):
+                        raise ProcessSupervisionError(_unconfirmed("the process"))
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise ProcessSupervisionError(_unconfirmed("the process"))
-                return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ProcessSupervisionError(_unconfirmed("the process"))
-            time.sleep(min(_POLL_SECONDS, remaining))
+                time.sleep(min(_POLL_SECONDS, remaining))
+        finally:
+            self._close_handles(members)
 
     def close(self) -> None:
         # Leave first, so a termination never ends this job through a closing handle.

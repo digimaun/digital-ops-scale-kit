@@ -949,6 +949,16 @@ def _set_fake_active_process_count(buffer, size, count):
     ctypes.cast(buffer, ctypes.POINTER(ctypes.c_uint32))[10] = count
 
 
+def _answer_fake_job_query(info_class, buffer, size, active):
+    """Answer a stop's job queries: the accounting with `active` processes, or an empty process list."""
+    if info_class == 3:
+        ctypes.memset(buffer, 0, size)
+        return True
+    assert info_class == 1
+    _set_fake_active_process_count(buffer, size, active)
+    return True
+
+
 def test_windows_job_accounting_waits_for_children_after_launcher_exits():
     job = object.__new__(process_supervision.WindowsJob)
     process = FakeProcess(returncode=0)
@@ -994,9 +1004,7 @@ def test_windows_job_terminates_assigned_tree_before_failure_returns():
             self.terminated = False
 
         def QueryInformationJobObject(self, _handle, info_class, buffer, size, _returned):
-            assert info_class == 1
-            _set_fake_active_process_count(buffer, size, 0 if self.terminated else 2)
-            return True
+            return _answer_fake_job_query(info_class, buffer, size, 0 if self.terminated else 2)
 
         def WaitForSingleObject(self, _handle, _timeout):
             raise AssertionError("A job handle does not signal on normal exit.")
@@ -1021,12 +1029,10 @@ def test_windows_job_waits_even_if_termination_call_reports_failure():
         queries = 0
 
         def QueryInformationJobObject(self, _handle, info_class, buffer, size, _returned):
-            assert info_class == 1
-            self.queries += 1
+            self.queries += info_class == 1
             if self.queries >= 2:
                 process.kill()
-            _set_fake_active_process_count(buffer, size, 0 if process.stopped else 1)
-            return True
+            return _answer_fake_job_query(info_class, buffer, size, 0 if process.stopped else 1)
 
         def WaitForSingleObject(self, _handle, _timeout):
             raise AssertionError("A job handle does not signal on normal exit.")
@@ -1052,10 +1058,8 @@ def test_windows_job_failed_termination_is_bounded_and_explicit(monkeypatch):
         termination_attempted = False
 
         def QueryInformationJobObject(self, _handle, info_class, buffer, size, _returned):
-            assert info_class == 1
             self.queried = True
-            _set_fake_active_process_count(buffer, size, 2)
-            return True
+            return _answer_fake_job_query(info_class, buffer, size, 2)
 
         def TerminateJobObject(self, _handle, _exit_code):
             self.termination_attempted = True

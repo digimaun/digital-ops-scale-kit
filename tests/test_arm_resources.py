@@ -2537,6 +2537,22 @@ def test_azure_cli_s_own_message_with_a_parenthesis_names_its_local_failure(stde
     assert azure_cli_errors.classify(stderr) == code
 
 
+# A server can word or space its reason phrase another way. The response keeps its body apart from Azure
+# CLI's text all the same: by the phrase's words, or by the JSON object only a response body holds.
+@pytest.mark.parametrize(("stderr", "code"), [
+    pytest.param(rest_form("Service  Unavailable", "ServiceUnavailable"), "SERVER_ERROR", id="two-spaces"),
+    pytest.param(rest_form("Service  Unavailable", body=""), "SERVER_ERROR", id="two-spaces-without-a-body"),
+    pytest.param(rest_form("Service\tUnavailable", "ServiceUnavailable"), "SERVER_ERROR", id="tab"),
+    pytest.param(rest_form("Error 503", "ServiceUnavailable"), "SERVER_ERROR", id="digits"),
+    pytest.param(rest_form("Conflict ", body=json_body("Conflict", "Please run 'az login'.")), "FAILED",
+                 id="space-before-the-body"),
+    pytest.param(rest_form("Conflict: retry", body=json_body("Conflict", "Subscription 'x' not found.")), "FAILED",
+                 id="punctuation"),
+])
+def test_a_response_worded_another_way_keeps_its_body_apart(stderr, code):
+    assert azure_cli_errors.classify(stderr) == code
+
+
 @pytest.mark.parametrize("message", [
     process_supervision._unconfirmed("Azure CLI"),
     process_supervision._sigpipe_refusal("Azure CLI"),

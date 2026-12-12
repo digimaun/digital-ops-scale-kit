@@ -10,9 +10,10 @@ body. A command that uses an Azure SDK client, such as `az resource show`,
 writes `ERROR: (<code>) <message>`, or `Operation returned an invalid
 status '<reason phrase>'` for a body without a code. Any other `ERROR: `
 line is Azure CLI's own message about a failure of its own, such as a
-sign in that expired. The first `ERROR: ` line decides, by its ARM code
-and then its reason phrase, and after it the messages Azure CLI writes for
-its own failures.
+sign in that expired, unless a JSON object follows its first parenthesis,
+which only a response body holds. The first `ERROR: ` line decides, by its
+ARM code and then its reason phrase, and after it the messages Azure CLI
+writes for its own failures.
 
 The code tuples are shared, so a wait step's poll and a read agree on which
 ARM codes mean throttling and which a temporary server fault.
@@ -55,10 +56,12 @@ _REASONS = MappingProxyType({
     "not found": "NOT_FOUND",
 })
 _ERROR_LINE = re.compile(r"^ERROR: ", re.MULTILINE)
-# `az rest`, after `ERROR: `: an HTTP reason phrase, words of letters joined by a space, hyphen or
-# apostrophe, or none, then the body in parentheses unless it is empty. Azure CLI's own messages
+# `az rest`, after `ERROR: `: an HTTP reason phrase, words of letters joined by spaces, tabs, hyphens
+# or apostrophes, or none, then the body in parentheses unless it is empty. Azure CLI's own messages
 # have other characters, or a space, before any parenthesis.
-_REST_FORM = re.compile(r"(?P<reason>[A-Za-z]+(?:[ '-][A-Za-z]+)*)?(?:(?P<body>\()|\r?$)", re.MULTILINE)
+_REST_FORM = re.compile(r"(?P<reason>[A-Za-z]+(?:[ \t'-]+[A-Za-z]+)*)?(?:(?P<body>\()|\r?$)", re.MULTILINE)
+# Any reason before the first parenthesis, for a body that is a JSON object, as ARM's error body is.
+_ANY_REASON_FORM = re.compile(r"(?P<reason>[^(\r\n]*)(?P<body>\()")
 # An Azure SDK client: the ARM code in parentheses leads the message.
 _SDK_CODE = re.compile(r"\((?P<code>[A-Za-z][A-Za-z0-9]*)\)")
 # The same form on a line of its own, for stderr without an `ERROR: ` line.
@@ -123,7 +126,22 @@ def _rest_body_code(body: tuple[object, int] | None) -> str | None:
 
 
 def _mapped(table: MappingProxyType, key: str | None) -> str | None:
-    return None if key is None else table.get(_fold(key.strip()))
+    return None if key is None else table.get(_fold(" ".join(key.split())))
+
+
+def _rest_form(text: str, start: int) -> tuple[re.Match[str], tuple[object, int] | None] | None:
+    """The `az rest` line at `start` with its parsed body, or None for a message Azure CLI wrote itself.
+
+    A reason phrase of words leads a response. So does any other reason before a body that is a JSON
+    object, since Azure CLI's own messages hold none, so a reason phrase worded another way keeps its
+    body apart from Azure CLI's text.
+    """
+    rest = _REST_FORM.match(text, start)
+    if rest is not None:
+        return rest, _rest_body(text, rest.end()) if rest.group("body") else None
+    loose = _ANY_REASON_FORM.match(text, start)
+    body = _rest_body(text, loose.end()) if loose is not None else None
+    return (loose, body) if body is not None and isinstance(body[0], dict) else None
 
 
 def _azure_cli_text(text: str, line: int, rest: re.Match[str], body: tuple[object, int] | None) -> str:
@@ -159,13 +177,13 @@ def classify(stderr: bytes) -> str:
         start = line.end()
         sdk = _SDK_CODE.match(text, start)
         status = _SDK_STATUS.match(text, start)
-        rest = None if sdk or status else _REST_FORM.match(text, start)
+        response = None if sdk or status else _rest_form(text, start)
         if sdk is not None:
             category = _mapped(_CODES, sdk.group("code"))
         elif status is not None:
             category = _mapped(_REASONS, status.group("reason"))
-        elif rest is not None:
-            body = _rest_body(text, rest.end()) if rest.group("body") else None
+        elif response is not None:
+            rest, body = response
             category = _mapped(_CODES, _rest_body_code(body)) or _mapped(_REASONS, rest.group("reason"))
             own = _azure_cli_text(text, line.start(), rest, body)
         else:

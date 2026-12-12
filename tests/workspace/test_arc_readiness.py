@@ -4,6 +4,7 @@ The decision runs offline through `az bicep snapshot`.
 """
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -93,6 +94,15 @@ def test_the_install_check_reads_only_the_cluster_and_refuses_with_the_site_and_
             "cluster.properties.?provisioningState ?? '', 'so Site Ops stopped this Site before any AIO write in "
             "resource group \\'${resourceGroup().name}\\'', 'deploy again' )") in source
     assert "output clusterId string = empty(readinessRefusal) ? cluster.id : fail(readinessRefusal)" in source
+
+
+def test_the_migration_guide_quotes_the_refusals_as_the_check_words_them():
+    guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    section = guide.split("### Arc cluster readiness\n", 1)[1].split("\n### ", 1)[0]
+    (block,) = re.findall(r"```text\n(.*?)\n```", section, re.DOTALL)
+    states = [("Offline", "Succeeded"), ("Connected", "Updating")]
+    quoted = block.replace("munich-dev-arc", "plant-arc").replace("rg-iot-munich-dev", "rg-plant").splitlines()
+    assert quoted == [_readiness(*state) for state in states]
 
 
 @pytest.mark.parametrize("guide", [

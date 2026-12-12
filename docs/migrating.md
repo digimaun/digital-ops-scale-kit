@@ -216,6 +216,7 @@ the Site's subscription and resource group.
 
 ```text
 Arc cluster 'munich-dev-arc' reports connectivity status Offline, not Connected, so Site Ops stopped this Site before any AIO write in resource group 'rg-iot-munich-dev'. Check that the cluster's Arc agents are running and can reach Azure, then deploy again when the cluster shows Connected.
+Arc cluster 'munich-dev-arc' reports provisioning state Updating, not Succeeded, so Site Ops stopped this Site before any AIO write in resource group 'rg-iot-munich-dev'. Wait for the operation on the cluster to finish, or repair its Arc connection if it failed, then deploy again.
 ```
 
 AIO writes no longer start on an Arc cluster that cannot complete them.

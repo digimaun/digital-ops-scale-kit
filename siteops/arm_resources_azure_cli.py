@@ -206,7 +206,9 @@ class AzureCliArmReader:
         null or empty is the last. The list ends by the earlier of
         `deadline`, a `time.monotonic()` value or None, and the definition's
         own bound, which counts from this call. Each call gets the
-        definition's per call bound or the time left. No call starts once
+        definition's per call bound or the time left. That bound is at most
+        the minute any Azure CLI call here may take, and a definition with a
+        longer one raises `ValueError` before any call. No call starts once
         `stop_requested` is set, or with less than a second left. Each
         request path reaches Azure CLI on stdin. A `nextLink` is followed
         only within the cloud's ARM origin, the list's path and a query of
@@ -298,6 +300,8 @@ class _Listing:
             raise ValueError("A list deadline is a finite time.monotonic() value or None.")
         self.reader, self.definition, self.parent = reader, request.definition, request.parent
         budget = self.definition.budget
+        if budget.call_seconds > _CLI_TIMEOUT_SECONDS:
+            raise ValueError("A list's per call bound is at most the one minute an Azure CLI call may take.")
         own = time.monotonic() + budget.seconds
         self.deadline = own if deadline is None else min(deadline, own)
         self.stop_requested = stop_requested

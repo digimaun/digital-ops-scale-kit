@@ -246,7 +246,11 @@ def finite_seconds(value: object) -> float | None:
 
 @dataclass(frozen=True)
 class ListBudget:
-    """What one list may use: Azure calls, children, stdout bytes, seconds in all and per call."""
+    """What one list may use: Azure calls, children, stdout bytes, seconds in all and per call.
+
+    A reader can bound each call more tightly than `call_seconds` allows, and refuses a list whose
+    per call bound it cannot give, as the Azure CLI reader does above one minute.
+    """
 
     calls: int
     children: int

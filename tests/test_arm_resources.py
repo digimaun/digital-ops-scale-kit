@@ -2296,6 +2296,21 @@ def test_a_list_definition_beside_the_step_lists_reuses_the_engine(azure_cli):
     assert [dict(item) for item in result.items] == [{"name": "default"}, {"name": "mqtt"}]
 
 
+@pytest.mark.parametrize(("call_seconds", "refused"), [(60.0, False), (60.5, True), (90, True)])
+def test_a_list_refuses_a_per_call_bound_its_reader_cannot_give(azure_cli, call_seconds, refused):
+    budget = replace(arm_resources.ARC_CLUSTER_EXTENSIONS.budget, call_seconds=call_seconds)
+    definition = replace(arm_resources.ARC_CLUSTER_EXTENSIONS, budget=budget)
+    request = arm_resources.ListRequest(definition, cluster_request().parent)
+    if refused:
+        with pytest.raises(ValueError, match="one minute"):
+            list_extensions(request=request)
+        assert azure_cli.calls == []
+        return
+    azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page(extension("alpha"), next_link=None))
+    list_extensions(request=request)
+    assert [call.timeout for call in azure_cli.calls] == [60.0, 60.0]
+
+
 @pytest.mark.parametrize(("request_id", "api", "code"), [
     (RESOURCE_ID.replace("Microsoft.Kubernetes/connectedClusters", "Microsoft.HybridCompute/machines"), CLUSTER_API,
      "TYPE_MISMATCH"),
@@ -2657,13 +2672,16 @@ def test_a_failed_list_call_reports_its_category(azure_cli, stderr, code):
 ])
 def test_an_error_written_before_a_list_call_deadline_names_its_cause(controlled_process, monkeypatch, stderr, code):
     run, _, _, _ = controlled_process
-    monkeypatch.setattr(arm_resources_azure_cli, "_CLI_TIMEOUT_SECONDS", 0.25)
+    budget = replace(arm_resources.ARC_CLUSTER_EXTENSIONS.budget, call_seconds=0.25)
+    request = arm_resources.ListRequest(
+        replace(arm_resources.ARC_CLUSTER_EXTENSIONS, budget=budget), cluster_request().parent,
+    )
     process = run(FakeProcess(stderr=stderr, running=True))
     process.stdin = io.BytesIO()
     # The error is read before the clock can reach the deadline.
     monkeypatch.setattr(process_supervision, "time", StepClock(lambda: process.stderr.closed))
     with pytest.raises(ArmResourceError) as error:
-        list_extensions()
+        list_extensions(request=request)
     assert error.value.code == code and process.stopped
 
 

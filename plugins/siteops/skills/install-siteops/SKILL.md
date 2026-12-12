@@ -173,7 +173,8 @@ Use --replace after review.", tell the user, end your reply with "Reply
 replace to reinstall Site Ops <release>." in plain text and end your turn.
 When the user's next message agrees, run the same command again with
 `--replace` or `-Replace`. With that option, the installer reinstalls Site
-Ops even when the release matches, which also repairs it.
+Ops even when the release matches, which also repairs changed files. It does
+not repair an incomplete tool, which needs the removal command below.
 
 If the installer printed a line that starts with `Keep: CPython`, the
 installation succeeded on its existing runtime because a newer patch release

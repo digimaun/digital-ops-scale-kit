@@ -888,12 +888,19 @@ and reports `Moving the existing Site Ops installation from CPython <old> to
 <new>.` The earlier runtime stays installed. When the newer release cannot be
 installed, the bootstrap reports `Keep: CPython <old> for the existing Site Ops
 installation.` and the cause, and the installation stays on its runtime.
+The bootstrap has no option to stay on an earlier patch release. When your
+policy approves only some releases, serve uv's runtimes from an approved HTTPS
+`UV_PYTHON_INSTALL_MIRROR` that holds only those, and an existing installation
+then stays on its runtime with `Keep:`, except one on CPython 3.10, which
+stops instead.
 A move or replacement uses native uv and the selected admitted runtime. It does not
 edit uv's environment or metadata by hand. Keep tool maintenance and Python
 runtime maintenance separate from application replacement.
 A missing or inconsistent runtime binding requires inspection and native
 `uv tool uninstall siteops` before a fresh installation. `--replace` and
-`-Replace` repair the selected application, not an invalid runtime binding.
+`-Replace` repair the selected application, not an incomplete tool or an
+invalid runtime binding. For those, the bootstrap stops with the command
+that removes the tool.
 
 Installation behavior:
 

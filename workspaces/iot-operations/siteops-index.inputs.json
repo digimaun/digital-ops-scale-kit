@@ -27,7 +27,7 @@
     "templates/host-bootstrap/aksee/_partial.yaml",
     "templates/host-ops/aksee-upgrade/_partial.yaml"
   ],
-  "indexDigest": "dc1e67b1993a0ffae56e782e116a055e8b6a1987fe3cc29506fb7cd669aef7be",
+  "indexDigest": "5011407c81609555aa9f97084285c33e00ffbdba1eebd8bd2cfc1d426efef407",
   "inputs": [
     {
       "digests": {
@@ -47,9 +47,9 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "a71f00d3b29d39be40b9d58b27013afd531a2d23",
-        "git-blob-sha1-crlf": "c41f016313c014c816b7775e946d49b4e51cbb50",
-        "sha256": "2a35c98ddfd89ae281fd5a4d2994918cd7db4c01fa5e0c824d27df23478675e9"
+        "git-blob-sha1": "b090b6c3aa361079c367aba74bc543c745229663",
+        "git-blob-sha1-crlf": "e99f3544265d0155aee9ebc94e02928f7e560cde",
+        "sha256": "bb22d98b448c0e8c98f16d3cb00c1cfe95b4a24edf8e206b8104a0d390034332"
       },
       "path": "manifests/_partials/_aio-fundamentals.yaml"
     },
@@ -135,9 +135,9 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "36ae0630d6d7fe62cf3a1ea0ecb4de13e9b2c6ca",
-        "git-blob-sha1-crlf": "3c17cbb3ff3b69e39e46c88fb0af8d0cf75b4ac8",
-        "sha256": "d0ef50741c484d6b2543d7b5569876069dc13ff5f1e3206e050d4f6e5057476c"
+        "git-blob-sha1": "d6e433b5523846fb30039b1938586780f3f93915",
+        "git-blob-sha1-crlf": "4fd8654e6ae9bb615b57712134a3bb7ce3bcba9d",
+        "sha256": "821cef4e4df1dfe6869f704cd8d666464b67b492e494f4e337eada33e738ea58"
       },
       "path": "manifests/aio-install/entry.yaml"
     },
@@ -167,17 +167,17 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "9aa51fcb6f8fa9d6947e33811c213f288fa3b670",
-        "git-blob-sha1-crlf": "c6c399aaedd9a933e6c422c7a461649c9bd4ba51",
-        "sha256": "a43d326efb2bd5eec143db3b40c36ff08cd18d4790834eec4d2e8fa1edd99915"
+        "git-blob-sha1": "564182fb0237ed96628e5f203aaf3964a2c29f6a",
+        "git-blob-sha1-crlf": "1462056ef29c6379f15fd03900c1b2eaa13f7fdd",
+        "sha256": "d0807773a60de58dd4ce197f82837176210e4f51200a124406568848195e2ee8"
       },
       "path": "manifests/aio-upgrade/entry.yaml"
     },
     {
       "digests": {
-        "git-blob-sha1": "9d046bf057d54d6c5f1329232cf7b39cdeedb4a8",
-        "git-blob-sha1-crlf": "821dad0f8b67fb71701ef5d1677d38103ed7e0d7",
-        "sha256": "ba78edeb34ddc797384ff49aa209c0c65b3a8aea4a8b21c8b71f7c3577a4ea91"
+        "git-blob-sha1": "7ab267a241d1518de2a380dee7ebf61eba22d1d7",
+        "git-blob-sha1-crlf": "83305cf7b3015b90a57c16745b64010204e5d19f",
+        "sha256": "7620795f21dcb4fe611e539e5853d1d0ebbed17dc353ef41b567a76d8ac68394"
       },
       "path": "manifests/aio-upgrade/manifest.yaml"
     },
@@ -239,9 +239,9 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "0df4842b9f81165ffcbd15ecfa0cfe953ddff406",
-        "git-blob-sha1-crlf": "d805acdedde2a12f2914e6db50ddde254e2f0c5b",
-        "sha256": "b2597185ec8588c2d6796307c7681dd1d66c5df3456eb0c207dce4c811fdb45f"
+        "git-blob-sha1": "9bef9e9709e5697bfc746aae0aeabbdccba458dc",
+        "git-blob-sha1-crlf": "54968b420dabebfba2169a45d36d497d7a84cf2b",
+        "sha256": "c41774d6fb92761ddf14aa83f1b16ab02aca47dcd8084aa5b0f56f642255a321"
       },
       "path": "samples/aio-with-aksee-bootstrap/manifest.yaml"
     },
@@ -255,9 +255,9 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "70a9df053cef5dc43ddab732239b194370e5dde5",
-        "git-blob-sha1-crlf": "727ec0d4d3cf5d77d4ddbc085ba33751ce78e2db",
-        "sha256": "3e3279af1f82e9242dbd9ccbc19c1bfbcf77d785ec89d281b1795270d5c2e1a2"
+        "git-blob-sha1": "a5127f7cbdab828362c620deab97fbf7734c4e28",
+        "git-blob-sha1-crlf": "4002aed94b3094e7ce15fe24222252cf64143a75",
+        "sha256": "730da9531f637401361ce44d2096cffa4dd7eb29d81d61260f28f87ce5e551ad"
       },
       "path": "samples/aio-with-opc-ua/manifest.yaml"
     },

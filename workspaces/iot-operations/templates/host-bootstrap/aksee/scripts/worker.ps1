@@ -274,11 +274,13 @@ function Test-ClusterArcConnected {
 }
 
 function Wait-ArcClusterReady {
-    # Poll the connectedk8s resource until connectivityStatus is Connected.
-    # When -WaitForIssuerUrl is set, also require oidcIssuerProfile.issuerUrl,
-    # arcAgentProfile.agentState=Succeeded, and workload identity enabled.
-    # The issuer URL can appear before the agents finish rolling out, so
-    # gating on all three keeps the apiserver patch from racing the rollout.
+    # Poll the connectedk8s resource until connectivityStatus is Connected and
+    # provisioningState is Succeeded, the readiness that AIO installation
+    # checks before it writes. When -WaitForIssuerUrl is set, also require
+    # oidcIssuerProfile.issuerUrl, arcAgentProfile.agentState=Succeeded, and
+    # workload identity enabled. The issuer URL can appear before the agents
+    # finish rolling out, so gating on all three keeps the apiserver patch
+    # from racing the rollout.
     param(
         [string]$ClusterName,
         [string]$ResourceGroup,
@@ -292,6 +294,7 @@ function Wait-ArcClusterReady {
             $cluster = $json | ConvertFrom-Json
             $obj = Get-Prop $cluster 'properties' $cluster
             $connStatus = Get-Prop $obj 'connectivityStatus'
+            $provisioningState = Get-Prop $obj 'provisioningState'
             # issuerUrl and agentState are commonly absent in the window between
             # enabling the issuer and Arc finishing provisioning, which is what
             # -WaitForIssuerUrl polls through. Get-Prop reads each StrictMode-safe.
@@ -300,11 +303,11 @@ function Wait-ArcClusterReady {
             $wi         = Get-Prop (Get-Prop $obj 'securityProfile') 'workloadIdentity'
             $wiEnabled  = [bool](Get-Prop $wi 'enabled')
             if ($WaitForIssuerUrl) {
-                Write-Log "Arc cluster status: connectivity=$connStatus agentState=$agentState issuerUrl=$(if ($issuerUrl) { 'present' } else { '(none)' }) wiEnabled=$wiEnabled"
+                Write-Log "Arc cluster status: connectivity=$connStatus provisioning=$provisioningState agentState=$agentState issuerUrl=$(if ($issuerUrl) { 'present' } else { '(none)' }) wiEnabled=$wiEnabled"
             } else {
-                Write-Log "Arc cluster status: connectivity=$connStatus"
+                Write-Log "Arc cluster status: connectivity=$connStatus provisioning=$provisioningState"
             }
-            if ($connStatus -eq 'Connected') {
+            if ($connStatus -eq 'Connected' -and $provisioningState -eq 'Succeeded') {
                 if (-not $WaitForIssuerUrl) {
                     return
                 }
@@ -315,7 +318,7 @@ function Wait-ArcClusterReady {
         }
         Start-Sleep -Seconds $RetrySeconds
     }
-    throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected' }) status within $($MaxRetries * $RetrySeconds)s"
+    throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + provisioned + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected + provisioned' }) status within $($MaxRetries * $RetrySeconds)s"
 }
 
 function Patch-K3sApiServer {
@@ -792,6 +795,12 @@ function Invoke-Phase3 {
     if ($LASTEXITCODE -ne 0) {
         throw "az connectedk8s enable-features failed for ${cluster}: $featuresOut"
     }
+
+    # enable-features is the last change to the Arc cluster. AIO installation
+    # refuses a cluster that is not Connected and Succeeded, so the bootstrap
+    # reports success only once the cluster has settled after it.
+    Write-Log 'Waiting for the Arc cluster to settle after enabling features'
+    Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg
 
     Set-State -Phase 99 -Status 'running'
     Write-Log "Phase 3: complete (cluster Arc-connected, custom-locations enabled$(if ($enableWi) { ', OIDC issuer wired' }))"

@@ -80,6 +80,7 @@ use Scale Kit.
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
 | Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. Upgrade an instance on AIO 1.1 to AIO release 2606 with the AIO CLI first. See [upgrade path check](#upgrade-path-check). |
 | Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Keep them in the Site's subscription and resource group. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
+| Install AIO, or upgrade it with `aio-upgrade` | Deploy when the Arc cluster shows connectivity status Connected and provisioning state Succeeded. See [Arc cluster readiness](#arc-cluster-readiness). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
@@ -205,6 +206,26 @@ or Arc cluster when the instance names one in another subscription or
 resource group. Earlier releases read a resource with the same name in the
 Site's resource group instead. Keep the custom location, the Arc cluster and
 the instance's ADR namespace in the Site's subscription and resource group.
+
+### Arc cluster readiness
+
+```text
+Arc cluster 'munich-dev-arc' reports connectivity status Offline, not Connected, so Site Ops stopped this Site before any AIO write in resource group 'rg-iot-munich-dev'. Check that the cluster's Arc agents are running and can reach Azure, then deploy again when the cluster shows Connected.
+```
+
+`aio-install` and the samples that install AIO now read the Arc cluster at
+the new `check-aio` step, and `aio-upgrade` reads it before any change. Both
+stop when the cluster does not report connectivity status `Connected` and
+provisioning state `Succeeded`, and the message names the state and what to
+do. An installation stops after its subscription steps and any host
+bootstrap, before any AIO write. Wait until the cluster shows both, for
+example with
+`az connectedk8s show --name <cluster> --resource-group <resource-group> --query "[connectivityStatus, provisioningState]"`,
+then deploy again. For `Expired`, connect the cluster to Azure Arc again.
+
+The deployment identity reads the cluster, so a custom Azure role needs
+`Microsoft.Kubernetes/connectedClusters/read`, which Reader and Contributor
+include.
 
 ### Secret Sync prerequisites
 
@@ -356,6 +377,9 @@ These need action only in uncommon cases.
   the same time. Match a nested deployment by its prefix.
   Nested deployments from earlier runs keep their names in the deployment
   history.
+- `Duplicate step name 'check-aio' after include flattening`: the AIO
+  installation partial now has a `check-aio` step. Rename a step of that name
+  in a custom Manifest that includes `_aio-fundamentals.yaml`.
 - A step output reference such as `{{ steps.<step>.outputs.<output> }}` now
   unwraps the ARM output envelope once, on the named output. An object inside
   an output that has its own `type` and `value` keys resolves as written. Add

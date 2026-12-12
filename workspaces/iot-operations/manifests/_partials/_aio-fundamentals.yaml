@@ -4,7 +4,9 @@ name: aio-fundamentals
 description: |
   AIO fundamentals partial: Arc extensions, custom location, instance, Schema
   Registry, ADR namespace, plus the optional global Edge Site and Edge Site.
-  Secret Sync and samples are composed separately.
+  Secret Sync and samples are composed separately. check-aio stops the Site
+  before any AIO write when its Arc cluster does not report connectivity
+  status Connected and provisioning state Succeeded.
 
   Internal partial (filename prefixed `_`). Not deployed directly. Composed
   by `aio-install` (which adds the Secret Sync step) and by compositional
@@ -30,6 +32,12 @@ steps:
     template: templates/edge-site/subscription.bicep
     scope: subscription
     when: "{{ site.properties.deployOptions.enableGlobalSite }}"
+
+  # Reads the Site's Arc cluster and stops the Site before any AIO write
+  # unless the cluster is Connected and Succeeded.
+  - name: check-aio
+    template: templates/aio/check-aio-install.bicep
+    scope: resourceGroup
 
   # Edge Site for each resource group, deployed once per resource group.
   - name: edge-site

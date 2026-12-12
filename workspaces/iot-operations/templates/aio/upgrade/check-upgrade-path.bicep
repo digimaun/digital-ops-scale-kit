@@ -14,8 +14,10 @@
 // instance at the target's API version. The extension update writes that same
 // extension, so a Site's `clusterName` plays no part. First it verifies, with
 // upgrade-identity.bicep, that the full IDs it read are the instance's own,
-// and refuses otherwise. Then it refuses while the extension's provisioning
-// state shows a change in progress, or none, and decides only on a settled
+// and refuses otherwise. Then it refuses an Arc cluster that does not report
+// connectivity status Connected and provisioning state Succeeded, as
+// arc-readiness.bicep decides, and an extension whose provisioning state
+// shows a change in progress, or none, and decides only on a settled
 // extension.
 //
 // The target is the AIO release file's, a Site override's or this step's
@@ -31,11 +33,12 @@
 
 import { checkDecision, preserved, settleProblem, upgradePaths } from 'upgrade-path.bicep'
 import { identityProblem } from 'upgrade-identity.bicep'
+import { arcReadinessProblem } from '../../common/arc-readiness.bicep'
 
 @description('AIO extension snapshot from resolve-aio-extension.outputs.aio. Reads name, provisioningState, currentVersion, version and releaseTrain.')
 param aio object
 
-@description('Full IDs from resolve-aio-extension.outputs.identity, which must name the instance\'s own custom location, host cluster and AIO extension.')
+@description('Full IDs from resolve-aio-extension.outputs.identity, which must name the instance\'s own custom location, host cluster and AIO extension, with the cluster\'s clusterConnectivityStatus and clusterProvisioningState.')
 param identity object
 
 @description('Default broker snapshot from resolve-aio-extension.outputs.broker. Reads redundancyFactor, its backend redundancy factor.')
@@ -53,15 +56,24 @@ param aioReleaseNotices array = []
 var installedVersion = aio.?currentVersion ?? ''
 var installedTrain = aio.?releaseTrain ?? ''
 var identityRefusal = identityProblem(identity)
+var readinessRefusal = arcReadinessProblem(
+  last(split(identity.clusterId, '/')),
+  identity.?clusterConnectivityStatus ?? '',
+  identity.?clusterProvisioningState ?? '',
+  'so aio-upgrade stopped before any change',
+  'run aio-upgrade again'
+)
 var settleRefusal = settleProblem(aio.name, aio.?provisioningState ?? '')
 var decision = checkDecision(installedVersion, installedTrain, aio.?version ?? '', aioVersion, aioTrain, broker, upgradePaths)
 
 @description('Decision: unchanged, supported or unverified. A refusal fails the deployment with the reason.')
 output status string = !empty(identityRefusal)
   ? fail(identityRefusal)
-  : !empty(settleRefusal)
-    ? fail(settleRefusal)
-    : decision.status == 'refused' ? fail(decision.message) : decision.status
+  : !empty(readinessRefusal)
+    ? fail(readinessRefusal)
+    : !empty(settleRefusal)
+      ? fail(settleRefusal)
+      : decision.status == 'refused' ? fail(decision.message) : decision.status
 
 @description('AIO version installed before this run, empty when the extension reports none.')
 output installedVersion string = installedVersion

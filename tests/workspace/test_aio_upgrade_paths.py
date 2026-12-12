@@ -61,11 +61,12 @@ LOCATION = f"{SITE_SCOPE}/Microsoft.ExtendedLocation/customLocations/plant-locat
 CLUSTER = f"{SITE_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"
 EXTENSIONS = f"{CLUSTER}/providers/Microsoft.KubernetesConfiguration/extensions"
 # The full IDs that resolve-aio-extension reports for an instance whose related resources are where
-# the Site is: the IDs that the resources name, and the IDs that it read.
+# the Site is: the IDs that the resources name, and the IDs that it read, with a ready cluster.
 IDENTITY = {
     "instanceId": f"{SITE_SCOPE}/Microsoft.IoTOperations/instances/plant-aio",
     "customLocationId": LOCATION, "customLocationReadId": LOCATION,
     "hostResourceId": CLUSTER, "clusterId": CLUSTER,
+    "clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Succeeded",
     "clusterExtensionIds": [f"{EXTENSIONS}/azure-iot-operations-abcde", f"{EXTENSIONS}/azure-secret-store"],
     "extensionId": f"{EXTENSIONS}/azure-iot-operations-abcde", "extensionType": "microsoft.iotoperations",
 }
@@ -1432,6 +1433,56 @@ class TestSettle:
         ):
             snapshot = _snapshot_document(templates, name, "snapshot.bicep", {"properties": properties})
             assert snapshot["outputs"]["aio"]["provisioningState"] == expected, name
+
+
+class TestReadiness:
+    """check-upgrade-path refuses an Arc cluster that does not report connectivity status Connected and
+    provisioning state Succeeded, after the identity and before the settle refusal and every decision.
+    tests/workspace/test_arc_readiness.py covers each state's message."""
+
+    @pytest.mark.parametrize(("status", "state", "message"), [
+        pytest.param("Offline", "Succeeded",
+                     "Arc cluster 'plant-arc' reports connectivity status Offline, not Connected, so aio-upgrade stopped "
+                     "before any change. Check that the cluster's Arc agents are running and can reach Azure, then run "
+                     "aio-upgrade again when the cluster shows Connected.", id="offline"),
+        pytest.param("Connected", "Updating",
+                     "Arc cluster 'plant-arc' reports provisioning state Updating, not Succeeded, so aio-upgrade stopped "
+                     "before any change. Wait for the operation on the cluster to finish, or repair its Arc connection "
+                     "if it failed, then run aio-upgrade again.", id="updating"),
+        pytest.param(None, None,
+                     "Arc cluster 'plant-arc' reports no connectivity status, so aio-upgrade stopped before any change. "
+                     "Inspect the cluster in Azure, then run aio-upgrade again.", id="not-read"),
+    ])
+    def test_a_cluster_that_is_not_ready_stops_the_upgrade_before_any_change(self, templates, status, state, message):
+        identity = dict(IDENTITY)
+        if status is None:
+            del identity["clusterConnectivityStatus"], identity["clusterProvisioningState"]
+        else:
+            identity.update(clusterConnectivityStatus=status, clusterProvisioningState=state)
+        name = f"ready-{status}-{state}"
+        result = _snapshot(templates, name, CHECK, {
+            "aio": _writer("1.4.73", state="Updating")["aio"], "identity": identity, "broker": SINGLE,
+            "aioVersion": "latest", "aioTrain": "stable",
+        })
+        assert result.returncode != 0
+        assert message in result.stderr
+        assert "provisioning state Updating, so" not in result.stderr and SINGLE_REPLICA not in result.stderr
+        assert not (templates / f"{name}.snapshot.json").exists()
+
+    def test_the_identity_refusal_comes_first(self, templates):
+        result = _snapshot(templates, "ready-after-identity", CHECK, {
+            "aio": _writer("1.4.73")["aio"], "broker": REPLICATED, "aioVersion": "1.4.112", "aioTrain": "stable",
+            "identity": _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc",
+                              clusterConnectivityStatus="Offline"),
+        })
+        assert "The custom location's host cluster is" in result.stderr and "Offline" not in result.stderr
+
+    def test_the_identity_read_reports_the_clusters_readiness(self, workspace):
+        values = " ".join(_output_values(_compiled(workspace / IDENTITY_TEMPLATE)))
+        assert "'clusterConnectivityStatus'" in values and "'clusterProvisioningState'" in values
+        module = (workspace / UPGRADE / "modules" / "read-aio-extension.bicep").read_text(encoding="utf-8")
+        assert "output connectivityStatus string = cluster.properties.?connectivityStatus ?? ''" in module
+        assert "output provisioningState string = cluster.properties.?provisioningState ?? ''" in module
 
 
 RESOLVE_EXTENSIONS = (UPGRADE / "resolve-extensions.bicep").as_posix()

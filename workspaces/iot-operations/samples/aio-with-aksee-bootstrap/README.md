@@ -30,7 +30,7 @@ for progress on the VM.
 
 1. **aksee-bootstrap**: delivers and runs the bootstrap launcher on the Windows VM via Arc Run Command. The launcher registers a Scheduled Task that drives a state machine through preflight, MSI install + Hyper-V enable (may reboot), K3s cluster creation on a single node, connection to Azure Arc with custom locations, and cleanup. Survives the Hyper-V reboot through the task trigger at startup and `state.json`. Phase 99 writes `siteops.bootstrap.state=succeeded` on the Arc machine resource.
 2. **wait-for-bootstrap**: polls that tag until it reads `succeeded`, gating the steps below that depend on the cluster on the worker's platform checks.
-3. **the AIO platform steps**, composed from `_aio-fundamentals.yaml`: `global-edge-site`, `edge-site`, `schema-registry`, `adr-ns`, `aio-enablement`, `aio-instance`, and `schema-registry-role`. Arc extensions, custom location, AIO instance, schema registry, and ADR namespace, on the cluster the bootstrap produced.
+3. **the AIO platform steps**, composed from `_aio-fundamentals.yaml`: `global-edge-site`, `check-aio`, `edge-site`, `schema-registry`, `adr-ns`, `aio-enablement`, `aio-instance`, and `schema-registry-role`. `check-aio` stops the Site before any AIO write unless the Arc cluster reports `Connected` and `Succeeded`, which the bootstrap waits for before it reports success. The other steps write the Arc extensions, custom location, AIO instance, schema registry, and ADR namespace, on the cluster the bootstrap produced.
 
 After the deploy completes, the cluster is registered with Arc, custom
 locations are enabled, and the AIO deployment steps have completed. Verify AIO

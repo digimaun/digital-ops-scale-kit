@@ -315,6 +315,7 @@ jobs:
       published-source-sha: ${{ steps.v.outputs.published_source_sha }}
       published-journey: ${{ steps.v.outputs.published_journey }}
       secret-sync-steps: ${{ steps.v.outputs.secret_sync_steps }}
+      install-check-steps: ${{ steps.v.outputs.install_check_steps }}
       candidate-mode: ${{ steps.v.outputs.candidate_mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -641,6 +642,15 @@ jobs:
               else ["resolve-aio", "check-secretsync-prerequisites", "secretsync"]
           )
           print(f"secret_sync_steps={json.dumps(secret_sync_steps, separators=(',', ':'))}")
+          # The check that the AIO installation runs before any AIO write. This
+          # checkout and releases after v1.0.0b7 add it, and an unrecognized tag
+          # gets it, so a missing check fails.
+          install_check_steps = (
+              []
+              if published_key is not None and published_key <= release_key("v1.0.0b7")
+              else ["check-aio"]
+          )
+          print(f"install_check_steps={json.dumps(install_check_steps, separators=(',', ':'))}")
           print(f"published_source_sha={published_source_sha}")
           print(f"pytest_paths={pytest_paths}")
           print(
@@ -786,6 +796,7 @@ jobs:
       POOL_MEMBER_SHA: ${{ needs.site-groups.outputs.pool == 'true' && fromJSON(needs.site-groups.outputs.members)[format('{0}|{1}|{2}', matrix.aio-release, matrix.secret-sync-mode, matrix.opcua-mode)][github.run_attempt] || '' }}
       PUBLISHED_JOURNEY: ${{ needs.prep.outputs.published-journey }}
       E2E_SECRET_SYNC_STEPS: ${{ needs.prep.outputs.secret-sync-steps }}
+      E2E_INSTALL_CHECK_STEPS: ${{ needs.prep.outputs.install-check-steps }}
       CANDIDATE_MODE: ${{ needs.prep.outputs.candidate-mode }}
       E2E_OPCUA_MODE: ${{ matrix.opcua-mode }}
       DEBUG_USER_OID: ${{ secrets.DEBUG_USER_OID }}
@@ -1412,16 +1423,18 @@ jobs:
 
           # E2E_SECRET_SYNC_STEPS is the Secret Sync step set that the selected
           # content must gate, decided in prep from the content source. Those
-          # steps are skipped here. The other seven steps are fixed, and a
-          # reported condition never replaces their dispositions.
+          # steps are skipped here. The other steps are fixed, and a reported
+          # condition never replaces their dispositions. E2E_INSTALL_CHECK_STEPS,
+          # also decided in prep, adds the installation check that runs.
           GATE = "{{ site.properties.deployOptions.enableSecretSync }}"
-          FIXED = {
-              "global-edge-site": "skip", "edge-site": "skip",
-              "schema-registry": "execute", "adr-ns": "execute",
-              "aio-enablement": "execute", "aio-instance": "execute",
-              "schema-registry-role": "execute",
-          }
           try:
+              FIXED = {
+                  **dict.fromkeys(json.loads(os.environ["E2E_INSTALL_CHECK_STEPS"]), "execute"),
+                  "global-edge-site": "skip", "edge-site": "skip",
+                  "schema-registry": "execute", "adr-ns": "execute",
+                  "aio-enablement": "execute", "aio-instance": "execute",
+                  "schema-registry-role": "execute",
+              }
               contract = json.loads(os.environ["E2E_SECRET_SYNC_STEPS"])
               result = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
               summary = result["summary"]
@@ -1671,10 +1684,12 @@ jobs:
           targets = plan.get("targets", [])
           # E2E_SECRET_SYNC_STEPS, decided in prep from the content source, names
           # the steps the content must gate on Secret Sync. They follow the
-          # Site's choice. The other seven steps are fixed, and a reported
-          # condition never replaces their dispositions.
+          # Site's choice. The other steps are fixed, and a reported condition
+          # never replaces their dispositions. E2E_INSTALL_CHECK_STEPS, also
+          # decided in prep, adds the installation check that runs.
           gate = "{{ site.properties.deployOptions.enableSecretSync }}"
           fixed = {
+              **dict.fromkeys(json.loads(os.environ["E2E_INSTALL_CHECK_STEPS"]), "execute"),
               "global-edge-site": "skip", "edge-site": "skip",
               "schema-registry": "execute", "adr-ns": "execute",
               "aio-enablement": "execute", "aio-instance": "execute",

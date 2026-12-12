@@ -1485,7 +1485,8 @@ def _content(request, b7_workspace):
 
 
 def _contract(content):
-    """The Secret Sync step set that prep decides from the content source, not from the plan."""
+    """The Secret Sync and installation check step sets that prep decides from the content source, not
+    from the plan."""
     inputs = (
         {"INPUT_CANDIDATE_SET": "true"} if content == "current" else {
             "INPUT_SECRET_SYNC_MODES": "disabled", "INPUT_TESTS": "aio-install", "INPUT_RG": "rg-example",
@@ -1494,7 +1495,8 @@ def _contract(content):
     )
     result = _parse_inputs(**inputs)
     assert result.returncode == 0, result.stderr
-    return {"E2E_SECRET_SYNC_STEPS": _outputs(result)["secret_sync_steps"]}
+    outputs = _outputs(result)
+    return {"E2E_SECRET_SYNC_STEPS": outputs["secret_sync_steps"], "E2E_INSTALL_CHECK_STEPS": outputs["install_check_steps"]}
 
 
 _GATE = "{{ site.properties.deployOptions.enableSecretSync }}"
@@ -1505,7 +1507,11 @@ def _mutated(document, change):
     changed = json.loads(json.dumps(document))
     plan = changed["plan"]
     operations = plan["targets"][0]["operations"]
-    if change == "fixed-steps-gated":
+    if change == "check-removed":
+        plan["steps"] = [step for step in plan["steps"] if step["name"] != "check-aio"]
+        plan["targets"][0]["operations"] = [item for item in operations if item["identity"]["step"] != "check-aio"]
+        changed["summary"]["operationCount"] = len(plan["targets"][0]["operations"])
+    elif change == "fixed-steps-gated":
         for step in plan["steps"]:
             if step["name"] in {"schema-registry-role", "aio-instance"}:
                 step["condition"] = _GATE
@@ -1521,7 +1527,7 @@ def _mutated(document, change):
     return changed
 
 
-@pytest.mark.parametrize(("content", "steps"), [("current", 10), ("b7", 9)])
+@pytest.mark.parametrize(("content", "steps"), [("current", 11), ("b7", 9)])
 def test_configured_published_plan_follows_the_selected_content(tmp_path, b7_workspace, content, steps):
     blocks = _embedded_python(_step_run("Render and plan the published-package operator Site"))
     assert len(blocks) == 1
@@ -1533,7 +1539,9 @@ def test_configured_published_plan_follows_the_selected_content(tmp_path, b7_wor
     assert _check(blocks[0], tmp_path, (str(plan), "test-build"), **contract).returncode == 0
     plan.write_text("safe progress\n" + json.dumps(document), encoding="utf-8")
     assert _check(blocks[0], tmp_path, (str(plan), "test-build"), **contract).returncode != 0
-    changes = ["intent", "operation", "count", "fixed-steps-gated"] + (["guard-removed"] if content == "current" else [])
+    changes = ["intent", "operation", "count", "fixed-steps-gated"] + (
+        ["guard-removed", "check-removed"] if content == "current" else []
+    )
     for change in changes:
         changed = json.loads(json.dumps(document))
         if change == "intent":
@@ -1560,7 +1568,7 @@ def test_guided_plan_check_follows_the_selected_content(tmp_path, b7_workspace, 
     assert selected.returncode == 0, selected.stderr
     operations = document["plan"]["targets"][0]["operations"]
     changes = ["gated-disposition", "missing-operation", "fixed-steps-gated"]
-    changes += ["guard-removed"] if content == "current" else []
+    changes += ["guard-removed", "check-removed"] if content == "current" else []
     for change in changes:
         changed = json.loads(json.dumps(document))
         if change == "gated-disposition":
@@ -1627,9 +1635,12 @@ def test_prep_decides_the_secret_sync_steps_from_the_content_source(inputs, guar
     expected = (["resolve-aio", "check-secretsync-prerequisites", "secretsync"] if guarded
                 else ["resolve-aio", "secretsync"])
     assert json.loads(_outputs(result)["secret_sync_steps"]) == expected
+    assert json.loads(_outputs(result)["install_check_steps"]) == (["check-aio"] if guarded else [])
     workflow = cached_safe_load(_workflow())
     assert workflow["jobs"]["prep"]["outputs"]["secret-sync-steps"] == "${{ steps.v.outputs.secret_sync_steps }}"
     assert workflow["jobs"]["e2e"]["env"]["E2E_SECRET_SYNC_STEPS"] == "${{ needs.prep.outputs.secret-sync-steps }}"
+    assert workflow["jobs"]["prep"]["outputs"]["install-check-steps"] == "${{ steps.v.outputs.install_check_steps }}"
+    assert workflow["jobs"]["e2e"]["env"]["E2E_INSTALL_CHECK_STEPS"] == "${{ needs.prep.outputs.install-check-steps }}"
 
 def test_guided_published_plan_waits_for_arc_and_keeps_private_data_local():
     workflow = _workflow()
@@ -3111,6 +3122,7 @@ def test_candidate_guided_preparation_uses_fresh_policy_and_refuses_unready_secr
         "E2E_CLUSTER_NAME": "arc-private-marker", "E2E_AIO_RELEASE": "2608",
         "E2E_ENABLE_SECRET_SYNC": "false", "E2E_SECRET_SYNC_MODE": mode,
         "E2E_SECRET_SYNC_STEPS": json.dumps(["resolve-aio", "secretsync"]),
+        "E2E_INSTALL_CHECK_STEPS": json.dumps([]),
     })
     assert result.returncode == 0, result.stdout + result.stderr
     recorded = calls(tmp_path)

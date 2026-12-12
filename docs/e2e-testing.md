@@ -828,7 +828,7 @@ When `AIO_RELEASE_FROM` and `AIO_RELEASE_TO` differ, as the workflow sets them, 
 | An OPC UA test fails with `Event Hub receipt not observed.` or `Event Hub access denied.` | Telemetry did not reach the sample's Event Hub, or the SP could not read it. | See [Check that OPC UA telemetry reaches the Event Hub](#check-that-opc-ua-telemetry-reaches-the-event-hub). |
 | Teardown in persistent mode leaves resources | The snapshot step failed or was skipped. | Inspect the step summary warning and the `Snapshot RG resources (persistent mode)` step log. Clean up residual resources manually. |
 | Step summary shows `Persistent-mode teardown incomplete (N residual resource(s))` | One or more delta deletes did not converge in 5 retry passes. | Inspect the `[delete-failed pass=*]` warnings in the teardown step log. Clean up the named resources manually. For a connectedCluster, use `az connectedk8s delete -n <name> -g <rg> --yes --force`. |
-| connect-arc times out waiting for `Connected`, or its step stops at the 25 minute limit | Arc registration or heartbeat did not reach `Connected`. Authentication, cluster reachability, or custom locations configuration may be involved. | Verify prerequisite 2. Rerun with `skip-teardown: true` and inspect `az connectedk8s show` from an authorized local session. |
+| connect-arc times out waiting for `Connected` and `Succeeded`, or its step stops at the 25 minute limit | Arc registration or heartbeat did not reach `Connected`, or the cluster's provisioning state did not reach `Succeeded`. Authentication, cluster reachability, or custom locations configuration may be involved. | Verify prerequisite 2. Rerun with `skip-teardown: true` and inspect `az connectedk8s show` from an authorized local session. |
 
 ## Related docs
 

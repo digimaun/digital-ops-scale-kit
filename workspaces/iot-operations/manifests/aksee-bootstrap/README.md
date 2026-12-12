@@ -150,8 +150,8 @@ $env:KUBECONFIG = 'C:\ProgramData\siteops\aksee-bootstrap\kubeconfig'
 kubectl get nodes
 # Expect: one node, status Ready
 
-az connectedk8s show --name <cluster-name> --resource-group <rg> --query connectivityStatus
-# Expect: Connected
+az connectedk8s show --name <cluster-name> --resource-group <rg> --query "[connectivityStatus, provisioningState]"
+# Expect: Connected, Succeeded
 ```
 
 If you bootstrapped with workload identity enabled (see "Optional flags" below), additionally verify the OIDC issuer and workload identity surface:
@@ -256,6 +256,8 @@ calling `Install-AksEdgeHostFeatures` so the scheduled task trigger at startup
 resumes at Phase 2 after the reboot.
 
 Phase 3 adds features specific to AIO on top of the basic cluster connected to Azure Arc. The reason for layering instead of doing everything in Phase 2: the inner `aksedge-config.json` schema does not recognize OIDC issuer, workload identity, or custom locations fields. Phase 3 handles them explicitly through `az connectedk8s` commands.
+
+Phase 3 ends when the cluster reports connectivity status `Connected` and provisioning state `Succeeded` after its last change, the custom locations feature, because AIO installation checks both before it writes. That wait can take up to 10 minutes before Phase 99.
 
 ## Bootstrap state tag
 

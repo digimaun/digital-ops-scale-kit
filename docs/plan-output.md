@@ -101,14 +101,14 @@ and is shortened:
       Subscription: 00000000-0000-0000-0000-000000000000
       Resource group: rg-iot-seattle-dev
 
-  Steps (9):
+  Steps (11):
     - 1. global-edge-site (subscription): skipped for all 2 Sites
          templates/edge-site/subscription.bicep
          Reason: Runs at subscription scope. This Site has a resource group.
-    + 3. schema-registry (resourceGroup)
+    + 4. schema-registry (resourceGroup)
          templates/deps/schema-registry.bicep
 
-  Operations: 18 total, 10 to run, 8 skipped
+  Operations: 22 total, 12 to run, 10 skipped
   Execution: up to 3 Sites at once
 ```
 

@@ -273,6 +273,16 @@ the Site's subscription and resource group, and stopped before it read them.
 Fix: Show the message to the user. Moving the instance's resources is the
 user's decision.
 
+### "Arc cluster '...' reports"
+
+Cause: The Arc cluster does not report connectivity status `Connected` and
+provisioning state `Succeeded`, so the AIO installation or `aio-upgrade`
+stopped before any AIO write. The message names the state.
+
+Fix: Show the message to the user and follow its remedy. An `Expired`
+cluster needs its owner to connect it to Azure Arc again. Prepare the plan
+again once the cluster shows `Connected` and `Succeeded`.
+
 ### "reports provisioning state" or "reports no provisioning state"
 
 Cause: `aio-upgrade` found the AIO extension in the middle of a change, or

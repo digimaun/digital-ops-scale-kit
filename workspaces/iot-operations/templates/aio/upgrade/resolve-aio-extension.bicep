@@ -24,9 +24,9 @@
 // the backend redundancy factor has the same shape in every API version this
 // content supports. A read writes nothing through the custom location.
 //
-// It reads the instance, its default broker, its custom location and the AIO
-// extension, and none of the dependency extensions, which resolve-extensions
-// reads after the check.
+// It reads the instance, its default broker, its custom location, the Arc
+// cluster with its readiness and the AIO extension, and none of the dependency
+// extensions, which resolve-extensions reads after the check.
 //
 // The custom location, cluster and extension reads are lookups by name in the
 // Site's subscription and resource group. The step fails before it reads a
@@ -90,13 +90,15 @@ output connectedClusterResourceId string = extension.outputs.connectedClusterRes
 @description('AIO Arc extension snapshot, in the shape of resolve-extensions.outputs.aio. currentVersion is the version it runs and version the version it requests.')
 output aio object = extension.outputs.aio
 
-@description('The full IDs that check-upgrade-path verifies: those the instance and its custom location name, those this step read, the custom location\'s cluster extensions and the AIO extension\'s type.')
+@description('The full IDs that check-upgrade-path verifies: those the instance and its custom location name, those this step read, the custom location\'s cluster extensions and the AIO extension\'s type, with the cluster\'s connectivity status and provisioning state for its readiness.')
 output identity object = {
   instanceId: instance.id
   customLocationId: instance.extendedLocation.name
   customLocationReadId: customLocation.outputs.id
   hostResourceId: hostResourceId
   clusterId: extension.outputs.connectedClusterResourceId
+  clusterConnectivityStatus: extension.outputs.connectivityStatus
+  clusterProvisioningState: extension.outputs.provisioningState
   clusterExtensionIds: customLocation.outputs.clusterExtensionIds
   extensionId: extension.outputs.aio.id
   extensionType: extension.outputs.aio.extensionType

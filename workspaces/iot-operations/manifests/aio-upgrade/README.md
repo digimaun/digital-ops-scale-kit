@@ -96,6 +96,10 @@ Upgrade such an instance to AIO release 2606 with the AIO CLI version that
 Microsoft's [IoT Operations versions](https://aka.ms/aio-versions) page
 lists for it, then run `aio-upgrade` to your target.
 
+The check also stops before any change when the Arc cluster does not report
+connectivity status `Connected` and provisioning state `Succeeded`, with the
+state and what to do. Run `aio-upgrade` again when the cluster shows both.
+
 The check also stops before any change while the AIO extension reports a
 change in progress, such as `Creating`, `Updating` or `Deleting`, or no
 provisioning state:

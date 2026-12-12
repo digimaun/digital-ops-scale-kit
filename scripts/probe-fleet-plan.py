@@ -12,10 +12,13 @@ import re
 import sys
 from pathlib import Path
 
+# The steps of aio-install in order, for a fleet Site without the global Site, the Edge Site or Secret
+# Sync. tests/workspace/test_fleet_steps.py keeps this map equal to the installation.
 EXPECTED_STEPS = {
-    "global-edge-site": "skip", "edge-site": "skip", "schema-registry": "execute",
+    "global-edge-site": "skip", "check-aio": "execute", "edge-site": "skip", "schema-registry": "execute",
     "adr-ns": "execute", "aio-enablement": "execute", "aio-instance": "execute",
-    "schema-registry-role": "execute", "resolve-aio": "skip", "secretsync": "skip",
+    "schema-registry-role": "execute", "resolve-aio": "skip", "check-secretsync-prerequisites": "skip",
+    "secretsync": "skip",
 }
 SELECTOR = "name=fleet-one,name=fleet-two"
 

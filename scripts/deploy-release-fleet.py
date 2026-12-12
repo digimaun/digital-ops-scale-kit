@@ -25,10 +25,16 @@ from siteops.artifacts import load_artifact_json, open_regular_file  # noqa: E40
 
 RELEASES = {"one": "2607", "two": "2609"}
 SELECTOR = "name=fleet-one,name=fleet-two"
+# The outcome of each aio-install step in order, for a fleet Site without the global Site, the Edge
+# Site or Secret Sync. tests/workspace/test_fleet_steps.py keeps this map equal to the installation.
 EXPECTED_OPERATIONS = {
-    "global-edge-site": "skipped", "edge-site": "skipped", "schema-registry": "succeeded",
-    "adr-ns": "succeeded", "aio-enablement": "succeeded", "aio-instance": "succeeded",
-    "schema-registry-role": "succeeded", "resolve-aio": "skipped", "secretsync": "skipped",
+    "global-edge-site": "skipped", "check-aio": "succeeded", "edge-site": "skipped",
+    "schema-registry": "succeeded", "adr-ns": "succeeded", "aio-enablement": "succeeded",
+    "aio-instance": "succeeded", "schema-registry-role": "succeeded", "resolve-aio": "skipped",
+    "check-secretsync-prerequisites": "skipped", "secretsync": "skipped",
+}
+EXPECTED_COUNTS = {
+    status: len(RELEASES) * list(EXPECTED_OPERATIONS.values()).count(status) for status in ("succeeded", "skipped")
 }
 
 
@@ -72,12 +78,13 @@ def check_run(document: dict, version: str) -> None:
         or document.get("engine", {}).get("version") != version
         or type(sites.get("total")) is not int or sites["total"] != 2
         or sites.get("counts", {}).get("succeeded") != 2
-        or type(operations.get("total")) is not int or operations["total"] != 18
+        or type(operations.get("total")) is not int or operations["total"] != sum(EXPECTED_COUNTS.values())
         or any(type(value) is not int or value < 0 for value in (
             *sites["counts"].values(), *operations["counts"].values(),
         ))
-        or sum(sites["counts"].values()) != 2 or sum(operations["counts"].values()) != 18
-        or operations["counts"].get("succeeded") != 10 or operations["counts"].get("skipped") != 8
+        or sum(sites["counts"].values()) != 2 or sum(operations["counts"].values()) != sum(EXPECTED_COUNTS.values())
+        or operations["counts"].get("succeeded") != EXPECTED_COUNTS["succeeded"]
+        or operations["counts"].get("skipped") != EXPECTED_COUNTS["skipped"]
         or operations.get("counts", {}).get("failed", 0) != 0
         or summary.get("interrupted") is not False
     ):

@@ -1096,8 +1096,9 @@ class Orchestrator:
         # Memo of the deduped site list returned by `load_all_sites`.
         self._all_sites_cache: list[Site] | None = None
         # Sites that failed to load on the last `load_all_sites`, as
-        # `(name, reportable_error)`. Empty until that runs.
-        self.skipped_sites: list[SiteLoadFailure] = []
+        # `(name, reportable_error)`. Empty until that runs. Read through
+        # `skipped_sites`, which no caller can change.
+        self._skipped_sites: tuple[SiteLoadFailure, ...] = ()
         # Memo of `_load_inherited_data(path)` keyed by resolved path,
         # used only when no provenance dict is being recorded. With N
         # sites sharing one template, the template would otherwise be
@@ -2378,9 +2379,19 @@ class Orchestrator:
         # Recorded so a caller can fail on it. A site that does not load is one
         # the operator expected to deploy to, so a run that silently continues
         # against a smaller fleet is reporting success for work it did not do.
-        self.skipped_sites = list(skipped)
+        self._skipped_sites = tuple(skipped)
         self._all_sites_cache = sites
         return copy.deepcopy(sites)
+
+    @property
+    def skipped_sites(self) -> tuple[SiteLoadFailure, ...]:
+        """The Sites that failed to load on the last `load_all_sites`, with why.
+
+        Validation and planning refuse a selected target set that these leave
+        incomplete. The value is a tuple and has no setter, so no caller can
+        clear the record they read.
+        """
+        return self._skipped_sites
 
     def load_parameters(self, path: Path) -> dict[str, Any]:
         """Load parameters from a YAML/JSON file with caching.

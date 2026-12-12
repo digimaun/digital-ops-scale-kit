@@ -7,6 +7,7 @@ Covers:
 - Deployment name generation
 """
 
+import contextlib
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -963,6 +964,23 @@ name: bad-site
         assert err == ""
         assert orchestrator.skipped_sites[0].name == "bad-site"
         assert orchestrator.skipped_sites[0].diagnostic.code == "content.required-field-missing"
+
+    def test_a_caller_cannot_clear_the_sites_that_failed_to_load(self, complete_workspace):
+        """Validation and planning refuse the incomplete target set, whatever a caller does to the record."""
+        (complete_workspace / "sites" / "bad-site.yaml").write_text(
+            "apiVersion: siteops/v1\nkind: Site\nname: bad-site\n"
+        )
+        manifest = complete_workspace / "manifests" / "test-manifest.yaml"
+        orchestrator = Orchestrator(complete_workspace)
+        orchestrator.load_all_sites()
+        for change in (lambda: orchestrator.skipped_sites.clear(), lambda: setattr(orchestrator, "skipped_sites", [])):
+            with contextlib.suppress(AttributeError):
+                change()
+        validation = orchestrator.validate(manifest, "environment=dev")
+        assert "plan.target-set-incomplete" in [diagnostic.code for diagnostic in validation.diagnostics]
+        plan = orchestrator.build_plan(manifest, "environment=dev")
+        assert "plan.target-set-incomplete" in [diagnostic.code for diagnostic in plan.diagnostics]
+        assert [failure.name for failure in orchestrator.skipped_sites] == ["bad-site"]
 
     def test_load_all_sites_no_warning_when_all_valid(self, tmp_workspace, capsys):
         """No stderr warning when all sites load successfully."""

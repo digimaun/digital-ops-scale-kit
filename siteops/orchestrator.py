@@ -138,9 +138,11 @@ from siteops.planning import (
     PlanSkipReason,
     PlanStatus,
     PlanStep,
+    PlanValue,
     PlanValueResolutionError,
     PreparedOperation,
     PreparedTarget,
+    ReadOperation,
     ResourceDisposition,
     ResourceIdentity,
     SkipReasonCode,
@@ -348,7 +350,7 @@ ARC_PROXY_PROVIDER = "azure-cli-connectedk8s"
 # observed cause.
 _CAPABILITY_SUMMARIES = {
     CapabilityKind.ARM_CONTROL_PLANE: (
-        "Azure CLI (`az`) is required for deployment and wait steps."
+        "Azure CLI (`az`) is required for deployment, wait and read steps."
     ),
     CapabilityKind.BICEP_COMPILER: (
         "Azure CLI (`az`) with Bicep is required for Bicep template steps."
@@ -361,7 +363,7 @@ _CAPABILITY_SUMMARIES = {
 }
 _CAPABILITY_REMEDIES = {
     CapabilityKind.ARM_CONTROL_PLANE: (
-        "Deployment steps and wait steps run through Azure CLI. Install it "
+        "Deployment, wait and read steps run through Azure CLI. Install it "
         f"from {AZURE_CLI_INSTALL_URL}, then rerun the command."
     ),
     CapabilityKind.BICEP_COMPILER: (
@@ -381,7 +383,7 @@ _CAPABILITY_REMEDIES = {
 }
 _CAPABILITY_PURPOSES = {
     CapabilityKind.ARM_CONTROL_PLANE: (
-        "Azure CLI to submit ARM deployments or read resource tags"
+        "Azure CLI to submit ARM deployments or read Azure resources"
     ),
     CapabilityKind.BICEP_COMPILER: "Azure CLI with Bicep to compile the template",
     CapabilityKind.KUBECTL: "kubectl to apply manifests to the cluster",
@@ -4445,6 +4447,19 @@ class Orchestrator:
                 timeout_minutes=step.timeout_minutes,
                 poll_interval_seconds=step.poll_interval_seconds,
             )
+        elif isinstance(step, ReadStep):
+            kind = OperationKind.READ
+            scope = OperationScope.TARGET
+            details = self._read_operation(
+                step,
+                InputStatus.DESCRIBED,
+                LiteralValue(step.arc.resource_id if step.arc.resource_id is not None else step.arc.name),
+                (
+                    LiteralValue(step.arc.resource_group)
+                    if step.arc.resource_group is not None
+                    else None
+                ),
+            )
         else:
             kind = OperationKind.DEPLOYMENT
             scope = OperationScope(step.scope)
@@ -4472,6 +4487,23 @@ class Orchestrator:
             scope=scope,
             details=details,
             condition=condition,
+        )
+
+    @staticmethod
+    def _read_operation(
+        step: ReadStep,
+        input_status: InputStatus,
+        cluster: PlanValue,
+        cluster_resource_group: PlanValue | None,
+    ) -> ReadOperation:
+        """Build read details. The step keeps its filter in the order plans show it."""
+        return ReadOperation(
+            input_status=input_status,
+            list_name=step.list_name,
+            cluster_field="arc.id" if step.arc.resource_id is not None else "arc.name",
+            cluster=cluster,
+            cluster_resource_group=cluster_resource_group,
+            filter=tuple((step.filter or {}).items()),
         )
 
     @staticmethod
@@ -4530,7 +4562,7 @@ class Orchestrator:
         current_source: OperationIdentity,
         template_unit: PreparedTemplateUnit | None = None,
     ) -> tuple[
-        DeploymentOperation | KubectlOperation | ArmTagWaitOperation,
+        DeploymentOperation | KubectlOperation | ArmTagWaitOperation | ReadOperation,
         tuple[DataReference, ...],
     ]:
         if isinstance(step, DeploymentStep):
@@ -4662,6 +4694,11 @@ class Orchestrator:
                         references.append(reference)
             return details, tuple(references)
 
+        if isinstance(step, ReadStep):
+            return self._prepare_read_details(
+                step, site, available_sources, unavailable_sources, current_source,
+            )
+
         condition = step.condition
         resource_id = classify_plan_value(
             self._resolve_template_strings(condition.resource_id, site),
@@ -4766,6 +4803,53 @@ class Orchestrator:
                 if reference not in references:
                     references.append(reference)
         return details, tuple(references)
+
+    def _prepare_read_details(
+        self,
+        step: ReadStep,
+        site: Site,
+        available_sources: dict[str, OperationIdentity],
+        unavailable_sources: dict[str, OperationIdentity],
+        current_source: OperationIdentity,
+    ) -> tuple[ReadOperation, tuple[DataReference, ...]]:
+        """Prepare the Arc cluster a read names for one Site.
+
+        `arc.id` may stay deferred until an earlier deployment step's output
+        resolves. `arc.name` and `arc.resourceGroup` must be known now.
+        """
+        arc = step.arc
+        fields = (
+            (("arc.id", arc.resource_id),)
+            if arc.resource_id is not None
+            else (("arc.name", arc.name), ("arc.resourceGroup", arc.resource_group))
+        )
+        values: list[PlanValue | None] = []
+        for field_name, authored in fields:
+            if authored is None:
+                values.append(None)
+                continue
+            value = classify_plan_value(
+                self._resolve_template_strings(authored, site),
+                available_sources,
+                f"{site.name}.{step.name}.{field_name}",
+                unavailable_sources=unavailable_sources,
+                current_source=current_source,
+            )
+            known = self._known_plan_string(value, f"Read step '{step.name}' {field_name}")
+            if known is None and field_name != "arc.id":
+                raise ContentError(
+                    f"Step '{step.name}' (type: read) gets `{field_name}` for Site '{site.name}' from a step "
+                    "output. Give `arc.name` and `arc.resourceGroup` in Site values or as text, or give the "
+                    "cluster's full ID from a step output as `arc.id`.",
+                    code="content.read-step-invalid", subject="manifest",
+                )
+            values.append(value)
+        cluster = values[0]
+        assert cluster is not None
+        details = self._read_operation(
+            step, InputStatus.PREPARED, cluster, values[1] if len(values) > 1 else None,
+        )
+        return details, collect_data_references(cluster)
 
     @staticmethod
     def _compilation_diagnostic(
@@ -6066,6 +6150,11 @@ class Orchestrator:
                 ),
             )
 
+        if not isinstance(details, ArmTagWaitOperation):
+            raise TypeError(
+                f"Step '{operation.identity.step}' on Site '{operation.identity.target}' has no executor for "
+                f"{operation.kind.value} operations."
+            )
         if details.input_status is not InputStatus.PREPARED:
             raise ValueError(
                 f"Wait step '{operation.identity.step}' on Site "

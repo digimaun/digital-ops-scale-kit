@@ -18,6 +18,22 @@ from siteops.models import (
     _parse_inline_step,
 )
 from siteops.orchestrator import Orchestrator
+from siteops.planning import (
+    CapabilityKind,
+    DataReference,
+    InputStatus,
+    LiteralValue,
+    OperationIdentity,
+    OperationKind,
+    OutputValue,
+    PlanDisposition,
+    PlanIntent,
+    PlanProjection,
+    ReadOperation,
+    SkipReasonCode,
+    render_plain_plan,
+    serialize_plan,
+)
 from siteops.workspace_compatibility import READ_STEPS_FEATURE
 
 SUBSCRIPTION = "00000000-0000-0000-0000-000000000000"
@@ -256,3 +272,138 @@ class TestReadStepValidation:
             _read(arc={"id": "{{ steps.resolve.outputs.clusterId }}"}),
         ]
         assert _validation(tmp_workspace, steps, _site()) == []
+
+
+def _plan(tmp_workspace: Path, steps: list[dict], *sites: dict, intent=PlanIntent.EXECUTABLE):
+    path = _workspace(tmp_workspace, steps, *sites)
+    return Orchestrator(tmp_workspace).build_plan(path, intent=intent)
+
+
+_FILTERED = _read(
+    arc={"name": "{{ site.parameters.clusterName }}"},
+    filter={"name": "aio-x1", "extensionType": "microsoft.iotoperations"},
+)
+
+
+class TestReadStepPlanning:
+    def test_the_plan_shows_the_list_cluster_and_filter_in_one_order(self, tmp_workspace):
+        result = _plan(tmp_workspace, [_FILTERED], _site(parameters={"clusterName": "munich-arc-7"}),
+                       intent=PlanIntent.DESCRIBE)
+        lines = render_plain_plan(result, redacted=False).splitlines()
+        start = lines.index("    + 1. inspect (read)")
+        assert lines[start:start + 4] == [
+            "    + 1. inspect (read)",
+            "         list: arc-cluster-extensions",
+            "         cluster: {{ site.parameters.clusterName }}",
+            "         filter: extensionType = microsoft.iotoperations, name = aio-x1",
+        ]
+
+    def test_a_redacted_plan_shows_no_cluster_or_filter(self, tmp_workspace, deterministic_local_tools):
+        step = _read(arc={"id": CLUSTER_ID.replace("/arc", "/munich-arc-7")}, filter={"name": "aio-x1"})
+        result = _plan(tmp_workspace, [step], _site())
+        rendered = render_plain_plan(result, redacted=True)
+        for value in ("munich-arc-7", "rg-munich", "aio-x1", "microsoft.iotoperations"):
+            assert value not in rendered
+
+    def test_an_executable_plan_prepares_the_cluster_from_site_values(self, tmp_workspace, deterministic_local_tools):
+        step = {**_FILTERED, "arc": {"name": "{{ site.parameters.clusterName }}", "resourceGroup": "rg-munich"}}
+        result = _plan(tmp_workspace, [step], _site(parameters={"clusterName": "munich-arc-7"}))
+        assert result.executable
+        [operation] = result.plan.targets[0].operations
+        assert operation.kind is OperationKind.READ
+        assert operation.details == ReadOperation(
+            input_status=InputStatus.PREPARED,
+            list_name="arc-cluster-extensions",
+            cluster_field="arc.name",
+            cluster=LiteralValue("munich-arc-7"),
+            cluster_resource_group=LiteralValue("rg-munich"),
+            filter=(("extensionType", "microsoft.iotoperations"), ("name", "aio-x1")),
+        )
+        [capability] = result.plan.capabilities
+        assert capability.kind is CapabilityKind.ARM_CONTROL_PLANE
+        assert capability.required_by == (operation.identity,)
+
+    def test_plan_json_describes_the_read_without_values(self, tmp_workspace, deterministic_local_tools):
+        step = {**_FILTERED, "arc": {"name": "{{ site.parameters.clusterName }}", "resourceGroup": "rg-munich"}}
+        result = _plan(tmp_workspace, [step], _site(parameters={"clusterName": "munich-arc-7"}))
+        document = serialize_plan(result, PlanProjection.LOCAL_PRIVATE, engine_version="test")
+        known = {"resolution": "known", "dataReferences": [], "serialized": False}
+        assert document["plan"]["targets"][0]["operations"][0]["details"] == {
+            "type": "read",
+            "inputStatus": "prepared",
+            "list": "arc-cluster-extensions",
+            "cluster": {"field": "arc.name", **known, "resourceGroup": known},
+            "filter": {"fields": ["extensionType", "name"], "serialized": False},
+            "valuesSerialized": False,
+        }
+        assert document["plan"]["steps"][0]["kind"] == "read"
+        for projection in (PlanProjection.LOCAL_PRIVATE, PlanProjection.PUBLISHABLE):
+            text = str(serialize_plan(result, projection, engine_version="test"))
+            assert "munich-arc-7" not in text and "aio-x1" not in text
+
+    def test_arc_id_from_an_output_stays_deferred(self, tmp_workspace, deterministic_local_tools):
+        steps = [
+            {"name": "resolve", "template": "templates/resolve.json"},
+            _read(arc={"id": "{{ steps.resolve.outputs.clusterId }}"}),
+        ]
+        result = _plan(tmp_workspace, steps, _site())
+        assert result.executable
+        read = result.plan.targets[0].operations[1]
+        reference = DataReference(OperationIdentity("munich", "resolve"), ("clusterId",))
+        assert read.details.cluster == OutputValue(reference)
+        assert read.details.cluster_field == "arc.id" and read.details.cluster_resource_group is None
+        assert read.data_references == (reference,)
+        document = serialize_plan(result, PlanProjection.LOCAL_PRIVATE, engine_version="test")
+        cluster = document["plan"]["targets"][0]["operations"][1]["details"]["cluster"]
+        assert cluster["field"] == "arc.id" and cluster["resolution"] == "deferred"
+        assert "resourceGroup" not in cluster
+
+    def test_a_cluster_name_from_a_step_output_through_site_values_is_refused(
+        self, tmp_workspace, deterministic_local_tools,
+    ):
+        steps = [
+            {"name": "resolve", "template": "templates/resolve.json"},
+            _read(arc={"name": "{{ site.parameters.clusterName }}"}),
+        ]
+        result = _plan(tmp_workspace, steps, _site(parameters={"clusterName": "{{ steps.resolve.outputs.name }}"}))
+        assert not result.executable
+        codes = [diagnostic.code for diagnostic in result.diagnostics]
+        assert codes == ["operation-preparation.invalid", "content.read-step-invalid"]
+        assert result.diagnostics[1].detail == (
+            "Step 'inspect' (type: read) gets `arc.name` for Site 'munich' from a step output. Give `arc.name` and "
+            "`arc.resourceGroup` in Site values or as text, or give the cluster's full ID from a step output as "
+            "`arc.id`."
+        )
+
+    def test_a_subscription_site_skips_the_read(self, tmp_workspace, deterministic_local_tools):
+        result = _plan(tmp_workspace, [_read()], _site(), _site("fleet", None))
+        assert result.executable
+        dispositions = {
+            target.name: (target.operations[0].disposition, target.operations[0].skip_reason)
+            for target in result.plan.targets
+        }
+        assert dispositions["munich"] == (PlanDisposition.EXECUTE, None)
+        disposition, reason = dispositions["fleet"]
+        assert disposition is PlanDisposition.SKIP and reason.code is SkipReasonCode.SCOPE_MISMATCH
+
+    def test_missing_azure_cli_names_read_steps(self, tmp_workspace, monkeypatch):
+        from siteops.compilation import TemplateCompilationSession
+
+        monkeypatch.setattr(
+            "siteops.orchestrator.TemplateCompilationSession",
+            lambda: TemplateCompilationSession(tool_resolver=lambda name: None),
+        )
+        result = _plan(tmp_workspace, [_read()], _site())
+        [diagnostic] = result.diagnostics
+        assert diagnostic.code == "capability.arm-control-plane.missing"
+        assert "Step 'inspect' needs Azure CLI to submit ARM deployments or read Azure resources." in diagnostic.detail
+        summary = serialize_plan(result, PlanProjection.PUBLISHABLE, engine_version="test")["diagnostics"][0]
+        assert summary["summary"].startswith("Azure CLI (`az`) is required for deployment, wait and read steps.")
+
+    @pytest.mark.parametrize(("field", "group", "message"), [
+        ("arc.id", LiteralValue("rg"), "cannot also give arc.resourceGroup"),
+        ("arc.resourceGroup", None, "arc.name or arc.id"),
+    ], ids=["id-with-group", "unknown-field"])
+    def test_read_details_keep_one_form_of_arc(self, field, group, message):
+        with pytest.raises(ValueError, match=message):
+            ReadOperation(InputStatus.PREPARED, "arc-cluster-extensions", field, LiteralValue("x"), group)

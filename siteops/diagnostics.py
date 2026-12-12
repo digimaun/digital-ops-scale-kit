@@ -48,7 +48,7 @@ BICEP_COMPILER_SUMMARY = (
 )
 CAPABILITY_SUMMARIES = {
     "capability.arm-control-plane.missing": (
-        "Azure CLI (`az`) is required for deployment and wait steps. Install "
+        "Azure CLI (`az`) is required for deployment, wait and read steps. Install "
         "it from https://aka.ms/installazurecli, then rerun the command."
     ),
     "capability.bicep-compiler.missing": BICEP_COMPILER_SUMMARY,

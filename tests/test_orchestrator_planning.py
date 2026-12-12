@@ -3125,7 +3125,7 @@ def test_missing_azure_cli_names_the_tool_and_the_steps_that_need_it(
     arm, arc = capability_diagnostics
     assert (
         "Step 'first' needs Azure CLI to submit ARM deployments or read "
-        "resource tags." in arm.detail
+        "Azure resources." in arm.detail
     )
     assert "https://aka.ms/installazurecli" in arm.detail
     assert (

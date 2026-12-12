@@ -284,12 +284,12 @@ needs Azure CLI and which accounts work.
 ### "Azure CLI (`az`) was not found on PATH"
 
 ```
-Error: Azure CLI (`az`) was not found on PATH. Install Azure CLI and retry. Step 'aio-instance' needs Azure CLI to submit ARM deployments or read resource tags. Installation instructions are at https://aka.ms/installazurecli.
+Error: Azure CLI (`az`) was not found on PATH. Install Azure CLI and retry. Step 'aio-instance' needs Azure CLI to submit ARM deployments or read Azure resources. Installation instructions are at https://aka.ms/installazurecli.
 ```
 
-**Cause**: `siteops plan` or `siteops deploy` selected deployment, wait or
-`kubectl` steps, and no `az` executable is on `PATH`. For a `kubectl` step the
-message says the step needs Azure CLI and its connectedk8s extension. JSON
+**Cause**: `siteops plan` or `siteops deploy` selected deployment, wait, read
+or `kubectl` steps, and no `az` executable is on `PATH`. For a `kubectl` step
+the message says the step needs Azure CLI and its connectedk8s extension. JSON
 plans report `capability.arm-control-plane.missing` or
 `capability.arc-proxy.missing` with the same fix.
 

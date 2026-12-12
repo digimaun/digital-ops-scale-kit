@@ -80,7 +80,7 @@ identity signed in to Azure CLI, needs Contributor and Role Based Access
 Control Administrator at the deployment scope, the cluster's resource
 group, with a condition that allows only the roles the content assigns.
 Owner also works. Mention this once, with a link to
-[Assign Azure roles](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#3-assign-azure-roles),
+[Assign Azure roles](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#assign-azure-roles),
 which lists the roles and the condition. With v1.0.0b8 and later, a user
 whose identity cannot assign roles can add
 `--input skipAllRoleAssignments=true` and have an administrator grant the

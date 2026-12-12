@@ -27,6 +27,13 @@ ending in a version. `sitePaths` lists the Site settings that the feature adds,
 each with its neutral value, which is what the setting means when a Site leaves
 it out. A neutral value is a boolean, a string or an integer.
 
+A published feature's `sitePaths` never change. Older content that provides
+the same feature would otherwise admit a Site that sets a new setting, and
+ignore it. A new setting goes in a new feature with its own name. Group the
+settings that one capability adds into one feature, rather than one feature
+for each setting. A feature that no single setting expresses lists
+`sitePaths: {}`, and a Site lists it whenever it relies on the feature.
+
 A Site that sets a listed setting must list the feature when content without
 the feature would treat the Site differently. Content without the feature
 leaves each listed setting at its neutral value and reads a renamed setting
@@ -59,6 +66,11 @@ reads it. One file that sets both names is refused with
 A Site whose new name overrides a different value under the old name needs the
 feature, as when a child sets `skipVaultWidgetGrant: false` over a parent's
 `skipWidgetGrant: true`, since older content reads only the old name.
+
+Keep each `deprecatedSitePaths` entry in every later release of the content.
+Without it, Site Ops no longer carries a Site's value under the old name to
+the new name, so the setting can silently stop applying. The interface has no
+way to retire an old name.
 
 ## Misspelled settings
 

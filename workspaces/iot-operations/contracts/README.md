@@ -25,4 +25,12 @@ feature `aio.role-assignment-control/v1` with the four role assignment skips,
 and `skipRoleAssignments` as the earlier name of
 `skipKeyVaultRoleAssignments`. See
 [content interface](../../../docs/content-interface.md) and
-[Assign Azure roles](../../../docs/ci-cd-setup.md#3-assign-azure-roles).
+[Azure roles](../../../docs/ci-cd-setup.md#azure-roles).
+
+A template in this workspace that creates a role assignment declares
+`skipAllRoleAssignments` and creates no role assignment when it is `true`.
+A skip for one grant is named `skip<Target>RoleAssignments`, plural and named
+by the resource that the grant is on, such as
+`skipSchemaRegistryRoleAssignments`. A new skip goes in a new feature, since
+a published feature's settings never change. The OPC UA solution sample's
+`createRoleAssignment` setting predates these skips and keeps its name.

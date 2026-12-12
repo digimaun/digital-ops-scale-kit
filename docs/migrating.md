@@ -164,7 +164,7 @@ parameter file, the deployment fails with the third message. Keep one name.
 Administrator role (`12675fd7-7f59-493f-9201-f7944860a2f1`) on the schema
 registry, instead of Contributor. If a condition limits the roles your
 deployment identity can assign, allow this role, as
-[Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) shows.
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) shows.
 
 To manage the role yourself, set
 `parameters.skipSchemaRegistryRoleAssignments: true` on the Site and add

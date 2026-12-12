@@ -324,7 +324,7 @@ telemetry to its Event Hub. Early in the phase, the test harness creates the
 consumer group `siteops-receipt-check` on the sample's event hub and assigns
 Azure Event Hubs Data Receiver there to the identity that runs the tests. If a
 condition limits the roles that identity can assign, as in [Assign Azure
-roles](ci-cd-setup.md#3-assign-azure-roles), add the role's ID
+roles](ci-cd-setup.md#assign-azure-roles), add the role's ID
 `a638d3c7-ab3a-418d-83e6-5f17a39d4fde` to both of its role lists. Owner
 without a condition needs no change, and the identities that deploy your Sites
 never need this role. The last check of the phase reads through the consumer
@@ -387,7 +387,7 @@ gh workflow run e2e-test.yaml \
 The harness grants each role to a service principal with the identity that
 runs the tests. These are the roles that the content assigns in the `managed`
 mode, so a condition that lets that identity deploy the OPC UA solution sample,
-as in [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles), allows them.
+as in [Assign Azure roles](ci-cd-setup.md#assign-azure-roles), allows them.
 A `skip-all` run also runs the `sync-secrets` and `opc-ua-solution` phases,
 whose checks assign Key Vault Secrets Officer and Azure Event Hubs Data
 Receiver to that identity, as [Modes](#modes) describes. The harness's grants
@@ -466,7 +466,7 @@ No Site file specific to Azure is committed. The E2E Site is rendered at run tim
 | ephemeral (default) | Workflow creates and deletes it for each run. | `Owner`, or `Contributor` plus constrained Role Based Access Control Administrator, at subscription level. | Routine CI validation, fully automated. |
 | persistent | Operator supplies an existing RG. Only resources created during the run are deleted (snapshot delta). The cluster itself is always a fresh k3s on the runner. | The same roles on the RG. | Restricted subscriptions where roles at subscription level are not acceptable. Matrices with several AIO releases are serialized in the shared RG. |
 
-AIO deployments assign roles, for example on the schema registry and Key Vault, so the SP needs role assignment rights as well as `Contributor`. [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) shows the condition that limits Role Based Access Control Administrator to those roles. The OPC UA solution phase also assigns Azure Event Hubs Data Sender to the AIO extension, and its [Event Hub check](#check-that-opc-ua-telemetry-reaches-the-event-hub) assigns Azure Event Hubs Data Receiver to the SP. The `sync-secrets` phase checks a secret that already exists in Key Vault, so it assigns Key Vault Secrets Officer (`b86a8fe4-44ce-4948-aee5-eccb2c155cd7`) on the run's vault to the SP and removes it afterward. If a condition limits the roles the SP can assign, add the ID of each role a phase assigns, Data Sender, Data Receiver and Key Vault Secrets Officer included, to both of its role lists.
+AIO deployments assign roles, for example on the schema registry and Key Vault, so the SP needs role assignment rights as well as `Contributor`. [Assign Azure roles](ci-cd-setup.md#assign-azure-roles) shows the condition that limits Role Based Access Control Administrator to those roles. The OPC UA solution phase also assigns Azure Event Hubs Data Sender to the AIO extension, and its [Event Hub check](#check-that-opc-ua-telemetry-reaches-the-event-hub) assigns Azure Event Hubs Data Receiver to the SP. The `sync-secrets` phase checks a secret that already exists in Key Vault, so it assigns Key Vault Secrets Officer (`b86a8fe4-44ce-4948-aee5-eccb2c155cd7`) on the run's vault to the SP and removes it afterward. If a condition limits the roles the SP can assign, add the ID of each role a phase assigns, Data Sender, Data Receiver and Key Vault Secrets Officer included, to both of its role lists.
 
 ## Prerequisites
 
@@ -872,7 +872,7 @@ When `AIO_RELEASE_FROM` and `AIO_RELEASE_TO` differ, as the workflow sets them, 
 | `azure/login` fails with `AADSTS70021` | Federated credential `sub` claim mismatch. | Confirm the credential matches `repo:<org>/<repo>:environment:<env>` (or branch ref) exactly. See [CI/CD setup](ci-cd-setup.md#azure-oidc-configuration). |
 | Pytest collects 0 integration tests | Selector does not match the rendered Site, or `SITEOPS_EXTRA_SITES_DIRS` is unset. | Check `INTEGRATION_SELECTOR` equals the rendered Site's `name:` field. |
 | Rendered output still contains `${...}` | Template references a variable not in `ALL_VARS`. | Add it to `REQUIRED_VARS` or `OPTIONAL_VARS` in `scripts/render-e2e-site.py`. |
-| AIO deploy fails with `AuthorizationFailed` on role assignment | The SP cannot assign the role, or the condition does not list it. | Grant Role Based Access Control Administrator with the condition in [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles), and add any role your phases assign, such as Azure Event Hubs Data Sender, to both role lists. |
+| AIO deploy fails with `AuthorizationFailed` on role assignment | The SP cannot assign the role, or the condition does not list it. | Grant Role Based Access Control Administrator with the condition in [Assign Azure roles](ci-cd-setup.md#assign-azure-roles), and add any role your phases assign, such as Azure Event Hubs Data Sender, to both role lists. |
 | An OPC UA test fails with `Event Hub receipt not observed.` or `Event Hub access denied.` | Telemetry did not reach the sample's Event Hub, or the SP could not read it. | See [Check that OPC UA telemetry reaches the Event Hub](#check-that-opc-ua-telemetry-reaches-the-event-hub). |
 | Teardown in persistent mode leaves resources | The snapshot step failed or was skipped. | Inspect the step summary warning and the `Snapshot RG resources (persistent mode)` step log. Clean up residual resources manually. |
 | Step summary shows `Persistent-mode teardown incomplete (N residual resource(s))` | One or more delta deletes did not converge in 5 retry passes. | Inspect the `[delete-failed pass=*]` warnings in the teardown step log. Clean up the named resources manually. For a connectedCluster, use `az connectedk8s delete -n <name> -g <rg> --yes --force`. |

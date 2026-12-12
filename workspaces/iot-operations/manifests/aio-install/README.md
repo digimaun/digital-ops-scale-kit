@@ -198,8 +198,9 @@ Deployment can incur Azure charges. The deployment identity needs Contributor
 and Role Based Access Control Administrator at the deployment scope, with a
 condition that allows only the roles the content assigns. Owner also works.
 An identity with Contributor alone sets `skipAllRoleAssignments`, and an
-administrator grants each role afterwards.
-See [Assign Azure roles](../../../../docs/ci-cd-setup.md#3-assign-azure-roles)
+administrator grants each role afterwards, as
+[deploy without role assignment rights](../../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+lists. See [Azure roles](../../../../docs/ci-cd-setup.md#azure-roles)
 and [schema registry role](#schema-registry-role).
 
 An executable plan establishes local preparation, not Azure authorization

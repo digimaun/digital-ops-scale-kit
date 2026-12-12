@@ -447,9 +447,10 @@ its parent lists. Across all of a Site's files, the list holds at most 64
 unique names. `siteops sites` shows the list and, with `--show-sources`, the
 files that contribute to it.
 
-A Site that sets a setting the content lists must list its feature when
-content without the feature would treat the Site differently, and is refused
-otherwise. A Site saved with `siteops inputs <manifest> --save-site FILE`
+A Site lists a setting's feature whenever it sets the setting to a
+non-default value (such as a skip set to `true`), or overrides a parent's
+renamed setting under the new name. Validation refuses the Site otherwise.
+A Site saved with `siteops inputs <manifest> --save-site FILE`
 lists the features its answers need. The
 [content interface](content-interface.md) describes these settings and the
 Site settings content renamed.

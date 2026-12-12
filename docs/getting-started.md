@@ -27,7 +27,7 @@ You need:
 - Permission to deploy. The deployment identity needs Contributor and Role
   Based Access Control Administrator at the deployment scope, with a
   condition that allows only the roles the content assigns. Owner also works.
-  [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) lists the roles
+  [Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists the roles
   and the condition.
 
 Deployment creates or updates resources and can incur Azure charges. Choose a

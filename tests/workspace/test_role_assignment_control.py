@@ -144,6 +144,28 @@ def test_the_interface_lists_each_skip_and_the_renamed_vault_skip(workspace):
     ]
 
 
+ENTRY_TYPES = {bool: "boolean", str: "string", int: "integer"}
+
+
+def test_entry_input_rows_name_and_type_each_listed_setting_as_the_interface_does(workspace):
+    """Every listed setting has a row in an entry that lists inputs, with its neutral value's type. A row for a
+    role assignment skip names a listed setting, never a renamed one or a near miss."""
+    interface = read_content_interface(local_interface_path(workspace))
+    renamed = {item.path for item in interface.renamed}
+    rows: dict[str, list[tuple[str, str]]] = {}
+    for path in sorted(workspace.rglob("entry.yaml")):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for row in document.get("inputs") or ():
+            field = row["field"]
+            assert field not in renamed, (path, field)
+            if field in interface.listed_paths or re.fullmatch(r"parameters\.skip\w*RoleAssignments?", field):
+                rows.setdefault(field, []).append((path.relative_to(workspace).as_posix(), row["type"]))
+    assert set(rows) == set(interface.listed_paths)
+    for field, found in rows.items():
+        expected = ENTRY_TYPES[type(interface.listed_paths[field][1])]
+        assert all(kind == expected for _, kind in found), (field, found)
+
+
 def test_a_singular_skip_name_suggests_the_plural_one(workspace):
     interface = read_content_interface(local_interface_path(workspace))
     site = dataclasses.replace(Orchestrator(workspace).load_site("munich-dev"), parameters={
@@ -216,8 +238,8 @@ def test_every_role_assignment_in_the_workspace_follows_the_global_skip(workspac
 
 def _setup_section() -> str:
     text = (WORKSPACE_PATH.parents[1] / "docs" / "ci-cd-setup.md").read_text(encoding="utf-8")
-    start = text.index("#### 3. Assign Azure roles")
-    return text[start:text.index("\n#### ", start + 1)]
+    start = text.index("\n## Azure roles\n")
+    return text[start:text.index("\n## ", start + 1)]
 
 
 def test_the_setup_guide_lists_exactly_the_roles_the_content_assigns(templates):

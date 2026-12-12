@@ -264,7 +264,10 @@ group.
 Fix: The user checks role assignments with their administrator. Do not
 change roles yourself. When the failure is a role assignment write and the
 user cannot get the rights, with v1.0.0b8 and later they can deploy again
-with `skipAllRoleAssignments` and have an administrator grant the roles, as
+with `skipAllRoleAssignments: true` and
+`requiredFeatures: [aio.role-assignment-control/v1]` in the Site, or the
+typed `--input skipAllRoleAssignments=true`, which adds the feature. An
+administrator then grants the roles, as
 [deploy without role assignment rights](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
 shows.
 

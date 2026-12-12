@@ -290,6 +290,8 @@ def test_a_selector_on_a_renamed_label_selects_the_sites_that_set_either_name(ro
     assert [record.getMessage().split(" ")[0] for record in caplog.records if "renamed" in record.getMessage()] == [
         "sites/plant-a.yaml",
     ]
+    if where == "cli":
+        assert _selected(orchestrator, manifest, "name=plant-a,widgetTier=gold") == ["plant-a"]
 
 
 def test_the_old_name_of_a_renamed_label_selects_the_sites_a_condition_reads_it_on(root):

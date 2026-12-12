@@ -78,9 +78,9 @@ use Scale Kit.
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or set `skipSchemaRegistryRoleAssignment`. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
-| Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. Upgrade an instance on AIO 1.1 to AIO release 2606 with the AIO CLI first. See [upgrade path check](#upgrade-path-check). |
-| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Site Ops runs these routes on an instance whose custom location and Arc cluster are in the Site's subscription and resource group. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
-| Install AIO, or upgrade it with `aio-upgrade` | Deploy when the Arc cluster shows connectivity status Connected and provisioning state Succeeded. See [Arc cluster readiness](#arc-cluster-readiness). |
+| Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. So that the migrations AIO 1.1 needs always run, upgrade an instance on AIO 1.1 to AIO release 2606 with the AIO CLI first. See [upgrade path check](#upgrade-path-check). |
+| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Site Ops no longer acts on a resource that only shares a name with the instance's own. It runs these routes on an instance whose custom location and Arc cluster are in the Site's subscription and resource group. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
+| Install AIO, or upgrade it with `aio-upgrade` | AIO writes no longer start on an Arc cluster that cannot complete them. Deploy when the cluster shows connectivity status Connected and provisioning state Succeeded. See [Arc cluster readiness](#arc-cluster-readiness). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
@@ -173,9 +173,9 @@ preview and GA. Upgrade to the AIO release that the message names, then to
 your target. A downgrade or a switch needs an uninstall and a new
 installation.
 
-`aio-upgrade` upgrades instances on AIO 1.2 and later. An instance on AIO
-1.1 needs one time migrations that the AIO CLI runs, so `aio-upgrade` stops
-for it whatever the target, even at its installed version. Upgrade it to AIO
+`aio-upgrade` now leaves an instance on AIO 1.1 to the AIO CLI, so the one
+time migrations that AIO 1.1 needs always run. It stops for such an instance
+whatever the target, even at its installed version. Upgrade it to AIO
 release 2606 with AIO CLI v2.7.0, as Microsoft's
 [IoT Operations versions](https://aka.ms/aio-versions) page lists, then run
 `aio-upgrade`. See
@@ -185,9 +185,10 @@ release 2606 with AIO CLI v2.7.0, as Microsoft's
 The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updating, so aio-upgrade stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.
 ```
 
-`aio-upgrade` also stops while the AIO extension reports a change in
-progress, such as `Creating`, `Updating` or `Deleting`, where earlier
-releases updated it anyway. Wait for the change to finish, then run
+`aio-upgrade` no longer writes over a change in progress on the AIO
+extension. It stops while the extension reports `Creating`, `Updating`,
+`Deleting` or another state of a change in progress, where earlier releases
+updated it anyway. Wait for the change to finish, then run
 `aio-upgrade` again. After a `Failed` or `Canceled` change, select the
 target AIO release explicitly to repair it. When the extension reports no
 provisioning state, inspect it in Azure. Custom content that passes its own
@@ -202,13 +203,14 @@ and `clusterProvisioningState`, as `resolve-aio-extension` outputs them.
 The custom location is /subscriptions/<subscription>/resourceGroups/rg-iot-shared/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl, which is not /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl in the Site's subscription and resource group. Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and resource group.
 ```
 
-`secretsync`, `aio-resources`, `aio-upgrade` and the samples that run on an
-existing instance now stop before they read the instance's custom location
-or Arc cluster when the instance names one in another subscription or
-resource group. Earlier releases read a resource with the same name in the
-Site's resource group instead. Site Ops runs these routes on an instance
-whose custom location, Arc cluster and ADR namespace are in the Site's
-subscription and resource group.
+Site Ops no longer acts on a resource that only shares a name with the
+instance's own. `secretsync`, `aio-resources`, `aio-upgrade` and the samples
+that run on an existing instance now stop before they read the instance's
+custom location or Arc cluster when the instance names one in another
+subscription or resource group. Earlier releases read a resource with the
+same name in the Site's resource group instead. Site Ops runs these routes
+on an instance whose custom location, Arc cluster and ADR namespace are in
+the Site's subscription and resource group.
 
 ### Arc cluster readiness
 
@@ -216,6 +218,7 @@ subscription and resource group.
 Arc cluster 'munich-dev-arc' reports connectivity status Offline, not Connected, so Site Ops stopped this Site before any AIO write in resource group 'rg-iot-munich-dev'. Check that the cluster's Arc agents are running and can reach Azure, then deploy again when the cluster shows Connected.
 ```
 
+AIO writes no longer start on an Arc cluster that cannot complete them.
 `aio-install` and the samples that install AIO now read the Arc cluster at
 the new `check-aio` step, and `aio-upgrade` reads it before any change. Both
 stop when the cluster does not report connectivity status `Connected` and
@@ -374,14 +377,14 @@ These need action only in uncommon cases.
   share a name. Match a deployment by its `<manifest>-<Site>-<step>` prefix
   rather than its whole name. When that prefix is longer than 40 characters,
   the name keeps 29 characters of it and adds a 10 character SHA-256 suffix.
-- The nested deployments that templates create inside a step now end with
-  a suffix unique to the Site, such as `aio-resources-2026-07-01-<suffix>`
-  in the `aio-instance` step, so the nested deployments of each Site keep
-  their own names in a shared resource group. Match a nested deployment by
-  its prefix.
+- The nested deployments of each Site now keep their own names in a shared
+  resource group. Those that templates create inside a step end with a
+  suffix unique to the Site, such as `aio-resources-2026-07-01-<suffix>` in
+  the `aio-instance` step. Match a nested deployment by its prefix.
 - `Duplicate step name 'check-aio' after include flattening`: the AIO
-  installation partial now has a `check-aio` step. Rename a step of that name
-  in a custom Manifest that includes `_aio-fundamentals.yaml`.
+  installation partial now checks the Arc cluster at a `check-aio` step
+  before any AIO write. Rename a step of that name in a custom Manifest that
+  includes `_aio-fundamentals.yaml`.
 - A step output reference such as `{{ steps.<step>.outputs.<output> }}` now
   unwraps the ARM output envelope once, on the named output. An object inside
   an output that has its own `type` and `value` keys resolves as written. Add

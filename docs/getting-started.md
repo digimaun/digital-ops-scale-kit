@@ -24,6 +24,8 @@ You need:
 - Azure CLI available as `az`.
 - An existing resource group and a Kubernetes cluster connected to Azure Arc that meet
   [Azure IoT Operations requirements](https://learn.microsoft.com/azure/iot-operations/).
+  The cluster must report connectivity status `Connected` and provisioning
+  state `Succeeded`.
 - Permission to deploy. The deployment identity needs Contributor and Role
   Based Access Control Administrator at the deployment scope, with a
   condition that allows only the roles the content assigns. Owner also works.

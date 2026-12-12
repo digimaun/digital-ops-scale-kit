@@ -45,7 +45,9 @@ executable plan with each Site's subscription, resource group and operations.
 It asks for confirmation, then executes that same plan. For JSON,
 CI or any noninteractive invocation, add `--yes` to authorize execution
 explicitly. Without it the command stops with a usage error before content
-or Azure access. The cluster and resource group must already exist. The
+or Azure access. The cluster and resource group must already exist, and the
+cluster must report connectivity status `Connected` and provisioning state
+`Succeeded`. The
 declared resource ID answer authorizes bounded reads using your Azure CLI
 identity to derive subscription, resource group, region and cluster name.
 An explicit manual value must agree with those facts. Deployment can create

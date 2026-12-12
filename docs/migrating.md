@@ -79,7 +79,7 @@ use Scale Kit.
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or set `skipSchemaRegistryRoleAssignment`. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
 | Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. Upgrade an instance on AIO 1.1 to AIO release 2606 with the AIO CLI first. See [upgrade path check](#upgrade-path-check). |
-| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Keep them in the Site's subscription and resource group. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
+| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Site Ops runs these routes on an instance whose custom location and Arc cluster are in the Site's subscription and resource group. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
 | Install AIO, or upgrade it with `aio-upgrade` | Deploy when the Arc cluster shows connectivity status Connected and provisioning state Succeeded. See [Arc cluster readiness](#arc-cluster-readiness). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
@@ -192,7 +192,9 @@ releases updated it anyway. Wait for the change to finish, then run
 target AIO release explicitly to repair it. When the extension reports no
 provisioning state, inspect it in Azure. Custom content that passes its own
 AIO extension snapshot to `check-upgrade-path` or `update-extensions` must
-include its `provisioningState`.
+include its `provisioningState`. Custom content that passes its own
+`identity` to `check-upgrade-path` must include `clusterConnectivityStatus`
+and `clusterProvisioningState`, as `resolve-aio-extension` outputs them.
 
 ### Instance resources in the Site's resource group
 
@@ -204,8 +206,9 @@ The custom location is /subscriptions/<subscription>/resourceGroups/rg-iot-share
 existing instance now stop before they read the instance's custom location
 or Arc cluster when the instance names one in another subscription or
 resource group. Earlier releases read a resource with the same name in the
-Site's resource group instead. Keep the custom location, the Arc cluster and
-the instance's ADR namespace in the Site's subscription and resource group.
+Site's resource group instead. Site Ops runs these routes on an instance
+whose custom location, Arc cluster and ADR namespace are in the Site's
+subscription and resource group.
 
 ### Arc cluster readiness
 
@@ -217,8 +220,8 @@ Arc cluster 'munich-dev-arc' reports connectivity status Offline, not Connected,
 the new `check-aio` step, and `aio-upgrade` reads it before any change. Both
 stop when the cluster does not report connectivity status `Connected` and
 provisioning state `Succeeded`, and the message names the state and what to
-do. An installation stops after its subscription steps and any host
-bootstrap, before any AIO write. Wait until the cluster shows both, for
+do. Steps at subscription scope and a host bootstrap run before the check.
+Wait until the cluster shows both, for
 example with
 `az connectedk8s show --name <cluster> --resource-group <resource-group> --query "[connectivityStatus, provisioningState]"`,
 then deploy again. For `Expired`, connect the cluster to Azure Arc again.
@@ -373,10 +376,9 @@ These need action only in uncommon cases.
   the name keeps 29 characters of it and adds a 10 character SHA-256 suffix.
 - The nested deployments that templates create inside a step now end with
   a suffix unique to the Site, such as `aio-resources-2026-07-01-<suffix>`
-  in the `aio-instance` step, so Sites can deploy into one resource group at
-  the same time. Match a nested deployment by its prefix.
-  Nested deployments from earlier runs keep their names in the deployment
-  history.
+  in the `aio-instance` step, so the nested deployments of each Site keep
+  their own names in a shared resource group. Match a nested deployment by
+  its prefix.
 - `Duplicate step name 'check-aio' after include flattening`: the AIO
   installation partial now has a `check-aio` step. Rename a step of that name
   in a custom Manifest that includes `_aio-fundamentals.yaml`.

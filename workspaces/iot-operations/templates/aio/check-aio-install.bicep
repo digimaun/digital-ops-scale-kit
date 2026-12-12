@@ -6,8 +6,8 @@
 // state it reports and the next action, as arc-readiness.bicep decides. It
 // never waits.
 //
-// The check runs after the subscription steps of the Site, such as the global
-// Edge Site, and after a host bootstrap that a composition runs first, so the
+// Steps at subscription scope, such as the global Edge Site, and a host
+// bootstrap that a composition runs first run before the check, so the
 // refusal states that it stopped the Site before any AIO write.
 //
 // Reads only the cluster, and writes nothing.

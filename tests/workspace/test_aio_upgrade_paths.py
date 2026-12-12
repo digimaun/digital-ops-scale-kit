@@ -1493,6 +1493,16 @@ class TestReadiness:
         assert "output connectivityStatus string = cluster.properties.?connectivityStatus ?? ''" in module
         assert "output provisioningState string = cluster.properties.?provisioningState ?? ''" in module
 
+    def test_the_migration_guide_names_each_cluster_field_that_custom_identity_needs(self, workspace):
+        source = (workspace / CHECK).read_text(encoding="utf-8")
+        fields = re.findall(r"identity\.\?(\w+)", source)
+        assert fields
+        guide = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").split())
+        section = guide.split("### Upgrade path check", 1)[1].split("### ", 1)[0]
+        assert "passes its own `identity` to `check-upgrade-path`" in section
+        for field in fields:
+            assert f"`{field}`" in section, field
+
 
 RESOLVE_EXTENSIONS = (UPGRADE / "resolve-extensions.bicep").as_posix()
 RELEASE_RESOURCES = (UPGRADE / "deploy-release-resources.bicep").as_posix()

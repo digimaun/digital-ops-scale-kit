@@ -270,8 +270,8 @@ Cause: The AIO instance names a custom location or Arc cluster in another
 subscription or resource group than the Site. Site Ops supports them only in
 the Site's subscription and resource group, and stopped before it read them.
 
-Fix: Show the message to the user. Moving the instance's resources is the
-user's decision.
+Fix: Show the message to the user and report that Site Ops does not support
+this layout for the route. Do not propose moving the instance's resources.
 
 ### "Arc cluster '...' reports"
 

@@ -95,6 +95,17 @@ def test_the_install_check_reads_only_the_cluster_and_refuses_with_the_site_and_
     assert "output clusterId string = empty(readinessRefusal) ? cluster.id : fail(readinessRefusal)" in source
 
 
+@pytest.mark.parametrize("guide", [
+    "docs/getting-started.md", "docs/guided-inputs.md", "plugins/siteops/skills/deploy-aio/SKILL.md",
+    "workspaces/iot-operations/manifests/aio-install/README.md", "workspaces/iot-operations/manifests/aio-install/entry.yaml",
+])
+def test_every_installation_guide_states_the_cluster_state_that_the_check_requires(guide):
+    text = " ".join((WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").replace("`", "").split())
+    assert "must report connectivity status Connected and provisioning state Succeeded" in text or (
+        "unless the cluster reports connectivity status Connected and provisioning state Succeeded" in text
+    ), guide
+
+
 @pytest.mark.parametrize("composition", INSTALL_COMPOSITIONS)
 def test_every_installation_checks_the_cluster_before_any_aio_write(workspace, composition):
     """check-aio follows the subscription step and any host bootstrap, and precedes every step that

@@ -232,16 +232,21 @@ def assign(
     A new identity can take minutes to reach the directory that Azure checks, so
     `PrincipalNotFound` is retried with transient failures. A retry repeats the
     same assignment name, which Azure accepts when an earlier attempt succeeded.
-    No attempt starts at or runs past the budget's end.
+    No attempt starts at or runs past the budget's end, even when a wait ends
+    late, and the last failure is raised instead.
     """
     deadline = clock() + budget_seconds
+    last: RuntimeError | None = None
     while True:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise last or RuntimeError("The time to assign the role ended before the first attempt.")
         try:
             run_az(
                 ["az", "role", "assignment", "create", "--assignee-object-id", grant.principal_id,
                  "--assignee-principal-type", "ServicePrincipal", "--role", grant.role_id,
                  "--scope", grant.scope, "--name", name, "-o", "none"],
-                timeout=min(120.0, deadline - clock()),
+                timeout=min(120.0, remaining),
                 redact=(*grant.redact, name),
             )
             return
@@ -249,6 +254,7 @@ def assign(
             retry = is_transient_az_failure(error) or "PrincipalNotFound" in str(error)
             if not retry or deadline - clock() <= interval_seconds:
                 raise
+            last = error
         sleep(interval_seconds)
 
 

@@ -312,6 +312,29 @@ def test_a_grant_retries_only_when_time_is_left_after_the_wait(monkeypatch, left
     assert all(timeout > 0 for timeout in calls)
 
 
+def test_a_grant_starts_no_attempt_after_a_late_wakeup(monkeypatch):
+    clock = _Clock()
+    calls = []
+
+    def run_az(args, *, timeout, **kwargs):
+        calls.append((clock.now, timeout))
+        clock.now = 284.5
+        raise RuntimeError("az role failed (exit 1): PrincipalNotFound")
+
+    def late_sleep(seconds):
+        clock.now += seconds + 1
+
+    monkeypatch.setattr(roles, "run_az", run_az)
+    grant = roles.Grant("storage", "label", "scope", "principal", roles.STORAGE_BLOB_DATA_CONTRIBUTOR, "content")
+    with pytest.raises(RuntimeError, match="PrincipalNotFound"):
+        roles.assign(grant, "granted", budget_seconds=300, clock=clock, sleep=late_sleep)
+    assert calls == [(0, 120)]
+    calls.clear()
+    with pytest.raises(RuntimeError, match="ended before the first attempt"):
+        roles.assign(grant, "granted", budget_seconds=0, clock=clock, sleep=late_sleep)
+    assert calls == []
+
+
 @pytest.mark.parametrize("names,passes", [
     (["content"], True), (["CONTENT"], True), ([], False), (["other"], False), (["content", "other"], False),
 ])

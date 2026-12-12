@@ -14,7 +14,7 @@
 // -------------------------------------------------------------------------------------
 
 @export()
-@description('Whether id is the full resource ID of a resource of the given type, such as Microsoft.KeyVault/vaults, and not of a child resource: /subscriptions/<subscription>/resourceGroups/<group>/providers/<type>/<name>, with no empty segment. Compared without regard to case.')
+@description('Whether id is the full resource ID of a resource of the given type, such as Microsoft.KeyVault/vaults, and not of a child resource: /subscriptions/<subscription>/resourceGroups/<group>/providers/<type>/<name>. The subscription, group and name must each be a plain segment. Compared without regard to case.')
 func isResourceIdOf(id string, type string) bool =>
   length(split(id, '/')) == 9 && hasResourceIdSegments(concat(split(id, '/'), ['', '', '', '', '', '', '', '', '']), type)
 
@@ -43,4 +43,10 @@ func supportedInstanceLayout() string =>
 
 // The segments are padded, so no index is out of range whatever the ID holds.
 func hasResourceIdSegments(segments array, type string) bool =>
-  empty(segments[0]) && toLower(segments[1]) == 'subscriptions' && !empty(segments[2]) && toLower(segments[3]) == 'resourcegroups' && !empty(segments[4]) && toLower(segments[5]) == 'providers' && toLower('${segments[6]}/${segments[7]}') == toLower(type) && !empty(segments[8])
+  empty(segments[0]) && toLower(segments[1]) == 'subscriptions' && isPlainSegment(segments[2]) && toLower(segments[3]) == 'resourcegroups' && isPlainSegment(segments[4]) && toLower(segments[5]) == 'providers' && toLower('${segments[6]}/${segments[7]}') == toLower(type) && isPlainSegment(segments[8])
+
+// A plain segment is not empty, has no surrounding whitespace, is not a path
+// step such as '..', and holds no query, fragment, escape or backslash
+// character, so it names the same resource wherever a URL or path carries it.
+func isPlainSegment(segment string) bool =>
+  !empty(segment) && trim(segment) == segment && segment != '.' && segment != '..' && empty(filter(['?', '#', '%', '\\'], character => contains(segment, character)))

@@ -101,6 +101,22 @@ class TestForm:
         pytest.param(_id(CLUSTER_TYPE, "plant-arc") + "/providers/Microsoft.KubernetesConfiguration/extensions/x",
                      CLUSTER_TYPE, id="child-resource"),
         pytest.param("plant-location", LOCATION_TYPE, id="name-only"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location") + "?api-version=2021-08-31-preview", LOCATION_TYPE,
+                     id="query-string"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location") + "#fragment", LOCATION_TYPE, id="fragment"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location%2fother"), LOCATION_TYPE, id="percent-encoding"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg\\plant"),
+                     LOCATION_TYPE, id="backslash"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/ "),
+                     LOCATION_TYPE, id="whitespace-group"),
+        pytest.param(f"/subscriptions/  /resourceGroups/rg-plant/providers/{LOCATION_TYPE}/plant-location",
+                     LOCATION_TYPE, id="whitespace-subscription"),
+        pytest.param(_id(LOCATION_TYPE, " plant-location"), LOCATION_TYPE, id="leading-whitespace"),
+        pytest.param(_id(LOCATION_TYPE, "."), LOCATION_TYPE, id="dot-name"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/.."),
+                     LOCATION_TYPE, id="dot-dot-group"),
+        pytest.param(f"/subscriptions/../resourceGroups/rg-plant/providers/{LOCATION_TYPE}/plant-location",
+                     LOCATION_TYPE, id="dot-dot-subscription"),
     ])
     def test_a_malformed_id_is_refused_before_any_segment_is_read(self, site, value, kind):
         outputs = _document(site, f"form-{zlib.crc32(value.encode())}", "probe.bicep", {"cases": [[value, kind]]})
@@ -116,9 +132,10 @@ class TestForm:
             [_id("microsoft.extendedlocation/customlocations", "plant-location").replace("resourceGroups",
                                                                                         "resourcegroups"),
              LOCATION_TYPE],
+            [_id(LOCATION_TYPE, "plant.location_(1)"), LOCATION_TYPE],
         ]
         outputs = _document(site, "form-site", "probe.bicep", {"cases": cases})["outputs"]
-        assert outputs == {"shapes": [True, True, True], "problems": ["", "", ""]}
+        assert outputs == {"shapes": [True] * 4, "problems": [""] * 4}
 
     def test_an_id_outside_the_sites_group_names_both(self, site):
         other = _id(LOCATION_TYPE, "plant-location", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg-other")
@@ -144,11 +161,12 @@ class TestResolvers:
                 f"group. {LAYOUT}") in message
 
     @pytest.mark.parametrize("what", RESOLVERS)
-    @pytest.mark.parametrize("value", ["", "trailing"], ids=["empty", "trailing-slash"])
+    @pytest.mark.parametrize("value", ["", "/", "?api-version=2024-07-15-preview"],
+                             ids=["empty", "trailing-slash", "query-string"])
     def test_a_malformed_id_is_refused_with_its_form(self, site, what, value):
         template, parameter, kind, name = RESOLVERS[what]
-        given = "" if value == "" else _id(kind, name) + "/"
-        message = _refused(site, f"resolver-form-{name}-{value or 'empty'}", template, {parameter: given})
+        given = "" if value == "" else _id(kind, name) + value
+        message = _refused(site, f"resolver-form-{name}-{zlib.crc32(value.encode())}", template, {parameter: given})
         assert f"The {what} ID '{given}' does not have the form {_form(kind)}." in message
 
     @pytest.mark.parametrize("what", RESOLVERS)
@@ -192,6 +210,9 @@ def _vault(subscription: str, group: str, name: str = "shared-kv") -> str:
     return _id(VAULT_TYPE, name, f"/subscriptions/{subscription}/resourceGroups/{group}")
 
 
+BACKSLASH_VAULT = _vault(VAULT_SUBSCRIPTION, "rg\\vault")
+
+
 def _resources(document: dict, kind: str) -> list[dict]:
     return [resource for resource in document["predictedResources"] if resource["type"] == kind]
 
@@ -214,6 +235,8 @@ class TestEnablementVault:
         pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault") + "/", id="trailing-slash"),
         pytest.param(_id("Microsoft.KeyVault/managedHSMs", "shared-hsm"), id="another-type"),
         pytest.param("shared-kv", id="name-only"),
+        pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault") + "?api-version=2023-07-01", id="query-string"),
+        pytest.param(_vault(VAULT_SUBSCRIPTION, ".."), id="dot-dot-group"),
     ])
     def test_a_value_that_is_not_a_vault_id_is_refused(self, site, value):
         message = _refused(site, f"enable-form-{zlib.crc32(value.encode())}", SECRETSYNC,
@@ -271,6 +294,12 @@ class TestSyncSecretsVault:
         pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault") + "/",
                      f"'{_vault(VAULT_SUBSCRIPTION, 'rg-vault')}/' is not a Key Vault resource ID. Set "
                      f"keyVaultResourceId to {_form(VAULT_TYPE)}.", id="trailing-slash"),
+        pytest.param(BACKSLASH_VAULT,
+                     f"'{BACKSLASH_VAULT}' is not a Key Vault resource ID. Set keyVaultResourceId to "
+                     f"{_form(VAULT_TYPE)}.", id="backslash"),
+        pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault", "shared-kv%20"),
+                     f"'{_vault(VAULT_SUBSCRIPTION, 'rg-vault', 'shared-kv%20')}' is not a Key Vault resource ID. Set "
+                     f"keyVaultResourceId to {_form(VAULT_TYPE)}.", id="percent-encoding"),
     ])
     def test_a_vault_id_that_is_not_the_named_vault_is_refused(self, site, value, message):
         assert message in _refused(site, f"sync-refused-{zlib.crc32(value.encode())}", SYNC,

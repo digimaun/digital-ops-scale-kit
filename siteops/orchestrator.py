@@ -180,6 +180,7 @@ from siteops.sanitize import (
     site_name_for_output,
 )
 from siteops.step_reports import publish_step_warnings
+from siteops.user_agent import azure_cli_environment
 from siteops.workspace_package import MaterializedPackageBinding
 
 logger = logging.getLogger(__name__)
@@ -580,14 +581,29 @@ def _new_run_id() -> str:
     return str(uuid.uuid4())
 
 
+# Azure CLI turns off its TLS certificate verification for any nonempty value
+# of this variable. Windows keeps environment names in uppercase, so this one
+# spelling matches there whatever case was set.
+_TLS_VERIFICATION_VARIABLE = "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION"
+_AZURE_CLI_PROXY_GUIDE = (
+    "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy"
+)
+
+
+class ReadVerificationDisabledError(ExecutionSettingError):
+    """A read step would run while Azure CLI's TLS certificate verification is off."""
+
+
 def _check_execution(plan: DeploymentPlan, *, read_settings: bool) -> None:
     """Refuse a prepared plan that would fail only after work was submitted.
 
     Raises `MultipleSubscriptionSitesError` when two subscription-level Sites
     share a subscription, and `ExecutionSettingError` when an environment
-    setting that an operation to execute reads is unusable. Either is raised
-    before any provider is called, so a deployment that would otherwise fail
-    part way changes nothing.
+    setting that an operation to execute reads is unusable. Its subclass
+    `ReadVerificationDisabledError` says a read step would run while Azure
+    CLI's TLS certificate verification is off. Each is raised before any
+    provider is called, so a deployment that would otherwise fail part way
+    changes nothing.
     """
     subscription_targets: dict[str, PreparedTarget] = {}
     for target in plan.targets:
@@ -612,6 +628,19 @@ def _check_execution(plan: DeploymentPlan, *, read_settings: bool) -> None:
         for operation in target.operations
         if operation.disposition is PlanDisposition.EXECUTE
     }
+    if OperationKind.READ in kinds and azure_cli_environment().get(_TLS_VERIFICATION_VARIABLE):
+        reads = tuple(
+            operation.identity
+            for target in plan.targets
+            for operation in target.operations
+            if operation.disposition is PlanDisposition.EXECUTE and operation.kind is OperationKind.READ
+        )
+        raise ReadVerificationDisabledError(
+            f"{_steps_needing(reads)} Azure CLI's TLS certificate verification to read Azure, which "
+            f"{_TLS_VERIFICATION_VARIABLE} turns off for any nonempty value, including 0 and false. Nothing "
+            "was submitted. Unset it. Behind a proxy that inspects TLS, set REQUESTS_CA_BUNDLE to a CA bundle "
+            f"that also holds the proxy's certificate, as {_AZURE_CLI_PROXY_GUIDE} describes."
+        )
     problems = []
     for kind, setting in _EXECUTION_SETTINGS:
         if kind in kinds:

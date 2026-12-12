@@ -619,3 +619,89 @@ class TestOneSitePerArcCluster:
             "deployed.\nRun `siteops plan <manifest>` locally for the detailed error."
         )
         assert diagnostic["documentation"].endswith(f"#{code.replace('.', '')}")
+
+
+_TLS = "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION"
+_RESOLVE = {"name": "resolve", "template": "templates/resolve.json"}
+
+
+def _command_args(tmp_workspace: Path, path: Path):
+    from argparse import Namespace
+
+    return Namespace(
+        workspace=tmp_workspace, manifest=path, selector=None, output="json", projection="publishable", yes=True,
+        describe=False, parallel=None, site_file=None, input_file=None, input_values=None,
+    )
+
+
+class TestReadVerificationAdmission:
+    @pytest.mark.parametrize("value", ["1", "0", "false", " "])
+    def test_deploy_refuses_before_consent_and_any_operation(self, tmp_workspace, deterministic_local_tools,
+                                                              monkeypatch, capsys, value):
+        from siteops import cli
+
+        monkeypatch.setenv(_TLS, value)
+        path = _workspace(tmp_workspace, [_RESOLVE, _read()], _site())
+        orchestrator = Orchestrator(tmp_workspace)
+        monkeypatch.setattr(orchestrator, "execute_plan", lambda *args, **kwargs: pytest.fail("nothing runs"))
+        assert cli.cmd_deploy(_command_args(tmp_workspace, path), orchestrator) == 1
+        captured = capsys.readouterr()
+        [diagnostic] = json.loads(captured.out)["diagnostics"]
+        assert diagnostic["code"] == "run.tls-verification-disabled"
+        assert diagnostic["summary"] == (
+            "A read step needs Azure CLI TLS certificate verification, which is turned off."
+        )
+        assert diagnostic["guidance"].startswith(
+            "Nothing was submitted. Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS "
+            "certificate verification for any nonempty value, including 0 and false. Behind a proxy that "
+            "inspects TLS, set REQUESTS_CA_BUNDLE to a CA bundle that also holds the proxy's certificate"
+        )
+        assert diagnostic["documentation"].endswith("#runtls-verification-disabled")
+        assert (
+            "Error: Step 'inspect' needs Azure CLI's TLS certificate verification to read Azure, which "
+            "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION turns off for any nonempty value, including 0 and "
+            "false. Nothing was submitted. Unset it."
+        ) in " ".join(captured.err.split())
+
+    def test_execution_refuses_before_any_operation(self, tmp_workspace, deterministic_local_tools, monkeypatch):
+        from siteops.orchestrator import ReadVerificationDisabledError
+
+        result = _plan(tmp_workspace, [_RESOLVE, _read(), _read(name="again")], _site(), _site("berlin", "rg-berlin"))
+        assert result.executable
+        orchestrator = Orchestrator(tmp_workspace)
+        monkeypatch.setattr(orchestrator.executor, "deploy_resource_group",
+                            lambda **kwargs: pytest.fail("nothing runs"))
+        monkeypatch.setenv(_TLS, "1")
+        with pytest.raises(ReadVerificationDisabledError, match=r"^Steps 'inspect' and 'again' need Azure CLI"):
+            orchestrator.execute_plan(result)
+
+    @pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+    def test_verification_left_on_passes(self, tmp_workspace, deterministic_local_tools, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv(_TLS, raising=False)
+        else:
+            monkeypatch.setenv(_TLS, value)
+        result = _plan(tmp_workspace, [_read()], _site())
+        Orchestrator(tmp_workspace).check_execution(result)
+
+    @pytest.mark.parametrize("steps", [
+        [_RESOLVE],
+        [_RESOLVE, _read(when="{{ site.labels.read == 'yes' }}")],
+    ], ids=["no-read", "skipped-read"])
+    def test_only_a_read_that_runs_needs_verification(self, tmp_workspace, deterministic_local_tools, monkeypatch,
+                                                       steps):
+        monkeypatch.setenv(_TLS, "1")
+        result = _plan(tmp_workspace, steps, _site())
+        assert result.executable
+        Orchestrator(tmp_workspace).check_execution(result)
+
+    def test_plan_and_a_preview_read_nothing_so_they_pass(self, tmp_workspace, deterministic_local_tools,
+                                                          monkeypatch, capsys):
+        from siteops import cli
+
+        monkeypatch.setenv(_TLS, "1")
+        path = _workspace(tmp_workspace, [_read()], _site())
+        assert cli.cmd_plan(_command_args(tmp_workspace, path), Orchestrator(tmp_workspace)) == 0
+        capsys.readouterr()
+        preview = Orchestrator(tmp_workspace, dry_run=True)
+        preview.check_execution(preview.build_plan(path, intent=PlanIntent.EXECUTABLE))

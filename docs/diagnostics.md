@@ -484,6 +484,19 @@ number from 1 to 999999999, and an operation in the deployment reads it.
 submitted. The error on stderr names the variable and its default. Correct the
 value, or unset it to use the default.
 
+## run.tls-verification-disabled
+
+A read step needs Azure CLI's TLS certificate verification, which
+`AZURE_CLI_DISABLE_CONNECTION_VERIFICATION` turns off for any nonempty value,
+including `0` and `false`. `deploy` checks the variable when the plan holds a
+read step that applies to a selected Site, before it asks for confirmation and
+before it submits anything, so nothing was submitted. Unset the variable.
+Behind a proxy that inspects TLS, set `REQUESTS_CA_BUNDLE` to a CA bundle that
+also holds the proxy's certificate, as
+[Work behind a proxy](https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy)
+describes. The error on stderr names the read steps. `plan` runs no read step,
+so only `deploy` makes this check.
+
 ## provider.subscription-not-visible
 
 The target subscription is not visible to the current Azure account.

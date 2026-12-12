@@ -402,6 +402,15 @@ _definitions.append(_definition(
     "`SITEOPS_WAIT_MAX_CONSECUTIVE_ERRORS` to a whole number from 1 to 999999999, or unset it to use its "
     "default. Nothing was submitted. The error on stderr names the variable.",
 ))
+TLS_VERIFICATION_DISABLED = "run.tls-verification-disabled"
+_definitions.append(_definition(
+    TLS_VERIFICATION_DISABLED, "A read step needs Azure CLI TLS certificate verification, which is turned off.",
+    "Nothing was submitted. Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS certificate "
+    "verification for any nonempty value, including 0 and false. Behind a proxy that inspects TLS, set "
+    "REQUESTS_CA_BUNDLE to a CA bundle that also holds the proxy's certificate, as "
+    "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
+    "describes. Then deploy again.",
+))
 # Warnings that the engine logs on stderr and also records for result documents.
 CLEANUP_INCOMPLETE = "warning.cleanup-incomplete"
 ARC_PROXY_STOP_FORCED = "warning.arc-proxy-stop-forced"

@@ -61,6 +61,7 @@ from siteops.composition import CompositionError, report_composition_error
 from siteops.diagnostics import (
     EXECUTION_SETTING_INVALID,
     SOURCE_UNAVAILABLE,
+    TLS_VERIFICATION_DISABLED,
     ContentDiagnostic,
     ContentError,
     ValidationResult,
@@ -95,7 +96,7 @@ from siteops.models import (
     _merge_selector_strings,
     parse_selector,
 )
-from siteops.orchestrator import Orchestrator
+from siteops.orchestrator import Orchestrator, ReadVerificationDisabledError
 from siteops.planning import (
     DiagnosticSeverity,
     PlanBuildResult,
@@ -968,7 +969,11 @@ def _failure_plan(error: Exception, intent: PlanIntent) -> PlanBuildResult:
     if isinstance(error, NoTargetingError):
         return _no_targeting_plan(intent)
     if isinstance(error, (ExecutionSettingError, ArtifactError)):
-        code = EXECUTION_SETTING_INVALID if isinstance(error, ExecutionSettingError) else error.code
+        code = (
+            TLS_VERIFICATION_DISABLED if isinstance(error, ReadVerificationDisabledError)
+            else EXECUTION_SETTING_INVALID if isinstance(error, ExecutionSettingError)
+            else error.code
+        )
         return PlanBuildResult(
             status=PlanStatus.INVALID, executable=False, plan=None, intent=intent,
             diagnostics=(PlanDiagnostic(

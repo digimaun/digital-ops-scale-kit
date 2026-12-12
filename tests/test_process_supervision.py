@@ -1262,8 +1262,47 @@ def _recorded_threads(monkeypatch) -> list[threading.Thread]:
     return created
 
 
+def _recorded_write_and_stop(monkeypatch) -> list[tuple]:
+    """Record each stdin write as it starts and returns, and the start of the stop, in order."""
+    events = []
+    write_then_close, stop = process_supervision._write_then_close, process_supervision._stop
+
+    class Recorded:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def write(self, data):
+            events.append(("write", len(data)))
+            try:
+                return self.stream.write(data)
+            finally:
+                events.append(("returned",))
+
+        def close(self):
+            self.stream.close()
+
+    def recorded_write(data, stream, failed):
+        write_then_close(data, Recorded(stream), failed)
+
+    def stopping(*args, **kwargs):
+        events.append(("stop",))
+        return stop(*args, **kwargs)
+
+    monkeypatch.setattr(process_supervision, "_write_then_close", recorded_write)
+    monkeypatch.setattr(process_supervision, "_stop", stopping)
+    return events
+
+
+def _assert_the_write_waited_for_the_stop(events):
+    assert events[0] == ("write", process_supervision.INPUT_LIMIT_BYTES)
+    if os.name == "nt":
+        # A Windows pipe holds 4 KiB, so the write still waited when the stop began, and ended with the tree.
+        assert events[1:3] == [("stop",), ("returned",)]
+
+
 def test_a_child_that_never_reads_times_out_and_its_writer_ends(monkeypatch):
     threads = _recorded_threads(monkeypatch)
+    events = _recorded_write_and_stop(monkeypatch)
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
         process_supervision.run(
@@ -1271,7 +1310,8 @@ def test_a_child_that_never_reads_times_out_and_its_writer_ends(monkeypatch):
             stderr_limit=64, input=b"x" * process_supervision.INPUT_LIMIT_BYTES,
         )
     assert TIMEOUT - 0.1 <= time.monotonic() - started < TIMEOUT + process_supervision.STOP_SECONDS + 3
-    # Two readers and the writer, and the writer that waited on the full pipe ended with the tree.
+    _assert_the_write_waited_for_the_stop(events)
+    # Two readers and the writer, and the writer ended with the tree.
     assert len(threads) == 3 and not any(thread.is_alive() for thread in threads)
 
 
@@ -1395,18 +1435,24 @@ def test_a_writer_the_stop_cannot_end_leaves_the_call_unconfirmed_and_its_stdin_
     assert launcher.stdin.closed
 
 
-def test_output_past_its_limit_ends_a_writer_the_child_never_read(monkeypatch):
+def test_output_past_its_limit_ends_a_writer_the_child_left_waiting(monkeypatch):
     threads = _recorded_threads(monkeypatch)
-    overflow = "import sys, time; sys.stdout.buffer.write(b'x' * 4096); sys.stdout.flush(); time.sleep(60)"
+    events = _recorded_write_and_stop(monkeypatch)
+    # It overflows only once a byte of the input has reached it, so the write is under way by then. It reads
+    # that one byte alone, as a buffered read would take all the pipe holds and let the write finish.
+    overflow = (
+        "import os, sys, time\n"
+        "if os.read(0, 1):\n"
+        "    sys.stdout.buffer.write(b'x' * 4096); sys.stdout.flush(); time.sleep(60)\n"
+    )
     with pytest.raises(process_supervision.OutputLimitError) as error:
         process_supervision.run(
             [PYTHON, "-c", overflow], timeout=TIMEOUT, env=None, stdout_limit=64, stderr_limit=1024,
             input=b"x" * process_supervision.INPUT_LIMIT_BYTES,
         )
     assert error.value.stream == "standard output" and error.value.limit == 64
-    # More input than a Windows pipe holds, so there the writer waited on the full pipe until the stop.
+    _assert_the_write_waited_for_the_stop(events)
     assert len(threads) == 3 and not any(thread.is_alive() for thread in threads)
-
 
 @pytest.mark.parametrize("answer", [0, None])
 def test_a_write_that_accepts_nothing_fails(answer):

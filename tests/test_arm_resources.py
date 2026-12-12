@@ -2581,6 +2581,20 @@ def test_a_response_worded_another_way_keeps_its_body_apart(stderr, code):
     assert azure_cli_errors.classify(stderr) == code
 
 
+# An Azure SDK client's code can hold dots, underscores and hyphens. Its message is Azure CLI's text.
+@pytest.mark.parametrize(("stderr", "code"), [
+    pytest.param(sdk_form("Authorization_RequestDenied", "The client does not have authorization to perform action."),
+                 "FORBIDDEN", id="underscore"),
+    pytest.param(sdk_form("Auth.Denied", "The client does not have authorization to perform action."),
+                 "FORBIDDEN", id="dot"),
+    pytest.param(sdk_form("Token-Expired", "Please run 'az login' to setup account."), "NOT_LOGGED_IN", id="hyphen"),
+    pytest.param(b"ERROR: (Token-Expired)\nPlease run 'az login' to setup account.\n", "NOT_LOGGED_IN",
+                 id="code-at-the-line-end"),
+])
+def test_an_sdk_code_with_punctuation_keeps_its_message(stderr, code):
+    assert azure_cli_errors.classify(stderr) == code
+
+
 @pytest.mark.parametrize("message", [
     process_supervision._unconfirmed("Azure CLI"),
     process_supervision._sigpipe_refusal("Azure CLI"),

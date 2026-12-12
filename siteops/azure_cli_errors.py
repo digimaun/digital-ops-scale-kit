@@ -62,10 +62,11 @@ _ERROR_LINE = re.compile(r"^ERROR: ", re.MULTILINE)
 _REST_FORM = re.compile(r"(?P<reason>[A-Za-z]+(?:[ \t'-]+[A-Za-z]+)*)?(?:(?P<body>\()|\r?$)", re.MULTILINE)
 # Any reason before the first parenthesis, for a body that is a JSON object, as ARM's error body is.
 _ANY_REASON_FORM = re.compile(r"(?P<reason>[^(\r\n]*)(?P<body>\()")
-# An Azure SDK client: the ARM code in parentheses leads the message.
-_SDK_CODE = re.compile(r"\((?P<code>[A-Za-z][A-Za-z0-9]*)\)")
+# An Azure SDK client: the ARM code in parentheses leads the message, then a space or the line's end.
+# A code can hold dots, underscores and hyphens, such as Microsoft Graph's `Authorization_RequestDenied`.
+_SDK_CODE = re.compile(r"\((?P<code>[A-Za-z][A-Za-z0-9._-]{0,63})\)(?=[ \t\r\n]|\Z)")
 # The same form on a line of its own, for stderr without an `ERROR: ` line.
-_SDK_FORM = re.compile(r"^\((?P<code>[A-Za-z][A-Za-z0-9]*)\)", re.MULTILINE)
+_SDK_FORM = re.compile(r"^\((?P<code>[A-Za-z][A-Za-z0-9._-]{0,63})\)(?=[ \t\r\n]|\Z)", re.MULTILINE)
 _SDK_STATUS = re.compile(r"Operation returned an invalid status '(?P<reason>[^'\r\n]*)'")
 _JSON_SPACE = re.compile(r"[ \t\n\r]*")
 _LINE_END = re.compile(r"\r?(?:\n|\Z)")

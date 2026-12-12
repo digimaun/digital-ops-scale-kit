@@ -689,6 +689,36 @@ def test_a_caller_that_changes_its_site_after_admission_changes_no_later_admissi
     )
 
 
+@pytest.mark.parametrize("pause", ["_site_state_digest", "admit_site"], ids=["before the key", "before admission"])
+def test_a_change_while_a_site_is_admitted_reaches_no_other_callers_outcome(root, monkeypatch, pause):
+    orchestrator = Orchestrator(root)
+    original = getattr(orchestrator_module, pause)
+    reached, edited = threading.Event(), threading.Event()
+
+    def paused(*arguments):
+        if not reached.is_set():
+            reached.set()
+            assert edited.wait(10)
+        return original(*arguments)
+
+    def plant(value):
+        return Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", parameters={OLD: value})
+
+    monkeypatch.setattr(orchestrator_module, pause, paused)
+    site, results = plant(True), []
+    admitting = threading.Thread(target=lambda: results.append(orchestrator.admitted_site(site).parameters))
+    admitting.start()
+    assert reached.wait(10)
+    # Another thread of the caller changes the Site while the admission runs.
+    site.parameters[OLD] = False
+    edited.set()
+    admitting.join(10)
+    for value in (True, False):
+        assert orchestrator.admitted_site(plant(value)).parameters == {VAULT: value}
+    # The caller gets the Site as it was when the call began.
+    assert results == [{VAULT: True}]
+
+
 def test_the_single_step_api_admits_its_site(root):
     orchestrator = Orchestrator(root)
     manifest = orchestrator.load_manifest(root / "manifests" / "widget.yaml")

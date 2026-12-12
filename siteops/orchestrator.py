@@ -3700,21 +3700,21 @@ class Orchestrator:
         The outcome is cached by the Site's values and files, so a Site that
         validation, planning and inputs each admit logs its renamed settings
         once, even when callers on several threads admit it together. An
-        admitted Site admits to itself without a warning. The cache keeps its
-        own copy of each admitted Site and returns a new copy every time, so a
-        caller that changes the Site it passed in, or the Site it received,
+        admitted Site admits to itself without a warning. The key and the
+        admitted values come from one private copy, taken before either is
+        read, and every return is a new copy. So a caller that changes the
+        Site it passed in, even while this runs, or the Site it received,
         changes no later admission.
         """
-        key = _site_state_digest(site)
+        snapshot = copy.deepcopy(site)
+        key = _site_state_digest(snapshot)
         interface = self.content_interface()
         with self._admission_lock:
             cached = self._admissions.get(key)
             if cached is None:
-                admission = admit_site(site, interface, interface.feature_names)
-                changed = admission.site is not None and admission.site is not site
-                admission = _own_admission(admission)
+                admission = admit_site(snapshot, interface, interface.feature_names)
                 self._admissions[key] = admission
-                if changed:
+                if admission.site is not None and admission.site is not snapshot:
                     self._admissions[_site_state_digest(admission.site)] = Admission(admission.site)
         if cached is not None:
             return _own_admission(cached)
@@ -3723,7 +3723,7 @@ class Orchestrator:
                 logger, SITE_PATH_RENAMED,
                 "A Site uses a setting name that the selected content renamed. The old name still works."
                 if is_redaction_enabled() else message,
-                site=site.name,
+                site=snapshot.name,
             )
         return _own_admission(admission)
 

@@ -148,6 +148,9 @@ _CONTENT = (
     ("read-step-invalid", "A read step names an unsupported list, or an invalid Arc cluster or filter.",
      "Correct the read step's list, arc or filter as the detailed error names. Content written for a "
      "newer Site Ops engine needs that engine."),
+    ("read-output-invalid", "A step uses a read step's result other than as one whole object parameter.",
+     "Pass `{{ steps.<step>.outputs.result }}` as the whole value of one object parameter of a later "
+     "deployment step, and select items inside its template."),
     ("other", "Configuration validation reported an unclassified problem.",
      "Inspect the detailed error locally, correct the content, and validate again."),
 )

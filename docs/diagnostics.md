@@ -139,6 +139,17 @@ earlier deployment step. `filter` gives `extensionType`, `name` or both, each
 as literal text. Checks of values from Site variables run for each Site the
 step applies to.
 
+## content.read-output-invalid
+
+Pass a read step's result as `{{ steps.<step>.outputs.result }}`, the whole
+value of one parameter of a later deployment step, in that step's own
+parameter file. Its template declares the parameter as an `object`, or as an
+object marked `@secure()`, and selects items itself. Site Ops refuses the
+result anywhere else, such as inside a longer value, in a Manifest parameter
+file, or in a kubectl, wait or read step. Executable planning checks the
+parameter's type, and the values that Site parameters contribute, for each
+Site.
+
 ## content.other
 
 Inspect the detailed error locally, correct the content, and validate again.

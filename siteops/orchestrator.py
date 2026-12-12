@@ -259,6 +259,26 @@ def _fold_ascii(text: str) -> str:
     return text.translate(_ASCII_LOWERCASE)
 
 
+def _read_output_references(value: Any, read_steps: frozenset[str]) -> list[re.Match[str]]:
+    """Return each reference to a read step's output in a value, keys included, in order."""
+    if isinstance(value, str):
+        return [match for match in STEP_OUTPUT_PATTERN.finditer(value) if match.group(1) in read_steps]
+    if isinstance(value, dict):
+        return [
+            reference
+            for key, item in value.items()
+            for reference in (*_read_output_references(key, read_steps), *_read_output_references(item, read_steps))
+        ]
+    if isinstance(value, (list, tuple)):
+        return [reference for item in value for reference in _read_output_references(item, read_steps)]
+    return []
+
+
+def _read_result_reference(step_name: str) -> str:
+    """The one reference that passes a read step's result."""
+    return f"{{{{ steps.{step_name}.outputs.result }}}}"
+
+
 # Bounds on the data a parameter file may hold. Plan resolves it recursively, and shipped files
 # nest about a dozen levels with fewer than a hundred values.
 _PARAMETER_MAX_DEPTH = 100
@@ -3680,6 +3700,8 @@ class Orchestrator:
                 )
 
         # Validate manifest-level parameter files
+        read_step_names = frozenset(step.name for step in manifest.steps if isinstance(step, ReadStep))
+        read_checked_files: set[str] = set()
         if sites:
             for site in sites:
                 source_error = False
@@ -3728,6 +3750,11 @@ class Orchestrator:
                                 f"Invalid manifest parameter file {resolved}: {malformed}", subject="parameters",
                             )
                             source_error = True
+                        elif resolved not in read_checked_files:
+                            read_checked_files.add(resolved)
+                            errors = errors.extend(
+                                self._manifest_read_output_issues(params, read_step_names, resolved)
+                            )
                 if source_error:
                     continue
                 try:
@@ -3777,6 +3804,10 @@ class Orchestrator:
                         errors = errors.add(
                             f"Invalid manifest parameter file {raw_path}: {malformed}", subject="parameters",
                         )
+                    else:
+                        errors = errors.extend(
+                            self._manifest_read_output_issues(params, read_step_names, raw_path)
+                        )
 
         # Build step name lookup for output reference validation
         all_step_names = {step.name for step in manifest.steps}
@@ -3793,6 +3824,12 @@ class Orchestrator:
             prior_step_names = {s.name for s in manifest.steps[:step_index]}
 
             if isinstance(step, KubectlStep):
+                errors = errors.extend(self._step_read_output_issues(
+                    step, "kubectl",
+                    (("arc.name", step.arc.name), ("arc.resourceGroup", step.arc.resource_group),
+                     *((f"files[{index}]", path) for index, path in enumerate(step.files))),
+                    read_step_names,
+                ))
                 for declared_path in step.files:
                     authored_error = self._kubectl_file_security_error(
                         declared_path,
@@ -3856,6 +3893,13 @@ class Orchestrator:
                 # only to prior steps. A wait produces no outputs, so a self or
                 # later reference can never resolve.
                 condition = step.condition
+                errors = errors.extend(self._step_read_output_issues(
+                    step, "wait",
+                    (("condition.resourceId", condition.resource_id), ("condition.tagKey", condition.tag_key),
+                     ("condition.expectedValue", condition.expected_value),
+                     ("condition.failurePattern", condition.failure_pattern or "")),
+                    read_step_names,
+                ))
                 condition_strings: list[str] = []
                 if condition.type == "arm-tag":
                     condition_strings = [
@@ -3930,6 +3974,7 @@ class Orchestrator:
                                         all_step_names,
                                         resolved,
                                         None,
+                                        read_steps=read_step_names,
                                     )
                                 )
                             except (ValueError, OSError, yaml.YAMLError) as e:
@@ -3971,6 +4016,7 @@ class Orchestrator:
                                     all_step_names,
                                     param_path,
                                     None,
+                                    read_steps=read_step_names,
                                 )
                             )
                         except (ValueError, OSError, yaml.YAMLError) as e:
@@ -4105,6 +4151,37 @@ class Orchestrator:
             return f"<extra-sites>/{path.name}"
         return origin
 
+    @staticmethod
+    def _manifest_read_output_issues(
+        params: dict[str, Any], read_steps: frozenset[str], path: str,
+    ) -> tuple[ContentDiagnostic, ...]:
+        """Refuse a read step's output in a Manifest parameter file, which every deployment step receives."""
+        errors = DiagnosticCollector()
+        for match in _read_output_references(params, read_steps):
+            errors = errors.add(
+                f"Manifest parameter file {path} reads `{match.group(0)}`. Pass "
+                f"`{_read_result_reference(match.group(1))}` as the whole value of one object parameter, in the "
+                "parameter file of the deployment step that uses it.",
+                code="content.read-output-invalid", subject="parameters",
+            )
+        return errors.diagnostics
+
+    @staticmethod
+    def _step_read_output_issues(
+        step: ManifestStep, kind: str, fields: Iterable[tuple[str, str]], read_steps: frozenset[str],
+    ) -> tuple[ContentDiagnostic, ...]:
+        """Refuse a read step's output in a field of a step other than a deployment step."""
+        errors = DiagnosticCollector()
+        for field_name, text in fields:
+            for match in _read_output_references(text, read_steps):
+                errors = errors.add(
+                    f"Step '{step.name}' (type: {kind}) reads `{match.group(0)}` in `{field_name}`. Only a "
+                    f"deployment step takes a read result, as `{_read_result_reference(match.group(1))}`, the "
+                    "whole value of one object parameter.",
+                    code="content.read-output-invalid", subject="manifest",
+                )
+        return errors.diagnostics
+
     def _validate_read_step(
         self,
         step: ReadStep,
@@ -4222,6 +4299,9 @@ class Orchestrator:
         source_file: Path,
         template_params: frozenset | None = None,
         _current_key: str | None = None,
+        *,
+        read_steps: frozenset[str] = frozenset(),
+        _whole: bool = False,
     ) -> tuple[ContentDiagnostic, ...]:
         """Validate step output references in parameter values.
 
@@ -4240,6 +4320,9 @@ class Orchestrator:
             template_params: Set of parameter names the template accepts.
                             If None, self-references are always flagged (conservative).
             _current_key: Internal - tracks the top-level parameter key during recursion
+            read_steps: Names of the Manifest's read steps. A reference to one
+                must be the whole value of a top-level parameter and name its `result`.
+            _whole: Internal - the value is the whole value of a top-level parameter
 
         Returns:
             List of validation error messages
@@ -4259,6 +4342,8 @@ class Orchestrator:
                         source_file,
                         template_params,
                         top_level_key,
+                        read_steps=read_steps,
+                        _whole=_current_key is None,
                     )
                 )
         elif isinstance(value, list):
@@ -4272,11 +4357,21 @@ class Orchestrator:
                         source_file,
                         template_params,
                         _current_key,
+                        read_steps=read_steps,
                     )
                 )
         elif isinstance(value, str):
             for match in STEP_OUTPUT_PATTERN.finditer(value):
                 ref_step = match.group(1)
+                if ref_step in read_steps and not (
+                    _whole and match.group(0) == value.strip() and match.group(2) == "result"
+                ):
+                    errors = errors.add(
+                        f"Parameter '{_current_key}' in {source_file} (step: {current_step}) reads "
+                        f"`{match.group(0)}`. Pass `{_read_result_reference(ref_step)}` as the whole value "
+                        "of one object parameter.",
+                        code="content.read-output-invalid", subject="parameters",
+                    )
 
                 if ref_step not in all_steps:
                     errors = errors.add(f"Step '{current_step}' references unknown step '{ref_step}' in {source_file}")
@@ -4512,16 +4607,28 @@ class Orchestrator:
         prior_steps: list[ManifestStep],
         operations: dict[OperationIdentity, PreparedOperation],
         subscription_targets: dict[str, str],
+        *,
+        include_reads: bool = False,
     ) -> tuple[
         dict[str, OperationIdentity],
         dict[str, OperationIdentity],
     ]:
+        """Map each earlier step whose outputs an operation may read to that step's operation.
+
+        Read steps count only with `include_reads`, which only a deployment
+        step's preparation sets, since only a deployment parameter takes a
+        read result.
+        """
         available: dict[str, OperationIdentity] = {}
         unavailable: dict[str, OperationIdentity] = {}
         for step in prior_steps:
-            if not isinstance(step, DeploymentStep):
+            if isinstance(step, ReadStep):
+                if not include_reads or site.is_subscription_level:
+                    continue
+                target_name = site.name
+            elif not isinstance(step, DeploymentStep):
                 continue
-            if step.scope == "subscription":
+            elif step.scope == "subscription":
                 target_name = (
                     site.name
                     if site.is_subscription_level
@@ -4543,7 +4650,7 @@ class Orchestrator:
                 and operation.disposition is PlanDisposition.EXECUTE
                 and isinstance(
                     operation.details,
-                    DeploymentOperation,
+                    (DeploymentOperation, ReadOperation),
                 )
                 and operation.details.input_status is InputStatus.PREPARED
             ):
@@ -4604,6 +4711,7 @@ class Orchestrator:
                 raise TypeError(
                     "Prepared deployment parameters must be a mapping."
                 )
+            self._check_read_results(step, site, manifest, classified, template_unit)
             known_parameter_names = {
                 entry.key.value
                 for entry in classified.entries
@@ -4803,6 +4911,50 @@ class Orchestrator:
                 if reference not in references:
                     references.append(reference)
         return details, tuple(references)
+
+    @staticmethod
+    def _check_read_results(
+        step: DeploymentStep,
+        site: Site,
+        manifest: Manifest,
+        parameters: MappingValue,
+        template_unit: PreparedTemplateUnit,
+    ) -> None:
+        """Require each read result a deployment receives to be the whole value of one object parameter.
+
+        It runs after the Manifest, Site and step parameters merge, so it also
+        covers values that Site parameters contribute, and it checks the
+        compiled type of the parameter.
+        """
+        read_steps = {prior.name for prior in manifest.steps if isinstance(prior, ReadStep)}
+        if not read_steps:
+            return
+        schema = {parameter.name: parameter for parameter in template_unit.parameters}
+        for entry in parameters.entries:
+            in_key = [ref for ref in collect_data_references(entry.key) if ref.source.step in read_steps]
+            in_value = [ref for ref in collect_data_references(entry.value) if ref.source.step in read_steps]
+            if not in_key and not in_value:
+                continue
+            reference = (in_key or in_value)[0]
+            whole = _read_result_reference(reference.source.step)
+            name = entry.key.value if isinstance(entry.key, LiteralValue) else None
+            if in_key or not (
+                isinstance(entry.value, OutputValue) and entry.value.reference.output_path == ("result",)
+            ):
+                text = f"{{{{ steps.{reference.source.step}.outputs.{'.'.join(reference.output_path)} }}}}"
+                subject = f"Parameter '{name}'" if name is not None else "A parameter name"
+                raise ContentError(
+                    f"{subject} of step '{step.name}' reads `{text}` for Site '{site.name}'. Pass `{whole}` as "
+                    "the whole value of one object parameter.",
+                    code="content.read-output-invalid", subject="parameters",
+                )
+            parameter_type = schema[name].type if name in schema else None
+            if (parameter_type or "").casefold() not in {"object", "secureobject"}:
+                raise ContentError(
+                    f"Parameter '{name}' of template '{step.template}' has type {parameter_type}. Pass `{whole}` "
+                    "to an object parameter.",
+                    code="content.read-output-invalid", subject="template",
+                )
 
     def _prepare_read_details(
         self,
@@ -5365,6 +5517,7 @@ class Orchestrator:
                     manifest.steps[:source_index],
                     operations,
                     subscription_targets,
+                    include_reads=isinstance(source_step, DeploymentStep),
                 )
                 try:
                     details, references = self._prepare_operation_details(

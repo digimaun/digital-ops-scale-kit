@@ -3,6 +3,7 @@
 
 """Unit tests for the `type: read` step: its grammar, validation and features."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -407,3 +408,131 @@ class TestReadStepPlanning:
     def test_read_details_keep_one_form_of_arc(self, field, group, message):
         with pytest.raises(ValueError, match=message):
             ReadOperation(InputStatus.PREPARED, "arc-cluster-extensions", field, LiteralValue("x"), group)
+
+
+_RESULT = "{{ steps.inspect.outputs.result }}"
+
+
+def _consumer(tmp_workspace: Path, parameter_type: str = "object", value=_RESULT, name: str = "report") -> dict:
+    """A deployment step whose template declares `installed` with a type, and its parameter file."""
+    (tmp_workspace / "templates" / f"{name}.json").write_text(json.dumps({
+        "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        "contentVersion": "1.0.0.0", "parameters": {"installed": {"type": parameter_type}}, "resources": [],
+    }), encoding="utf-8")
+    (tmp_workspace / "parameters" / f"{name}.yaml").write_text(yaml.safe_dump({"installed": value}), encoding="utf-8")
+    return {"name": name, "template": f"templates/{name}.json", "parameters": [f"parameters/{name}.yaml"]}
+
+
+class TestReadResultBinding:
+    @pytest.mark.parametrize("parameter_type", ["object", "secureObject", "Object"])
+    def test_a_whole_result_reaches_one_object_parameter(self, tmp_workspace, deterministic_local_tools,
+                                                         parameter_type):
+        result = _plan(tmp_workspace, [_read(), _consumer(tmp_workspace, parameter_type)], _site())
+        assert result.executable, result.diagnostics
+        read, report = result.plan.targets[0].operations
+        reference = DataReference(read.identity, ("result",))
+        assert report.data_references == (reference,)
+        [entry] = report.details.parameters.entries
+        assert entry.value == OutputValue(reference)
+
+    @pytest.mark.parametrize("value", [
+        "{{ steps.inspect.outputs.result.items }}",
+        "{{ steps.inspect.outputs.clusterId }}",
+        "extensions: {{ steps.inspect.outputs.result }}",
+        [_RESULT],
+        {"extensions": _RESULT},
+    ], ids=["subpath", "other-output", "interpolated", "in-a-list", "in-a-mapping"])
+    def test_anything_but_the_whole_result_is_refused(self, tmp_workspace, value):
+        issues = _validation(tmp_workspace, [_read(), _consumer(tmp_workspace, value=value)], _site())
+        assert [code for code, _ in issues] == ["content.read-output-invalid"]
+        assert issues[0][1].startswith("Parameter 'installed' in parameters/report.yaml (step: report) reads `")
+        assert issues[0][1].endswith(f"Pass `{_RESULT}` as the whole value of one object parameter.")
+
+    def test_a_read_that_runs_later_is_refused(self, tmp_workspace):
+        issues = _validation(tmp_workspace, [_consumer(tmp_workspace), _read()], _site())
+        assert [detail for _, detail in issues] == [
+            "Step 'report' references step 'inspect' which runs later in parameters/report.yaml",
+        ]
+
+    def test_a_manifest_parameter_file_cannot_carry_a_result(self, tmp_workspace):
+        path = _workspace(tmp_workspace, [_read(), _consumer(tmp_workspace)], _site())
+        (tmp_workspace / "parameters" / "shared.yaml").write_text(yaml.safe_dump({"installed": _RESULT}),
+                                                                  encoding="utf-8")
+        manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+        manifest["parameters"] = ["parameters/shared.yaml"]
+        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        for targeted in (True, False):
+            if not targeted:
+                manifest.pop("sites")
+                path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+            issues = [(issue.code, issue.private_detail)
+                      for issue in Orchestrator(tmp_workspace).validate(path).diagnostics]
+            assert issues == [(
+                "content.read-output-invalid",
+                f"Manifest parameter file parameters/shared.yaml reads `{_RESULT}`. Pass `{_RESULT}` as the whole "
+                "value of one object parameter, in the parameter file of the deployment step that uses it.",
+            )]
+
+    @pytest.mark.parametrize(("step", "field"), [
+        ({"name": "apply", "type": "kubectl", "operation": "apply", "files": ["config.yaml"],
+          "arc": {"name": _RESULT, "resourceGroup": "rg-munich"}}, "arc.name"),
+        ({"name": "apply", "type": "kubectl", "operation": "apply", "files": [f"config-{_RESULT}.yaml"],
+          "arc": {"name": "arc", "resourceGroup": "rg-munich"}}, "files[0]"),
+        ({"name": "settle", "type": "wait", "condition": {
+            "type": "arm-tag", "resourceId": CLUSTER_ID, "tagKey": "state", "expectedValue": "ready",
+            "failurePattern": f"{_RESULT}*"}}, "condition.failurePattern"),
+    ], ids=["kubectl-arc", "kubectl-file", "wait-failure-pattern"])
+    def test_kubectl_and_wait_steps_cannot_take_a_result(self, tmp_workspace, step, field):
+        (tmp_workspace / "config.yaml").write_text("kind: ConfigMap\n", encoding="utf-8")
+        issues = _validation(tmp_workspace, [_read(), step], _site())
+        kind = step["type"]
+        assert (
+            "content.read-output-invalid",
+            f"Step '{step['name']}' (type: {kind}) reads `{_RESULT}` in `{field}`. Only a deployment step takes a "
+            f"read result, as `{_RESULT}`, the whole value of one object parameter.",
+        ) in issues
+
+    def test_a_condition_cannot_name_a_result(self, tmp_workspace):
+        with pytest.raises(ContentError) as error:
+            _parse_inline_step({**_read(name="later"), "when": _RESULT},
+                               Path("m.yaml"), 0)
+        assert error.value.diagnostic.code == "content.condition-invalid"
+
+    def test_a_parameter_of_another_type_is_refused(self, tmp_workspace, deterministic_local_tools):
+        result = _plan(tmp_workspace, [_read(), _consumer(tmp_workspace, "array")], _site())
+        assert not result.executable
+        assert [(diagnostic.code, diagnostic.detail) for diagnostic in result.diagnostics][1] == (
+            "content.read-output-invalid",
+            f"Parameter 'installed' of template 'templates/report.json' has type array. Pass `{_RESULT}` to an "
+            "object parameter.",
+        )
+
+    def test_a_site_parameter_cannot_pass_part_of_a_result(self, tmp_workspace, deterministic_local_tools):
+        consumer = _consumer(tmp_workspace, value="{{ site.parameters.installed }}")
+        site = _site(parameters={"installed": "{{ steps.inspect.outputs.result.items }}"})
+        result = _plan(tmp_workspace, [_read(), consumer], site)
+        assert not result.executable
+        assert [(diagnostic.code, diagnostic.detail) for diagnostic in result.diagnostics][1] == (
+            "content.read-output-invalid",
+            "Parameter 'installed' of step 'report' reads `{{ steps.inspect.outputs.result.items }}` for Site "
+            f"'munich'. Pass `{_RESULT}` as the whole value of one object parameter.",
+        )
+
+    def test_only_a_deployment_step_receives_a_read_through_site_values(self, tmp_workspace,
+                                                                       deterministic_local_tools):
+        (tmp_workspace / "config.yaml").write_text("kind: ConfigMap\n", encoding="utf-8")
+        apply = {"name": "apply", "type": "kubectl", "operation": "apply", "files": ["config.yaml"],
+                 "arc": {"name": "{{ site.parameters.clusterName }}", "resourceGroup": "rg-munich"}}
+        result = _plan(tmp_workspace, [_read(), apply], _site(parameters={"clusterName": _RESULT}))
+        assert not result.executable
+        assert result.plan.targets[0].operations[1].disposition is PlanDisposition.BLOCKED
+        assert "references step 'inspect', which is not an available prior operation." in result.diagnostics[0].detail
+
+    def test_a_skipped_read_blocks_its_consumer_on_that_site(self, tmp_workspace, deterministic_local_tools):
+        read = _read(when="{{ site.labels.read == 'yes' }}")
+        result = _plan(tmp_workspace, [read, _consumer(tmp_workspace)], _site(labels={"read": "no"}))
+        assert not result.executable
+        report = result.plan.targets[0].operations[1]
+        assert report.disposition is PlanDisposition.BLOCKED
+        assert report.skip_reason.code is SkipReasonCode.DEPENDENCY_BLOCKED
+        assert [diagnostic.code for diagnostic in result.diagnostics] == ["operation.dependency-blocked"]

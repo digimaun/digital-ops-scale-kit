@@ -2505,6 +2505,10 @@ def json_body(code, message):
         b'ERROR: Unauthorized({"error": {"code": "InvalidAuthenticationToken"}}) Please run az login\n', "FAILED",
         id="json-object-then-text-on-its-line",
     ),
+    pytest.param(
+        rest_form("Unauthorized", body='"Synthetic message."') + b"Please run 'az login' to setup account.\n",
+        "FAILED", id="text-after-a-json-body-that-is-not-an-object",
+    ),
 ])
 def test_only_azure_cli_text_outside_a_body_names_a_local_failure(stderr, code):
     assert azure_cli_errors.classify(stderr) == code

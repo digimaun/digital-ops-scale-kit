@@ -59,7 +59,12 @@ while time.monotonic() < deadline and not os.path.exists(beat + ".stop"):
 
 
 def _beats(path: Path, *, within: float) -> bool:
-    """Whether the heartbeat file grows within the given seconds."""
+    """Whether the heartbeat file grows by more than one beat within the given seconds.
+
+    A child adds one byte a beat. A write it began before its tree stopped can still land after
+    the call returns, so one more byte proves nothing, and a child that still runs adds one every
+    50 ms.
+    """
 
     def size():
         try:
@@ -70,7 +75,7 @@ def _beats(path: Path, *, within: float) -> bool:
     deadline, first = time.monotonic() + within, size()
     while time.monotonic() < deadline:
         time.sleep(0.1)
-        if size() > first:
+        if size() > first + 1:
             return True
     return False
 

@@ -1336,3 +1336,21 @@ def test_guide_sends_tool_refusals_to_the_printed_removal_command():
     prose = " ".join(GUIDE.read_text(encoding="utf-8").split())
     assert prose.count("`uv tool uninstall siteops`") == 2
     assert "beside `siteops`, for later `uv tool uninstall siteops`" in prose
+    assert "`To remove Site Ops, run:`, or `uv tool uninstall siteops`" in prose
+
+
+def test_python_floor_messages_are_found_through_the_message_lookup():
+    migration = (GUIDE.parent / "migrating.md").read_text(encoding="utf-8")
+    keys = set()
+    for row in migration.split("## If you see this message\n", 1)[1].splitlines():
+        cells = row.split("|")
+        if len(cells) > 3 and cells[2].strip() == "v1.0.0b8":
+            keys.update(re.findall(r"`([^`]+)`", cells[1]))
+    section = migration.split("### Python 3.11 or newer\n", 1)[1].split("\n### ", 1)[0]
+    blocks = re.findall(r"```text\n(.*?)\n```", section, re.DOTALL)
+    prose = " ".join(re.sub(r"```text\n.*?\n```", "", section, flags=re.DOTALL).split())
+    # Each message that the section quotes, from pip or the bootstrap, leads a reader there from the lookup.
+    messages = [*blocks, *(quoted for quoted in re.findall(r"`([^`]+)`", prose) if len(quoted.split()) >= 3)]
+    assert len(messages) == 3
+    for message in messages:
+        assert any(key in message for key in keys), message

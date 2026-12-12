@@ -875,7 +875,7 @@ installation. Neither route follows `latest` automatically.
 | Confirm a verified installation | Rerun the same release's bootstrap command. |
 | Upgrade, downgrade or repair a verified installation | Add `--replace` to the final Bash script invocation or `-Replace` to the PowerShell invocation. |
 | Upgrade, downgrade or repair an online installation | Rerun the exact wheel command with `--reinstall`. |
-| Move an online uv installation to a verified one | Use the selected bootstrap with `--replace` or `-Replace`. When a uv release other than 0.12.20 or 0.13.14 built that installation, the bootstrap stops before it changes anything. Run the removal command that its message names first. |
+| Move an online uv installation to a verified one | Use the selected bootstrap with `--replace` or `-Replace`. When a uv release other than 0.12.20 or 0.13.14 built the installed tool, the bootstrap stops before it changes that tool. Run the removal command that its message names first. |
 | Move a verified installation to an online one | Review the different dependency and provenance guarantees, then use the exact wheel command with `--reinstall`. |
 | Remove Site Ops | The command that the bootstrap printed after `To remove Site Ops, run:`, or `uv tool uninstall siteops` |
 | Remove a runtime that an earlier installation used | `uv python uninstall 3.11.16`, with the version that the `Moving` line names, after you confirm that no other tool uses it |

@@ -302,9 +302,9 @@ These need action only in uncommon cases.
   rerun the bootstrap.
 - `was built by a uv release that this installer does not recognize`: so
   that it rebuilds only a tool whose startup files it can check, the
-  bootstrap now stops, before it changes anything, at a tool that a uv
-  release other than 0.12.20 or 0.13.14 built, as an online installation
-  with another uv can be. Run the removal command that the message names,
+  bootstrap now stops at a tool that a uv release other than 0.12.20 or
+  0.13.14 built, as an online installation with another uv can be, before
+  it changes that tool. Run the removal command that the message names,
   then rerun the bootstrap.
 - `is installed, but source`: the installation completes and stays when
   only enrollment fails. Run the command after `To retry, run:`.
@@ -318,18 +318,23 @@ These need action only in uncommon cases.
 - `stays unchanged because it is not uv 0.13.14`: the bootstrap never runs
   or replaces a file in the maintenance location that it cannot admit, such
   as the uv 0.12.20 that an earlier bootstrap placed in uv's command
-  directory, and installs with its pinned uv copy instead. To place uv
-  0.13.14 there, delete that file and rerun the bootstrap.
-  `Keep: the other uv installation unchanged.` needs no action.
+  directory, and installs with its pinned uv copy instead. No action is
+  needed to install. To have the bootstrap place uv 0.13.14 there, first
+  confirm that nothing else uses that file, as
+  [what removal leaves](install-siteops.md#what-removal-leaves) describes,
+  then delete it and rerun the bootstrap.
+- `Keep: the other uv installation unchanged.`: the bootstrap leaves a uv
+  on `PATH` other than uv 0.13.14, such as the uv 0.12.20 that v1.0.0b7
+  used, as it is, and installs with its pinned uv copy. No action is
+  needed.
 - `Another Site Ops installation`: so that two runs never change the same
   installation, one installation runs at a time for each account. Wait for
   the one that runs to finish, then run the command again. On Linux, a uv
   that a stopped installation started holds the lock until it ends.
-- `which an interrupted earlier installation can leave`: the bootstrap now
-  publishes retained files with one rename, so a stopped run leaves none
-  half written, and it stops at files that an earlier release left
-  incomplete. Remove the directory that the message names, then run the
-  bootstrap again.
+- `which an interrupted earlier installation can leave`: an interrupted run
+  no longer leaves half-written retained files, and the bootstrap stops at
+  retained files that an earlier release left incomplete. Remove the
+  directory that the message names, then run the bootstrap again.
 - `The base system tool`: so that no file that another user can change runs
   during the installation, the Linux bootstrap runs a base tool only when
   only you or the system can change it. Install the named tool from your
@@ -1084,7 +1089,7 @@ Find text from the message in the first column, then follow the link.
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |
 | `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
-| `requires a different Python` or `Site Ops needs Python 3.11 or newer` | v1.0.0b8 | [Python 3.11 or newer](#python-311-or-newer) |
+| `requires a different Python`, `Ignored the following versions that require a different python version` or `Site Ops needs Python 3.11 or newer` | v1.0.0b8 | [Python 3.11 or newer](#python-311-or-newer) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `is incomplete`, `was built by a uv release that this installer does not recognize`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `A parameter cannot be found that matches parameter name`, `Cannot validate argument on parameter 'ErrorAction'`, `Keep: the other uv installation unchanged.`, `stays unchanged because it is not uv 0.13.14`, `Your user PATH is unchanged because adding`, `Another Site Ops installation`, `which an interrupted earlier installation can leave`, `The base system tool`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |

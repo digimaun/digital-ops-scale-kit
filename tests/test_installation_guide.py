@@ -1328,3 +1328,11 @@ def test_removal_deletes_only_the_bootstrap_entries_in_the_data_root(tmp_path, m
         assert [source_root(), default_cache_root({"LOCALAPPDATA": str(tmp_path)})] == [
             tmp_path / "siteops" / name for name in shared
         ]
+
+
+def test_guide_sends_tool_refusals_to_the_printed_removal_command():
+    # A refusal prints the removal command with the uv and storage settings that the run used, so the guide
+    # names the bare command only as the maintenance uv's purpose and as the fallback for removal.
+    prose = " ".join(GUIDE.read_text(encoding="utf-8").split())
+    assert prose.count("`uv tool uninstall siteops`") == 2
+    assert "beside `siteops`, for later `uv tool uninstall siteops`" in prose

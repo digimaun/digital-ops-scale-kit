@@ -896,8 +896,8 @@ stops instead.
 A move or replacement uses native uv and the selected admitted runtime. It does not
 edit uv's environment or metadata by hand. Keep tool maintenance and Python
 runtime maintenance separate from application replacement.
-A missing or inconsistent runtime binding requires inspection and native
-`uv tool uninstall siteops` before a fresh installation. `--replace` and
+A missing or inconsistent runtime binding requires inspection, then the
+removal command that the bootstrap prints, before a fresh installation. `--replace` and
 `-Replace` repair the selected application, not an incomplete tool or an
 invalid runtime binding. For those, the bootstrap stops with the command
 that removes the tool.
@@ -910,9 +910,10 @@ Installation behavior:
 - If an older pipx installation owns `siteops`, use `pipx uninstall siteops`
   after inspection, then install the approved release with uv. Do not remove
   unrelated pipx tools or shared uv storage.
-- Unknown Python startup files stop a verified replacement. Inspect the tool
-  before using `uv tool uninstall siteops`, then reinstall from the approved
-  release. Installation does not silently remove those files.
+- Unknown Python startup files stop a verified installation or replacement
+  before uv runs. Review the tool that the message names, then run the
+  removal command that it prints and rerun the approved release. Installation
+  does not silently remove those files.
 - Native `uv tool upgrade` and an online reinstall do not perform the
   bootstrap's publisher and payload checks. Use the verified bootstrap route
   for verified maintenance.

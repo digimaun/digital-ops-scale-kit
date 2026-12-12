@@ -2381,8 +2381,41 @@ def json_body(code, message):
     pytest.param(b"ERROR: Please run 'az login' to setup account.\n", "NOT_LOGGED_IN", id="advice-without-a-body"),
     pytest.param(sdk_form("LinkedAuthorizationFailed", "The client does not have authorization to perform action."),
                  "FORBIDDEN", id="sdk-message-keeps-its-text"),
+    pytest.param(rest_form("", body="<html>\n(ResourceNotFound) Synthetic.</html>"), "FAILED",
+                 id="not-found-code-in-a-body-without-a-reason"),
+    pytest.param(rest_form("", body="<html>\n(AuthorizationFailed) Synthetic.</html>"), "FAILED",
+                 id="forbidden-code-in-a-body-without-a-reason"),
+    pytest.param(rest_form("", body="Please run 'az login' to setup account."), "FAILED",
+                 id="az-login-in-a-text-body-without-a-reason"),
+    pytest.param(b"ERROR: Conflict(1) (ResourceNotFound))\n", "FAILED", id="json-number-then-a-parenthesis"),
+    pytest.param(b'ERROR: Unauthorized("err") AuthorizationFailed)\n', "FAILED", id="json-text-then-a-parenthesis"),
+    pytest.param(
+        b'ERROR: Unauthorized({"error": {"code": "InvalidAuthenticationToken"}})\nPlease run az login)\n', "FAILED",
+        id="json-object-then-a-line-the-body-closes",
+    ),
 ])
 def test_only_azure_cli_text_outside_a_body_names_a_local_failure(stderr, code):
+    assert azure_cli_errors.classify(stderr) == code
+
+
+# Azure CLI's own message can hold a parenthesis without being a response body.
+@pytest.mark.parametrize(("stderr", "code"), [
+    pytest.param(
+        b"ERROR: AADSTS50173: The provided grant has expired. TokensValidFrom date (before which tokens are not "
+        b"valid) is '2026-01-01'.\nInteractive authentication is needed. Please run:\naz login\n",
+        "NOT_LOGGED_IN", id="expired-grant",
+    ),
+    pytest.param(
+        b"ERROR: AADSTS50079: You must enroll in MFA to access '00000000' (Azure Resource Manager).\n"
+        b"Interactive authentication is needed. Please run:\naz login\n",
+        "NOT_LOGGED_IN", id="sign-in-needs-mfa",
+    ),
+    pytest.param(b"ERROR: Subscription '00000000-0000-0000-0000-000000000001' not found (check tenant).\n",
+                 "SUBSCRIPTION_MISSING", id="subscription-not-found"),
+    pytest.param(b"ERROR: Failed to authenticate (token expired). Please run 'az login' to setup account.\n",
+                 "NOT_LOGGED_IN", id="token-expired"),
+])
+def test_azure_cli_s_own_message_with_a_parenthesis_names_its_local_failure(stderr, code):
     assert azure_cli_errors.classify(stderr) == code
 
 

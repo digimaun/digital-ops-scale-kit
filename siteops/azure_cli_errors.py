@@ -8,9 +8,11 @@ Azure CLI reports a failed request in one of two forms. `az rest` writes
 `{"error": {"code": ...}}`, and just `ERROR: <reason phrase>` without a
 body. A command that uses an Azure SDK client, such as `az resource show`,
 writes `ERROR: (<code>) <message>`, or `Operation returned an invalid
-status '<reason phrase>'` for a body without a code. The first `ERROR: `
-line decides, by its ARM code and then its reason phrase, and after it the
-messages Azure CLI writes for its own failures before it sends anything.
+status '<reason phrase>'` for a body without a code. Any other `ERROR: `
+line is Azure CLI's own message about a failure of its own, such as a
+sign in that expired. The first `ERROR: ` line decides, by its ARM code
+and then its reason phrase, and after it the messages Azure CLI writes for
+its own failures.
 
 The code tuples are shared, so a wait step's poll and a read agree on which
 ARM codes mean throttling and which a temporary server fault.
@@ -52,14 +54,18 @@ _REASONS = MappingProxyType({
     "forbidden": "FORBIDDEN",
     "not found": "NOT_FOUND",
 })
-# `az rest`: the reason phrase, then the body in parentheses unless it is empty.
-_REST_FORM = re.compile(r"^ERROR: (?P<reason>[^(\r\n]*)(?P<body>\()?", re.MULTILINE)
+_ERROR_LINE = re.compile(r"^ERROR: ", re.MULTILINE)
+# `az rest`, after `ERROR: `: an HTTP reason phrase, words of letters joined by a space, hyphen or
+# apostrophe, or none, then the body in parentheses unless it is empty. Azure CLI's own messages
+# have other characters, or a space, before any parenthesis.
+_REST_FORM = re.compile(r"(?P<reason>[A-Za-z]+(?:[ '-][A-Za-z]+)*)?(?:(?P<body>\()|\r?$)", re.MULTILINE)
 # An Azure SDK client: the ARM code in parentheses leads the message.
 _SDK_CODE = re.compile(r"\((?P<code>[A-Za-z][A-Za-z0-9]*)\)")
 # The same form on a line of its own, for stderr without an `ERROR: ` line.
 _SDK_FORM = re.compile(r"^\((?P<code>[A-Za-z][A-Za-z0-9]*)\)", re.MULTILINE)
 _SDK_STATUS = re.compile(r"Operation returned an invalid status '(?P<reason>[^'\r\n]*)'")
 _JSON_SPACE = re.compile(r"[ \t\n\r]*")
+_LINE_END = re.compile(r"\r?(?:\n|\Z)")
 # Azure CLI's own failures, and older forms without a code, in this order.
 _LOCAL_ERRORS = (
     (
@@ -120,36 +126,23 @@ def _mapped(table: MappingProxyType, key: str | None) -> str | None:
     return None if key is None else table.get(_fold(key.strip()))
 
 
-def _error_line(text: str, error: re.Match[str], body: tuple[object, int] | None) -> str | None:
-    """The category that the first `ERROR: ` line names, by its ARM code and then its reason phrase."""
-    reason = error.group("reason")
-    if error.group("body"):
-        category = _mapped(_CODES, _rest_body_code(body))
-        if category is None and not reason:
-            sdk = _SDK_CODE.match(text, error.start("body"))
-            category = _mapped(_CODES, sdk.group("code") if sdk else None)
-        if category is not None:
-            return category
-    status = _SDK_STATUS.match(reason.strip())
-    return _mapped(_REASONS, status.group("reason") if status else reason)
+def _azure_cli_text(text: str, line: int, rest: re.Match[str], body: tuple[object, int] | None) -> str:
+    """What Azure CLI wrote itself around an `az rest` line at `line`: stderr without the response body.
 
-
-def _azure_cli_text(text: str, error: re.Match[str], body: tuple[object, int] | None) -> str:
-    """What Azure CLI wrote itself: stderr without an `az rest` response body, which is the server's text.
-
-    A JSON body ends where it parses, then Azure CLI closes the parenthesis and can add its own advice,
-    such as the `az login` lines after a 401 with a claims challenge. A body that is not JSON has no end
-    that can be told from text inside it, so only the text before its line is Azure CLI's. An Azure SDK
-    client's `ERROR: (<code>) <message>` keeps the whole text, as reads have always been classified.
+    The body is the server's text and can hold anything, including a parenthesis and lines that read
+    like Azure CLI's. Azure CLI closes it with the last parenthesis it writes, and after a 401 with a
+    claims challenge adds `az login` lines of its own, which hold none. So text after the body counts
+    only when the body is a JSON object, its closing parenthesis ends a line, and no parenthesis
+    follows. Otherwise only the text before the line is Azure CLI's.
     """
-    if not error.group("body"):
+    if not rest.group("body"):
         return text
-    if body is not None:
-        end = _JSON_SPACE.match(text, body[1]).end()
-        if text.startswith(")", end):
-            return text[: error.start()] + text[end + 1:]
-        return text[: error.start()]
-    return text if not error.group("reason") else text[: error.start()]
+    if body is not None and isinstance(body[0], dict):
+        close = _JSON_SPACE.match(text, body[1]).end()
+        after = close + 1
+        if text.startswith(")", close) and _LINE_END.match(text, after) and ")" not in text[after:]:
+            return text[:line] + text[after:]
+    return text[:line]
 
 
 def classify(stderr: bytes) -> str:
@@ -160,12 +153,23 @@ def classify(stderr: bytes) -> str:
     line decides, and the messages Azure CLI writes for its own failures count only outside the body.
     """
     text = stderr.decode("utf-8", errors="replace")
-    error = _REST_FORM.search(text)
+    line = _ERROR_LINE.search(text)
     own = text
-    if error is not None:
-        body = _rest_body(text, error.end()) if error.group("body") else None
-        category = _error_line(text, error, body)
-        own = _azure_cli_text(text, error, body)
+    if line is not None:
+        start = line.end()
+        sdk = _SDK_CODE.match(text, start)
+        status = _SDK_STATUS.match(text, start)
+        rest = None if sdk or status else _REST_FORM.match(text, start)
+        if sdk is not None:
+            category = _mapped(_CODES, sdk.group("code"))
+        elif status is not None:
+            category = _mapped(_REASONS, status.group("reason"))
+        elif rest is not None:
+            body = _rest_body(text, rest.end()) if rest.group("body") else None
+            category = _mapped(_CODES, _rest_body_code(body)) or _mapped(_REASONS, rest.group("reason"))
+            own = _azure_cli_text(text, line.start(), rest, body)
+        else:
+            category = None
     else:
         sdk = _SDK_FORM.search(text)
         status = _SDK_STATUS.search(text)

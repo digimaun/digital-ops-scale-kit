@@ -713,8 +713,11 @@ jobs:
           (
             set -euo pipefail
             echo "$SITEOPS_ZIP_SHA256  siteops-install.zip" | sha256sum --check --strict
-            python3 -m zipfile -e siteops-install.zip siteops-bundle
-            python3 -m venv siteops-env
+            python=python3
+            "$python" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' ||
+              { echo "Set python to Python 3.11 or newer." >&2; exit 1; }
+            "$python" -m zipfile -e siteops-install.zip siteops-bundle
+            "$python" -m venv siteops-env
             siteops-env/bin/python -m pip install --no-index --find-links siteops-bundle/wheels \
               siteops-bundle/wheels/siteops-*-py3-none-any.whl
             siteops-env/bin/siteops --version

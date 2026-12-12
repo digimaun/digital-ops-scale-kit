@@ -110,7 +110,9 @@ script bytes it serves. It does not check the script's digest or publisher
 independently. Download fully before running. Never pipe a remote
 response into a shell. Both forms stop before execution if the download fails.
 The PowerShell form runs the file at its explicit local path. It creates no private download directory
-or ACL grants. Use a protected directory, not shared writable storage.
+or ACL grants. Use a protected directory, not shared writable storage. The
+[README](../README.md) command creates a private download directory for you
+and removes the script when it ends.
 Normal installation without a commit always downloads the evidence from the
 release location into private staging. Only the preview reads evidence beside
 the script. It admits the script's location and both files, and refuses rather
@@ -466,13 +468,14 @@ The script verifies `siteops` inside its child shell and prints its
 `Retained files: <data root>, reused by the next run.` and the exact command
 that removes this installation, after `To remove Site Ops, run:`. That
 command names the uv that the bootstrap used and any `UV_TOOL_DIR` or
-`UV_TOOL_BIN_DIR` that it honored. The bootstrap keeps the retained release
+`UV_TOOL_BIN_DIR` that it honored, which on Windows apply to that command
+alone. The bootstrap keeps the retained release
 files before it enrolls a source. When it cannot keep them, it says
 `The release download was not retained, so the next run downloads it again.`
 and the installation still succeeds. When enrollment fails, the installation
 stays, and the bootstrap stops with
-`Site Ops <version> is installed, but source <name> was not enrolled.` and the
-command to retry it.
+`Site Ops <version> is installed, but source <name> was not enrolled.` and,
+after `To retry, run:`, the command to retry it with the exact `siteops` path.
 
 On Windows, the bootstrap then adds that directory to your user PATH with
 `uv tool update-shell`, unless the directory is already there. An existing
@@ -512,7 +515,9 @@ it unchanged and says why when the saved PATH is plain text that contains
 `%NAME%` text into the value of that variable. Add the directory yourself in
 that case. The bootstrap also says so when uv finds the directory text
 inside a longer entry, such as one in quotes, and saves nothing, and when the
-command directory contains `;`, which separates PATH entries.
+command directory contains `;`, which separates PATH entries. A directory
+with `;` cannot be a PATH entry, so the bootstrap then prints the full
+`siteops.exe` path to run instead.
 
 Saving the command directory puts it after the machine PATH entries and
 before every user entry. New terminals then run this `siteops`. When a user
@@ -725,17 +730,22 @@ commit with your review, apart from the copied files.
 
 ### Inside your network
 
-These commands use a Linux shell and Python 3.11 or newer. Run this block
-in the folder with the copied ZIP. It stops unless the ZIP matches the digest
-you recorded, then installs the engine wheel from the ZIP into a new
-environment, without a package index:
+These commands use a Linux shell and Python 3.11 or newer. When `python3` is
+older, as on Ubuntu 22.04, set `python` in the block to a newer interpreter,
+such as `python3.12`. Run this block in the folder with the copied ZIP. It
+stops unless the ZIP matches the digest you recorded and `python` is 3.11 or
+newer, then installs the engine wheel from the ZIP into a new environment,
+without a package index:
 
 ```bash
 (
   set -euo pipefail
   echo "<zip-sha256>  siteops-install.zip" | sha256sum --check --strict
-  python3 -m zipfile -e siteops-install.zip siteops-bundle
-  python3 -m venv siteops-env
+  python=python3
+  "$python" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' ||
+    { echo "Set python to Python 3.11 or newer." >&2; exit 1; }
+  "$python" -m zipfile -e siteops-install.zip siteops-bundle
+  "$python" -m venv siteops-env
   siteops-env/bin/python -m pip install --no-index --find-links siteops-bundle/wheels \
     siteops-bundle/wheels/siteops-*-py3-none-any.whl
   siteops-env/bin/siteops --version

@@ -689,12 +689,12 @@ def test_restricted_network_job_runs_the_documented_commands():
         assert f'echo "{variable[1:]}=' in staging
 
 
-@pytest.mark.parametrize("digest", ["matching", "different"])
+@pytest.mark.parametrize("digest", ["matching", "different", "older-python"])
 def test_restricted_network_install_stops_before_extraction_when_the_digest_differs(tmp_path, digest):
     block = next(block for block in _documented_restricted_blocks() if "sha256sum" in block)
     archive = tmp_path / "siteops-install.zip"
     archive.write_bytes(b"verified bundle bytes")
-    recorded = hashlib.sha256(archive.read_bytes()).hexdigest() if digest == "matching" else "0" * 64
+    recorded = hashlib.sha256(archive.read_bytes()).hexdigest() if digest != "different" else "0" * 64
     calls = tmp_path / "calls"
     (tmp_path / "bin").mkdir()
     (tmp_path / "fakes").mkdir()
@@ -702,7 +702,9 @@ def test_restricted_network_install_stops_before_extraction_when_the_digest_diff
     write_executable(tmp_path / "fakes" / "python", recorder.format(name="env-python"))
     write_executable(tmp_path / "fakes" / "siteops", recorder.format(name="env-siteops"))
     write_executable(tmp_path / "bin" / "python3", recorder.format(name="python3") + (
-        'if [[ "$1 $2 $3" == "-m zipfile -e" ]]; then mkdir -p "$5/wheels"; fi\n'
+        # An interpreter older than 3.11 fails the version check.
+        ('if [[ "$1" == -c ]]; then exit 1; fi\n' if digest == "older-python" else "")
+        + 'if [[ "$1 $2 $3" == "-m zipfile -e" ]]; then mkdir -p "$5/wheels"; fi\n'
         'if [[ "$1 $2" == "-m venv" ]]; then mkdir -p "$3/bin" && cp "$FAKES/python" "$FAKES/siteops" "$3/bin/"; fi\n'
     ))
     # A pasted block runs in a shell without errexit, so the block itself must stop.
@@ -714,9 +716,15 @@ def test_restricted_network_install_stops_before_extraction_when_the_digest_diff
         assert result.returncode != 0
         assert not calls.exists() and not (tmp_path / "siteops-bundle").exists()
         return
+    if digest == "older-python":
+        assert result.returncode != 0
+        assert "Set python to Python 3.11 or newer." in result.stderr
+        assert [line.split(" ", 1)[0] for line in calls.read_text().splitlines()] == ["python3"]
+        assert not (tmp_path / "siteops-bundle").exists()
+        return
     assert result.returncode == 0, result.stdout + result.stderr
     assert [line.split(" ", 1)[0] for line in calls.read_text().splitlines()] == [
-        "python3", "python3", "env-python", "env-siteops",
+        "python3", "python3", "python3", "env-python", "env-siteops",
     ]
 
 

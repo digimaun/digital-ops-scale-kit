@@ -126,7 +126,7 @@ with your consent and approves the `official` content source for 30 days.
 Site Ops deploys published content only from a source you approve, which you
 can renew with `siteops source enroll official`.
 
-The short command downloads the script over HTTPS and runs it before anything
+The command downloads the script over HTTPS and runs it before anything
 is authenticated. It binds the requested tag through that release's download
 location, which is locked because official releases are immutable, then pins
 the commit discovered from the verified engine provenance.

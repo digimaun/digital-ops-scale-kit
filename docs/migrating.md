@@ -223,11 +223,18 @@ ERROR: Package 'siteops' requires a different Python: 3.10.12 not in '>=3.11'
 ```
 
 Site Ops now needs Python 3.11 or newer, and pip stops with the message
-above in a Python 3.10 environment. Create the environment with Python 3.11
-or newer, or install with the bootstrap. Rerunning the bootstrap moves a
-bootstrap installation on CPython 3.10 to CPython 3.14.10. When that runtime
-cannot be installed, the bootstrap stops with
-`Site Ops needs Python 3.11 or newer, so the existing Site Ops installation moves to CPython 3.14.10.`
+above in a Python 3.10 environment. From a package index, pip says
+`Ignored the following versions that require a different python version`
+for this release, or installs an earlier release when you name no version.
+Create the environment with Python 3.11 or newer, or install with the
+bootstrap. This includes the restricted network route on a system Python
+3.10, as on Ubuntu 22.04, and pipelines that set `python-version` or
+`pythonVersion` to 3.10.
+
+Upgrading a bootstrap installation on CPython 3.10 with `--replace` or
+`-Replace` moves it to CPython 3.14.10. When that runtime cannot be
+installed, the bootstrap stops with
+`Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython 3.14.10. It stays unchanged until then.`
 and the cause. Follow its remedy, then rerun the bootstrap.
 
 ### Other changes in v1.0.0b8
@@ -267,58 +274,37 @@ These need action only in uncommon cases.
   runs today, and says
   `Your user PATH is unchanged because adding <directory> would change which <name> runs.`
   See [install Site Ops](install-siteops.md#common-problems).
-- `Moving the existing Site Ops installation from CPython`: rerunning the
-  bootstrap now moves an existing installation to the newest supported patch
-  release of its CPython minor version, such as 3.11.16 to 3.11.18, and a new
-  installation uses CPython 3.14.10. The earlier runtime stays installed.
-  Remove it with `uv python uninstall` once no tool uses it.
+- `Moving the existing Site Ops installation from CPython`: a rerun of the
+  bootstrap, or an upgrade with `--replace` or `-Replace`, moves the
+  installation to the newest supported patch release of its CPython minor
+  version. Once no tool uses the earlier runtime, remove it with
+  `uv python uninstall`.
 - `Keep: CPython`: the newer patch release could not be installed, so the
   installation stays on its runtime. The next line names the cause. Follow
   its remedy, then rerun the bootstrap to move.
 - `CPython 3.14.10 could not be downloaded.`: a new installation needs that
   runtime. Follow the remedy in the message.
-- `is incomplete. Run`: a running `siteops` command held the tool's files
-  while the bootstrap rebuilt it, or uv stopped partway. The message names
-  the tool and the command that removes it. Close every `siteops` command,
-  run that command after review, then rerun the bootstrap. Earlier releases
-  said `The Site Ops tool is incomplete.` without the command.
-- `is installed, but source`: the bootstraps now keep the installation and
-  its retained files when enrollment fails, and name the enroll command
-  that retries it. Earlier releases said
-  `The approved source could not be enrolled.`
-- `was not retained, so the next run downloads it again`: the bootstraps no
-  longer fail a completed installation when they cannot keep its release
-  download. The next run downloads and verifies it again.
-- `To remove Site Ops, run:`: the bootstraps now print the exact removal
-  command, with the uv they used and any `UV_TOOL_DIR` or `UV_TOOL_BIN_DIR`,
-  in place of `For native removal, run uv tool uninstall siteops.` See
+- `is incomplete`: close every `siteops` command, run the removal command
+  that the message names, then rerun the bootstrap.
+- `is installed, but source`: Site Ops is installed and only enrollment
+  failed. Run the command after `To retry, run:`.
+- `was not retained, so the next run downloads it again`: no action is
+  needed. The next run downloads and verifies the release again.
+- `To remove Site Ops, run:`: use that command to remove Site Ops. See
   [what removal leaves](install-siteops.md#what-removal-leaves).
-- `belongs to another installation and is unchanged`: the bootstraps now
-  pin uv 0.13.14 and place it for maintenance in uv's command directory,
-  beside `siteops`. When no uv is on `PATH` and another file already holds
-  that place, such as the uv 0.12.20 that an earlier bootstrap placed there,
-  the bootstrap leaves that file as it is without running it, names the
-  pinned copy to use for `uv tool uninstall siteops`, and installs with it.
-  Earlier releases stopped when that file was not their pinned uv. To place
-  uv 0.13.14 for maintenance, delete the older `uv` from your command
-  directory and rerun the bootstrap. A line that starts with
-  `Keep: the other uv installation unchanged.` still means that another
-  uv is on `PATH`.
-- `Another Site Ops installation is running for this account.`: the
-  bootstraps now run one installation at a time for each account, and a
-  second one stops before it changes anything. Wait for the first to finish,
-  then run the command again. On Linux, a uv that a stopped run left running
-  holds the lock until it ends.
-- `which an interrupted earlier installation can leave`: the bootstraps now
-  publish each retained directory complete, with one rename. An interrupted
-  run of an earlier release could leave one with only some of its files, and
-  the bootstrap now stops with its path. Remove that directory, then run the
-  bootstrap again.
-- `The base system tool`: the Linux bootstrap now needs `flock`, which
-  util-linux provides, and uses only `PATH` directories that other users
-  cannot change. It refuses a base tool whose file other users can change,
-  and names that file. Install the tool from your distribution, or fix the
-  ownership and permissions of the named file.
+- `stays unchanged because it is not uv 0.13.14`: a file such as the uv
+  0.12.20 that an earlier bootstrap placed holds the maintenance location in
+  uv's command directory, and the bootstrap uses its pinned uv copy instead.
+  To place uv 0.13.14 there, delete that file and rerun the bootstrap.
+  `Keep: the other uv installation unchanged.` needs no action.
+- `Another Site Ops installation`: wait for the installation that runs for
+  your account to finish, then run the command again. On Linux, a uv that a
+  stopped installation started holds the lock until it ends.
+- `which an interrupted earlier installation can leave`: remove the
+  directory that the message names, then run the bootstrap again.
+- `The base system tool`: install the named tool from your distribution, or
+  make its file one that only you or administrators can change. The Linux
+  bootstrap now also needs `flock`, and checks `gzip`, which `tar` runs.
 - `found a duplicate key '='`: YAML reads a bare `=` key and a quoted `"="`
   key as the same key. Keep one.
 - `is not a valid property path`: `forEach`, `when`, parameter file paths
@@ -1069,7 +1055,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `requires a different Python` or `Site Ops needs Python 3.11 or newer` | v1.0.0b8 | [Python 3.11 or newer](#python-311-or-newer) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
-| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `The Site Ops tool is incomplete.`, `is incomplete. Run`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `A parameter cannot be found that matches parameter name`, `Keep: the other uv installation unchanged.`, `belongs to another installation and is unchanged`, `Your user PATH is unchanged because adding`, `Another Site Ops installation is running`, `which an interrupted earlier installation can leave`, `The base system tool`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `is incomplete`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `A parameter cannot be found that matches parameter name`, `Keep: the other uv installation unchanged.`, `stays unchanged because it is not uv 0.13.14`, `Your user PATH is unchanged because adding`, `Another Site Ops installation`, `which an interrupted earlier installation can leave`, `The base system tool`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |
 | `Azure CLI 2.70.0 or newer is required` or `A required local tool is unavailable` | v1.0.0b7 | [Azure CLI and local tools](#azure-cli-and-local-tools) |
 | `Noninteractive deployment requires --yes` | v1.0.0b7 | [Deployment confirmation](#deployment-confirmation) |

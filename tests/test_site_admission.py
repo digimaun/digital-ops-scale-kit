@@ -631,6 +631,64 @@ def test_concurrent_callers_log_a_renamed_setting_once(root, monkeypatch, caplog
     assert len([record for record in caplog.records if "renamed" in record.getMessage()]) == 1
 
 
+def _cached_site(renamed):
+    """A Site whose admission renames a setting, or leaves the Site as it is."""
+    return Site(
+        "plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
+        parameters={OLD: True} if renamed else {ALL: True}, properties={"widget": {"mode": "standard", "items": ["one"]}},
+        required_features=() if renamed else (FEATURE,),
+    )
+
+
+def _admitted_state(renamed):
+    return (
+        "eastus", {"environment": "dev"}, {VAULT: True} if renamed else {ALL: True},
+        {"widget": {"mode": "standard", "items": ["one"]}},
+    )
+
+
+def _state(site):
+    return site.location, site.labels, site.parameters, site.properties
+
+
+def _change(site):
+    """Write to an attribute, a top level mapping, a nested mapping and a nested list of a Site."""
+    site.location = "westus"
+    site.labels["environment"] = "prod"
+    for key in site.parameters:
+        site.parameters[key] = False
+    site.properties["widget"]["mode"] = "changed"
+    site.properties["widget"]["items"].append("extra")
+
+
+@pytest.mark.parametrize("renamed", [True, False], ids=["renamed", "unchanged"])
+def test_a_caller_that_changes_an_admitted_site_changes_no_later_admission(root, renamed):
+    orchestrator = Orchestrator(root)
+    site = _cached_site(renamed)
+    # The first admission misses the cache and the second hits it.
+    for _ in range(2):
+        _change(orchestrator.admitted_site(site))
+    admitted = orchestrator.admitted_site(site)
+    # An admitted Site has a cache entry of its own.
+    _change(orchestrator.admitted_site(admitted))
+    for later in (site, _cached_site(renamed), admitted):
+        assert _state(orchestrator.admitted_site(later)) == _admitted_state(renamed)
+    assert _state(site) == _state(_cached_site(renamed))
+
+
+@pytest.mark.parametrize("renamed", [True, False], ids=["renamed", "unchanged"])
+def test_a_caller_that_changes_its_site_after_admission_changes_no_later_admission(root, renamed):
+    orchestrator = Orchestrator(root)
+    site = _cached_site(renamed)
+    orchestrator.admitted_site(site)
+    _change(site)
+    assert _state(orchestrator.admitted_site(_cached_site(renamed))) == _admitted_state(renamed)
+    assert _state(orchestrator.admitted_site(site)) == (
+        "westus", {"environment": "prod"}, {VAULT: False} if renamed else {ALL: False},
+        {"widget": {"mode": "changed", "items": ["one", "extra"]}},
+    )
+
+
 def test_the_single_step_api_admits_its_site(root):
     orchestrator = Orchestrator(root)
     manifest = orchestrator.load_manifest(root / "manifests" / "widget.yaml")

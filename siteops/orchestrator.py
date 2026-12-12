@@ -244,6 +244,13 @@ def _site_state_digest(site: Site) -> str:
     ))
 
 
+def _own_admission(admission: Admission) -> Admission:
+    """Return the admission with its own copy of the admitted Site, which no other holder can change."""
+    if admission.site is None:
+        return admission
+    return replace(admission, site=copy.deepcopy(admission.site))
+
+
 # A template whose closing delimiter is intact but whose opening one is not,
 # such as `{ site.name }}`. Anchored on a template path so that data rendered
 # into a string, which ends in `}}` whenever it nests, is not mistaken for one.
@@ -3679,18 +3686,24 @@ class Orchestrator:
         The outcome is cached by the Site's values and files, so a Site that
         validation, planning and inputs each admit logs its renamed settings
         once, even when callers on several threads admit it together. An
-        admitted Site admits to itself without a warning.
+        admitted Site admits to itself without a warning. The cache keeps its
+        own copy of each admitted Site and returns a new copy every time, so a
+        caller that changes the Site it passed in, or the Site it received,
+        changes no later admission.
         """
         key = _site_state_digest(site)
         interface = self.content_interface()
         with self._admission_lock:
             cached = self._admissions.get(key)
-            if cached is not None:
-                return cached
-            admission = admit_site(site, interface, interface.feature_names)
-            self._admissions[key] = admission
-            if admission.site is not None and admission.site is not site:
-                self._admissions[_site_state_digest(admission.site)] = Admission(admission.site)
+            if cached is None:
+                admission = admit_site(site, interface, interface.feature_names)
+                changed = admission.site is not None and admission.site is not site
+                admission = _own_admission(admission)
+                self._admissions[key] = admission
+                if changed:
+                    self._admissions[_site_state_digest(admission.site)] = Admission(admission.site)
+        if cached is not None:
+            return _own_admission(cached)
         for message in admission.renamed:
             warn(
                 logger, SITE_PATH_RENAMED,
@@ -3698,7 +3711,7 @@ class Orchestrator:
                 if is_redaction_enabled() else message,
                 site=site.name,
             )
-        return admission
+        return _own_admission(admission)
 
     def admitted_site(self, site: Site) -> Site:
         """Return a Site as validation admits it, with each renamed setting under its new name.

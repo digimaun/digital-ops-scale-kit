@@ -6,6 +6,7 @@ import json
 import math
 import os
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -1081,11 +1082,15 @@ class _MemberJob:
     """A job kernel that lists `ids`, each of which opens to a handle that has ended unless in `running`.
 
     `totals` gives the job's count of processes so far for each accounting query, repeating the last.
-    `gone` IDs name no process, `others` name a process outside the job, and `denied` refuse to open.
+    `after` gives the active and total counts for each accounting query once the job is ended, repeating
+    the last. `gone` IDs name no process, `others` name a process outside the job, and `denied` refuse
+    to open.
     """
 
-    def __init__(self, process, ids, *, totals=(1,), running=(), gone=(), others=(), denied=(), listing=None):
-        self.process, self.ids, self.totals = process, ids, totals
+    def __init__(
+        self, process, ids, *, totals=(1,), running=(), gone=(), others=(), denied=(), listing=None, after=None,
+    ):
+        self.process, self.ids, self.totals, self.after = process, ids, totals, list(after or ())
         self.running, self.gone, self.others, self.denied = set(running), set(gone), set(others), set(denied)
         self.listing = listing or (lambda: None)
         self.queries = self.lists = 0
@@ -1101,9 +1106,12 @@ class _MemberJob:
             for index, pid in enumerate(self.ids):
                 listed.ids[index] = pid
             return True
-        _set_fake_active_process_count(buffer, size, 0 if self.terminated else 1)
+        active, total = 0 if self.terminated else 1, self.totals[min(self.queries, len(self.totals) - 1)]
+        if self.terminated and self.after:
+            active, total = self.after.pop(0) if len(self.after) > 1 else self.after[0]
+        _set_fake_active_process_count(buffer, size, active)
         assert process_supervision.JobAccounting.total_processes.offset == 36
-        ctypes.cast(buffer, ctypes.POINTER(ctypes.c_uint32))[9] = self.totals[min(self.queries, len(self.totals) - 1)]
+        ctypes.cast(buffer, ctypes.POINTER(ctypes.c_uint32))[9] = total
         self.queries += 1
         return True
 
@@ -1201,6 +1209,44 @@ def test_windows_stop_charges_its_list_to_its_one_deadline(monkeypatch, ends):
     # The job was still ended, then checked once without waiting.
     assert kernel.terminated and kernel.timeouts == [0]
     assert clock.now == pytest.approx(100.0 + process_supervision.STOP_SECONDS + 0.25)
+
+
+def test_windows_stop_cannot_confirm_a_process_that_joined_while_the_job_ended():
+    process = FakeProcess(running=True)
+    # After the termination, one process is still ending, and one more joins and ends before the job is done.
+    kernel = _MemberJob(process, [101], totals=(2,), after=[(1, 2), (0, 3)])
+    with pytest.raises(process_supervision.ProcessSupervisionError):
+        _stop_member_job(kernel, process)
+    assert kernel.waited == [101] and kernel.closed == [101]
+
+
+def test_windows_stop_closes_what_it_opened_when_interrupted_after_its_list():
+    process = FakeProcess(running=True)
+    kernel = _MemberJob(process, [101])
+    stop = process_supervision.WindowsJob.stop.__code__
+
+    def interrupt(frame, event, _arg):
+        # An interrupt at the stop's first line once it holds the handles it opened.
+        if event == "line" and frame.f_locals.get("members"):
+            raise KeyboardInterrupt
+        return interrupt
+
+    previous = sys.gettrace()
+    sys.settrace(lambda frame, _event, _arg: interrupt if frame.f_code is stop else None)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _stop_member_job(kernel, process)
+    finally:
+        sys.settrace(previous)
+    assert kernel.closed == [101]
+
+
+def test_windows_stop_waits_for_its_list_before_it_reports_a_failed_query():
+    process = FakeProcess(running=True)
+    kernel = _MemberJob(process, [101], totals=(2,), after=[(0, 3)])
+    with pytest.raises(process_supervision.ProcessSupervisionError):
+        _stop_member_job(kernel, process)
+    assert kernel.waited == [101]
 
 
 def test_windows_stop_cannot_confirm_a_process_that_joined_after_its_list():

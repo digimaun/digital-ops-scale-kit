@@ -563,33 +563,33 @@ class WindowsJob:
         query_failed = False
         members: list[int] = []
         total: int | None = None
+        # From before the list, so the handles it opens are closed however the stop ends.
         try:
-            done = self.is_done(process)
-            if not done:
-                members, total = self._open_members()
-        except ProcessSupervisionError:
-            done = False
-            query_failed = True
-        try:
+            try:
+                done = self.is_done(process)
+                if not done:
+                    members, total = self._open_members()
+            except ProcessSupervisionError:
+                done = False
+                query_failed = True
             termination_failed = not done and not self._kernel.TerminateJobObject(self._handle, 1)
-            if total is not None:
-                # A process that joined after the list is not among those the stop waits for.
-                try:
-                    query_failed = query_failed or self._accounting().total_processes != total
-                except ProcessSupervisionError:
-                    query_failed = True
             while True:
                 try:
-                    done = self.is_done(process)
+                    accounting = self._accounting()
                 except ProcessSupervisionError:
-                    done = False
+                    accounting = None
                     query_failed = True
+                done = accounting is not None and accounting.active_processes == 0
                 if done and process.poll() is not None:
                     try:
                         process.wait(timeout=max(0, deadline - time.monotonic()))
                     except (OSError, subprocess.TimeoutExpired):
                         raise ProcessSupervisionError(_unconfirmed("the process")) from None
-                    if query_failed or termination_failed or not self._ended(members, deadline):
+                    # With no process left in the job, none can join it, so this count is final. A
+                    # process that joined after the list is not among those the stop waited for.
+                    joined = total is not None and accounting.total_processes != total
+                    ended = self._ended(members, deadline)
+                    if query_failed or termination_failed or joined or not ended:
                         raise ProcessSupervisionError(_unconfirmed("the process"))
                     return
                 remaining = deadline - time.monotonic()

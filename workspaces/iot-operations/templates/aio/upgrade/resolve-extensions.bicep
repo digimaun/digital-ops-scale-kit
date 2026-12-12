@@ -6,8 +6,8 @@
 // check-upgrade-path, which decides on the AIO extension that
 // resolve-aio-extension read, and update-extensions writes that one. There it
 // reads the cluster that the check verified, and stops before any extension
-// is written when the custom location or the cluster that resolve-aio read at
-// the target AIO release's API version is not the one the check verified.
+// is written when the custom location that resolve-aio read at the target AIO
+// release's API version is not the one the check verified.
 //
 // Discovery: direct `existing` lookups by names sourced from
 // `templates/common/extension-names.bicep`, the same module the install path
@@ -56,18 +56,14 @@ param resolvedCustomLocationId string = ''
 @description('Full ID of the custom location that check-upgrade-path verified, from resolve-aio-extension.outputs.identity.customLocationId. When set, this step fails before any read if resolvedCustomLocationId names another custom location, compared without regard to case. Empty when no check ran.')
 param checkedCustomLocationId string = ''
 
-@description('Full ID of the Arc cluster that resolve-aio read, from resolve-aio.outputs.connectedClusterResourceId. When set, this step fails before any read if it names another cluster than connectedClusterResourceId, compared without regard to case. Empty when no check ran.')
-param resolvedClusterResourceId string = ''
-
 // resolve-aio reads the instance again, at the target AIO release's API
 // version, and deploy-release-resources writes through the custom location it
-// read. Another custom location or cluster than the checked ones stops the
-// upgrade here, before update-extensions writes anything.
+// read. Another custom location than the checked one stops the upgrade here,
+// before update-extensions writes anything. The writers take the cluster from
+// resolve-aio-extension, and the checked custom location names its host.
 var bindingRefusal = !empty(checkedCustomLocationId) && toLower(resolvedCustomLocationId) != toLower(checkedCustomLocationId)
   ? 'resolve-aio read the custom location ${resolvedCustomLocationId}, but check-upgrade-path checked ${checkedCustomLocationId}, so aio-upgrade stopped before any change. Run aio-upgrade again.'
-  : !empty(resolvedClusterResourceId) && toLower(resolvedClusterResourceId) != toLower(connectedClusterResourceId)
-    ? 'resolve-aio read the Arc cluster ${resolvedClusterResourceId}, but check-upgrade-path checked ${connectedClusterResourceId}, so aio-upgrade stopped before any change. Run aio-upgrade again.'
-    : ''
+  : ''
 
 // =====================================================================================
 // Direct existing lookups via shared source-of-truth names.

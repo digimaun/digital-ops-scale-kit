@@ -871,7 +871,7 @@ class TestPlacement:
         for name in ("connectedClusterName", "connectedClusterResourceId"):
             assert dependencies[name] == f"{{{{ steps.resolve-aio-extension.outputs.{name} }}}}", name
         assert dependencies["resolvedCustomLocationId"] == "{{ steps.resolve-aio.outputs.customLocationId }}"
-        assert dependencies["resolvedClusterResourceId"] == "{{ steps.resolve-aio.outputs.connectedClusterResourceId }}"
+        assert "resolvedClusterResourceId" not in dependencies
         checked = "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"
         assert dependencies["checkedCustomLocationId"] == checked
         release = yaml.safe_load((inputs / "aio-upgrade-deploy-release-resources.yaml").read_text(encoding="utf-8"))
@@ -1507,7 +1507,6 @@ class TestReadiness:
 RESOLVE_EXTENSIONS = (UPGRADE / "resolve-extensions.bicep").as_posix()
 RELEASE_RESOURCES = (UPGRADE / "deploy-release-resources.bicep").as_posix()
 OTHER_LOCATION = f"{OTHER_SCOPE}/Microsoft.ExtendedLocation/customLocations/plant-location"
-OTHER_CLUSTER = f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"
 
 
 class TestCustomLocationBinding:
@@ -1515,27 +1514,26 @@ class TestCustomLocationBinding:
     not the one the check verified, resolve-extensions stops before any extension write, and
     deploy-release-resources stops before it writes through another custom location."""
 
-    @pytest.mark.parametrize(("binding", "message"), [
-        pytest.param({"resolvedCustomLocationId": OTHER_LOCATION, "resolvedClusterResourceId": CLUSTER},
-                     f"resolve-aio read the custom location {OTHER_LOCATION}, but check-upgrade-path checked {LOCATION}",
-                     id="custom-location"),
-        pytest.param({"resolvedCustomLocationId": LOCATION, "resolvedClusterResourceId": OTHER_CLUSTER},
-                     f"resolve-aio read the Arc cluster {OTHER_CLUSTER}, but check-upgrade-path checked {CLUSTER}",
-                     id="cluster"),
-    ])
-    def test_another_custom_location_or_cluster_stops_the_dependency_read(self, templates, binding, message):
-        name = f"binding-read-{len(message)}"
+    def test_another_custom_location_stops_the_dependency_read(self, templates):
+        name = "binding-read"
         result = _snapshot(templates, name, RESOLVE_EXTENSIONS, {
             "connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER, "enableCertManager": True,
-            "checkedCustomLocationId": LOCATION, **binding,
+            "checkedCustomLocationId": LOCATION, "resolvedCustomLocationId": OTHER_LOCATION,
         })
         assert result.returncode != 0
-        assert f"{message}, so aio-upgrade stopped before any change. Run aio-upgrade again." in result.stderr
+        assert (f"resolve-aio read the custom location {OTHER_LOCATION}, but check-upgrade-path checked {LOCATION}, "
+                "so aio-upgrade stopped before any change. Run aio-upgrade again.") in result.stderr
         assert not (templates / f"{name}.snapshot.json").exists()
 
+    def test_the_dependency_read_takes_no_second_cluster(self, workspace):
+        """The writers take the cluster from resolve-aio-extension. resolve-aio's cluster hosts the custom
+        location that the binding above ties to the checked one, so this step takes no cluster from it."""
+        parameters = _compiled(workspace / RESOLVE_EXTENSIONS)["parameters"]
+        assert "resolvedClusterResourceId" not in parameters
+
     @pytest.mark.parametrize("binding", [
-        pytest.param({"resolvedCustomLocationId": LOCATION.upper(), "resolvedClusterResourceId": CLUSTER.lower(),
-                      "checkedCustomLocationId": LOCATION}, id="same-ids-in-another-case"),
+        pytest.param({"resolvedCustomLocationId": LOCATION.upper(), "checkedCustomLocationId": LOCATION},
+                     id="same-ids-in-another-case"),
         pytest.param({"resolvedCustomLocationId": OTHER_LOCATION}, id="no-check"),
     ])
     def test_the_checked_or_an_unchecked_binding_reads_the_dependencies(self, templates, binding):
@@ -1684,7 +1682,7 @@ def test_the_cluster_name_on_the_site_cannot_change_the_checked_extension(worksp
         assert _reference(resolve[name]) == ("resolve-aio-extension", (name,)), name
     assert _reference(resolve["checkedCustomLocationId"]) == ("resolve-aio-extension", ("identity", "customLocationId"))
     assert _reference(resolve["resolvedCustomLocationId"]) == ("resolve-aio", ("customLocationId",))
-    assert _reference(resolve["resolvedClusterResourceId"]) == ("resolve-aio", ("connectedClusterResourceId",))
+    assert "resolvedClusterResourceId" not in resolve
     assert _reference(writer["connectedClusterName"]) == ("resolve-aio-extension", ("connectedClusterName",))
     assert "clusterName" not in check
     assert _reference(check["aio"]) == _reference(writer["aio"]) == ("resolve-aio-extension", ("aio",))

@@ -8,6 +8,9 @@ import yaml
 # Pattern to extract step references: {{ steps.<step_name>.outputs.<path> }}
 STEP_OUTPUT_PATTERN = re.compile(r"\{\{\s*steps\.([^.]+)\.outputs\.(\S+?)\s*\}\}")
 
+# resolve-aio outputs kept for custom content that chains them, though no official Manifest does.
+KEPT_RESOLVE_AIO_OUTPUTS = {"connectedClusterResourceId"}
+
 
 class TestParameterChaining:
     """Chaining parameter files should reference steps and outputs that exist."""
@@ -68,7 +71,8 @@ class TestParameterChaining:
                 if step_name == "resolve-aio":
                     consumed.add(output_path.split(".")[0])
 
-        orphaned = outputs - consumed
+        assert KEPT_RESOLVE_AIO_OUTPUTS <= outputs
+        orphaned = outputs - consumed - KEPT_RESOLVE_AIO_OUTPUTS
         assert not orphaned, (
             f"resolve-aio.bicep emits outputs no attached parameter file consumes: "
             f"{sorted(orphaned)}. Either chain each into the step that needs it, or drop it."

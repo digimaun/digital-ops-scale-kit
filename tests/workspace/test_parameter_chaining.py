@@ -72,6 +72,11 @@ class TestParameterChaining:
                     consumed.add(output_path.split(".")[0])
 
         assert KEPT_RESOLVE_AIO_OUTPUTS <= outputs
+        # A kept output says whom it serves, and names no official consumer that no longer reads it.
+        source = resolve_aio.read_text(encoding="utf-8")
+        for name in KEPT_RESOLVE_AIO_OUTPUTS:
+            description = re.search(rf"@description\('((?:[^'\\]|\\.)*)'\)\s*output {name} ", source)[1]
+            assert "custom content" in description and "upgrade flow" not in description, description
         orphaned = outputs - consumed - KEPT_RESOLVE_AIO_OUTPUTS
         assert not orphaned, (
             f"resolve-aio.bicep emits outputs no attached parameter file consumes: "

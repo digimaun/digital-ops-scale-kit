@@ -185,7 +185,7 @@ output customLocationNamespace string = resolvedCl.outputs.namespace
 @description('Connected cluster name.')
 output connectedClusterName string = resolvedCluster.outputs.name
 
-@description('Full ARM resource ID of the connected cluster. Used by the upgrade flow to compute the AIO Arc extension name via aioExtensionName(clusterResourceId), mirroring install-time derivation.')
+@description('Full ARM resource ID of the Arc cluster that hosts the instance\'s custom location. Kept for custom content, since no official Manifest chains it.')
 output connectedClusterResourceId string = resolvedCluster.outputs.id
 
 @description('OIDC issuer URL for workload identity federation.')

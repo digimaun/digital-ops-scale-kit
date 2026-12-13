@@ -302,16 +302,19 @@ yourself.
 Cause: The instance runs AIO 1.1, whose one time migrations only the AIO CLI
 runs, so `aio-upgrade` stopped before any change.
 
-Fix: Show the message to the user. The user upgrades the instance to the AIO
-release that the message names with the AIO CLI version it names, for
-example:
+Fix: Show the message to the user. When the message names an AIO release and
+an AIO CLI version, the user upgrades the instance to that release with that
+CLI version, for example:
 
 ```text
 az extension add --upgrade --name azure-iot-ops --version 2.7.0
 az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> --name <instance>
 ```
 
-Then prepare the `aio-upgrade` plan again for the target.
+When the message names no release and says to choose a path, no release that
+`aio-upgrade` knows upgrades that version. The user chooses a supported path
+from Microsoft's IoT Operations versions page, https://aka.ms/aio-versions.
+Either way, prepare the `aio-upgrade` plan again after that upgrade.
 
 ### "Arc cluster '...' reports"
 

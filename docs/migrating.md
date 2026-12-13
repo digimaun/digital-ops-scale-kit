@@ -78,7 +78,7 @@ use Scale Kit.
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or set `skipSchemaRegistryRoleAssignment`. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
-| Upgrade AIO with `aio-upgrade` | `aio-upgrade` now stops before any change on an upgrade path that Microsoft does not support, and on an instance on AIO 1.1, whose migrations only the AIO CLI runs. Upgrade to the AIO release that the message names first. Upgrade an instance on AIO 1.1 to AIO release 2606 with AIO CLI v2.7.0 first. See [upgrade path check](#upgrade-path-check). |
+| Upgrade AIO with `aio-upgrade` | `aio-upgrade` now stops before any change on an upgrade path that Microsoft does not support, and on an instance on AIO 1.1, whose migrations only the AIO CLI runs. When the message names an intermediate AIO release, upgrade to it first, such as AIO release 2606 with AIO CLI v2.7.0 for an instance on AIO 1.1. For the other remedies, see [upgrade path check](#upgrade-path-check). |
 | Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Site Ops no longer reads a custom location or Arc cluster that only shares a name with the instance's own. It runs these routes on an instance whose custom location and Arc cluster are in the Site's subscription and resource group. For another layout, use the Azure CLI or your own templates. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
 | Install AIO, or upgrade it with `aio-upgrade` | AIO writes no longer start on an Arc cluster that cannot complete them. Deploy when the cluster shows connectivity status Connected and provisioning state Succeeded. See [Arc cluster readiness](#arc-cluster-readiness). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
@@ -178,7 +178,8 @@ time migrations that AIO 1.1 needs always run. It stops for such an instance
 whatever the target, even at its installed version. Upgrade it to AIO
 release 2606 with AIO CLI v2.7.0, as Microsoft's
 [IoT Operations versions](https://aka.ms/aio-versions) page lists, then run
-`aio-upgrade`. See
+`aio-upgrade`. For an older version that no AIO release lists, the message
+names no release. Choose a path on that page instead. See
 [choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
 
 ```text

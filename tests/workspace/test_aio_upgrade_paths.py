@@ -1356,6 +1356,9 @@ class TestOldestSource:
         why = cell.split(". ")[0]
         assert why.startswith("`aio-upgrade` now stops before any change") and "AIO 1.1" in why, why
         assert f"AIO release {upgrade_with['release']} with AIO CLI {upgrade_with['aioCli']}" in cell
+        # A refusal can name no release to take, such as a downgrade or an AIO version that no release lists.
+        assert "When the message names an intermediate AIO release" in cell
+        assert "the AIO release the message names first" not in cell
 
     def test_the_guide_gives_the_aio_cli_commands_that_upgrade_an_aio_1_1_instance(self, workspace):
         upgrade_with = _table()["oldestSource"]["upgradeWith"]
@@ -1899,6 +1902,7 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
         _unsettled("Updating"): "The AIO extension",
         _unsettled(""): "The AIO extension",
         _too_old("1.1.69"): "supports AIO 1.2",
+        _too_old("1.0.34"): "supports AIO 1.2",
         (f"The custom location {LOCATION} does not list the AIO extension {EXTENSIONS}/azure-iot-operations-abcde "
          f"among its cluster extensions. {SUPPORTED_IDENTITY}"): "among its cluster extensions",
         (f"The custom location's host cluster is {other_cluster}, which is not {CLUSTER} in the Site's subscription and "
@@ -1908,3 +1912,7 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
         found = [heading for heading, patterns in entries.items() if any(p.search(message) for p in patterns)]
         assert len(found) == 1 and entry in found[0], (message, found)
     assert f"--version {_table()['oldestSource']['upgradeWith']['aioCli'][1:]}\n" in reference.replace("\r\n", "\n")
+    # The AIO 1.1 entry gives the CLI commands only for the refusal that names a release, and Microsoft's
+    # paths for the one that names none.
+    floor = reference.replace("\r\n", "\n").split('### "supports AIO 1.2 and later"\n', 1)[1].split("\n### ", 1)[0]
+    assert "https://aka.ms/aio-versions" in floor and "When the message names an AIO release" in floor, floor

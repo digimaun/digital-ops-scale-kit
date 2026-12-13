@@ -1292,6 +1292,16 @@ class TestWriter:
         assert document["outputs"]["warnings"] == []
 
 
+def test_the_snapshot_after_the_update_mirrors_the_snapshot_before_it(workspace):
+    """update-extensions reports the AIO extension after its PUT in the same fields as the snapshot that
+    resolve-aio-extension and resolve-extensions read, so a caller compares the two field by field."""
+    source = (workspace / UPGRADE / "extension-snapshots.bicep").read_text(encoding="utf-8").replace("\r\n", "\n")
+    body = source.split("func aioExtensionSnapshot(", 1)[1].split("\n}\n", 1)[0]
+    before = set(re.findall(r"^  (\w+):", body, re.MULTILINE))
+    after = _compiled(workspace / TestWriter.TEMPLATE)["outputs"]["aioPostUpdate"]["value"]
+    assert before and set(after) == before, sorted(before ^ set(after))
+
+
 class TestOldestSource:
     """aio-upgrade starts at AIO 1.2. A GA source older than that needs the one time migrations that the
     AIO CLI runs, so it is refused for every target, a settled rerun at its own version included."""

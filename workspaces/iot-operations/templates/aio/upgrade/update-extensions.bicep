@@ -343,6 +343,7 @@ output aioPostUpdate object = {
   version: aioExtensionUpdate.properties.?version ?? ''
   currentVersion: aioExtensionUpdate.properties.?currentVersion ?? ''
   releaseTrain: aioExtensionUpdate.properties.?releaseTrain ?? ''
+  provisioningState: aioExtensionUpdate.properties.?provisioningState ?? ''
   configurationSettings: aioExtensionUpdate.properties.?configurationSettings ?? {}
   identity: aioExtensionUpdate.?identity ?? { type: 'None' }
   releaseNamespace: aioExtensionUpdate.properties.?scope.?cluster.?releaseNamespace ?? 'azure-iot-operations'

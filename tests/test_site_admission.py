@@ -141,7 +141,11 @@ def test_a_templated_parameter_name_is_refused_where_the_content_lists_settings(
     pytest.param({"broker": {"other": {TEMPLATED: True}}}, [], id="below the listed mapping"),
 ])
 def test_a_templated_parameter_name_is_refused_only_on_the_way_to_a_setting(root, parameters, codes):
-    _interface(root, {"parameters.broker.skip": False})
+    # Only a nested setting, so a mapping above it is checked for its own sake.
+    _write(root / "contracts" / "content-interface.yaml", {
+        "apiVersion": "siteops/v1", "kind": "ContentInterface",
+        "features": [{"name": FEATURE, "sitePaths": {"parameters.broker.skip": False}}],
+    })
     _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "roleSkip": "skip"},
                                                   parameters=parameters, requiredFeatures=[FEATURE]))
     assert _codes(_validate(root)) == codes

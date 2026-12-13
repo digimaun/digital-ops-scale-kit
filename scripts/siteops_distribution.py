@@ -59,6 +59,9 @@ _UV_CREATORS = {
     "0.13.14": {},
 }
 _UV_STARTUP_NAMES = {name for files in _UV_CREATORS.values() for name in files}
+# The modules that a creator's startup files import, which a package, extension module or bytecode of
+# the same name would replace.
+_UV_STARTUP_MODULES = {name.split(".", 1)[0] for name in _UV_STARTUP_NAMES if name.endswith(".py")}
 _RESERVED_WINDOWS_NAMES = {
     "CON",
     "PRN",
@@ -590,9 +593,13 @@ def _uv_matches_selection(environment: Path, bundle: Path, manifest: BundleManif
     for path in packages.iterdir():
         # Each uv writes only its own startup files. Any other .pth file runs at Python startup, and so
         # does a sitecustomize or usercustomize module as source, bytecode, package or extension module.
+        # Another form of a module that a creator's .pth file imports would run in place of its file.
+        module = path.name.split(".", 1)[0]
         if (
-            path.name not in hooks and (path.suffix == ".pth" or path.name in _UV_STARTUP_NAMES)
-            or path.name.split(".", 1)[0] in {"sitecustomize", "usercustomize"}
+            path.name not in hooks and (
+                path.suffix == ".pth" or path.name in _UV_STARTUP_NAMES or module in _UV_STARTUP_MODULES
+            )
+            or module in {"sitecustomize", "usercustomize"}
         ):
             raise InstallationError(_UNRECOGNIZED_STARTUP, exit_code=4)
     for name, digest in hooks.items():

@@ -745,6 +745,7 @@ def _synthetic_tool(tools, *, home, wheel, creator="0.13.14", startup=None, conf
         json.dumps({"url": Path(wheel).absolute().as_uri()}), encoding="utf-8",
     )
     for name, content in (startup or {}).items():
+        (_packages(tool) / name).parent.mkdir(parents=True, exist_ok=True)
         (_packages(tool) / name).write_bytes(content)
     return tool
 
@@ -822,6 +823,39 @@ def test_helper_refuses_an_unknown_creator_before_uv(bundle, synthetic_state, cr
             assert str(refused.value) == distribution._UNRECOGNIZED_CREATOR
         else:
             assert not isinstance(refused.value, distribution.InstallationError)
+    assert synthetic_state.calls == []
+
+
+@pytest.mark.parametrize("planted", [
+    pytest.param("_virtualenv/__init__.py", id="package"),
+    pytest.param("_virtualenv.cp314-win_amd64.pyd", id="windows-extension"),
+    pytest.param("_virtualenv.cpython-314-x86_64-linux-gnu.so", id="linux-extension"),
+    pytest.param("_virtualenv.abi3.so", id="stable-abi"),
+    pytest.param("_virtualenv.pyc", id="bytecode"),
+    pytest.param("_virtualenv.pyw", id="windows-source"),
+])
+@pytest.mark.parametrize("creator", ["0.12.20", "0.13.14"])
+def test_helper_refuses_another_form_of_the_module_that_startup_imports(
+    bundle, synthetic_state, monkeypatch, creator, planted,
+):
+    # uv 0.12.20's _virtualenv.pth imports _virtualenv at startup, and a package, extension module or bytecode of
+    # that name would run in place of the creator's own file.
+    root, manifest, _ = bundle
+    module = b"# a stand-in for the creator's module\n"
+    monkeypatch.setitem(distribution._UV_CREATORS["0.12.20"], "_virtualenv.py", hashlib.sha256(module).hexdigest())
+    startup = {"_virtualenv.pth": _PTH_0_12_20, "_virtualenv.py": module} if creator == "0.12.20" else {}
+    tool = _synthetic_tool(
+        synthetic_state.tools, home=synthetic_state.selected, wheel=synthetic_state.wheel,
+        creator=creator, startup=startup,
+    )
+    assert distribution._uv_matches_selection(tool, root, manifest) is True
+    target = _packages(tool) / planted
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"")
+    for replace in (False, True):
+        with pytest.raises(distribution.InstallationError, match="Python startup files that its uv release does not write") as refused:
+            _install(bundle, synthetic_state.state, replace=replace)
+        assert refused.value.exit_code == 4
     assert synthetic_state.calls == []
 
 

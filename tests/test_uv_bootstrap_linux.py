@@ -35,6 +35,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.sh"
 HARNESS = ROOT / "tests" / "fixtures" / "bootstrap-harness.sh"
 HELPER = ROOT / "scripts" / "siteops_distribution.py"
+# The helper that v1.0.0b7 published, which takes only three installation values and checks only tools that uv
+# 0.12.20 builds, and the CPython releases that its bundles carried wheels for.
+EARLIER_HELPER = ROOT / "tests" / "fixtures" / "compatibility" / "v1.0.0b7" / "siteops-install.py"
+EARLIER_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
 linux_only = pytest.mark.skipif(
     sys.platform != "linux",
     reason="Requires native Linux ownership and executables.",
@@ -245,6 +249,25 @@ def test_linux_existing_installation_moves_to_the_newest_patch_release(
     previous_archives,
 ):
     _harness(tmp_path, "previous", SCRIPT, published, native_inputs, **previous_archives)
+
+
+@linux_only
+def test_linux_engine_published_before_the_helper_interface_installs_with_its_own_helper(
+    tmp_path,
+    published,
+    native_inputs,
+    previous_archives,
+    bundle_factory,
+):
+    root, manifest = bundle_factory(
+        5, source_sha="e" * 40, pythons=EARLIER_PYTHONS, requires_python=">=3.10",
+        helper=EARLIER_HELPER.read_bytes().replace(b"\r\n", b"\n"),
+    )
+    earlier, _ = publish_assets(root, manifest, tmp_path / "release-5")
+    _harness(
+        tmp_path, "earlier-engine", SCRIPT, published, native_inputs, **previous_archives,
+        TEST_EARLIER_ARCHIVE=str(earlier),
+    )
 
 
 @linux_only
@@ -501,7 +524,8 @@ def test_linux_bootstrap_admits_uv_storage_and_runtime_before_execution():
 
 
 def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool = False, install: str = "ok",
-                 present: bool = False, exposed: str = "own", refusal: str = "") -> subprocess.CompletedProcess[str]:
+                 present: bool = False, exposed: str = "own", refusal: str = "",
+                 interface: int = 2) -> subprocess.CompletedProcess[str]:
     """Run the production move with a helper double, a uv double and fixture runtimes."""
     tmp_path.chmod(0o700)
     pydir = tmp_path / "python"
@@ -538,7 +562,7 @@ def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool =
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "admit_runtime_tree",
                  "runtime_patch", "install_runtime", "runtime_failure", "admit_runtime", "select_move",
                  "check_payload", "helper_failure", "quoted", "removal_command", "incomplete_tool", "tool_review",
-                 "unrecognized_tool"):
+                 "unrecognized_tool", "earlier_engine"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
@@ -570,6 +594,8 @@ repository=example/publisher
 engine_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 engine_ref=refs/heads/main
 replace="$TEST_REPLACE"
+helper_interface="$TEST_INTERFACE"
+engine_release=siteops/v1.0.0b7
 # The helper runs on the bound runtime, here a double that reports the selection status.
 python="$TEST_ROOT/selection"
 select_move
@@ -580,7 +606,7 @@ printf 'EARLIER %s\nPYTHON %s\n' "$earlier" "$python"
     return subprocess.run(
         ["bash", str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30,
         env={**os.environ, "TEST_ROOT": str(tmp_path), "TEST_BOUND": bound, "TEST_INSTALL": install,
-             "TEST_REPLACE": "true" if replace else "false"},
+             "TEST_REPLACE": "true" if replace else "false", "TEST_INTERFACE": str(interface)},
     )
 
 
@@ -650,6 +676,62 @@ def test_linux_move_waits_for_the_selection_before_any_download(tmp_path, status
     assert result.stdout.splitlines()[-1].startswith(expected.format(root=tmp_path))
     assert "Provisioning" not in result.stdout and "Moving" not in result.stdout
     assert not (tmp_path / "uv.log").exists() and not list(tmp_path.glob("ran-*"))
+
+
+@linux_only
+@pytest.mark.parametrize(("bound", "moved"), [
+    pytest.param(PREVIOUS_PYTHON, MOVED_PYTHON, id="move"),
+    pytest.param("3.10.20", MANAGED_PYTHON, id="end-of-life"),
+    pytest.param(MOVED_PYTHON, None, id="current"),
+])
+def test_linux_earlier_engine_stops_before_a_move(tmp_path, bound, moved):
+    # The helper of an engine published before v1.0.0b8 has no selection operation and cannot move a tool.
+    result = _select_move(tmp_path, bound, interface=1)
+    if moved is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines() == ["EARLIER -", f"PYTHON {tmp_path}/selection"]
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert result.stdout.splitlines()[-1] == (
+            f"FAIL: The installer of Site Ops release siteops/v1.0.0b7 cannot move the existing Site Ops installation "
+            f"from CPython {bound} to {moved}. Install a newer Site Ops release, or run '{tmp_path}/uv' tool "
+            "uninstall siteops, then run this command again."
+        )
+    assert not (tmp_path / "selection.args").exists() and not (tmp_path / "uv.log").exists()
+
+
+@pytest.mark.parametrize(("declaration", "expected"), [
+    pytest.param(None, 2, id="current"),
+    pytest.param("current-crlf", 2, id="current-crlf"),
+    pytest.param("earlier", 1, id="earlier"),
+    pytest.param("INSTALLER_INTERFACE = 3\n", 2, id="later"),
+    pytest.param("INSTALLER_INTERFACE = 1\n", 1, id="first"),
+    pytest.param("    INSTALLER_INTERFACE = 2\n", 1, id="indented"),
+])
+def test_linux_helper_interface_is_read_from_its_declaration(tmp_path, declaration, expected):
+    helper = tmp_path / "siteops-install.py"
+    current = HELPER.read_bytes().replace(b"\r\n", b"\n")
+    if declaration is None:
+        helper.write_bytes(current)
+    elif declaration == "current-crlf":
+        helper.write_bytes(current.replace(b"\n", b"\r\n"))
+    elif declaration == "earlier":
+        helper.write_bytes(EARLIER_HELPER.read_bytes())
+    else:
+        helper.write_bytes(b"import sys\n" + declaration.encode())
+    found = re.search(r"(?ms)^read_helper_interface\(\) \{.*?^\}", SCRIPT.read_text(encoding="utf-8"))
+    assert found, "The production read_helper_interface function is missing."
+    script = tmp_path / "interface.sh"
+    script.write_text(
+        "set -euo pipefail\n" + found.group(0)
+        + '\ninstaller_helper="$1"\nread_helper_interface\nprintf "INTERFACE=%s\\n" "$helper_interface"\n',
+        encoding="utf-8", newline="\n",
+    )
+    result = subprocess.run(
+        [str(required_bash()), bash_path(script), bash_path(helper)], capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [f"INTERFACE={expected}"]
 
 
 @linux_only

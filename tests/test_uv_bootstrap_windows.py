@@ -77,7 +77,8 @@ def _functions(*names):
     for name in dict.fromkeys(
         ("Read-NodeAcl", "Invoke-Tool", "Get-SystemTool", "Fail-Incomplete", "Remove-EmptyDirectory",
          "Expose-MaintenanceUv", "Require-PrivateDescendants", "Invoke-Helper", "Get-RemovalCommand",
-         "Fail-IncompleteTool", "Fail-ToolReview", "Fail-UnrecognizedTool", *names),
+         "Fail-IncompleteTool", "Fail-ToolReview", "Fail-UnrecognizedTool", "Get-UvPin", "Retain-Uv",
+         "Get-HelperInterface", "Fail-EarlierEngine", *names),
     ):
         found = re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", source)
         assert found, f"The production {name} helper is missing."
@@ -850,12 +851,12 @@ def test_windows_install_uses_the_authenticated_helper_and_native_uv():
     assert "function Select-ManagedPython(" in source
     assert "6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113" in source
     assert "36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e" in source
-    assert "Check-Payload @($mode, $archive, $bundle" in source
+    assert "Check-Payload (@($mode, $archive, $bundle" in source
     assert source.index("attestation verify") < source.index(
         "$installerHelper = Get-InstallerHelper"
     )
     assert source.index("$installerHelper = Get-InstallerHelper") < source.index(
-        "Check-Payload @($mode, $archive, $bundle"
+        "Check-Payload (@($mode, $archive, $bundle"
     )
     assert "tool uninstall siteops" in source
     assert "pipx" not in source.lower()
@@ -1810,7 +1811,10 @@ $env:UV_TOOL_DIR = $env:TEST_UNSAFE
 
 
 def _production_install_wrapper(wrapper: Path, *, pinned: str = MANAGED_PYTHON, reported: bool = False) -> Path:
-    """Write the production install block with fixture inputs, an optional earlier pin and failures on stdout."""
+    """Write the production install block with fixture inputs, an optional earlier pin and failures on stdout.
+
+    With TEST_CURL_ARCHIVE set, curl serves that uv 0.12.20 archive and records each download in TEST_CURL_LOG.
+    """
     source = SCRIPT.read_text(encoding="utf-8")
     install = source.split("    $installerHelper = Get-InstallerHelper $archive $download $engineVersion\n", 1)[
         1
@@ -1847,7 +1851,16 @@ Require-PrivateDataRoot $env:TEST_DATA
 $archive = $env:TEST_ARCHIVE
 $download = $env:TEST_DOWNLOAD
 $data = $env:TEST_DATA
-$curl = $null
+function ControlledCurl {
+    if ($args[-1] -cne 'https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-pc-windows-msvc.zip') {
+        throw 'Unexpected download target.'
+    }
+    [IO.File]::AppendAllText($env:TEST_CURL_LOG, $args[-1] + "`n")
+    Copy-Item -LiteralPath $env:TEST_CURL_ARCHIVE -Destination $args[[array]::IndexOf($args, '--output') + 1]
+    $global:LASTEXITCODE = 0
+}
+$curl = if ($env:TEST_CURL_ARCHIVE) { 'ControlledCurl' } else { $null }
+$engineRelease = 'siteops/v1.0.0b7'
 $Repository = 'example/publisher'
 $SourceCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 $SourceRef = 'refs/heads/main'
@@ -2073,6 +2086,173 @@ def test_native_move_waits_for_the_selection_and_replace(bundle_factory, tmp_pat
         [str(storage / "bin" / "siteops.exe"), "--version"], capture_output=True, text=True, timeout=30, check=True,
     )
     assert observed.stdout.strip() == f"siteops {second_manifest.version}"
+
+
+# The helper that v1.0.0b7 published, which takes only three installation values and checks only tools that uv
+# 0.12.20 builds, and the CPython releases that its bundles carried wheels for.
+EARLIER_HELPER = ROOT / "tests" / "fixtures" / "compatibility" / "v1.0.0b7" / "siteops-install.py"
+EARLIER_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
+
+
+def _previous_uv_archive() -> Path:
+    selected = os.environ.get("SITEOPS_TEST_UV_PREVIOUS_ARCHIVE")
+    archive = Path(selected) if selected else None
+    if (archive is None or not archive.is_file() or archive.stat().st_size != 18039150
+            or hashlib.sha256(archive.read_bytes()).hexdigest()
+            != "95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06"):
+        if os.environ.get("CI") or os.environ.get("SITEOPS_REQUIRE_WINDOWS_UV") == "1":
+            pytest.fail("The uv 0.12.20 archive fixture is unavailable.")
+        pytest.skip("The uv 0.12.20 archive fixture is not installed on this host.")
+    return archive
+
+
+def _earlier_archive(bundle_factory, destination: Path) -> tuple[Path, object]:
+    root, manifest = bundle_factory(
+        5, pythons=EARLIER_PYTHONS, requires_python=">=3.10",
+        helper=EARLIER_HELPER.read_bytes().replace(b"\r\n", b"\n"),
+    )
+    return publish_assets(root, manifest, destination)[0], manifest
+
+
+def test_native_earlier_engine_installs_with_its_own_helper_and_uv(bundle_factory, tmp_path):
+    executable, _ = _native_fixture()
+    previous = _previous_uv_archive()
+    managed = _managed_fixture()
+    archive, manifest = _earlier_archive(bundle_factory, tmp_path / "earlier")
+    wrapper = _production_install_wrapper(tmp_path / "earlier.ps1", reported=True)
+    data, storage, downloads = tmp_path / "siteops", tmp_path / "uv", tmp_path / "curl.log"
+    settings = dict(
+        TEST_UV=executable, TEST_ARCHIVE=archive, TEST_DATA=data, UV_PYTHON_INSTALL_DIR=managed,
+        UV_TOOL_DIR=storage / "tools", UV_TOOL_BIN_DIR=storage / "bin", TEST_REPLACE="",
+        TEST_CURL_ARCHIVE=previous, TEST_CURL_LOG=downloads,
+    )
+    first = _run(wrapper, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "PRODUCTION_INSTALL_ACCEPTED" in first.stdout
+    tool = storage / "tools" / "siteops"
+    # The earlier helper ran uv 0.12.20, which wrote its startup files, and checked the tool it built.
+    assert _creator(tool) == (["uv = 0.12.20"], ["_virtualenv.pth", "_virtualenv.py"])
+    assert _runtime_binding(tool) == (MANAGED_PYTHON, managed / MANAGED_KEY)
+    assert downloads.read_text(encoding="utf-8").splitlines() == [
+        "https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-pc-windows-msvc.zip",
+    ]
+    assert sorted(path.name for path in (data / "tools" / "uv" / "0.12.20").iterdir()) == ["uv-windows.zip", "uv.exe"]
+    assert not list((data / "bundles").glob("bundle-staging-*"))
+    observed = subprocess.run(
+        [str(storage / "bin" / "siteops.exe"), "--version"], capture_output=True, text=True, timeout=30, check=True,
+    )
+    assert observed.stdout.strip() == f"siteops {manifest.version}"
+    configuration = tool / "pyvenv.cfg"
+    before = (configuration.read_bytes(), configuration.stat().st_mtime_ns)
+    repeated = _run(wrapper, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-repeat")
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert (configuration.read_bytes(), configuration.stat().st_mtime_ns) == before
+    assert len(downloads.read_text(encoding="utf-8").splitlines()) == 1
+
+
+@pytest.mark.parametrize("existing", ["other-uv", "move"])
+def test_native_earlier_engine_stops_before_it_changes_a_tool_it_cannot_check_or_move(
+    bundle_factory, tmp_path, existing,
+):
+    executable, _ = _native_fixture()
+    previous = _previous_uv_archive()
+    managed = _managed_fixture(PREVIOUS_KEY, MOVED_KEY)
+    archive, _ = _earlier_archive(bundle_factory, tmp_path / "earlier")
+    root, manifest = bundle_factory(1)
+    current, _ = publish_assets(root, manifest, tmp_path / "current")
+    wrapper = _production_install_wrapper(tmp_path / "install.ps1", reported=True)
+    data, storage, downloads = tmp_path / "siteops", tmp_path / "existing", tmp_path / "curl.log"
+    settings = dict(
+        TEST_UV=executable, TEST_DATA=data, UV_PYTHON_INSTALL_DIR=managed,
+        UV_TOOL_DIR=storage / "tools", UV_TOOL_BIN_DIR=storage / "bin", TEST_REPLACE="1",
+        TEST_CURL_ARCHIVE=previous, TEST_CURL_LOG=downloads,
+    )
+    if existing == "move":
+        tool = _seed_previous_installation(current, storage, managed, data)
+        problem = f"move the existing Site Ops installation from CPython {PREVIOUS_PYTHON} to {MOVED_PYTHON}"
+    else:
+        installed = _run(wrapper, tmp_path, **settings, TEST_ARCHIVE=current, TEST_DOWNLOAD=tmp_path / "download-current")
+        assert installed.returncode == 0, installed.stdout + installed.stderr
+        tool = storage / "tools" / "siteops"
+        assert _creator(tool) == (["uv = 0.13.14"], [])
+        problem = "check an existing Site Ops tool that a uv release other than 0.12.20 built"
+    configuration = (tool / "pyvenv.cfg").read_bytes()
+    refused = _run(wrapper, tmp_path, **settings, TEST_ARCHIVE=archive, TEST_DOWNLOAD=tmp_path / "download-earlier")
+    assert refused.returncode != 0
+    output = " ".join(refused.stdout.split())
+    assert (
+        f"FAIL: The installer of Site Ops release siteops/v1.0.0b7 cannot {problem}. Install a newer Site Ops release, "
+        "or run & {"
+    ) in output, output
+    assert "Provisioning" not in output and "Moving" not in output
+    assert (tool / "pyvenv.cfg").read_bytes() == configuration
+    # The refusal comes before uv 0.12.20 is downloaded for the earlier helper.
+    assert not downloads.exists()
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_native_earlier_engine_uv_is_pinned_and_retained(tmp_path, tamper):
+    previous = _previous_uv_archive()
+    wrapper = tmp_path / "retain.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot", "Ensure-UvStorage", "Require-PrivateExecutablePath",
+                   "Assert-UvArchive", "Assert-PinnedUv")
+        + """
+function Stage([string]$message) { }
+function ControlledCurl {
+    if ($args[-1] -cne 'https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-pc-windows-msvc.zip') {
+        throw 'Unexpected download target.'
+    }
+    $index = [array]::IndexOf($args, '--max-filesize')
+    if ($args[$index + 1] -ne 18039150) { throw 'The download is not bounded by the pinned size.' }
+    Copy-Item -LiteralPath $env:TEST_ARCHIVE -Destination $args[[array]::IndexOf($args, '--output') + 1]
+    if ($env:TEST_TAMPER) { [IO.File]::AppendAllText($args[[array]::IndexOf($args, '--output') + 1], 'x') }
+    $global:LASTEXITCODE = 0
+}
+$data = Join-Path $env:TEST_HOME 'siteops'
+Require-PrivateDataRoot $data
+foreach ($run in @('first', 'second')) {
+    $download = Join-Path $env:TEST_HOME $run
+    Require-PrivateDataRoot $download
+    $uv = Retain-Uv $data $download 'ControlledCurl' '0.12.20'
+    Assert-PinnedUv $uv (Split-Path -Parent $uv) '0.12.20'
+    "RETAINED $uv"
+    # The retained copy is reused without another download.
+    function ControlledCurl { throw 'The retained uv was downloaded again.' }
+}
+""",
+        encoding="utf-8",
+    )
+    result = _run(wrapper, tmp_path, TEST_HOME=tmp_path, TEST_ARCHIVE=previous, TEST_TAMPER="1" if tamper else "")
+    assert (result.returncode == 0) is (not tamper), result.stdout + result.stderr
+    if tamper:
+        assert "native uv archive differs" in result.stderr
+        assert not (tmp_path / "siteops" / "tools" / "uv" / "0.12.20").exists()
+    else:
+        retained = tmp_path / "siteops" / "tools" / "uv" / "0.12.20" / "uv.exe"
+        assert result.stdout.splitlines() == [f"RETAINED {retained}"] * 2
+
+
+@pytest.mark.parametrize(("declaration", "expected"), [
+    pytest.param(None, 2, id="current"),
+    pytest.param("earlier", 1, id="earlier"),
+    pytest.param("INSTALLER_INTERFACE = 3\n", 2, id="later"),
+    pytest.param("INSTALLER_INTERFACE = 1\n", 1, id="first"),
+    pytest.param("    INSTALLER_INTERFACE = 2\n", 1, id="indented"),
+])
+def test_native_helper_interface_is_read_from_its_declaration(tmp_path, declaration, expected):
+    helper = tmp_path / "siteops-install.py"
+    if declaration is None:
+        helper.write_bytes((ROOT / "scripts" / "siteops_distribution.py").read_bytes())
+    elif declaration == "earlier":
+        helper.write_bytes(EARLIER_HELPER.read_bytes())
+    else:
+        helper.write_text("import sys\n" + declaration, encoding="utf-8")
+    wrapper = tmp_path / "interface.ps1"
+    wrapper.write_text(_functions() + "\n\"INTERFACE=$(Get-HelperInterface $env:TEST_HELPER)\"\n", encoding="utf-8")
+    result = _run(wrapper, tmp_path, TEST_HELPER=helper)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [f"INTERFACE={expected}"]
 
 
 def test_native_rerun_moves_an_end_of_life_installation_to_the_pinned_runtime(bundle_factory, tmp_path):
@@ -2358,6 +2538,7 @@ $Replace = $true
 $archive = 'unused'
 $bundle = 'unused'
 $bundleStaging = 'bundle-staging-run'
+$helperInterface = 2
 $Repository = 'example/publisher'
 $engineCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 $engineRef = 'refs/heads/main'

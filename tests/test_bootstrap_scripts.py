@@ -755,11 +755,12 @@ def test_windows_bootstrap_creates_bundle_staging_as_user_before_helper_extracti
     powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
     lines = [line.strip() for line in powershell.splitlines()]
     declared = lines.index("$bundle = Join-Path $root $bundleId")
-    helper = next(index for index, line in enumerate(lines) if line.startswith("$installed = Check-Payload @("))
+    helper = next(index for index, line in enumerate(lines) if line.startswith("$installed = Check-Payload (@("))
     # The helper would otherwise create the bundle with the elevated token's default owner. It extracts a
-    # missing bundle into this staging, and never creates or moves the bundle directory itself.
+    # missing bundle into this staging, and never creates or moves the bundle directory itself. An earlier
+    # engine's helper takes neither the staging nor the earlier runtime.
     assert "Require-PrivateDataRoot $bundleStaging" in lines[declared + 1:helper]
-    assert lines[helper + 1].endswith("$earlier, $bundleStaging)")
+    assert lines[helper - 1] == "if ($helperInterface -gt 1) { $values += @($earlier, $bundleStaging) }"
     confirm = powershell.split("function Confirm-Selection(", 1)[1].split("\n}\n", 1)[0]
     assert "$Tools,\n        $bundleStaging)" in confirm
 
@@ -776,7 +777,7 @@ def test_windows_bootstrap_checks_managed_executables_before_running_them():
     flow = powershell.split("    $uv = Select-Uv $data $download $curl\n", 1)[1]
     steps = [
         "$bound = Select-BoundRuntime", "Require-PrivateRuntimeTree $toolHome $toolDirectory",
-        "Confirm-Selection $bound.Python", "$python = Select-ManagedPython", "$installed = Check-Payload @($mode",
+        "Confirm-Selection $bound.Python", "$python = Select-ManagedPython", "$installed = Check-Payload (@($mode",
     ]
     assert [flow.index(step) for step in steps] == sorted(flow.index(step) for step in steps)
     assert "Join-Path $toolHome 'Scripts\\siteops.exe'" in powershell
@@ -787,7 +788,7 @@ def test_windows_bootstrap_checks_managed_executables_before_running_them():
         powershell.index("& $expectedCommand --version")
     )
     # The installed tool is walked again after the helper and before its command runs.
-    installed = flow.index("$installed = Check-Payload @($mode")
+    installed = flow.index("$installed = Check-Payload (@($mode")
     assert installed < flow.index("Require-PrivateRuntimeTree $toolHome $toolDirectory", installed) < flow.index(
         "& $expectedCommand --version",
     )
@@ -1392,7 +1393,7 @@ def test_existing_siteops_build_is_rejected_before_any_shared_backend_change():
     assert "mode=replace" in bash and 'check_payload "$mode" "$archive" "$bundle"' in bash
     assert '2) fail "Another Site Ops selection is installed. Use --replace after review." ;;' in bash
     assert "$mode = if ($Replace) { 'replace' } else { 'install' }" in powershell
-    assert "Check-Payload @($mode, $archive, $bundle" in powershell
+    assert "Check-Payload (@($mode, $archive, $bundle" in powershell
     assert '"$siteops" --version' in bash and "siteops.exe" in powershell
 
 
@@ -1519,7 +1520,7 @@ def test_both_scripts_keep_the_azure_and_source_boundaries_explicit():
         if script is bash:
             assert script.index("attestation verify") < script.index('check_payload "$mode"')
         else:
-            assert script.index("attestation verify") < script.index("Check-Payload @($mode")
+            assert script.index("attestation verify") < script.index("Check-Payload (@($mode")
 
 
 def test_bootstrap_preview_keeps_source_names_private_in_redacted_output():
@@ -1831,6 +1832,11 @@ def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
         "has Python startup files that its uv release does not write",
         "uses a runtime that is not an available uv-managed Python", "uses a runtime other than the selected one",
         " was built by a uv release that this installer does not recognize. Run ",
+        "The installer of Site Ops release ", ". Install a newer Site Ops release, or run ",
+        "check an existing Site Ops tool that a uv release other than 0.12.20 built",
+        "move the existing Site Ops installation from CPython ",
+        "Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python. The installer of an "
+        "engine published before v1.0.0b8 runs checksum-pinned uv 0.12.20.",
         "has a runtime configuration that this installer cannot read safely",
         "Retained files: install-downloads, engine-references, bundles and tools in ", ", reused by the next run.",
         "To remove Site Ops, run: ",

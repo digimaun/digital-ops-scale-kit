@@ -38,6 +38,10 @@ end_of_life_version=3.10.21
 legacy=(--release siteops/v1.0.0b0 --source-commit "$(printf 'c%.0s' {1..40})" --yes)
 first=(--release siteops/v1.0.0b1 --source-commit "$(printf 'a%.0s' {1..40})" --yes)
 second=(--release siteops/v1.0.0b2 --source-commit "$(printf 'b%.0s' {1..40})" --yes)
+# An engine published before v1.0.0b8, whose archive carries the helper of v1.0.0b7.
+earlier=(--release siteops/v0.9.0 --source-commit "$(printf 'e%.0s' {1..40})" --yes)
+earlier_version=1.0.0b1+build.5.1.geeeeeeeeeeee
+previous_uv_url=https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-unknown-linux-gnu.tar.gz
 first_version=1.0.0b1+build.1.1.gaaaaaaaaaaaa
 second_version=1.0.0b1+build.2.1.gbbbbbbbbbbbb
 
@@ -106,6 +110,9 @@ case "$target" in
     [[ -f "${TEST_LEGACY_ARCHIVE:-}" ]] || exit 22
     cp -- "$TEST_LEGACY_ARCHIVE" "$output" ;;
   "$release/siteops%2Fv1.2.3/siteops-install.zip") cp -- "$TEST_REFERENCED_ARCHIVE" "$output" ;;
+  "$release/siteops%2Fv0.9.0/siteops-install.zip")
+    [[ -f "${TEST_EARLIER_ARCHIVE:-}" ]] || exit 22
+    cp -- "$TEST_EARLIER_ARCHIVE" "$output" ;;
   "$release/v1.0.0b7/siteops-install.zip") cp -- "$TEST_BUNDLE_ARCHIVE" "$output" ;;
   "$release/v1.0.0b"[78]/siteops-engine.json)
     [[ "${TEST_NO_REFERENCE:-0}" == 0 ]] || exit 22
@@ -114,7 +121,7 @@ case "$target" in
     printf 'opaque reference proof\n' > "$output" ;;
   "$release/siteops%2Fv1.2.3/siteops-install.zip.attestation.jsonl"|"$release/v1.0.0b7/siteops-install.zip.attestation.jsonl")
     printf 'opaque proof\n' > "$output" ;;
-  "$release/siteops%2Fv1.0.0b"[012]/siteops-install.zip.attestation.jsonl)
+  "$release/siteops%2Fv1.0.0b"[012]/siteops-install.zip.attestation.jsonl|"$release/siteops%2Fv0.9.0/siteops-install.zip.attestation.jsonl")
     printf 'opaque proof\n' > "$output" ;;
   https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz)
     cp -- "$TEST_UV_ARCHIVE" "$output"
@@ -256,7 +263,7 @@ run_bootstrap() {
     SSL_CERT_FILE="$tls/ca.pem" UV_PYTHON_INSTALL_MIRROR="$mirror_url" \
     PYTHONPATH="$root/inject" TEST_LOGS="$logs" TEST_SITEOPS_LOG="$logs/siteops" \
     TEST_BUNDLE_ARCHIVE="$TEST_BUNDLE_ARCHIVE" TEST_REPLACEMENT_ARCHIVE="$TEST_REPLACEMENT_ARCHIVE" \
-    TEST_LEGACY_ARCHIVE="${TEST_LEGACY_ARCHIVE:-}" \
+    TEST_LEGACY_ARCHIVE="${TEST_LEGACY_ARCHIVE:-}" TEST_EARLIER_ARCHIVE="${TEST_EARLIER_ARCHIVE:-}" \
     TEST_REFERENCED_ARCHIVE="${TEST_REFERENCED_ARCHIVE:-}" TEST_REFERENCE_ROOT="$reference_root" \
     TEST_REFERENCE_VERIFY="${reference_verify:-true}" TEST_NO_REFERENCE="${no_reference:-0}" \
     TEST_UV_ARCHIVE="$TEST_UV_ARCHIVE" TEST_PREVIOUS_UV_ARCHIVE="${TEST_PREVIOUS_UV_ARCHIVE:-}" \
@@ -841,7 +848,7 @@ emulate_previous_bootstrap() {
     -e "s/7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595/6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f/" \
     "$bootstrap" > "$output"
   grep -qxF "  local pinned=$pinned" "$output" &&
-    [[ "$(grep -c "$previous_uv_sha\|50437584\|19827214\|6590717592ace991" "$output")" == 5 ]] &&
+    [[ "$(grep -c "$previous_uv_sha\|50437584\|19827214\|6590717592ace991" "$output")" == 4 ]] &&
     ! grep -q "0\.13\.14\|$uv_sha\|39917176\|17687260\|7102a7a8" "$output" ||
     die "The previous bootstrap could not be emulated."
 }
@@ -957,6 +964,75 @@ scenario_end_of_life() {
     die "A rerun did not move the end-of-life installation to the pinned runtime."
   [[ -x "$pydir/cpython-$end_of_life_version-linux-x86_64-gnu/bin/python${end_of_life_version%.*}" ]] ||
     die "The move removed the earlier runtime."
+}
+# An engine published before v1.0.0b8 installs with the helper of its own release, which takes three
+# installation values and checks only the tools that uv 0.12.20 builds. Such a helper cannot check a
+# tool that another uv built or move a tool to another runtime, so the bootstrap stops before it
+# changes either.
+scenario_earlier_engine() {
+  local configuration mirrored message
+  [[ -f "${TEST_EARLIER_ARCHIVE:-}" && -f "${TEST_PREVIOUS_UV_ARCHIVE:-}" &&
+     -f "${TEST_PREVIOUS_PYTHON_ARCHIVE:-}" ]] ||
+    die "The earlier engine bundle, the previous uv and the previous runtime archive are required."
+  "$real_python" -I - "$TEST_EARLIER_ARCHIVE" <<'PY' || die "The earlier engine bundle must carry a helper without an interface."
+import re
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    helper = archive.read("siteops-install.py").decode()
+if re.search(r"(?m)^INSTALLER_INTERFACE = ", helper) or '"install": 3, "replace": 3' not in helper:
+    raise SystemExit(1)
+PY
+  message="The installer of Site Ops release siteops/v0.9.0 cannot"
+
+  fresh_home earlier
+  succeeds earlier-install "${earlier[@]}"
+  grep -qxF "Site Ops installation: Downloading uv 0.12.20 for the pinned uv copy." "$logs/earlier-install.out" &&
+    [[ "$(grep -cxF "$previous_uv_url" "$logs/curl")" == 1 ]] &&
+    binding "$python_version" && grep -qxF "uv = 0.12.20" "$tools/siteops/pyvenv.cfg" &&
+    [[ -f "$tools/siteops/lib/python$python_minor/site-packages/_virtualenv.pth" &&
+       "$(sha256sum < "$data/tools/uv/0.12.20/uv" | cut -d ' ' -f 1)" == "$previous_uv_sha" &&
+       "$(sha256sum < "$bin/uv" | cut -d ' ' -f 1)" == "$uv_sha" &&
+       "$(installed_version "$bin")" == "siteops $earlier_version" ]] ||
+    die "The earlier engine did not install with its own helper and uv 0.12.20."
+  configuration="$(sha256sum < "$tools/siteops/pyvenv.cfg")"
+  succeeds earlier-repeat "${earlier[@]}"
+  [[ "$(grep -cxF "$previous_uv_url" "$logs/curl")" == 1 &&
+     "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" ]] ||
+    die "A repeat of the earlier engine downloaded uv again or changed the tool."
+  # The removal command that the run printed, with the maintenance uv 0.13.14, removes that tool.
+  uninstall earlier-uninstall
+  [[ ! -e "$tools/siteops" && ! -e "$bin/siteops" && ! -L "$bin/siteops" ]] ||
+    die "The maintenance uv did not remove the earlier engine's tool."
+
+  # A tool that uv 0.13.14 built stays unchanged, even with --replace.
+  fresh_home earlier-other-uv
+  succeeds earlier-current "${first[@]}"
+  configuration="$(sha256sum < "$tools/siteops/pyvenv.cfg")"
+  refuses earlier-other-uv \
+    "$message check an existing Site Ops tool that a uv release other than 0.12.20 built. Install a newer Site Ops release, or run '$data/tools/uv/0.13.14/uv' tool uninstall siteops, then run this command again." \
+    "${earlier[@]}" --replace
+  [[ "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" &&
+     "$(installed_version "$bin")" == "siteops $first_version" ]] ||
+    die "The earlier engine changed a tool that another uv built."
+
+  # An installation that a newer patch release would move stays on its runtime.
+  cp -- "$TEST_PREVIOUS_PYTHON_ARCHIVE" \
+    "$root/mirror/20260924/cpython-$previous_version+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+  emulate_previous_bootstrap "$previous_version" "$root/previous-bootstrap.sh"
+  fresh_home earlier-move
+  bootstrap="$root/previous-bootstrap.sh" succeeds earlier-previous "${first[@]}"
+  binding "$previous_version" && grep -qxF "uv = 0.12.20" "$tools/siteops/pyvenv.cfg" ||
+    die "The previous bootstrap did not install on its own uv and runtime."
+  configuration="$(sha256sum < "$tools/siteops/pyvenv.cfg")"
+  mirrored="$(count "$logs/mirror")"
+  refuses earlier-move \
+    "$message move the existing Site Ops installation from CPython $previous_version to $moved_version. Install a newer Site Ops release, or run '$data/tools/uv/0.13.14/uv' tool uninstall siteops, then run this command again." \
+    "${earlier[@]}" --replace
+  ! grep -qF "Provisioning" "$logs/earlier-move.out" &&
+    [[ "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" && "$(count "$logs/mirror")" == "$mirrored" ]] ||
+    die "The earlier engine moved or provisioned a runtime."
 }
 # A refused runtime download names its cause. The pinned uv carries the runtime's digest, so
 # a mirror cannot substitute other bytes.
@@ -1110,6 +1186,7 @@ case "$scenario" in
     "scenario_$scenario" ;;
   legacy-partial) scenario_legacy_partial ;;
   end-of-life) scenario_end_of_life ;;
+  earlier-engine) scenario_earlier_engine ;;
   *) die "Unknown scenario $scenario." ;;
 esac
 [[ ! -s "$logs/rejected" ]] || { cat "$logs/rejected" >&2; die "An unexpected tool call was made."; }

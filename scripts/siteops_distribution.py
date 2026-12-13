@@ -30,6 +30,11 @@ _KIND = "SiteOpsBundle"
 _PACKAGE_NAME = "siteops"
 _MANIFEST_NAME = "bundle.json"
 INSTALLER_NAME = "siteops-install.py"
+# The bootstraps read this line to learn which calls the helper takes. Interface 2 adds the selection
+# operation, the earlier runtime and the bundle staging directory. A helper without the line, from an
+# engine published before v1.0.0b8, takes only three installation values and checks only tools that
+# uv 0.12.20 builds. A later helper keeps taking the calls of every earlier interface.
+INSTALLER_INTERFACE = 2
 _MAX_MANIFEST_BYTES = 1024 * 1024
 _MAX_PATH_LENGTH = 512
 _MAX_STRING_LENGTH = 1024

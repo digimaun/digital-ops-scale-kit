@@ -1091,6 +1091,46 @@ def test_helper_reports_an_incomplete_tool_with_the_uninstall_remedy(
         assert len(calls) == 1
 
 
+# The helper that v1.0.0b7 published, unchanged, and the CPython releases that its bundles carried wheels for.
+EARLIER_HELPER = SCRIPTS.parent / "tests" / "fixtures" / "compatibility" / "v1.0.0b7" / "siteops-install.py"
+EARLIER_HELPER_SHA256 = "e792f27f999acb074fd845c7f6849a527373e0d61ae5230c22a751b8016d5f73"
+EARLIER_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
+
+
+def test_helper_declares_its_interface_for_the_bootstraps():
+    source = (SCRIPTS / "siteops_distribution.py").read_text(encoding="utf-8")
+    assert re.findall(r"(?m)^INSTALLER_INTERFACE = ([0-9]+)$", source) == ["2"]
+    assert distribution.INSTALLER_INTERFACE == 2
+    earlier = EARLIER_HELPER.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(earlier).hexdigest() == EARLIER_HELPER_SHA256
+    assert not re.search(rb"(?m)^INSTALLER_INTERFACE", earlier)
+
+
+def test_earlier_helper_takes_only_its_own_calls(bundle_factory, tmp_path):
+    # An engine published before v1.0.0b8 carries this helper, so the bootstraps call it with its own interface.
+    earlier = EARLIER_HELPER.read_bytes().replace(b"\r\n", b"\n")
+    root, manifest = bundle_factory(5, pythons=EARLIER_PYTHONS, requires_python=">=3.10", helper=earlier)
+    archive, _ = publish_assets(root, manifest, tmp_path / "earlier")
+    helper = tmp_path / "siteops-install.py"
+    helper.write_bytes(earlier)
+
+    def run(*values):
+        return subprocess.run(
+            [sys.executable, "-I", "-S", "-B", str(helper), values[0], str(archive), str(tmp_path / "bundle"),
+             manifest.repository, manifest.source_sha, manifest.source_ref, *values[1:]],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+
+    admitted = run("admit")
+    assert admitted.returncode == 0, admitted.stdout + admitted.stderr
+    assert json.loads(admitted.stdout)["version"] == manifest.version
+    storage = [str(tmp_path / name) for name in ("uv", "tools", "bin")]
+    for refused in (("selection", str(tmp_path / "tools")), ("install", *storage, "-"), ("replace", *storage, "-")):
+        result = run(*refused)
+        assert result.returncode == 1
+        assert "failed validation" in result.stderr
+
+
 def test_helper_parses_with_python_3_10_grammar():
     # The selection check runs on the runtime a tool is bound to, which can still be CPython 3.10.
     source = (SCRIPTS / "siteops_distribution.py").read_text(encoding="utf-8")

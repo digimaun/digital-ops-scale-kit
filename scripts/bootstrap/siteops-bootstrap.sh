@@ -92,6 +92,23 @@ tool_review() {
 unrecognized_tool() {
   fail "The Site Ops tool in $tools/siteops was built by a uv release that this installer does not recognize. Run $(removal_command), then run this command again."
 }
+# The helper of an engine published before v1.0.0b8 checks only a tool that uv 0.12.20 built and
+# cannot move a tool to another runtime, so such an installation stops before it changes.
+earlier_engine() {
+  fail "The installer of Site Ops release $engine_release cannot $1. Install a newer Site Ops release, or run $(removal_command), then run this command again."
+}
+# A helper declares the newest call interface that it takes, and takes every earlier one. A helper
+# without the declaration takes only three installation values.
+read_helper_interface() {
+  local line
+  helper_interface=1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "${line%$'\r'}" =~ ^INSTALLER_INTERFACE\ =\ ([0-9]{1,3})$ ]]; then
+      (( 10#${BASH_REMATCH[1]} < 2 )) || helper_interface=2
+      return 0
+    fi
+  done < "$installer_helper"
+}
 
 # A user private group (pam_umask with USERGROUPS_ENAB) holds only this user,
 # so its write access adds no other writer. Debian's OpenSSH and zsh's
@@ -234,9 +251,24 @@ publish_retained() {
   assembly="$(mktemp -d "$staging/retain.XXXXXXXXXX")" && mv -- "$@" "$assembly/" &&
     mv -T -- "$assembly" "$target"
 }
+# The pinned uv that this bootstrap runs. The installer helper of an engine published before v1.0.0b8
+# checks only tools that uv 0.12.20 builds, so that helper runs uv 0.12.20.
+uv_version=0.13.14
+# The archive size and SHA-256, then the executable size and SHA-256, of each pinned uv release.
+uv_pin() {
+  case "$1" in
+    0.13.14) pin=(17687260 7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595
+                  39917176 aa35db9db8270dfef02f15dd2d48fe54cfae0330e0ce96c1b20176fb8fcf5ad0) ;;
+    0.12.20) pin=(19827214 6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f
+                  50437584 b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246) ;;
+    *) return 1 ;;
+  esac
+}
 pinned_uv() {
-  [[ "$(stat -c %s -- "$1")" == 39917176 &&
-     "$(sha256sum < "$1" | cut -d ' ' -f 1)" == aa35db9db8270dfef02f15dd2d48fe54cfae0330e0ce96c1b20176fb8fcf5ad0 ]]
+  local -a pin
+  uv_pin "${2:-$uv_version}" &&
+    [[ "$(stat -c %s -- "$1")" == "${pin[2]}" &&
+       "$(sha256sum < "$1" | cut -d ' ' -f 1)" == "${pin[3]}" ]]
 }
 run_uv() {
   env "${uv_unset[@]}" UV_CACHE_DIR="$staging/uv-cache" \
@@ -261,31 +293,42 @@ select_uv() {
     fi
     stage "Keep: the other uv installation unchanged. Use the pinned uv copy."
   fi
+  retain_uv "$uv_version"
+  uv="$retained"
+}
+# Keep a pinned uv release in private storage, downloading it only when it is missing, and set
+# retained to its executable.
+retain_uv() {
+  local version="$1" tooling cached
+  local -a pin
+  uv_pin "$version" || fail "The uv release $version has no pin."
   admit_directory "$data/tools/uv" private ||
     fail "The pinned uv copy must use private storage. Inspect it before repair."
-  tooling="$admitted/0.13.14"
+  tooling="$admitted/$version"
   cached="$tooling/uv"
   if [[ -e "$tooling" || -L "$tooling" ]] && ! empty_directory "$tooling"; then
     admit_directory "$tooling" private existing &&
       [[ "$(find "$tooling" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 1 ]] &&
-      admit_file "$cached" private && pinned_uv "$cached" || retained_incomplete "$tooling"
+      admit_file "$cached" private && pinned_uv "$cached" "$version" || retained_incomplete "$tooling"
   else
-    stage "Downloading uv 0.13.14 for the pinned uv copy."
+    stage "Downloading uv $version for the pinned uv copy."
     curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-      --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 17687260 -o "$staging/uv.tar.gz" \
-      https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz ||
+      --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize "${pin[0]}" -o "$staging/uv-$version.tar.gz" \
+      "https://github.com/astral-sh/uv/releases/download/$version/uv-x86_64-unknown-linux-gnu.tar.gz" ||
       fail "The native uv archive could not be downloaded."
-    [[ "$(stat -c %s -- "$staging/uv.tar.gz")" == 17687260 &&
-       "$(sha256sum < "$staging/uv.tar.gz" | cut -d ' ' -f 1)" == 7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595 ]] ||
+    [[ "$(stat -c %s -- "$staging/uv-$version.tar.gz")" == "${pin[0]}" &&
+       "$(sha256sum < "$staging/uv-$version.tar.gz" | cut -d ' ' -f 1)" == "${pin[1]}" ]] ||
       fail "The native uv archive differs from the selected release."
-    mkdir -m 0700 -- "$staging/uv-tooling" &&
-      tar -xzOf "$staging/uv.tar.gz" uv-x86_64-unknown-linux-gnu/uv > "$staging/uv-tooling/uv" 2>/dev/null &&
-      pinned_uv "$staging/uv-tooling/uv" || fail "The native uv executable differs from the selected release."
-    chmod 0700 -- "$staging/uv-tooling/uv" && mv -T -- "$staging/uv-tooling" "$tooling" &&
-      admit_file "$cached" private && pinned_uv "$cached" ||
+    mkdir -m 0700 -- "$staging/uv-tooling-$version" &&
+      tar -xzOf "$staging/uv-$version.tar.gz" uv-x86_64-unknown-linux-gnu/uv \
+        > "$staging/uv-tooling-$version/uv" 2>/dev/null &&
+      pinned_uv "$staging/uv-tooling-$version/uv" "$version" ||
+      fail "The native uv executable differs from the selected release."
+    chmod 0700 -- "$staging/uv-tooling-$version/uv" && mv -T -- "$staging/uv-tooling-$version" "$tooling" &&
+      admit_file "$cached" private && pinned_uv "$cached" "$version" ||
       fail "The pinned uv copy could not be retained."
   fi
-  uv="$cached"
+  retained="$cached"
 }
 # Make the pinned copy available for ordinary maintenance when no uv exists. Anything already at the
 # maintenance location stays as it is and never runs.
@@ -396,6 +439,7 @@ select_runtime() {
   local key='^cpython-(3\.(1[0-5])\.(0|[1-9][0-9]{0,2}))-linux-x86_64-gnu$'
   bound_version=""
   bound_home=""
+  bound_uv=""
   if [[ -e "$tools/siteops" || -L "$tools/siteops" ]]; then
     # A rebuild that did not finish can leave the tool without its configuration or interpreter.
     [[ -e "$tools/siteops/pyvenv.cfg" || -L "$tools/siteops/pyvenv.cfg" ]] || incomplete_tool
@@ -405,6 +449,7 @@ select_runtime() {
       case "$line" in
         "version_info = "*) bound_version="${line#version_info = }" ;;
         "home = "*) bound_home="${line#home = }" ;;
+        "uv = "*) bound_uv="${line#uv = }" ;;
       esac
     done < "$tools/siteops/pyvenv.cfg"
     [[ "cpython-$bound_version-linux-x86_64-gnu" =~ $key &&
@@ -442,6 +487,8 @@ select_move() {
   minor="${minor%%.*}" bound_minor="${bound_minor%%.*}"
   (( 10#$minor > 10#$bound_minor ||
      10#$minor == 10#$bound_minor && 10#${target##*.} > 10#${bound_version##*.} )) || return 0
+  (( helper_interface > 1 )) ||
+    earlier_engine "move the existing Site Ops installation from CPython $bound_version to $target"
   check_payload selection "$archive" "$bundle" "$repository" "$engine_commit" "$engine_ref" "$tools" \
     > /dev/null || status=$?
   case "$status" in
@@ -748,7 +795,7 @@ if [[ -n "$commit" ]]; then
 else
   stage "Release: $release from $repository. The source commit will be discovered."
 fi
-stage "Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python."
+stage "Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python. The installer of an engine published before v1.0.0b8 runs checksum-pinned uv 0.12.20."
 stage "A new installation uses CPython 3.14.10. An existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime if that release cannot be installed. An installation on CPython 3.10 moves to CPython 3.14.10 instead, and stays unchanged if that cannot be installed."
 stage "No administrator rights or OS packages are used. No account is signed in."
 stage "Existing uv and Python installations are not upgraded."
@@ -972,12 +1019,25 @@ installer_helper="$(extract_installer_helper)" ||
   fail "The authenticated installer helper could not be prepared."
 admit_file "$installer_helper" private ||
   fail "The authenticated installer helper could not be prepared."
+read_helper_interface
+helper_uv="$uv"
+if (( helper_interface == 1 )); then
+  [[ -z "$bound_version" || "$bound_uv" == 0.12.20 ]] ||
+    earlier_engine "check an existing Site Ops tool that a uv release other than 0.12.20 built"
+fi
 select_move
+if (( helper_interface == 1 )); then
+  retain_uv 0.12.20
+  helper_uv="$retained"
+fi
 mode=install
 if $replace; then mode=replace; fi
 helper_status=0
+installation=("$helper_uv" "$tools" "$bin")
+# An earlier engine's helper takes only these three values.
+(( helper_interface == 1 )) || installation+=("$earlier")
 check_payload "$mode" "$archive" "$bundle" "$repository" "$engine_commit" "$engine_ref" \
-  "$uv" "$tools" "$bin" "$earlier" > "$staging/installed.json" || helper_status=$?
+  "${installation[@]}" > "$staging/installed.json" || helper_status=$?
 case "$helper_status" in
   0) ;;
   2) fail "Another Site Ops selection is installed. Use --replace after review." ;;

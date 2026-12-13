@@ -116,7 +116,8 @@ def bundle_factory(tmp_path, monkeypatch):
     spec.loader.exec_module(builder)
 
     def create(number: int = 1, *, app: bool = True, version: str | None = None, source_sha: str = "a" * 40,
-               pythons: tuple[str, ...] = SUPPORTED_PYTHONS, requires_python: str = ">=3.11"):
+               pythons: tuple[str, ...] = SUPPORTED_PYTHONS, requires_python: str = ">=3.11",
+               helper: bytes | None = None):
         root = tmp_path / f"bundle {number}"
         (root / "wheels").mkdir(parents=True)
         base_version = version or "1.0.0b1"
@@ -154,7 +155,10 @@ def bundle_factory(tmp_path, monkeypatch):
         builder._write_pylock(root, targets)
         for notice in ("LICENSE", "ThirdPartyNotices.txt"):
             (root / notice).write_text("Synthetic fixture notice.\n", encoding="utf-8")
-        (root / "siteops-install.py").write_bytes((SCRIPTS / "siteops_distribution.py").read_bytes())
+        # An earlier engine's archive carries the helper that it was published with.
+        (root / "siteops-install.py").write_bytes(
+            helper if helper is not None else (SCRIPTS / "siteops_distribution.py").read_bytes(),
+        )
         files = tuple(
             PayloadFile(
                 path=path.relative_to(root).as_posix(),

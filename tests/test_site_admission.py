@@ -356,6 +356,7 @@ def test_sites_matches_labels_as_the_files_write_them_on_every_route(root, tmp_p
         "workspace and project": ["-w", str(root), "--project", str(project)],
     }[route]
     for selector, names in (("widgetTier=gold", ["plant-b"]), ("tier=gold", ["plant-a"]),
+                            ("name=plant-b,widgetTier=gold", ["plant-b"]),
                             ("environment=dev", ["plant-a", "plant-b", "plant-c"])):
         assert _inputs(monkeypatch, *where, "sites", "-l", selector, "--output", "json") == 0, selector
         assert sorted(site["name"] for site in json.loads(capsys.readouterr().out)) == names, selector

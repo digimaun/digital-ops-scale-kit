@@ -2088,6 +2088,70 @@ def test_native_move_waits_for_the_selection_and_replace(bundle_factory, tmp_pat
     assert observed.stdout.strip() == f"siteops {second_manifest.version}"
 
 
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_native_preview_shows_whatever_the_callers_preferences(tmp_path, shell):
+    # The consent preview and outcomes are information records, so caller settings that hide them, skip changes
+    # or suppress errors stay outside the installation, and the caller's session keeps them.
+    if shutil.which("gh") is None:
+        if os.environ.get("CI"):
+            pytest.fail("GitHub CLI is required for the preview.")
+        pytest.skip("GitHub CLI is unavailable.")
+    probe = (
+        "$InformationPreference = 'Ignore'; $WhatIfPreference = $true; "
+        "$ConfirmPreference = 'Low'; $PSDefaultParameterValues = @{ '*:InformationAction' = 'Ignore'; "
+        "'*:ErrorAction' = 'SilentlyContinue'; '*:WhatIf' = $true }; "
+        f"& $env:TEST_SCRIPT -Release siteops/v1.0.0b1 -SourceCommit {_COMMIT} -DryRun; "
+        "Write-Output ('CALLER=' + $InformationPreference + ',' + $WhatIfPreference + "
+        "',' + $ConfirmPreference + ',' + $PSDefaultParameterValues.Count)"
+    )
+    result = subprocess.run(
+        [_shell(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", probe],
+        env={**os.environ, "TEST_SCRIPT": str(SCRIPT), "LOCALAPPDATA": str(tmp_path / "state")},
+        cwd=tmp_path, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Site Ops installation: Preview only." in result.stdout, result.stdout + result.stderr
+    assert "No tools or content were downloaded" in result.stdout
+    assert result.stdout.splitlines()[-1] == "CALLER=Ignore,True,Low,3"
+    assert not (tmp_path / "state" / "siteops").exists()
+
+
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_native_installation_makes_its_changes_whatever_the_callers_whatif(tmp_path, shell):
+    # A caller's $WhatIfPreference would make New-Item and Remove-Item only describe creating the data root
+    # and removing the run's staging.
+    source = SCRIPT.read_text(encoding="utf-8")
+    start = "# The caller's preference variables"
+    preferences = start + source.split(start, 1)[1].split("# The caller's session changes only", 1)[0]
+    prefix = "# One installation runs at a time for this account."
+    setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
+    cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
+    wrapper = tmp_path / "changes.ps1"
+    wrapper.write_text(
+        preferences
+        + _functions("Require-PrivateDataRoot")
+        + "\n$data = $env:TEST_DATA\nRequire-PrivateDataRoot $data\n"
+        + setup
+        + "\n    'RUN=' + $download\n}\n"
+        + cleanup,
+        encoding="utf-8",
+    )
+    data = tmp_path / "siteops"
+    environment = {
+        key: item for key, item in os.environ.items() if not key.upper().startswith(("UV_", "PYTHON"))
+    }
+    environment.update(TEST_DATA=str(data), TEST_WRAPPER=str(wrapper), TEMP=str(tmp_path), TMP=str(tmp_path))
+    result = subprocess.run(
+        [_shell(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+         "$WhatIfPreference = $true; & $env:TEST_WRAPPER; Write-Output ('CALLER=' + $WhatIfPreference)"],
+        env=environment, cwd=tmp_path, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "What if" not in result.stdout + result.stderr
+    assert "RUN=" in result.stdout and result.stdout.splitlines()[-1] == "CALLER=True"
+    assert list((data / "install-staging").iterdir()) == []
+
+
 # The helper that v1.0.0b7 published, which takes only three installation values and checks only tools that uv
 # 0.12.20 builds, and the CPython releases that its bundles carried wheels for.
 EARLIER_HELPER = ROOT / "tests" / "fixtures" / "compatibility" / "v1.0.0b7" / "siteops-install.py"

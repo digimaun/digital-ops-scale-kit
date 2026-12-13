@@ -1861,6 +1861,13 @@ finally {
 }
 }
 
+# The caller's preference variables and default parameter values never hide the consent preview or an
+# outcome, never skip a change as -WhatIf would and never ask for confirmation. These script variables
+# leave the caller's session unchanged.
+$InformationPreference = 'Continue'
+$WhatIfPreference = $false
+$ConfirmPreference = 'High'
+$PSDefaultParameterValues = @{}
 # The caller's session changes only inside the try below, and its finally gives back the modules
 # and exit status that the session had, however the run ends.
 $private:modules = @('Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Management' | Where-Object {

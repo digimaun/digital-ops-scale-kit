@@ -78,6 +78,7 @@ use Scale Kit.
 | Return to v1.0.0b7 with a Site that lists `requiredFeatures` | Use the v1.0.0b8 engine and content, or remove the field and the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
 | Set `skipRoleAssignments` | Rename it `skipKeyVaultRoleAssignments`, and when it is `true`, add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`. The old name still works. See [Key Vault role skip](#key-vault-role-skip). |
+| Use a template in a parameter name at the top level of a Site's `parameters` | Write the name without a template. See [templated parameter names](#templated-parameter-names). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
 | Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. See [upgrade path check](#upgrade-path-check). |
@@ -157,6 +158,24 @@ the second message above. A file that sets both names is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict). If
 both names reach the template with different values, such as one from a step
 parameter file, the deployment fails with the third message. Keep one name.
+
+### Templated parameter names
+
+```text
+sites/plant-a.yaml names the parameter {{ site.labels.roleSkip }} with a template, under parameters, where the content lists settings. Write the name without a template, so validation sees which setting the Site sets.
+```
+
+So that every role skip gets the checks that protect it, validation refuses
+a Site that names a parameter with a template at the top level of
+`parameters`, with
+[`content.site-path-templated`](diagnostics.md#contentsite-path-templated).
+Validation reads names as written, and such a name can resolve to a role
+skip at deployment: as `skipAllRoleAssignments: true` it would skip the
+`aio.role-assignment-control/v1` check, and as `skipRoleAssignments` it would
+not reach its new name, so the skip would not apply. Write the name without
+a template. A template in a nested name, as in
+[templates in a parameter name](site-configuration.md#templates-in-a-parameter-name),
+still works.
 
 ### Schema registry role
 

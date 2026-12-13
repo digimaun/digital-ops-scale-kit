@@ -47,6 +47,11 @@ its parent sets. A key above a listed setting, such as `widget` for
 `properties.widget.mode`, takes a mapping, or `null` to clear what earlier
 files set under it. Both are
 [`content.invalid-type`](diagnostics.md#contentinvalid-type), naming the file.
+A parameter name with a template, in a mapping that holds or leads to a listed
+or renamed setting, is refused with
+[`content.site-path-templated`](diagnostics.md#contentsite-path-templated),
+since the name resolves only at deployment and the checks here read the name
+as written.
 
 ## Renamed settings
 

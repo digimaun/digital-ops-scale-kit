@@ -176,6 +176,18 @@ refused even when the values are equal. Local output names the file. Keep the
 new name and remove the old one in that file. See
 [renamed settings](content-interface.md#renamed-settings).
 
+## content.site-path-templated
+
+A Site file names a parameter with a template, such as
+`"{{ site.labels.roleSkip }}": true`, in a mapping where the selected content
+lists or renamed settings. For the shipped AIO content, that is the top level
+of `parameters`. Deployment resolves the name later, so validation could not
+tell whether the Site sets a setting that needs a feature, or a renamed one.
+Local output names the file and the parameter. Write that parameter name
+without a template. A template in a name nested under another parameter
+still works. See
+[templates in a parameter name](site-configuration.md#templates-in-a-parameter-name).
+
 ## content.step-type-unsupported
 
 A step's `type` is not one the installed Site Ops engine supports. Correct the

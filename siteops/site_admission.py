@@ -236,7 +236,10 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
     """Apply the content interface to one Site, in the order the rules depend on.
 
     1. A file that sets a renamed setting under both names is refused, even
-       with equal values.
+       with equal values. So is a file that names a parameter with a
+       template in a mapping that holds, or leads to, a listed or renamed
+       setting, since deployment resolves the name later and every other
+       rule reads it as written.
     2. A listed setting set to null or to a type other than its neutral
        value's is refused in the file that sets it, and so is a key above a
        listed setting set to anything but a mapping or null. Renamed settings
@@ -258,9 +261,30 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
         return Admission(None if diagnostics else site, tuple(diagnostics))
     segments = _segments(interface)
     layers, files = _layers(site, list(segments.values()))
+    # Each parameter mapping on the way to a listed or renamed setting. A
+    # templated name in one could resolve to the setting or to a key above it.
+    named = sorted({
+        path_segments[:depth]
+        for path_segments in segments.values() if path_segments[0] == "parameters"
+        for depth in range(1, len(path_segments))
+    })
 
     refused = False
     for layer, containers in zip(layers, files):
+        for mapping in named:
+            node = read_site_value(containers, mapping)
+            if not isinstance(node, dict):
+                continue
+            for key in node:
+                if isinstance(key, str) and "{{" in key:
+                    refused = True
+                    diagnostics.append(ContentDiagnostic(
+                        "content.site-path-templated",
+                        f"{layer.origin} names the parameter {key} with a template, under {'.'.join(mapping)}, "
+                        "where the content lists settings. Write the name without a template, so validation "
+                        "sees which setting the Site sets.",
+                        "site", source_path=layer.path,
+                    ))
         for item in interface.renamed:
             if (
                 read_site_value(containers, segments[item.path]) is not SITE_VALUE_ABSENT

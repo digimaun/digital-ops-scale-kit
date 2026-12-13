@@ -152,6 +152,8 @@ _CONTENT = (
      "Site. `siteops inputs <manifest> --save-site FILE` writes it into a new Site file."),
     ("site-path-conflict", "A Site file sets one setting under both its old and new names.",
      "Keep the new name and remove the old one in that file."),
+    ("site-path-templated", "A Site names a parameter with a template where the content lists settings.",
+     "Write that parameter name without a template, so validation sees which setting the Site sets."),
     ("step-type-unsupported", "A step names a type that this engine does not support.",
      "Use a supported step type, or omit type for a deployment step. Content written for a newer "
      "Site Ops engine needs that engine."),

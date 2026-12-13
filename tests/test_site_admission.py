@@ -108,6 +108,45 @@ def test_an_override_names_the_file_with_the_old_name(root):
     )
 
 
+TEMPLATED = "{{ site.labels.roleSkip }}"
+
+
+@pytest.mark.parametrize("name", [ALL, OLD], ids=["listed", "renamed"])
+@pytest.mark.parametrize("layer", ["parent", "site", "overlay"])
+def test_a_templated_parameter_name_is_refused_where_the_content_lists_settings(root, name, layer):
+    """Deployment resolves the name to a listed or renamed setting that admission reads as written."""
+    _write(root / "sites" / "fleet.yaml", {"apiVersion": "siteops/v1", "kind": "SiteTemplate"})
+    _write(root / "sites" / "plant-a.yaml", _site(
+        inherits="fleet.yaml", labels={"environment": "dev", "roleSkip": name},
+    ))
+    target = {"parent": "sites/fleet.yaml", "site": "sites/plant-a.yaml", "overlay": "sites.local/plant-a.yaml"}[layer]
+    path = root / target
+    document = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    document.setdefault("parameters", {})[TEMPLATED] = True
+    _write(path, document)
+    (diagnostic,) = _validate(root).diagnostics
+    assert (diagnostic.code, diagnostic.source_path) == ("content.site-path-templated", path)
+    assert diagnostic.private_detail == (
+        f"{target} names the parameter {TEMPLATED} with a template, under parameters, where the content lists "
+        "settings. Write the name without a template, so validation sees which setting the Site sets."
+    )
+
+
+@pytest.mark.parametrize("parameters,codes", [
+    pytest.param({"broker": {TEMPLATED: True}}, ["content.site-path-templated"], id="in the listed mapping"),
+    pytest.param({"broker": {"sk{{ site.labels.roleSkip }}": True}}, ["content.site-path-templated"],
+                 id="part of a name"),
+    pytest.param({TEMPLATED: {"skip": True}}, ["content.site-path-templated"], id="above the listed mapping"),
+    pytest.param({"siteRoles": {"{{ site.name }}": {"role": "primary"}}}, [], id="in another mapping"),
+    pytest.param({"broker": {"other": {TEMPLATED: True}}}, [], id="below the listed mapping"),
+])
+def test_a_templated_parameter_name_is_refused_only_on_the_way_to_a_setting(root, parameters, codes):
+    _interface(root, {"parameters.broker.skip": False})
+    _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "roleSkip": "skip"},
+                                                  parameters=parameters, requiredFeatures=[FEATURE]))
+    assert _codes(_validate(root)) == codes
+
+
 @pytest.mark.parametrize("value,phrase", [
     (None, "to null. Remove it to inherit the value, or set true or false."),
     ("false", "to a string. It takes a boolean. Write true or false without quotes."),

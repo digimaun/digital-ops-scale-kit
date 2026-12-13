@@ -10,10 +10,16 @@ body. A command that uses an Azure SDK client, such as `az resource show`,
 writes `ERROR: (<code>) <message>`, or `Operation returned an invalid
 status '<reason phrase>'` for a body without a code. Any other `ERROR: `
 line is Azure CLI's own message about a failure of its own, such as a
-sign in that expired, unless a JSON object follows its first parenthesis,
-which only a response body holds. The first `ERROR: ` line decides, by its
-ARM code and then its reason phrase, and after it the messages Azure CLI
-writes for its own failures.
+sign in that expired. The first `ERROR: ` line decides, by its ARM code
+and then its reason phrase, and after it the messages Azure CLI writes for
+its own failures.
+
+An `az rest` line is told from Azure CLI's own message by its body: the
+first parenthesis on the line that a JSON object follows, as an ARM error
+body does and none of Azure CLI's own messages does, starts the body, and
+whatever comes before it is the reason phrase. Without such a body, the line
+is a response only when it starts with a reason phrase of words, then a
+parenthesis or the line's end.
 
 The code tuples are shared, so a wait step's poll and a read agree on which
 ARM codes mean throttling and which a temporary server fault.
@@ -24,6 +30,7 @@ from __future__ import annotations
 import json
 import re
 from types import MappingProxyType
+from typing import NamedTuple
 
 # ARM's codes for a throttled request (429).
 THROTTLING_CODES = ("TooManyRequests", "SubscriptionRequestsThrottled", "TenantRequestsThrottled")
@@ -56,13 +63,10 @@ _REASONS = MappingProxyType({
     "not found": "NOT_FOUND",
 })
 _ERROR_LINE = re.compile(r"^ERROR: ", re.MULTILINE)
-# `az rest`, after `ERROR: `: an HTTP reason phrase, words of letters joined by spaces, tabs, hyphens
-# or apostrophes, or none, then the body in parentheses unless it is empty. Azure CLI's own messages
-# have other characters, or a space, before any parenthesis.
+# `az rest` without a JSON object body, after `ERROR: `: an HTTP reason phrase, words of letters
+# joined by spaces, tabs, hyphens or apostrophes, or none, then the body in parentheses unless it is
+# empty. Azure CLI's own messages have other characters, or a space, before any parenthesis.
 _REST_FORM = re.compile(r"(?P<reason>[A-Za-z]+(?:[ \t'-]+[A-Za-z]+)*)?(?:(?P<body>\()|\r?$)", re.MULTILINE)
-# Any reason, for a body that is a JSON object, as ARM's error body is. The reason ends at the
-# parenthesis the body follows, which can come after a parenthesis of the reason's own.
-_ANY_REASON_FORM = re.compile(r"(?P<reason>[^\r\n]*)(?P<body>\()")
 _PARENTHESIS = re.compile(r"\(")
 # A reason phrase holds few parentheses, so a line with more is not looked at further.
 _MOST_PARENTHESES = 8
@@ -134,16 +138,17 @@ def _mapped(table: MappingProxyType, key: str | None) -> str | None:
     return None if key is None else table.get(_fold(" ".join(key.split())))
 
 
-def _rest_form(text: str, start: int) -> tuple[re.Match[str], tuple[object, int] | None] | None:
-    """The `az rest` line at `start` with its parsed body, or None for a message Azure CLI wrote itself.
+class _Response(NamedTuple):
+    """An `az rest` response on the first error line."""
 
-    A reason phrase of words leads a response. So does any other reason before a body that is a JSON
-    object, since Azure CLI's own messages hold none, so a reason phrase worded another way, or with a
-    parenthesis of its own, keeps its body apart from Azure CLI's text.
-    """
-    rest = _REST_FORM.match(text, start)
-    if rest is not None:
-        return rest, _rest_body(text, rest.end()) if rest.group("body") else None
+    reason: str
+    has_body: bool
+    # The JSON object body and the index just past it, or None.
+    body: tuple[object, int] | None
+
+
+def _response(text: str, start: int) -> _Response | None:
+    """The `az rest` response on the error line at `start`, or None for a message Azure CLI wrote itself."""
     end = len(text) if (newline := text.find("\n", start)) < 0 else newline
     for count, parenthesis in enumerate(_PARENTHESIS.finditer(text, start, end)):
         if count == _MOST_PARENTHESES:
@@ -152,11 +157,14 @@ def _rest_form(text: str, start: int) -> tuple[re.Match[str], tuple[object, int]
             continue
         body = _rest_body(text, parenthesis.end())
         if body is not None and isinstance(body[0], dict):
-            return _ANY_REASON_FORM.match(text, start, parenthesis.end()), body
-    return None
+            return _Response(text[start:parenthesis.start()], True, body)
+    words = _REST_FORM.match(text, start)
+    if words is None:
+        return None
+    return _Response(words.group("reason") or "", bool(words.group("body")), None)
 
 
-def _azure_cli_text(text: str, line: int, rest: re.Match[str], body: tuple[object, int] | None) -> str:
+def _azure_cli_text(text: str, line: int, response: _Response) -> str:
     """What Azure CLI wrote itself around an `az rest` line at `line`: stderr without the response body.
 
     The body is the server's text and can hold anything, including a parenthesis and lines that read
@@ -165,10 +173,10 @@ def _azure_cli_text(text: str, line: int, rest: re.Match[str], body: tuple[objec
     only when the body is a JSON object, its closing parenthesis ends a line, and no parenthesis
     follows. Otherwise only the text before the line is Azure CLI's.
     """
-    if not rest.group("body"):
+    if not response.has_body:
         return text
-    if body is not None and isinstance(body[0], dict):
-        close = _JSON_SPACE.match(text, body[1]).end()
+    if response.body is not None:
+        close = _JSON_SPACE.match(text, response.body[1]).end()
         after = close + 1
         if text.startswith(")", close) and _LINE_END.match(text, after) and ")" not in text[after:]:
             return text[:line] + text[after:]
@@ -189,15 +197,14 @@ def classify(stderr: bytes) -> str:
         start = line.end()
         sdk = _SDK_CODE.match(text, start)
         status = _SDK_STATUS.match(text, start)
-        response = None if sdk or status else _rest_form(text, start)
+        response = None if sdk or status else _response(text, start)
         if sdk is not None:
             category = _mapped(_CODES, sdk.group("code"))
         elif status is not None:
             category = _mapped(_REASONS, status.group("reason"))
         elif response is not None:
-            rest, body = response
-            category = _mapped(_CODES, _rest_body_code(body)) or _mapped(_REASONS, rest.group("reason"))
-            own = _azure_cli_text(text, line.start(), rest, body)
+            category = _mapped(_CODES, _rest_body_code(response.body)) or _mapped(_REASONS, response.reason)
+            own = _azure_cli_text(text, line.start(), response)
         else:
             category = None
     else:

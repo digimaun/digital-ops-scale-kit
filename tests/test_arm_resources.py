@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -2651,6 +2652,9 @@ def test_azure_cli_s_own_message_with_a_parenthesis_names_its_local_failure(stde
                  id="parenthesis-in-the-reason"),
     pytest.param(rest_form("Conflict (retry)", body=json_body("Conflict", "Please run 'az login'.")), "FAILED",
                  id="parenthesis-in-the-reason-before-a-body-that-mentions-az-login"),
+    pytest.param(rest_form("Conflict(retry)", "ServiceUnavailable"), "SERVER_ERROR",
+                 id="parenthesis-without-a-space-in-the-reason"),
+    pytest.param(rest_form("(retry)", "ServiceUnavailable"), "SERVER_ERROR", id="reason-that-starts-with-a-parenthesis"),
 ])
 def test_a_response_worded_another_way_keeps_its_body_apart(stderr, code):
     assert azure_cli_errors.classify(stderr) == code
@@ -2668,6 +2672,54 @@ def test_a_response_worded_another_way_keeps_its_body_apart(stderr, code):
 ])
 def test_an_sdk_code_with_punctuation_keeps_its_message(stderr, code):
     assert azure_cli_errors.classify(stderr) == code
+
+
+# Pieces of the forms Azure CLI writes, and of what a server or a broken pipe can put in them.
+_STDERR_PIECES = (
+    "ERROR: ", "ERROR: ", "(", ")", "({", "})", "{", "}", "[", "]", '"', "'", ":", ",", " ", "  ", "\t", "\r", "\n",
+    "\r\n", '{"error": {"code": "ServiceUnavailable"}}', '{"error": {"code": 1}}', '"error"', '"code"',
+    "Service Unavailable", "Conflict", "Unauthorized", "Not Found", "(ResourceNotFound)", "(Auth.Denied)",
+    "Code: ", "Message: ", "Operation returned an invalid status '", "Please run 'az login'", "az login",
+    "Subscription 'x' not found", "does not have authorization", "status code: 429", "503", "-", ".", "_",
+    "\u00e9", "\u0130", "\ufffd", "\x00", "\\", "null", "true", "1e999", "[" * 64,
+)
+
+
+def _adversarial_stderr(rng):
+    def pieces(most):
+        return "".join(rng.choice(_STDERR_PIECES) for _ in range(rng.randrange(most)))
+
+    shape = rng.random()
+    if shape < 0.1:
+        return bytes(rng.randrange(256) for _ in range(rng.randrange(1, 200)))
+    if shape < 0.6:
+        # The `az rest` layout, with anything in its reason, body and the text around them.
+        body = rng.choice(('{"error": {"code": "ServiceUnavailable"}}', '{"error": {"code": "TooManyRequests"}}', ""))
+        return f"{pieces(3)}ERROR: {pieces(6)}({pieces(2)}{body}{pieces(2)}){pieces(6)}".encode()
+    return pieces(40).encode("utf-8")
+
+
+@pytest.mark.parametrize("stderr", [
+    pytest.param(b'ERROR: Conflict\r(x)({"error": {"code": "ServiceUnavailable"}})\n', id="interior-cr"),
+    pytest.param(b'ERROR: Conflict\r\n({"error": {"code": "ServiceUnavailable"}})\n', id="crlf-before-the-body"),
+    pytest.param(b"ERROR: (" + b"[" * 100000 + b"\n", id="deep-nesting"),
+    pytest.param(b"ERROR: (" + b"(" * 5000 + b"{" * 5000 + b"\n", id="many-parentheses"),
+    pytest.param(b"\xff\xfe\x00ERROR: \x80(\x81)\n", id="not-utf-8"),
+    pytest.param(b"", id="empty"),
+])
+def test_the_classifier_names_a_category_for_any_stderr(stderr):
+    assert azure_cli_errors.classify(stderr) in arm_resources._ERROR_TEXT
+
+
+def test_the_classifier_names_a_category_for_random_stderr():
+    rng = random.Random(20261212)
+    for _ in range(3000):
+        stderr = _adversarial_stderr(rng)
+        try:
+            code = azure_cli_errors.classify(stderr)
+        except Exception as error:  # noqa: BLE001 - any exception is the failure under test
+            pytest.fail(f"classify raised {type(error).__name__} for {stderr!r}")
+        assert code in arm_resources._ERROR_TEXT, stderr
 
 
 @pytest.mark.parametrize("message", [

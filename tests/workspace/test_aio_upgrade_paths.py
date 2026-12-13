@@ -1931,3 +1931,6 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
     # paths for the one that names none.
     floor = reference.replace("\r\n", "\n").split('### "supports AIO 1.2 and later"\n', 1)[1].split("\n### ", 1)[0]
     assert "https://aka.ms/aio-versions" in floor and "When the message names an AIO release" in floor, floor
+    # The cause covers every version below the floor, not only AIO 1.1.
+    cause = " ".join(floor.split("Cause:", 1)[1].split("Fix:", 1)[0].split())
+    assert f"older than {_table()['oldestSource']['version'][:3]}" in cause, cause

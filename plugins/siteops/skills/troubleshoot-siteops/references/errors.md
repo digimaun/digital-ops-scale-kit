@@ -299,8 +299,9 @@ yourself.
 
 ### "supports AIO 1.2 and later"
 
-Cause: The instance runs AIO 1.1, whose one time migrations only the AIO CLI
-runs, so `aio-upgrade` stopped before any change.
+Cause: The instance runs an AIO version older than 1.2, such as AIO 1.1,
+whose one time migrations only the AIO CLI runs, so `aio-upgrade` stopped
+before any change.
 
 Fix: Show the message to the user. When the message names an AIO release and
 an AIO CLI version, the user upgrades the instance to that release with that

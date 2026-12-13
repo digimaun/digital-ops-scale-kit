@@ -27,10 +27,12 @@ import signal
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from ctypes import wintypes
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
+from itertools import repeat
 from types import FrameType
 from typing import Any
 
@@ -55,6 +57,8 @@ _CREATE_SUSPENDED = 0x00000004
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _SYNCHRONIZE = 0x00100000
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x00001000
+# What a stop needs of each process it waits for: to wait for it, and to ask whether it is in the job.
+_MEMBER_ACCESS = _SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION
 _ERROR_INVALID_PARAMETER = 87
 _WAIT_OBJECT_0 = 0
 
@@ -386,6 +390,9 @@ class WindowsJob:
     """
 
     def __init__(self) -> None:
+        # Handles a stop opened to the job's processes. The job owns each from the moment it opens,
+        # so an interrupt anywhere in the stop leaves none open once the stop or `close` ends.
+        self._members: list[int] = []
         self._kernel = kernel = _kernel32()
         self._handle = kernel.CreateJobObjectW(None, None)
         if not self._handle:
@@ -487,9 +494,10 @@ class WindowsJob:
         return self._accounting().active_processes == 0
 
     def _open_members(self) -> tuple[list[int], int]:
-        """Open every process in the job, and return the handles with the job's count of processes so far.
+        """Open every process in the job, and return those to wait for with the job's count of processes so far.
 
-        The count is the same before and after the list, so no process joined while it was read.
+        The handles stay the job's, in `_members`, and the caller closes them. The count is the same
+        before and after the list, so no process joined while it was read.
         """
         kernel = self._kernel
         for _ in range(3):
@@ -499,33 +507,35 @@ class WindowsJob:
                 self._handle, 3, ctypes.byref(listed), ctypes.sizeof(listed), None
             ) or listed.listed < listed.assigned:
                 raise ProcessSupervisionError(_unconfirmed("the process"))
-            handles: list[int] = []
-            try:
-                for pid in listed.ids[: listed.listed]:
-                    handle = kernel.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-                    if not handle:
-                        if ctypes.get_last_error() == _ERROR_INVALID_PARAMETER:
-                            # It ended, and its ID names no process.
-                            continue
-                        raise ProcessSupervisionError(_unconfirmed("the process"))
-                    handles.append(handle)
-                    member = wintypes.BOOL()
-                    if not kernel.IsProcessInJob(handle, self._handle, ctypes.byref(member)):
-                        raise ProcessSupervisionError(_unconfirmed("the process"))
-                    if not member.value:
-                        # Its ID names another process now, so the listed one ended.
-                        kernel.CloseHandle(handles.pop())
-                if self._accounting().total_processes == total:
-                    return handles, total
-            except BaseException:
-                self._close_handles(handles)
-                raise
-            self._close_handles(handles)
+            waits: list[int] = []
+            for pid in listed.ids[: listed.listed]:
+                # The open and the store run in C, with no bytecode between them where an interrupt could fall.
+                self._members.extend(map(partial(kernel.OpenProcess, _MEMBER_ACCESS, False), (pid,)))
+                handle = self._members[-1]
+                if not handle:
+                    error = ctypes.get_last_error()
+                    self._members.pop()
+                    if error == _ERROR_INVALID_PARAMETER:
+                        # It ended, and its ID names no process.
+                        continue
+                    raise ProcessSupervisionError(_unconfirmed("the process"))
+                member = wintypes.BOOL()
+                if not kernel.IsProcessInJob(handle, self._handle, ctypes.byref(member)):
+                    raise ProcessSupervisionError(_unconfirmed("the process"))
+                # A process outside the job has the listed one's ID, so that one ended. Its handle only closes.
+                if member.value:
+                    waits.append(handle)
+            if self._accounting().total_processes == total:
+                return waits, total
+            self._close_members()
         raise ProcessSupervisionError(_unconfirmed("the process"))
 
-    def _close_handles(self, handles: list[int]) -> None:
-        for handle in handles:
-            self._kernel.CloseHandle(handle)
+    def _close_members(self) -> None:
+        # Each handle leaves the list and closes in one C loop, so an interrupt cannot leave it open or
+        # in the list to close twice.
+        members = self._members
+        if members:
+            deque(map(self._kernel.CloseHandle, map(members.pop, repeat(-1, len(members)))), maxlen=0)
 
     def _ended(self, members: list[int], deadline: float) -> bool:
         """Whether every process in `members` ends by `deadline`."""
@@ -597,11 +607,13 @@ class WindowsJob:
                     raise ProcessSupervisionError(_unconfirmed("the process"))
                 time.sleep(min(_POLL_SECONDS, remaining))
         finally:
-            self._close_handles(members)
+            self._close_members()
 
     def close(self) -> None:
         # Leave first, so a termination never ends this job through a closing handle.
         _TREES.leave(self)
+        # Any handle a stop opened and an interrupt kept it from closing.
+        self._close_members()
         if self._handle:
             self._kernel.CloseHandle(self._handle)
             self._handle = None

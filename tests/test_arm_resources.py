@@ -931,6 +931,7 @@ def test_interrupted_read_stops_child_tree_and_returns_safe_cancelled(
 
 def test_windows_job_stops_suspended_launcher_if_assignment_fails():
     job = object.__new__(process_supervision.WindowsJob)
+    job._members = []
 
     class EmptyJob:
         def WaitForSingleObject(self, _handle, _timeout):
@@ -963,6 +964,7 @@ def _answer_fake_job_query(info_class, buffer, size, active):
 
 def test_windows_job_accounting_waits_for_children_after_launcher_exits():
     job = object.__new__(process_supervision.WindowsJob)
+    job._members = []
     process = FakeProcess(returncode=0)
 
     class AccountingKernel:
@@ -986,6 +988,7 @@ def test_windows_job_accounting_waits_for_children_after_launcher_exits():
 
 def test_windows_job_accounting_failure_cannot_claim_completion():
     job = object.__new__(process_supervision.WindowsJob)
+    job._members = []
 
     class FailingKernel:
         def QueryInformationJobObject(self, _handle, _info_class, _buffer, _size, _returned):
@@ -999,6 +1002,7 @@ def test_windows_job_accounting_failure_cannot_claim_completion():
 
 def test_windows_job_terminates_assigned_tree_before_failure_returns():
     job = object.__new__(process_supervision.WindowsJob)
+    job._members = []
     process = FakeProcess(running=True)
 
     class RunningJob:
@@ -1025,6 +1029,7 @@ def test_windows_job_terminates_assigned_tree_before_failure_returns():
 
 def test_windows_job_waits_even_if_termination_call_reports_failure():
     job = object.__new__(process_supervision.WindowsJob)
+    job._members = []
     process = FakeProcess(running=True)
 
     class UncertainJob:
@@ -1053,6 +1058,7 @@ def test_windows_job_waits_even_if_termination_call_reports_failure():
 def test_windows_job_failed_termination_is_bounded_and_explicit(monkeypatch):
     monkeypatch.setattr(process_supervision, "STOP_SECONDS", 0)
     job = object.__new__(process_supervision.WindowsJob)
+    job._members = []
     process = FakeProcess(running=True)
 
     class UnstoppableJob:
@@ -1142,6 +1148,7 @@ class _MemberJob:
 
 def _stop_member_job(kernel, process):
     job = object.__new__(process_supervision.WindowsJob)
+    job._members = []
     job._kernel, job._handle, job._assigned = kernel, 1, True
     job.stop(process)
 

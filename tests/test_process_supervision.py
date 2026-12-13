@@ -297,6 +297,44 @@ def test_a_windows_stop_that_cannot_see_every_process_end_says_so(heartbeat, mon
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+def test_a_windows_stop_that_ctrl_c_interrupts_after_its_list_closes_what_it_opened(
+    heartbeat, monkeypatch, python_sigint,
+):
+    kernel = process_supervision._kernel32()
+    real_open, opened = kernel.OpenProcess, []
+    monkeypatch.setattr(kernel, "OpenProcess", lambda *arguments: opened.append(real_open(*arguments)) or opened[-1])
+    job = process_supervision.WindowsJob()
+    launcher = subprocess.Popen(
+        [PYTHON, *_launcher_arguments(heartbeat, 0, "detached")], stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **job.popen_options(),
+    )
+    try:
+        job.assign_and_resume(launcher)
+        launcher.wait(30)
+        open_members = job._open_members
+
+        def interrupted_handoff():
+            # Ctrl+C as the list hands its handles to the stop.
+            listed = open_members()
+            signal.raise_signal(signal.SIGINT)
+            return listed
+
+        job._open_members = interrupted_handoff
+        with pytest.raises(KeyboardInterrupt):
+            job.stop(launcher)
+        information = ctypes.c_ulong()
+        assert opened and all(handle for handle in opened)
+        still_open = [handle for handle in opened if ctypes.windll.kernel32.GetHandleInformation(
+            ctypes.c_void_p(handle), ctypes.byref(information),
+        )]
+        for handle in still_open:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+        assert still_open == [], "the stop left a handle it opened"
+    finally:
+        job.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
 def test_repeated_windows_calls_reuse_their_native_types(monkeypatch):
     def call():
         process_supervision.run([PYTHON, "-c", "pass"], timeout=30, env=None, stdout_limit=64, stderr_limit=64)

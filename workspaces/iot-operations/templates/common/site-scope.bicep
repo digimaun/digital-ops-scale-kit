@@ -51,9 +51,10 @@ func hasResourceIdSegments(segments array, type string) bool =>
 func isInSiteGroup(segments array) bool =>
   toLower(segments[2]) == toLower(subscription().subscriptionId) && toLower(segments[4]) == toLower(resourceGroup().name)
 
-// A plain segment is not empty, has no surrounding whitespace, is not a path
-// step such as '..', and holds no whitespace, query, fragment, escape or
-// backslash character, so it names the same resource wherever a URL or path
-// carries it.
+// A plain segment is not empty, has no whitespace of any kind around it, is
+// not a path step such as '..', and holds no ASCII space, tab, carriage return
+// or line feed, and no query, fragment, escape or backslash character, so it
+// names the same resource wherever a URL or path carries it. Other whitespace
+// inside a segment is for the provider's name rules to refuse.
 func isPlainSegment(segment string) bool =>
   !empty(segment) && trim(segment) == segment && segment != '.' && segment != '..' && empty(filter([' ', '\t', '\r', '\n', '?', '#', '%', '\\'], character => contains(segment, character)))

@@ -143,6 +143,20 @@ class TestForm:
         outputs = _document(site, "form-site", "probe.bicep", {"cases": cases})["outputs"]
         assert outputs == {"shapes": [True] * 4, "problems": [""] * 4}
 
+    def test_the_whitespace_rule_has_the_bound_that_the_library_states(self, site, workspace):
+        """The form check refuses ASCII whitespace anywhere in a segment and any whitespace around it. Other
+        whitespace inside a segment is for the provider's name rules to refuse."""
+        library = (workspace / LIBRARY).read_text(encoding="utf-8")
+        assert "no ASCII space, tab, carriage return or line feed" in " ".join(library.replace("//", "").split())
+        cases = [
+            [_id(LOCATION_TYPE, "\u00a0plant-location"), LOCATION_TYPE],
+            [_id(LOCATION_TYPE, "plant-location\u2003"), LOCATION_TYPE],
+            [_id(LOCATION_TYPE, "plant location"), LOCATION_TYPE],
+            [_id(LOCATION_TYPE, "plant\u00a0location"), LOCATION_TYPE],
+        ]
+        outputs = _document(site, "form-whitespace-bound", "probe.bicep", {"cases": cases})["outputs"]
+        assert outputs["shapes"] == [False, False, False, True]
+
     def test_an_id_outside_the_sites_group_is_named_with_the_stop_and_nothing_it_did_not_read(self, site):
         """The refusal names the ID it was given and says that the Site stopped before the read, without
         an ID of a resource with the same name in the Site's group, which Site Ops never read."""

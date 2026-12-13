@@ -237,8 +237,13 @@ user_command() {
   done
   return 1
 }
+# A directory that cannot be listed is never taken for an empty one.
 empty_directory() {
-  [[ -d "$1" && ! -L "$1" && -z "$(find "$1" -mindepth 1 -maxdepth 1 -printf x)" ]]
+  local entries
+  [[ -d "$1" && ! -L "$1" ]] || return 1
+  entries="$(find "$1" -mindepth 1 -maxdepth 1 -printf x)" ||
+    fail "Retained files in $1 cannot be read. Inspect that directory before repair."
+  [[ -z "$entries" ]]
 }
 retained_incomplete() {
   fail "Retained files in $1 are incomplete, which an interrupted earlier installation can leave. Remove that directory, then run this command again."
@@ -282,9 +287,12 @@ select_uv() {
     fail "The pinned uv copy must use private storage. Inspect it before repair."
   tooling="$admitted/0.13.14"
   cached="$tooling/uv"
-  if [[ -e "$tooling" || -L "$tooling" ]] && ! empty_directory "$tooling"; then
+  # The copy's directory is admitted before it is read, even when it is empty.
+  if [[ -e "$tooling" || -L "$tooling" ]]; then
     admit_directory "$tooling" private existing ||
       fail "The pinned uv copy must use private storage. Inspect it before repair."
+  fi
+  if [[ -e "$tooling" ]] && ! empty_directory "$tooling"; then
     # Only an interrupted earlier run leaves the copy's directory without its one file. Other bytes need
     # inspection rather than removal.
     [[ ( -e "$cached" || -L "$cached" ) && "$(find "$tooling" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 1 ]] ||

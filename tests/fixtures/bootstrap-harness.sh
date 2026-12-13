@@ -382,7 +382,7 @@ scenario_interrupt() {
 }
 scenario_legacy_partial() {
   local message="are incomplete, which an interrupted earlier installation can leave. Remove that directory, then run this command again."
-  local cache bundle
+  local cache bundle downloads
   fresh_home legacy-partial
   succeeds legacy-first "${first[@]}"
   # An interrupted earlier release could leave any retained directory with only some of its files.
@@ -398,6 +398,20 @@ scenario_legacy_partial() {
   chmod 0755 -- "$data/tools/uv/0.13.14"
   refuses open-uv "The pinned uv copy must use private storage. Inspect it before repair." "${first[@]}"
   ! grep -qF "$message" "$logs/open-uv.out" || die "Shared uv copy storage was reported as incomplete."
+  # An empty directory is admitted too, so it is never replaced without inspection.
+  rm -- "$data/tools/uv/0.13.14/uv"
+  downloads="$(grep -cxF "$uv_url" "$logs/curl")"
+  refuses open-empty-uv "The pinned uv copy must use private storage. Inspect it before repair." "${first[@]}"
+  [[ "$(grep -cxF "$uv_url" "$logs/curl")" == "$downloads" && -d "$data/tools/uv/0.13.14" ]] ||
+    die "Shared empty uv copy storage was replaced."
+  # A directory that cannot be listed is never taken for an empty one.
+  chmod 0700 -- "$data/tools/uv/0.13.14"
+  cp -- "$root/retained-uv" "$data/tools/uv/0.13.14/uv"
+  chmod 0300 -- "$data/tools/uv/0.13.14"
+  refuses unlisted-uv "Retained files in $data/tools/uv/0.13.14 cannot be read. Inspect that directory before repair." \
+    "${first[@]}"
+  [[ "$(grep -cxF "$uv_url" "$logs/curl")" == "$downloads" ]] || die "Unlisted uv copy storage was replaced."
+  chmod 0700 -- "$data/tools/uv/0.13.14"
   rm -rf -- "$data/tools/uv/0.13.14"
   succeeds legacy-uv-removed "${first[@]}"
   cache="$(find "$data/install-downloads" -mindepth 1 -maxdepth 1 -type d)"

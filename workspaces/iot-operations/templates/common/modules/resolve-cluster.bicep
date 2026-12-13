@@ -20,7 +20,7 @@
 
 import { siteResourceProblem, supportedInstanceLayout } from '../site-scope.bicep'
 
-@description('Full ARM resource ID of the Arc-connected cluster, in the Site\'s subscription and resource group.')
+@description('Full ARM resource ID of the Arc cluster, in the Site\'s subscription and resource group.')
 param connectedClusterResourceId string
 
 @description('What owns the ID, as a refusal names it, such as "custom location\'s host cluster".')

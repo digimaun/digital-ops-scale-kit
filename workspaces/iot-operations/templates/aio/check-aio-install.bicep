@@ -15,7 +15,7 @@
 
 import { arcReadinessProblem } from '../common/arc-readiness.bicep'
 
-@description('Name of the Arc-connected cluster in the Site\'s resource group that AIO installs on.')
+@description('Name of the Arc cluster in the Site\'s resource group that AIO installs on.')
 param clusterName string
 
 resource cluster 'Microsoft.Kubernetes/connectedClusters@2024-07-15-preview' existing = {

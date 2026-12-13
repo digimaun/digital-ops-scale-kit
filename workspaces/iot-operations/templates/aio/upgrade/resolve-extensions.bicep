@@ -41,7 +41,7 @@ import { aioExtensionSnapshot } from 'extension-snapshots.bicep'
 // Parameters
 // =====================================================================================
 
-@description('Name of the Arc-connected cluster hosting the AIO instance. In aio-upgrade, chained from resolve-aio-extension.outputs.connectedClusterName, the cluster that check-upgrade-path verified.')
+@description('Name of the Arc cluster hosting the AIO instance. In aio-upgrade, chained from resolve-aio-extension.outputs.connectedClusterName, the cluster that check-upgrade-path verified.')
 param connectedClusterName string
 
 @description('Full ARM resource ID of the connected cluster. In aio-upgrade, chained from resolve-aio-extension.outputs.connectedClusterResourceId. Used to derive the AIO Arc extension name via the same uniqueString algebra the install path uses.')

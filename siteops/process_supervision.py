@@ -546,7 +546,12 @@ class WindowsJob:
         return True
 
     def kill(self, process: subprocess.Popen[Any]) -> bool:
-        """End every process in the job without waiting. Returns whether Windows accepted that."""
+        """End every process in the job without waiting. Returns whether Windows accepted that.
+
+        The job then lists none of the processes it ends, so a later `stop` has none to wait for and
+        confirms only that the job has no active process. Only a termination kills a job, and a call
+        that a termination ended reports that Site Ops ended its tool, whatever its stop confirmed.
+        """
         return bool(self._handle and self._assigned and self._kernel.TerminateJobObject(self._handle, 1))
 
     def stop(self, process: subprocess.Popen[Any]) -> None:

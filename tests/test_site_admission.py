@@ -963,6 +963,25 @@ def test_a_change_while_a_site_is_admitted_reaches_no_other_callers_outcome(root
     assert results == [{VAULT: True}]
 
 
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_plan_uses_the_site_it_validated_when_the_caller_changes_it_meanwhile(root, monkeypatch):
+    orchestrator = Orchestrator(root)
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                labels={"environment": "dev", "roleSkip": ALL})
+    validate = orchestrator.validate
+
+    def validate_then_change(*arguments, **options):
+        result = validate(*arguments, **options)
+        # Another thread of the caller adds a skip that validation never saw.
+        site.parameters[TEMPLATED] = True
+        return result
+
+    monkeypatch.setattr(orchestrator, "validate", validate_then_change)
+    result = orchestrator.build_plan(root / "manifests" / "widget.yaml", sites=[site], intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert ALL not in _parameters(result.plan)
+
+
 def test_the_single_step_api_admits_its_site(root):
     orchestrator = Orchestrator(root)
     manifest = orchestrator.load_manifest(root / "manifests" / "widget.yaml")

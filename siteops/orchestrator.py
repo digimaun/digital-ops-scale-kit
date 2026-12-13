@@ -5647,9 +5647,14 @@ class Orchestrator:
         """Build one immutable plan without printing or deploying.
 
         Both intents validate the same loaded inputs. Executable intent
-        additionally acquires template schemas and local capabilities.
+        additionally acquires template schemas and local capabilities. Each
+        Site the caller passes is copied once, first, so validation and the
+        plan read the same values even if the caller changes its Site
+        meanwhile.
         """
         explicit_target = sites is not None
+        if sites is not None:
+            sites = [copy.deepcopy(site) for site in sites]
         try:
             self._validate_materialized_package()
             manifest_path = self._require_manifest_path(manifest_path)

@@ -765,7 +765,7 @@ scenario_tools() {
   cp -- "$root/seed/uv" "$bin/uv"
   chmod 0755 "$bin/uv"
   succeeds occupied-pinned "${first[@]}"
-  ! grep -qF "belongs to another installation and is unchanged" "$logs/occupied-pinned.out" ||
+  ! grep -qF "stays unchanged because it is not uv 0.13.14" "$logs/occupied-pinned.out" ||
     die "The pinned maintenance uv was reported as another installation."
   [[ "$(sha256sum < "$bin/uv" | cut -d ' ' -f 1)" == "$uv_sha" ]] || die "The pinned maintenance uv changed."
 }

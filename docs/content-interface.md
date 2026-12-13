@@ -51,7 +51,8 @@ A parameter name with a template, in a mapping that holds or leads to a listed
 or renamed setting, is refused with
 [`content.site-path-templated`](diagnostics.md#contentsite-path-templated),
 since the name resolves only at deployment and the checks here read the name
-as written.
+as written. So is a key above a renamed setting set to a template, since the
+rename cannot carry a value that resolves only at deployment.
 
 ## Renamed settings
 

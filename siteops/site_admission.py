@@ -269,8 +269,9 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
     1. A file that sets a renamed setting under both names is refused, even
        with equal values. So is a file that names a parameter with a
        template in a mapping that holds, or leads to, a listed or renamed
-       setting, since deployment resolves the name later and every other
-       rule reads it as written.
+       setting, or sets a key above a renamed setting to a template, since
+       deployment resolves either later and every other rule reads it as
+       written.
     2. A listed setting set to null or to a type other than its neutral
        value's is refused in the file that sets it, and so is a key above a
        listed setting set to anything but a mapping or null. Renamed settings
@@ -310,6 +311,19 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
                         "site", source_path=layer.path,
                     ))
         for item in interface.renamed:
+            # A template above an old name resolves only at deployment, so the rename cannot carry what it holds.
+            old = segments[item.path]
+            for depth in range(2, len(old)):
+                value = read_site_value(containers, old[:depth])
+                if isinstance(value, str) and "{{" in value:
+                    refused = True
+                    diagnostics.append(ContentDiagnostic(
+                        "content.site-path-templated",
+                        f"{layer.origin} sets {'.'.join(old[:depth])} with a template, above {item.path}, which "
+                        f"the content renamed {item.replacement}. Write it as a mapping without a template, so "
+                        "validation can carry the setting to its new name.",
+                        "site", source_path=layer.path,
+                    ))
             if (
                 read_site_value(containers, segments[item.path]) is not SITE_VALUE_ABSENT
                 and read_site_value(containers, segments[item.replacement]) is not SITE_VALUE_ABSENT

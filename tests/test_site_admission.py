@@ -690,6 +690,29 @@ def _fleet(root, **fields):
     return _write(root / "sites" / "fleet.yaml", {"apiVersion": "siteops/v1", "kind": "SiteTemplate", **fields})
 
 
+@pytest.mark.parametrize("container", ["parameters", "properties"])
+@pytest.mark.parametrize("box,codes", [
+    pytest.param("{{ site.labels.box }}", ["content.site-path-templated"], id="template"),
+    pytest.param("plain", [], id="text"),
+    pytest.param({"val": "custom"}, [], id="mapping"),
+])
+def test_a_template_above_a_nested_renamed_setting_is_refused(root, container, box, codes):
+    """Deployment resolves the template, so the rename could not carry the setting under it to its new name."""
+    _interface(root, {f"{container}.newBox.val": "standard"},
+               [(f"{container}.oldBox.val", f"{container}.newBox.val")])
+    site = _write(root / "sites" / "plant-a.yaml", _site(
+        labels={"environment": "dev", "box": "x"}, requiredFeatures=[FEATURE], **{container: {"oldBox": box}},
+    ))
+    diagnostics = _validate(root).diagnostics
+    assert [(item.code, item.source_path) for item in diagnostics] == [(code, site) for code in codes]
+    if codes:
+        assert diagnostics[0].private_detail == (
+            f"sites/plant-a.yaml sets {container}.oldBox with a template, above {container}.oldBox.val, which the "
+            f"content renamed {container}.newBox.val. Write it as a mapping without a template, so validation can "
+            "carry the setting to its new name."
+        )
+
+
 def _admitted(root, name="plant-a"):
     orchestrator = Orchestrator(root)
     return orchestrator.admitted_site(orchestrator.load_site(name))

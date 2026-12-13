@@ -186,7 +186,10 @@ validation could not tell whether the Site sets a setting that needs a
 feature, or a renamed one. Local output names the file and the parameter.
 Write that parameter name without a template. A template in a name nested
 outside those mappings still works, such as one under `siteRoles` with the
-shipped AIO content. See
+shipped AIO content. The same code refuses a key above a nested renamed
+setting set to a template, such as `oldBox: "{{ site.properties.box }}"` for
+`parameters.oldBox.val`, since the rename cannot carry a value that resolves
+only at deployment. Write that mapping without a template. See
 [templates in a parameter name](site-configuration.md#templates-in-a-parameter-name).
 
 ## content.step-type-unsupported

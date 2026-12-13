@@ -231,9 +231,12 @@ installation instructions. Do not combine the two release inputs.
 The bootstrap refuses an engine published before v1.0.0b8, whether selected
 directly or by a content release, because that engine's installer cannot
 check the tools and runtimes that this bootstrap prepares. It stops before it
-changes an existing installation, and names the engine release. Run the
-bootstrap script from that release instead, or select a release with
-Site Ops v1.0.0b8 or newer.
+changes an existing installation, and names the engine release. On Linux, the
+bootstrap reads the release archive with the pinned runtime, so it first
+downloads the pinned uv and runtime when they are missing, then reads the
+archive and refuses, and the installation stays unchanged. Run the bootstrap
+script from that release instead, or select a release with Site Ops v1.0.0b8
+or newer.
 
 With an explicit commit, repeat installation
 rechecks both retained proofs without downloading the same assets again.
@@ -925,9 +928,9 @@ Installation behavior:
   after inspection, then install the approved release with uv. Do not remove
   unrelated pipx tools or shared uv storage.
 - Unknown Python startup files stop a verified installation or replacement
-  before uv runs. Review the tool that the message names, then run the
-  removal command that it prints and rerun the approved release. Installation
-  does not silently remove those files.
+  before uv changes the tool. Review the tool that the message names, then
+  run the removal command that it prints and rerun the approved release.
+  Installation does not silently remove those files.
 - Native `uv tool upgrade` and an online reinstall do not perform the
   bootstrap's publisher and payload checks. Use the verified bootstrap route
   for verified maintenance.

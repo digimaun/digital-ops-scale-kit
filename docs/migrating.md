@@ -309,9 +309,11 @@ These need action only in uncommon cases.
 - `was published before v1.0.0b8, and this bootstrap cannot install it`:
   so that no installer changes a tool or runtime that it cannot check, the
   bootstrap now refuses an engine published before v1.0.0b8, selected
-  directly or by a content release, before the installation changes. Run
-  the bootstrap script from that release, or select a release with Site Ops
-  v1.0.0b8 or newer.
+  directly or by a content release, before the installation changes. On
+  Linux it first downloads the pinned uv and runtime when they are missing,
+  reads the release archive with them, then refuses, and the installation
+  stays unchanged. Run the bootstrap script from that release, or select a
+  release with Site Ops v1.0.0b8 or newer.
 - `is installed, but source`: the installation completes and stays when
   only enrollment fails. Run the command after `To retry, run:`.
 - `was not retained, so the next run downloads it again`: the installation

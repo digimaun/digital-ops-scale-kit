@@ -2020,8 +2020,9 @@ jobs:
           SITEOPS_TEST_KUBECONFIG: /etc/rancher/k3s/k3s.yaml
           # The masker reads the configured groups from the environment, never the command line.
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
-          # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
-          MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The Arc cluster name can be an operator input, and resource IDs in failures carry it. A failure
+          # can also print the Site name, which GitHub masks in the job log but not in a JUnit report.
+          MASK_VALUES: ${{ format('{0},{1}', steps.names.outputs.cluster, steps.names.outputs.site_name) }}
         # AIO_RELEASE is routed through env (not ${{ }} interpolated into the
         # shell line) so a workflow_dispatch input containing shell metachars
         # cannot break out of the command. PYTEST_PATHS comes from prep, which
@@ -2573,8 +2574,9 @@ jobs:
         env:
           REPORT: e2e-results-${{ matrix.aio-release }}-secretsync-${{ matrix.secret-sync-mode }}-opcua-${{ matrix.opcua-mode }}.xml
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
-          # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
-          MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The Arc cluster name can be an operator input, and resource IDs in failures carry it. A failure
+          # can also print the Site name, which GitHub masks in the job log but not in a JUnit report.
+          MASK_VALUES: ${{ format('{0},{1}', steps.names.outputs.cluster, steps.names.outputs.site_name) }}
           INTEGRATION_SELECTOR: name=${{ steps.names.outputs.site_name }}
         run: python3 -I -S -B scripts/mask-test-output.py junit "$RUNNER_TEMP/test-reports/$REPORT" "$REPORT"
 
@@ -2664,8 +2666,9 @@ jobs:
           # See the comment on the prior "Run E2E integration tests" step.
           SITEOPS_TEST_KUBECONFIG: /etc/rancher/k3s/k3s.yaml
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
-          # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
-          MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The Arc cluster name can be an operator input, and resource IDs in failures carry it. A failure
+          # can also print the Site name, which GitHub masks in the job log but not in a JUnit report.
+          MASK_VALUES: ${{ format('{0},{1}', steps.names.outputs.cluster, steps.names.outputs.site_name) }}
         # SITEOPS_E2E_UPGRADE_PHASE is the contract with conftest.py:
         #   - aio_install_result becomes a sentinel (re-running install on
         #     an existing instance at a new release is unsupported).
@@ -2698,8 +2701,9 @@ jobs:
         env:
           REPORT: e2e-results-${{ matrix.aio-release }}-to-${{ needs.prep.outputs.upgrade-to }}-secretsync-${{ matrix.secret-sync-mode }}-opcua-${{ matrix.opcua-mode }}.xml
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
-          # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
-          MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The Arc cluster name can be an operator input, and resource IDs in failures carry it. A failure
+          # can also print the Site name, which GitHub masks in the job log but not in a JUnit report.
+          MASK_VALUES: ${{ format('{0},{1}', steps.names.outputs.cluster, steps.names.outputs.site_name) }}
           INTEGRATION_SELECTOR: name=${{ steps.names.outputs.site_name }}
         run: python3 -I -S -B scripts/mask-test-output.py junit "$RUNNER_TEMP/test-reports/$REPORT" "$REPORT"
 

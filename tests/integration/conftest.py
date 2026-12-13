@@ -47,7 +47,7 @@ from siteops.results import (
     RunResult,
     SiteStatus,
 )
-from siteops.sanitize import site_name_for_output
+from siteops.sanitize import is_redaction_enabled, site_name_for_output
 from tests.integration.helpers.assertions import outcome_reason_for_output
 
 WORKSPACE_PATH = Path(__file__).parent.parent.parent / "workspaces" / "iot-operations"
@@ -284,6 +284,25 @@ def pytest_collection_finish(session):
                 f"so the upgrade phase would assert nothing.",
                 returncode=1,
             )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Keep frame arguments out of a long failure report where Site Ops redacts its output.
+
+    pytest's long report prints the arguments of each frame, such as a run result that holds its Site
+    targets, or a fixture's selector. Where output is redacted, as in CI, a failure keeps its long
+    traceback and message without them, in the job log and in JUnit alike.
+    """
+    report = yield
+    traceback = getattr(report.longrepr, "reprtraceback", None)
+    if (report.failed and call.excinfo is not None and getattr(traceback, "style", None) == "long"
+            and is_redaction_enabled()):
+        report.longrepr = call.excinfo.getrepr(
+            funcargs=False, showlocals=False, style="long",
+            tbfilter=False if item.config.getoption("fulltrace", False) else getattr(item, "_traceback_filter", True),
+        )
+    return report
 
 
 def pytest_sessionfinish(session, exitstatus):

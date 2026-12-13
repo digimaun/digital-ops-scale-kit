@@ -179,8 +179,8 @@ MARKED_CASES = [
 
 def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
     """An unexpected value in a readiness output can be a name that no masker knows. Each published check
-    fails on it with fixed text, and prints the name neither in pytest's long report nor in JUnit, as the
-    E2E workflow runs them."""
+    fails on it with fixed text, and prints neither that name nor the Site in its run result, in pytest's
+    long report or in JUnit, as the E2E workflow runs them with the integration conftest."""
     script = tmp_path / "test_marked_values.py"
     # The script reads the cases by index, so no marked value appears in the source that pytest prints.
     script.write_text(textwrap.dedent(f"""
@@ -205,7 +205,8 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
     """), encoding="utf-8")
     junit = tmp_path / "results.xml"
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", str(script), "-p", "no:cacheprovider", "--tb=long", "-v",
+        [sys.executable, "-m", "pytest", str(script), "-p", "no:cacheprovider", "-p", "tests.integration.conftest",
+         "--tb=long", "-v",
          f"--junitxml={junit}", "--rootdir", str(ROOT)],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
         env={**os.environ, "GITHUB_ACTIONS": "true", "SITEOPS_REDACT_OUTPUT": ""},
@@ -225,3 +226,5 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
         assert expected in failures[f"test_marked[{index}]"], (index, output[-4000:])
     for name, text in (("pytest", output), ("JUnit", report)):
         assert MARKER not in text, f"{name} published the unrecognized value."
+        # The frames that the failure passes through take the run result, which holds its Site target.
+        assert "private-site" not in text, f"{name} published the Site."

@@ -1462,7 +1462,9 @@ if ($selected -cne $env:TEST_UV -or (Test-Path -LiteralPath (Join-Path $data 'to
     assert "QUALIFIED_REUSED" in result.stdout
 
 
-@pytest.mark.parametrize("operation", ["retained-move", "retained-empty", "pinned-copy", "maintenance"])
+@pytest.mark.parametrize(
+    "operation", ["retained-move", "retained-empty", "pinned-copy", "maintenance", "maintenance-move"],
+)
 def test_native_storage_that_refuses_a_change_is_reported_without_raw_errors(tmp_path, operation):
     # Antivirus or an access rule can refuse a move or copy with UnauthorizedAccessException rather than IOException.
     # .NET reports a refused directory move as IOException, so these rules keep a file in place or refuse a copy.
@@ -1510,8 +1512,8 @@ $null = Select-Uv (Join-Path $env:TEST_HOME 'siteops') $download 'ControlledCurl
 function Stage([string]$message) { }
 Expose-MaintenanceUv $env:TEST_UV $env:TEST_DENIED
 """,
-    }[operation]
-    executable, archive = _native_fixture() if operation in {"pinned-copy", "maintenance"} else (None, None)
+    }["maintenance" if operation == "maintenance-move" else operation]
+    executable, archive = _native_fixture() if operation.startswith(("pinned", "maintenance")) else (None, None)
     wrapper = tmp_path / "refused.ps1"
     wrapper.write_text(
         _functions("Require-PrivateDataRoot", "Ensure-UvStorage", "Require-PrivateExecutablePath",
@@ -1519,11 +1521,11 @@ Expose-MaintenanceUv $env:TEST_UV $env:TEST_DENIED
         + _REPORTED_FAIL + deny_removal + body + "'COMPLETED'\n",
         encoding="utf-8",
     )
-    if operation == "maintenance":
+    if operation.startswith("maintenance"):
         denied.mkdir()
-        subprocess.run(
-            ["icacls.exe", str(denied), "/deny", "*S-1-1-0:(WD,AD)"], capture_output=True, check=True, timeout=20,
-        )
+        # The copy is refused, or the copy lands and neither its move nor its removal is allowed.
+        for rule in (["*S-1-1-0:(WD,AD)"] if operation == "maintenance" else ["*S-1-1-0:(OI)(DE)", "*S-1-1-0:(DC)"]):
+            subprocess.run(["icacls.exe", str(denied), "/deny", rule], capture_output=True, check=True, timeout=20)
     try:
         result = _run(
             wrapper, tmp_path, TEST_HOME=tmp_path, TEST_DENIED=denied, TEST_UV=executable or "",
@@ -1543,6 +1545,7 @@ Expose-MaintenanceUv $env:TEST_UV $env:TEST_DENIED
         expected = {
             "pinned-copy": "FAIL: The pinned uv copy could not be retained.",
             "maintenance": "FAIL: The maintenance uv could not be added.",
+            "maintenance-move": "FAIL: The maintenance uv could not be added.",
         }[operation]
         assert result.stdout.splitlines()[-1] == expected
 

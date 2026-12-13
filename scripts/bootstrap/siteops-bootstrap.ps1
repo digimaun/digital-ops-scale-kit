@@ -976,7 +976,10 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
     } catch [IO.IOException], [UnauthorizedAccessException] {
         Fail 'The maintenance uv could not be added.'
     } finally {
-        if ([IO.File]::Exists($incoming)) { [IO.File]::Delete($incoming) }
+        # A temporary copy that cannot be removed stays in the directory, and the refusal keeps its own message.
+        try {
+            if ([IO.File]::Exists($incoming)) { [IO.File]::Delete($incoming) }
+        } catch [IO.IOException], [UnauthorizedAccessException] { }
     }
     Assert-PinnedUv $maintenance $Directory
     Stage "Maintenance uv: $maintenance."

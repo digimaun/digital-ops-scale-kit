@@ -96,3 +96,57 @@ def test_a_redeployed_resource_id_compares_without_case_and_fails_without_printi
         assert_same_resource_id(before, before + "-2", "Site 'munich': aio")
     # The message names the output, never either ID.
     assert str(caught.value) == "Site 'munich': aio resource ID changed on redeploy."
+
+CLUSTER = ("/subscriptions/0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e/resourceGroups/rg-private-marker/providers/"
+           "Microsoft.Kubernetes/connectedClusters/private-arc")
+
+
+def _step_run(step, outputs):
+    operation = OperationResult(
+        identity=OperationIdentity("private-site", step), kind=OperationKind.DEPLOYMENT,
+        status=OperationStatus.SUCCEEDED, elapsed=0.0, _private_outputs=outputs,
+    )
+    site = SiteResult.from_operations(
+        target="private-site", kind=TargetKind.RESOURCE_GROUP, operations=(operation,), elapsed=0.0,
+    )
+    return RunResult.from_sites((site,), elapsed=0.0)
+
+
+def _live_checks():
+    from tests.integration.test_aio_install_manifest import TestAioInstallDeployment
+    from tests.integration.test_aio_upgrade_manifest import TestAioUpgradeResolveAioExtension
+
+    upgrade = TestAioUpgradeResolveAioExtension()
+    ready = {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Succeeded"}
+    return {
+        "check-aio": (TestAioInstallDeployment().test_arc_cluster_readiness_check_passes, "check-aio", {
+            "clusterId": CLUSTER.lower()}, [
+            {"clusterId": CLUSTER.replace("connectedClusters", "provisionedClusters")}, {"clusterId": ["private-arc"]},
+        ]),
+        "settled": (upgrade.test_aio_extension_is_settled, "resolve-aio-extension", {
+            "aio": {"provisioningState": "Succeeded"}}, [
+            {"aio": {"provisioningState": "Updating", "id": CLUSTER}}, {"aio": CLUSTER},
+        ]),
+        "ready": (upgrade.test_arc_cluster_is_ready, "resolve-aio-extension", {"identity": ready}, [
+            {"identity": {"clusterConnectivityStatus": "Offline", "clusterId": CLUSTER}},
+            {"identity": {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Updating",
+                          "clusterId": CLUSTER}},
+            {"identity": CLUSTER},
+        ]),
+    }
+
+
+@pytest.mark.parametrize("check", ["check-aio", "settled", "ready"])
+def test_live_readiness_checks_fail_without_publishing_a_site_or_resource(monkeypatch, check):
+    """The live checks that this release adds name neither the Site nor any resource identity in a
+    failure that reaches a public log."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "")
+    method, step, healthy, failures = _live_checks()[check]
+    method(_step_run(step, healthy))
+    for outputs in failures:
+        with pytest.raises(AssertionError) as error:
+            method(_step_run(step, outputs))
+        message = str(error.value)
+        for private in ("private-site", "private-arc", "rg-private-marker", "0b5d4c1e"):
+            assert private not in message, (outputs, message)

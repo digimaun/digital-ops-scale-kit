@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from siteops.results import RunStatus, SiteStatus
+from siteops.sanitize import site_name_for_output
 from siteops.step_reports import step_warnings
 from tests.integration.conftest import WORKSPACE_PATH
 from tests.integration.helpers.assertions import (
@@ -86,9 +87,14 @@ class TestAioInstallDeployment:
         for name in site_names(aio_install_result):
             step = assert_step_succeeded(aio_install_result, name, "check-aio")
             cluster_id = assert_output_exists(step, "clusterId")
-            assert "/providers/Microsoft.Kubernetes/connectedClusters/" in cluster_id, (
-                f"Site '{name}': check-aio returned {cluster_id!r}, not an Arc cluster ID."
-            )
+            # Raised rather than asserted, so pytest prints neither the ID nor the Site in a public log.
+            if not isinstance(cluster_id, str) or (
+                "/providers/microsoft.kubernetes/connectedclusters/" not in cluster_id.lower()
+            ):
+                raise AssertionError(
+                    f"Site '{site_name_for_output(name)}': check-aio output clusterId is not an "
+                    "Arc cluster resource ID."
+                )
 
     def test_schema_registry_outputs(self, aio_install_result):
         for name in site_names(aio_install_result):

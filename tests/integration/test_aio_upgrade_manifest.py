@@ -8,6 +8,7 @@ and releaseNamespace rather than trigger a full-replace.
 """
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ import yaml
 
 from siteops.models import Manifest
 from siteops.results import OperationStatus, RunStatus, SiteStatus
+from siteops.sanitize import site_name_for_output
 from siteops.step_reports import step_warnings
 from tests.integration.conftest import (
     TEST_OVERRIDE_AIO_KEY,
@@ -118,27 +120,30 @@ class TestAioUpgradeResolveAioExtension:
     """resolve-aio-extension outputs the states that check-upgrade-path and
     update-extensions refuse on, so a passing upgrade read them settled."""
 
+    # Each failure is raised rather than asserted, so pytest prints no output value, and it names
+    # the Site as the output destination allows and a state only when it is one plain word.
+
     def test_aio_extension_is_settled(self, aio_upgrade_result):
         for name in site_names(aio_upgrade_result):
             step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
             aio = assert_output_exists(step, "aio")
-            assert aio.get("provisioningState") == "Succeeded", (
-                f"Site '{name}': the AIO extension reports provisioning state "
-                f"{aio.get('provisioningState')!r}"
-            )
+            _require_state(name, aio, "provisioningState", "Succeeded", "the AIO extension reports provisioning state")
 
     def test_arc_cluster_is_ready(self, aio_upgrade_result):
         for name in site_names(aio_upgrade_result):
             step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
             identity = assert_output_exists(step, "identity")
-            assert identity.get("clusterConnectivityStatus") == "Connected", (
-                f"Site '{name}': the Arc cluster reports connectivity status "
-                f"{identity.get('clusterConnectivityStatus')!r}"
-            )
-            assert identity.get("clusterProvisioningState") == "Succeeded", (
-                f"Site '{name}': the Arc cluster reports provisioning state "
-                f"{identity.get('clusterProvisioningState')!r}"
-            )
+            _require_state(name, identity, "clusterConnectivityStatus", "Connected",
+                           "the Arc cluster reports connectivity status")
+            _require_state(name, identity, "clusterProvisioningState", "Succeeded",
+                           "the Arc cluster reports provisioning state")
+
+
+def _require_state(site: str, snapshot, key: str, expected: str, reports: str) -> None:
+    state = snapshot.get(key) if isinstance(snapshot, dict) else None
+    if state != expected:
+        shown = state if isinstance(state, str) and re.fullmatch(r"[A-Za-z]{1,32}", state) else "no plain value"
+        raise AssertionError(f"Site '{site_name_for_output(site)}': {reports} {shown}, not {expected}.")
 
 
 class TestAioUpgradeOidcOptionality:

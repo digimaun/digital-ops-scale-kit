@@ -876,6 +876,24 @@ def test_helper_reports_a_repeat_over_an_incomplete_tool_with_the_uninstall_reme
     assert refused.value.exit_code == 5
 
 
+@pytest.mark.parametrize("spelling", ["same", "letter-case"])
+def test_bundle_staging_is_never_the_destination_itself(bundle, tmp_path, spelling):
+    # Staging that aliases the destination would be removed with the bundle it just published.
+    if spelling == "letter-case" and os.name != "nt":
+        pytest.skip("Only Windows paths name one directory in any letter case.")
+    _, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    destination = bundles / "selected"
+    destination.mkdir(parents=True)
+    prepared = destination if spelling == "same" else bundles / "SELECTED"
+    assert distribution.admit_bundle(
+        archive, destination, repository=manifest.repository, source_sha=manifest.source_sha,
+        source_ref=manifest.source_ref, staging=prepared,
+    ) == manifest
+    assert (destination / "bundle.json").is_file()
+    assert sorted(path.name for path in bundles.iterdir()) == ["selected"]
+
+
 @pytest.mark.parametrize(("creator", "startup"), [
     # A uv that writes no startup files leaves no room for one named like another creator's.
     pytest.param("0.13.14", {"_virtualenv.pth": _PTH_0_12_20}, id="planted-pth"),

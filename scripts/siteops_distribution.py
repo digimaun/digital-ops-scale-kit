@@ -417,7 +417,15 @@ def _publish_bundle(
     """
     if os.path.lexists(destination) and not _empty_directory(destination):
         return False
-    if prepared is not None and prepared.parent == destination.parent and _empty_directory(prepared):
+    # Staging that is the destination itself, by any spelling, would be removed with the published bundle.
+    aliased = prepared is not None and (
+        prepared == destination
+        or os.path.lexists(destination) and os.path.lexists(prepared) and os.path.samefile(prepared, destination)
+    )
+    if (
+        prepared is not None and not aliased and prepared.parent == destination.parent
+        and _empty_directory(prepared)
+    ):
         # The caller created this directory as the user, so the published bundle keeps that owner.
         staging = prepared
     else:

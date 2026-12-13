@@ -89,8 +89,11 @@ func upgradeDecision(installedVersion string, installedTrain string, targetVersi
             : decideFromInstalled(installedVersion, toLower(installedTrain), targetVersion, toLower(targetTrain), rowsOf(paths))
 
 @export()
-@description('Why aio-upgrade must not change the extension while its provisioning state is not settled, or empty when it is Succeeded, Failed or Canceled, compared without regard to case.')
+@description('Why aio-upgrade must not change the extension while its provisioning state is not settled, or empty when it is Succeeded, Failed or Canceled, compared without regard to case. Surrounding whitespace is not part of the state.')
 func settleProblem(extensionName string, provisioningState string) string =>
+  settledProblem(extensionName, trim(provisioningState))
+
+func settledProblem(extensionName string, provisioningState string) string =>
   contains(['succeeded', 'failed', 'canceled'], toLower(provisioningState))
     ? ''
     : empty(provisioningState)

@@ -16,8 +16,11 @@
 // -------------------------------------------------------------------------------------
 
 @export()
-@description('Why AIO must not write through the Arc cluster, or empty when it reports connectivity status Connected and provisioning state Succeeded. stopped says what stopped, such as "so aio-upgrade stopped before any change", and retry names the command to run again, such as "run aio-upgrade again".')
+@description('Why AIO must not write through the Arc cluster, or empty when it reports connectivity status Connected and provisioning state Succeeded. Surrounding whitespace is not part of a state. stopped says what stopped, such as "so aio-upgrade stopped before any change", and retry names the command to run again, such as "run aio-upgrade again".')
 func arcReadinessProblem(clusterName string, connectivityStatus string, provisioningState string, stopped string, retry string) string =>
+  readinessProblem(clusterName, trim(connectivityStatus), trim(provisioningState), stopped, retry)
+
+func readinessProblem(clusterName string, connectivityStatus string, provisioningState string, stopped string, retry string) string =>
   empty(connectivityStatus)
     ? 'Arc cluster \'${clusterName}\' reports no connectivity status, ${stopped}. Inspect the cluster in Azure, then ${retry}.'
     : toLower(connectivityStatus) == 'expired'

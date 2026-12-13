@@ -118,6 +118,11 @@ class TestForm:
                      LOCATION_TYPE, id="dot-dot-group"),
         pytest.param(f"/subscriptions/../resourceGroups/rg-plant/providers/{LOCATION_TYPE}/plant-location",
                      LOCATION_TYPE, id="dot-dot-subscription"),
+        pytest.param(_id(LOCATION_TYPE, "plant location"), LOCATION_TYPE, id="interior-space"),
+        pytest.param(_id(LOCATION_TYPE, "plant-location", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg\tplant"),
+                     LOCATION_TYPE, id="interior-tab"),
+        pytest.param(_id(LOCATION_TYPE, "plant\nlocation"), LOCATION_TYPE, id="interior-newline"),
+        pytest.param(_id(LOCATION_TYPE, "plant\rlocation"), LOCATION_TYPE, id="interior-carriage-return"),
     ])
     def test_a_malformed_id_is_refused_before_any_segment_is_read(self, site, value, kind):
         outputs = _document(site, f"form-{zlib.crc32(value.encode())}", "probe.bicep", {"cases": [[value, kind]]})

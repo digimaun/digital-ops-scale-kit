@@ -30,7 +30,9 @@ EXPIRED = (
 
 
 def _readiness(connectivity: str, provisioning: str) -> str:
-    """The refusal for a cluster's state, an oracle written from the documented messages."""
+    """The refusal for a cluster's state, an oracle written from the documented messages. Surrounding
+    whitespace is not part of a state."""
+    connectivity, provisioning = connectivity.strip(), provisioning.strip()
     if not connectivity:
         return f"Arc cluster 'plant-arc' reports no connectivity status, {STOPPED}. Inspect the cluster in Azure, then deploy again."
     if connectivity.lower() == "expired":
@@ -67,6 +69,7 @@ def test_each_connectivity_status_and_provisioning_state(readiness):
         ("Connected", "Succeeded"), ("connected", "SUCCEEDED"), ("Offline", "Succeeded"), ("Connecting", "Succeeded"),
         ("AgentNotInstalled", "Succeeded"), ("Expired", "Succeeded"), ("", "Succeeded"), ("Connected", "Updating"),
         ("Connected", "Accepted"), ("Connected", "Failed"), ("Connected", ""), ("Offline", "Updating"), ("", ""),
+        (" \t", "Succeeded"), ("Connected", "  "), (" Connected ", "Succeeded\n"), ("Offline ", "Succeeded"),
     ]
     document = _snapshot_document(readiness, "states", "probe.bicep", {
         "cases": [list(case) for case in cases], "stopped": STOPPED,

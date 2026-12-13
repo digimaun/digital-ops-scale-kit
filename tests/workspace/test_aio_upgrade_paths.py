@@ -228,7 +228,8 @@ def _bicep(value) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
-        return "'" + value.replace("\\", "\\\\").replace("'", "\\'").replace("${", "\\${") + "'"
+        escaped = value.replace("\\", "\\\\").replace("'", "\\'").replace("${", "\\${")
+        return "'" + escaped.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "'"
     if isinstance(value, list):
         return "[" + ", ".join(_bicep(item) for item in value) + "]"
     assert isinstance(value, dict), value
@@ -1395,23 +1396,23 @@ class TestSettle:
     """aio-upgrade decides only on an AIO extension whose provisioning state is settled: Succeeded, Failed or
     Canceled. The check and the writer refuse every other state, or none, on the same snapshot."""
 
-    @pytest.mark.parametrize("state", ["Succeeded", "succeeded", "Failed", "Canceled"])
+    @pytest.mark.parametrize("state", ["Succeeded", "succeeded", "Failed", "Canceled", " Succeeded\t"])
     def test_a_settled_extension_is_decided(self, templates, state):
-        outputs = _snapshot_document(templates, f"settle-{state}", CHECK, {
+        outputs = _snapshot_document(templates, f"settle-{state.strip()}-{len(state)}", CHECK, {
             "aio": _writer("1.4.73", state=state)["aio"], "identity": IDENTITY, "broker": REPLICATED,
             "aioVersion": "1.4.112", "aioTrain": "stable",
         })["outputs"]
         assert (outputs["status"], outputs["warnings"]) == ("supported", [])
 
-    @pytest.mark.parametrize("state", ["Creating", "Updating", "Deleting", "Accepted", ""])
+    @pytest.mark.parametrize("state", ["Creating", "Updating", "Deleting", "Accepted", "", " \t", " Updating "])
     def test_a_change_in_progress_or_no_state_stops_the_check(self, templates, state):
-        name = f"settle-check-{state or 'none'}"
+        name = f"settle-check-{state.strip() or 'none'}-{len(state)}"
         result = _snapshot(templates, name, CHECK, {
             "aio": _writer("1.4.73", state=state)["aio"], "identity": IDENTITY, "broker": REPLICATED,
             "aioVersion": "1.4.112", "aioTrain": "stable",
         })
         assert result.returncode != 0
-        assert _unsettled(state) in result.stderr
+        assert _unsettled(state.strip()) in result.stderr
         assert not (templates / f"{name}.snapshot.json").exists()
 
     @pytest.mark.parametrize("state", ["Succeeded", "Updating"])

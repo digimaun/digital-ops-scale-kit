@@ -35,7 +35,7 @@ import { checkDecision, preserved, settleProblem, upgradePaths } from 'upgrade-p
 import { identityProblem } from 'upgrade-identity.bicep'
 import { arcReadinessProblem } from '../../common/arc-readiness.bicep'
 
-@description('AIO extension snapshot from resolve-aio-extension.outputs.aio. Reads name, provisioningState, currentVersion, version and releaseTrain.')
+@description('AIO extension snapshot from resolve-aio-extension.outputs.aio. Reads provisioningState, currentVersion, version and releaseTrain, and name when it has one. Without a name, a refusal names the extension in identity.extensionId.')
 param aio object
 
 @description('Full IDs from resolve-aio-extension.outputs.identity, which must name the instance\'s own custom location, host cluster and AIO extension, with the cluster\'s clusterConnectivityStatus and clusterProvisioningState.')
@@ -63,7 +63,7 @@ var readinessRefusal = arcReadinessProblem(
   'so aio-upgrade stopped before any change',
   'run aio-upgrade again'
 )
-var settleRefusal = settleProblem(aio.name, aio.?provisioningState ?? '')
+var settleRefusal = settleProblem(aio.?name ?? last(split(identity.extensionId, '/')), aio.?provisioningState ?? '')
 var decision = checkDecision(installedVersion, installedTrain, aio.?version ?? '', aioVersion, aioTrain, broker, upgradePaths)
 
 @description('Decision: unchanged, supported or unverified. A refusal fails the deployment with the reason.')

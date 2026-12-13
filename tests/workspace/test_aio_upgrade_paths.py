@@ -1404,6 +1404,20 @@ class TestSettle:
         assert _unsettled(state) in result.stderr
         assert not (templates / f"{name}.snapshot.json").exists()
 
+    @pytest.mark.parametrize("state", ["Succeeded", "Updating"])
+    def test_a_snapshot_without_a_name_is_checked_by_the_extension_that_identity_names(self, templates, state):
+        """The migration guide asks custom content only for provisioningState, so the check names the
+        extension from identity.extensionId when the snapshot has no name."""
+        aio = {key: value for key, value in _writer("1.4.73", state=state)["aio"].items() if key != "name"}
+        parameters = {"aio": aio, "identity": IDENTITY, "broker": REPLICATED, "aioVersion": "1.4.112",
+                      "aioTrain": "stable"}
+        if state == "Succeeded":
+            outputs = _snapshot_document(templates, "settle-unnamed", CHECK, parameters)["outputs"]
+            assert outputs["status"] == "supported"
+        else:
+            result = _snapshot(templates, "settle-unnamed-updating", CHECK, parameters)
+            assert result.returncode != 0 and _unsettled(state) in result.stderr, result.stderr
+
     def test_a_snapshot_without_the_field_stops_the_check_and_the_writer(self, templates):
         result = _snapshot(templates, "settle-check-missing", CHECK, {
             "aio": _writer("1.4.73", state=None)["aio"], "identity": IDENTITY, "broker": REPLICATED,

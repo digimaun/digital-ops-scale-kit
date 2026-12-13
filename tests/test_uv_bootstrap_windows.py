@@ -1453,6 +1453,86 @@ if ($selected -cne $env:TEST_UV -or (Test-Path -LiteralPath (Join-Path $data 'to
     assert "QUALIFIED_REUSED" in result.stdout
 
 
+@pytest.mark.parametrize("operation", ["retained-move", "retained-empty", "pinned-copy", "maintenance"])
+def test_native_storage_that_refuses_a_change_is_reported_without_raw_errors(tmp_path, operation):
+    # Antivirus or an access rule can refuse a move or copy with UnauthorizedAccessException rather than IOException.
+    # .NET reports a refused directory move as IOException, so these rules keep a file in place or refuse a copy.
+    denied = tmp_path / ("download" if operation == "pinned-copy" else "denied")
+    deny_removal = """
+function Deny-Removal([string]$File) {
+    & icacls.exe $File /deny '*S-1-1-0:(DE)' | Out-Null
+    & icacls.exe (Split-Path -Parent $File) /deny '*S-1-1-0:(DC)' | Out-Null
+}
+"""
+    body = {
+        "retained-move": """
+$download = Join-Path $env:TEST_HOME 'download'
+Require-PrivateDataRoot $download
+$source = $env:TEST_DENIED
+[void][IO.Directory]::CreateDirectory($source)
+[IO.File]::WriteAllText((Join-Path $source 'siteops-install.zip'), 'archive')
+Deny-Removal (Join-Path $source 'siteops-install.zip')
+'RETAINED=' + (Publish-Retained (Join-Path $env:TEST_HOME 'release') $source @('siteops-install.zip'))
+""",
+        "retained-empty": """
+function Remove-EmptyDirectory([string]$Path) { throw [UnauthorizedAccessException]::new('Access is denied.') }
+$download = Join-Path $env:TEST_HOME 'download'
+Require-PrivateDataRoot $download
+'RETAINED=' + (Publish-Retained (Join-Path $env:TEST_HOME 'release') $env:TEST_HOME @('siteops-install.zip'))
+""",
+        "pinned-copy": """
+function Stage([string]$message) { }
+function ControlledCurl {
+    $output = $args[[array]::IndexOf($args, '--output') + 1]
+    Copy-Item -LiteralPath $env:TEST_ARCHIVE -Destination $output
+    Deny-Removal $output
+    $global:LASTEXITCODE = 0
+}
+$download = $env:TEST_DENIED
+Require-PrivateDataRoot $download
+$null = Retain-Uv (Join-Path $env:TEST_HOME 'siteops') $download 'ControlledCurl' '0.13.14'
+""",
+        "maintenance": """
+function Stage([string]$message) { }
+Expose-MaintenanceUv $env:TEST_UV $env:TEST_DENIED
+""",
+    }[operation]
+    executable, archive = _native_fixture() if operation in {"pinned-copy", "maintenance"} else (None, None)
+    wrapper = tmp_path / "refused.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot", "Ensure-UvStorage", "Require-PrivateExecutablePath",
+                   "Assert-UvArchive", "Assert-PinnedUv", "Publish-Retained")
+        + _REPORTED_FAIL + deny_removal + body + "'COMPLETED'\n",
+        encoding="utf-8",
+    )
+    if operation == "maintenance":
+        denied.mkdir()
+        subprocess.run(
+            ["icacls.exe", str(denied), "/deny", "*S-1-1-0:(WD,AD)"], capture_output=True, check=True, timeout=20,
+        )
+    try:
+        result = _run(
+            wrapper, tmp_path, TEST_HOME=tmp_path, TEST_DENIED=denied, TEST_UV=executable or "",
+            TEST_ARCHIVE=archive or "",
+        )
+    finally:
+        for path in [denied, *denied.iterdir()] if denied.is_dir() else []:
+            subprocess.run(["icacls.exe", str(path), "/remove:d", "*S-1-1-0"], capture_output=True, timeout=20)
+    output = result.stdout + result.stderr
+    assert "Access to the path" not in output and "Access is denied" not in output, output
+    if operation.startswith("retained"):
+        # The installation is complete by then, so only the retained files are lost.
+        assert result.returncode == 0, output
+        assert result.stdout.splitlines()[-2:] == ["RETAINED=False", "COMPLETED"]
+    else:
+        assert result.returncode == 1, output
+        expected = {
+            "pinned-copy": "FAIL: The pinned uv copy could not be retained.",
+            "maintenance": "FAIL: The maintenance uv could not be added.",
+        }[operation]
+        assert result.stdout.splitlines()[-1] == expected
+
+
 @pytest.mark.parametrize("tamper", [False, True])
 def test_native_uv_acquisition_uses_the_pinned_archive_without_other_downloads(tmp_path, tamper):
     _, archive = _native_fixture()
@@ -3036,6 +3116,15 @@ def test_native_staging_is_private_per_run_and_replaces_temporary_storage(tmp_pa
     assert "ORIGINAL_FAILURE" in failed.stdout + failed.stderr
     leftover = [path for path in staging.iterdir() if path.name != "stale-linked"]
     assert len(leftover) == 1 and (leftover[0] / "temp" / "held").is_file()
+    # A bundle store that cannot be listed is left for its admission, which names its category.
+    shutil.rmtree(leftover[0], ignore_errors=True)
+    subprocess.run(["icacls.exe", str(bundles), "/deny", "*S-1-1-0:(RD)"], capture_output=True, check=True, timeout=20)
+    try:
+        unlisted = _run(wrapper, tmp_path, program=program, **environment)
+    finally:
+        subprocess.run(["icacls.exe", str(bundles), "/remove:d", "*S-1-1-0"], capture_output=True, check=True, timeout=20)
+    assert unlisted.returncode == 0, unlisted.stdout + unlisted.stderr
+    assert "RUN=" in unlisted.stdout and kept.is_dir()
 
 
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])

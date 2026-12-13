@@ -867,18 +867,18 @@ function Remove-EmptyDirectory([string]$Path) {
 }
 # Retained files are assembled in staging and published with one rename, so an interrupted run never
 # leaves a partial cache. A directory that is already there is never replaced. Returns whether the
-# files were retained.
+# files were retained. The installation is complete by then, so storage that refuses a change only loses them.
 function Publish-Retained([string]$Target, [string]$Source, [string[]]$Names) {
-    Remove-EmptyDirectory $Target
-    if (Test-Path -LiteralPath $Target) { return $false }
-    $assembly = Join-Path $download ('retain-' + [guid]::NewGuid().ToString('N'))
-    Require-PrivateDataRoot $assembly
     try {
+        Remove-EmptyDirectory $Target
+        if (Test-Path -LiteralPath $Target) { return $false }
+        $assembly = Join-Path $download ('retain-' + [guid]::NewGuid().ToString('N'))
+        Require-PrivateDataRoot $assembly
         foreach ($name in $Names) {
             [IO.File]::Move((Join-Path $Source $name), (Join-Path $assembly $name))
         }
         [IO.Directory]::Move($assembly, $Target)
-    } catch [IO.IOException] {
+    } catch [IO.IOException], [UnauthorizedAccessException] {
         return $false
     }
     return $true
@@ -947,7 +947,7 @@ function Retain-Uv([string]$Data, [string]$Downloads, [string]$Curl, [string]$Ve
             [IO.File]::Move($incoming, (Join-Path $assembly 'uv-windows.zip'))
             [IO.File]::Move($executable, (Join-Path $assembly 'uv.exe'))
             [IO.Directory]::Move($assembly, $cache)
-        } catch [IO.IOException] {
+        } catch [IO.IOException], [UnauthorizedAccessException] {
             Fail 'The pinned uv copy could not be retained.'
         }
         Require-PrivateDataRoot $cache
@@ -987,7 +987,7 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
     try {
         [IO.File]::Copy($Uv, $incoming, $false)
         [IO.File]::Move($incoming, $maintenance)
-    } catch [IO.IOException] {
+    } catch [IO.IOException], [UnauthorizedAccessException] {
         Fail 'The maintenance uv could not be added.'
     } finally {
         if ([IO.File]::Exists($incoming)) { [IO.File]::Delete($incoming) }
@@ -1523,9 +1523,12 @@ try {
     $bundles = Join-Path $data 'bundles'
     $node = Get-Item -LiteralPath $bundles -Force -ErrorAction SilentlyContinue
     if ($node -and $node.PSIsContainer -and -not ($node.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        $leftovers += @(Get-ChildItem -LiteralPath $bundles -Force | Where-Object {
-            $_.Name -clike 'uv-install-*' -or $_.Name -clike 'bundle-staging-*'
-        })
+        # A store that cannot be listed is refused with its category when the bundle is selected.
+        try {
+            $leftovers += @(Get-ChildItem -LiteralPath $bundles -Force -ErrorAction Stop | Where-Object {
+                $_.Name -clike 'uv-install-*' -or $_.Name -clike 'bundle-staging-*'
+            })
+        } catch [IO.IOException], [UnauthorizedAccessException] { }
     }
     foreach ($entry in $leftovers) {
         # .NET deletes a link itself and never recurses through it.

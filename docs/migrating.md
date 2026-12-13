@@ -345,9 +345,10 @@ These need action only in uncommon cases.
   `deploy-release-resources` stops before it writes a release resource when
   a parameter file of that step sets another `customLocationId`. Remove that
   setting.
-- `update-extensions would apply AIO`: custom content that sets `aioVersion`
-  or `aioTrain` on the `update-extensions` step of `aio-upgrade` must set it
-  on the Site or on `check-upgrade-path` instead.
+- `update-extensions would apply AIO`: `aio-upgrade` now applies only the AIO
+  target that its check verified. Custom content that sets `aioVersion` or
+  `aioTrain` on the `update-extensions` step of `aio-upgrade` must set it on
+  the Site or on `check-upgrade-path` instead.
 - `aio-upgrade` now reads the default broker, so the deployment identity
   needs `Microsoft.IoTOperations/instances/brokers/read`, which Contributor
   includes. It also checks that the custom location, host cluster and AIO

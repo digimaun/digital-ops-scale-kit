@@ -316,6 +316,27 @@ When the message names no release and says to choose a path, no release that
 from Microsoft's IoT Operations versions page, https://aka.ms/aio-versions.
 Either way, prepare the `aio-upgrade` plan again after that upgrade.
 
+### "resolve-aio read"
+
+Cause: When `aio-upgrade` read the instance again at the target AIO
+release's API version, it named another custom location than the one that
+the check verified. `aio-upgrade` stopped before any change.
+
+Fix: Show the message to the user. Prepare the `aio-upgrade` plan again and
+deploy it once the user confirms. If the message repeats, the instance's
+custom location is changing, and the user inspects the instance in Azure.
+
+### "deploy-release-resources would write through" or "deploy-release-resources has no custom location"
+
+Cause: A parameter file of the `deploy-release-resources` step sets a
+`customLocationId` other than the one that the check verified, or none. The
+step stopped before it wrote any release resource, and the earlier steps may
+already have updated the AIO extensions.
+
+Fix: Show the message to the user. Remove the `customLocationId` setting
+from that step's parameter files, then prepare the `aio-upgrade` plan again.
+Do not run the upgrade again before that setting is removed.
+
 ### "Arc cluster '...' reports"
 
 Cause: The Arc cluster does not report connectivity status `Connected` and

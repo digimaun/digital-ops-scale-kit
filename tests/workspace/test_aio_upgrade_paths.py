@@ -1293,6 +1293,12 @@ class TestWriter:
         assert document["outputs"]["warnings"] == []
 
 
+def test_the_target_override_entry_leads_with_what_the_check_protects():
+    guide = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").split())
+    entry = guide.split("- `update-extensions would apply AIO`: ", 1)[1]
+    assert entry.startswith("`aio-upgrade` now applies only the AIO target that its check verified."), entry[:120]
+
+
 def test_the_snapshot_after_the_update_mirrors_the_snapshot_before_it(workspace):
     """update-extensions reports the AIO extension after its PUT in the same fields as the snapshot that
     resolve-aio-extension and resolve-extensions read, so a caller compares the two field by field."""
@@ -1907,6 +1913,15 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
          f"among its cluster extensions. {SUPPORTED_IDENTITY}"): "among its cluster extensions",
         (f"The custom location's host cluster is {other_cluster}, which is not {CLUSTER} in the Site's subscription and "
          f"resource group. {SUPPORTED_IDENTITY}"): "which is not",
+        # The early binding, before any change, and the late one, after the extension update.
+        (f"resolve-aio read the custom location {OTHER_LOCATION}, but check-upgrade-path checked {LOCATION}, so "
+         "aio-upgrade stopped before any change. Run aio-upgrade again."): "resolve-aio read",
+        (f"deploy-release-resources would write through the custom location {OTHER_LOCATION}, but check-upgrade-path "
+         f"checked {LOCATION}, so it stopped before it wrote any release resource. Earlier steps may have updated the "
+         "AIO extensions. Remove the customLocationId setting from this step's parameter files, then run aio-upgrade "
+         "again."): "deploy-release-resources",
+        (f"deploy-release-resources has no custom location to write through, but check-upgrade-path checked "
+         f"{LOCATION}, so it stopped before it wrote any release resource."): "deploy-release-resources",
     }
     for message, entry in refusals.items():
         found = [heading for heading, patterns in entries.items() if any(p.search(message) for p in patterns)]

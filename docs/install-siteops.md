@@ -223,19 +223,17 @@ before installation. The referenced engine may belong to an earlier release
 in the same source repository.
 
 Direct engine installation remains available with `--release` or `-Release`,
-including older combined releases. A missing or rejected content reference
-does not fall back to another engine or a source checkout. For a release
-without that metadata, use its explicit engine installation instructions.
-Do not combine the two release inputs.
+including combined releases, for engines from v1.0.0b8 onward. A missing or
+rejected content reference does not fall back to another engine or a source
+checkout. For a release without that metadata, use its explicit engine
+installation instructions. Do not combine the two release inputs.
 
-An engine published before v1.0.0b8, whether selected directly or by a
-content release, installs with the installer helper in its own bundle. That
-helper runs uv 0.12.20, so the bootstrap also keeps a checksum-pinned
-uv 0.12.20 copy in its data root. It cannot move an existing installation to
-a newer CPython patch release, or check a tool that another uv release
-built. In either case the bootstrap stops before it changes the tool, names
-the engine release and prints the removal command. Install a newer release,
-or remove the tool and install again.
+The bootstrap refuses an engine published before v1.0.0b8, whether selected
+directly or by a content release, because that engine's installer cannot
+check the tools and runtimes that this bootstrap prepares. It stops before it
+changes an existing installation, and names the engine release. Run the
+bootstrap script from that release instead, or select a release with
+Site Ops v1.0.0b8 or newer.
 
 With an explicit commit, repeat installation
 rechecks both retained proofs without downloading the same assets again.
@@ -1023,7 +1021,7 @@ describes.
 | `Keep: CPython <version> for the existing Site Ops installation.` | The installation works on its current runtime. The next line names why the newer patch release could not be installed and how to allow it. Follow it, then rerun the bootstrap to move. |
 | The Site Ops tool in `<path>` is incomplete | A running `siteops` command held the tool's files, or uv stopped during a change. Close every `siteops` command, run the removal command that the message names, then rerun the bootstrap. |
 | The Site Ops tool in `<path>` was built by a uv release that this installer does not recognize | The bootstrap checks only a tool that uv 0.12.20 or 0.13.14 built, such as one from an online installation with another uv. Run the removal command that the message names, then rerun the bootstrap. |
-| The installer of Site Ops release `<release>` cannot move the existing installation, or check an existing tool | That engine was published before v1.0.0b8. Its installer cannot move a tool to a newer CPython patch release or check a tool that another uv release built, and the tool stays unchanged. Install a newer release, or run the removal command that the message names and rerun the bootstrap to install that release again. |
+| Site Ops release `<release>` was published before v1.0.0b8, and this bootstrap cannot install it | That engine's installer cannot check the tools and runtimes that this bootstrap prepares, so the installation stays unchanged. Run the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer. |
 | Site Ops `<version>` is installed, but source `<name>` was not enrolled | The installation succeeded and its files stay. Run the command after `To retry, run:` to enroll the source. |
 | The Site Ops tool in `<path>` has a runtime configuration that this installer cannot read safely | The tool's `pyvenv.cfg` is not a plain file that only you and administrators can change, or it exceeds 64 KiB. Review the tool, run the removal command that the message names, then rerun the bootstrap. |
 | The Site Ops tool in `<path>` uses a runtime that is not an available uv-managed Python, an unsafe runtime, or a runtime other than the selected one | The tool is bound to a runtime that the bootstrap does not admit. Review the tool, run the removal command that the message names, then rerun the bootstrap. |

@@ -316,7 +316,7 @@ function Get-InstallerHelper([string]$Archive, [string]$Directory, [string]$Expe
     } finally { $zip.Dispose() }
 }
 # A helper declares the newest call interface that it takes, and takes every earlier one. A helper without the
-# declaration takes only three installation values.
+# declaration is from an engine published before v1.0.0b8.
 function Get-HelperInterface([string]$Helper) {
     foreach ($line in [IO.File]::ReadLines($Helper)) {
         $match = [regex]::Match($line, '^INSTALLER_INTERFACE = ([0-9]{1,3})$')
@@ -324,10 +324,10 @@ function Get-HelperInterface([string]$Helper) {
     }
     return 1
 }
-# The helper of an engine published before v1.0.0b8 checks only a tool that uv 0.12.20 built and cannot move a
-# tool to another runtime, so such an installation stops before it changes.
-function Fail-EarlierEngine([string]$Problem) {
-    Fail "The installer of Site Ops release $engineRelease cannot $Problem. Install a newer Site Ops release, or run $(Get-RemovalCommand $uv), then run this command again."
+# The installer helper of an engine published before v1.0.0b8 takes other calls and checks only tools that uv 0.12.20
+# built, so this bootstrap refuses such an engine before the installation changes.
+function Fail-EarlierEngine([string]$Release = $engineRelease) {
+    Fail "Site Ops release $Release was published before v1.0.0b8, and this bootstrap cannot install it. Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer."
 }
 # Runs the installer helper, which reads no bytecode beside its sources. Returns its exit code, its
 # output, and its own refusal on one line, at most 1 KiB of it without control characters.
@@ -796,36 +796,16 @@ function Require-PrivateDescendants([string]$Root, [string]$Code, [string]$Subje
         }
     }
 }
-# The archive size and SHA-256, the size of each executable in it, and the SHA-256 of uv.exe, for each pinned uv
-# release. The installer helper of an engine published before v1.0.0b8 checks only tools that uv 0.12.20 builds,
-# so that helper runs uv 0.12.20.
-function Get-UvPin([string]$Version) {
-    if ($Version -ceq '0.13.14') {
-        return @{
-            Size = 16057989; Sha = '6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113'
-            Entries = @{ 'uv.exe' = 33782064; 'uvx.exe' = 338736; 'uvw.exe' = 339248 }
-            Uv = '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e'
-        }
-    }
-    if ($Version -ceq '0.12.20') {
-        return @{
-            Size = 18039150; Sha = '95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06'
-            Entries = @{ 'uv.exe' = 42547504; 'uvx.exe' = 348976; 'uvw.exe' = 348976 }
-            Uv = 'a0d2742d49564a32488753b02e76276e7b5ef1b1ea8cf30bcbf06ee28f60cd73'
-        }
-    }
-    Fail "The uv release $Version has no pin."
-}
-function Assert-UvArchive([string]$Archive, [string]$Executable = '', [string]$Version = '0.13.14') {
-    $pin = Get-UvPin $Version
-    if ((Get-Item -LiteralPath $Archive -Force).Length -ne $pin.Size -or
-        (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pin.Sha) {
+function Assert-UvArchive([string]$Archive, [string]$Executable = '') {
+    if ((Get-Item -LiteralPath $Archive -Force).Length -ne 16057989 -or
+        (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne
+            '6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113') {
         Fail 'The native uv archive differs from the selected release.'
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
     try {
-        $expected = $pin.Entries
+        $expected = @{ 'uv.exe' = 33782064; 'uvx.exe' = 338736; 'uvw.exe' = 339248 }
         $members = @($zip.Entries)
         if ($members.Count -ne 3 -or
             @($members | Where-Object {
@@ -845,10 +825,10 @@ function Assert-UvArchive([string]$Archive, [string]$Executable = '', [string]$V
                     $size = 0
                     while (($read = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
                         $size += $read
-                        if ($size -gt $expected['uv.exe']) { Fail 'The native uv executable exceeds its byte limit.' }
+                        if ($size -gt 33782064) { Fail 'The native uv executable exceeds its byte limit.' }
                         $output.Write($buffer, 0, $read)
                     }
-                    if ($size -ne $expected['uv.exe']) { Fail 'The native uv executable is incomplete.' }
+                    if ($size -ne 33782064) { Fail 'The native uv executable is incomplete.' }
                 } finally { $output.Dispose() }
             } finally { $inputStream.Dispose() }
         }
@@ -883,11 +863,11 @@ function Publish-Retained([string]$Target, [string]$Source, [string[]]$Names) {
     }
     return $true
 }
-function Assert-PinnedUv([string]$Executable, [string]$Root, [string]$Version = '0.13.14') {
+function Assert-PinnedUv([string]$Executable, [string]$Root) {
     Require-PrivateExecutablePath $Executable $Root
-    $pin = Get-UvPin $Version
-    if ((Get-Item -LiteralPath $Executable -Force).Length -ne $pin.Entries['uv.exe'] -or
-        (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pin.Uv) {
+    if ((Get-Item -LiteralPath $Executable -Force).Length -ne 33782064 -or
+        (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash.ToLowerInvariant() -cne
+            '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e') {
         Fail 'The retained native uv executable differs from the selected release.'
     }
 }
@@ -903,23 +883,18 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
             Stage 'Keep: the other uv installation unchanged. Use the pinned uv copy.'
         }
         if ($admitted) {
-            $pin = Get-UvPin '0.13.14'
-            if ((Get-Item -LiteralPath $available -Force).Length -eq $pin.Entries['uv.exe'] -and
-                (Get-FileHash -LiteralPath $available -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $pin.Uv) {
+            if ((Get-Item -LiteralPath $available -Force).Length -eq 33782064 -and
+                (Get-FileHash -LiteralPath $available -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
+                    '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e') {
                 Stage 'Keep: the selected qualified uv installation.'
                 return $available
             }
             Stage 'Keep: the other uv installation unchanged. Use the pinned uv copy.'
         }
     }
-    return Retain-Uv $Data $Downloads $Curl '0.13.14'
-}
-# Keeps a pinned uv release in private storage, downloading it only when it is missing, and returns its executable.
-function Retain-Uv([string]$Data, [string]$Downloads, [string]$Curl, [string]$Version) {
-    $pin = Get-UvPin $Version
     $parent = Join-Path $Data 'tools\uv'
     Ensure-UvStorage $parent
-    $cache = Join-Path $parent $Version
+    $cache = Join-Path $parent '0.13.14'
     $archive = Join-Path $cache 'uv-windows.zip'
     $uv = Join-Path $cache 'uv.exe'
     Remove-EmptyDirectory $cache
@@ -927,33 +902,32 @@ function Retain-Uv([string]$Data, [string]$Downloads, [string]$Curl, [string]$Ve
         Require-PrivateDataRoot $cache
         if (@(Get-ChildItem -LiteralPath $cache -Force).Count -ne 2) { Fail-Incomplete $cache }
         Require-PrivateExecutablePath $archive $cache
-        Assert-UvArchive $archive -Version $Version
-        Assert-PinnedUv $uv $cache $Version
+        Assert-UvArchive $archive
+        Assert-PinnedUv $uv $cache
     } else {
-        $incoming = Join-Path $Downloads "uv-$Version-windows.zip"
-        $executable = Join-Path $Downloads "uv-$Version.exe"
+        $incoming = Join-Path $Downloads 'uv-windows.zip'
         & $Curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
-            --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize $pin.Size `
-            --output $incoming "https://github.com/astral-sh/uv/releases/download/$Version/uv-x86_64-pc-windows-msvc.zip"
+            --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize 16057989 `
+            --output $incoming 'https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-pc-windows-msvc.zip'
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $incoming -PathType Leaf)) {
             Fail 'The native uv archive could not be downloaded.'
         }
-        Assert-UvArchive $incoming $executable $Version
-        Assert-PinnedUv $executable $Downloads $Version
+        Assert-UvArchive $incoming (Join-Path $Downloads 'uv.exe')
+        Assert-PinnedUv (Join-Path $Downloads 'uv.exe') $Downloads
         # The copy is assembled in staging and published with one rename.
-        $assembly = Join-Path $Downloads "uv-tooling-$Version"
+        $assembly = Join-Path $Downloads 'uv-tooling'
         Require-PrivateDataRoot $assembly
         try {
             [IO.File]::Move($incoming, (Join-Path $assembly 'uv-windows.zip'))
-            [IO.File]::Move($executable, (Join-Path $assembly 'uv.exe'))
+            [IO.File]::Move((Join-Path $Downloads 'uv.exe'), (Join-Path $assembly 'uv.exe'))
             [IO.Directory]::Move($assembly, $cache)
         } catch [IO.IOException], [UnauthorizedAccessException] {
             Fail 'The pinned uv copy could not be retained.'
         }
         Require-PrivateDataRoot $cache
         Require-PrivateExecutablePath $archive $cache
-        Assert-UvArchive $archive -Version $Version
-        Assert-PinnedUv $uv $cache $Version
+        Assert-UvArchive $archive
+        Assert-PinnedUv $uv $cache
     }
     return $uv
 }
@@ -973,9 +947,9 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
         try {
             # Only a plain file that other users cannot change is read, never a link or a directory.
             Require-PrivateExecutablePath $maintenance $Directory -Optional
-            $pin = Get-UvPin '0.13.14'
-            $identical = (Get-Item -LiteralPath $maintenance -Force).Length -eq $pin.Entries['uv.exe'] -and
-                (Get-FileHash -LiteralPath $maintenance -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $pin.Uv
+            $identical = (Get-Item -LiteralPath $maintenance -Force).Length -eq 33782064 -and
+                (Get-FileHash -LiteralPath $maintenance -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
+                    '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e'
         } catch { }
         if (-not $identical) {
             Stage "Maintenance uv: $maintenance stays unchanged because it is not uv 0.13.14 protected from other users."
@@ -1091,10 +1065,8 @@ function Select-BoundRuntime([string]$Directory, [string]$Tools) {
     }
     Require-ManagedRuntime $Directory $version $records[0].Python
     $parts = $version.Split('.')
-    $creator = [regex]::Match($text, '(?m)^uv\s*=\s*(\S+?)\s*$')
     return [pscustomobject]@{
         Version = $version; Minor = "$($parts[0]).$($parts[1])"; Home = $boundHome; Python = $records[0].Python
-        Uv = $(if ($creator.Success) { $creator.Groups[1].Value } else { '' })
     }
 }
 # Before any download, the helper reports on the bound runtime, without uv, whether the tool
@@ -1443,7 +1415,7 @@ if ($SourceCommit) {
 } else {
     Stage "Release: $Release from $Repository. The source commit will be discovered."
 }
-Stage 'Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python. The installer of an engine published before v1.0.0b8 runs checksum-pinned uv 0.12.20.'
+Stage 'Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python.'
 Stage 'A new installation uses CPython 3.14.10. An existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime if that release cannot be installed. An installation on CPython 3.10 moves to CPython 3.14.10 instead, and stays unchanged if that cannot be installed.'
 Stage 'Existing uv and Python installations are not upgraded. No account is signed in.'
 if (Test-ElevatedToken) {
@@ -1674,7 +1646,7 @@ try {
     $bundleId = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     $installerHelper = Get-InstallerHelper $archive $download $engineVersion
     Require-PrivateExecutablePath $installerHelper $download
-    $helperInterface = Get-HelperInterface $installerHelper
+    if ((Get-HelperInterface $installerHelper) -lt 2) { Fail-EarlierEngine }
     $root = Join-Path $data 'bundles'
     Require-PrivateDataRoot $root
     $bundle = Join-Path $root $bundleId
@@ -1684,12 +1656,9 @@ try {
         Require-PrivateDescendants $bundle 'BUNDLE' 'A retained bundle'
     }
     # The helper extracts a missing bundle into this empty directory, which the user owns, and publishes
-    # it with one rename, so an elevated helper never assigns the bundle to Administrators. An earlier
-    # engine's helper takes no such directory.
-    if ($helperInterface -gt 1) {
-        $bundleStaging = Join-Path $root ('bundle-staging-' + [guid]::NewGuid().ToString('N'))
-        Require-PrivateDataRoot $bundleStaging
-    }
+    # it with one rename, so an elevated helper never assigns the bundle to Administrators.
+    $bundleStaging = Join-Path $root ('bundle-staging-' + [guid]::NewGuid().ToString('N'))
+    Require-PrivateDataRoot $bundleStaging
     $script:UvCacheDir = Join-Path $download 'uv-cache'
     Ensure-UvStorage $script:UvCacheDir
     foreach ($name in @('UV_TOOL_DIR', 'UV_TOOL_BIN_DIR', 'UV_PYTHON_INSTALL_DIR')) {
@@ -1733,24 +1702,12 @@ try {
     if ($moving -and -not (Test-Path -LiteralPath (Join-Path $toolHome 'Scripts\siteops.exe') -PathType Leaf)) {
         Fail-IncompleteTool
     }
-    $helperUv = $uv
-    if ($helperInterface -lt 2) {
-        if ($bound -and $bound.Uv -cne '0.12.20') {
-            Fail-EarlierEngine 'check an existing Site Ops tool that a uv release other than 0.12.20 built'
-        }
-        if ($moving) {
-            Fail-EarlierEngine "move the existing Site Ops installation from CPython $($bound.Version) to $target"
-        }
-        $helperUv = Retain-Uv $data $download $curl '0.12.20'
-    }
     if ($moving) { Confirm-Selection $bound.Python $toolDirectory -Replace:$Replace }
     $python = Select-ManagedPython $uv $pythonDirectory $bound $(if ($moving) { $target } else { $null })
     $earlier = if ($bound -and $python -cne $bound.Python) { $bound.Home } else { '-' }
     $mode = if ($Replace) { 'replace' } else { 'install' }
-    $values = @($helperUv, $toolDirectory, $commandDirectory)
-    # An earlier engine's helper takes only these three values.
-    if ($helperInterface -gt 1) { $values += @($earlier, $bundleStaging) }
-    $installed = Check-Payload (@($mode, $archive, $bundle, $Repository, $engineCommit, $engineRef) + $values)
+    $installed = Check-Payload @($mode, $archive, $bundle, $Repository, $engineCommit,
+        $engineRef, $uv, $toolDirectory, $commandDirectory, $earlier, $bundleStaging)
     $version = $installed.version
     if ($engineVersion -and $version -cne $engineVersion) {
         Fail 'The installed version differs from the signed content selection.'

@@ -40,7 +40,6 @@ first=(--release siteops/v1.0.0b1 --source-commit "$(printf 'a%.0s' {1..40})" --
 second=(--release siteops/v1.0.0b2 --source-commit "$(printf 'b%.0s' {1..40})" --yes)
 # An engine published before v1.0.0b8, whose archive carries the helper of v1.0.0b7.
 earlier=(--release siteops/v0.9.0 --source-commit "$(printf 'e%.0s' {1..40})" --yes)
-earlier_version=1.0.0b1+build.5.1.geeeeeeeeeeee
 previous_uv_url=https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-unknown-linux-gnu.tar.gz
 first_version=1.0.0b1+build.1.1.gaaaaaaaaaaaa
 second_version=1.0.0b1+build.2.1.gbbbbbbbbbbbb
@@ -857,7 +856,7 @@ emulate_previous_bootstrap() {
     -e "s/7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595/6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f/" \
     "$bootstrap" > "$output"
   grep -qxF "  local pinned=$pinned" "$output" &&
-    [[ "$(grep -c "$previous_uv_sha\|50437584\|19827214\|6590717592ace991" "$output")" == 4 ]] &&
+    [[ "$(grep -c "$previous_uv_sha\|50437584\|19827214\|6590717592ace991" "$output")" == 5 ]] &&
     ! grep -q "0\.13\.14\|$uv_sha\|39917176\|17687260\|7102a7a8" "$output" ||
     die "The previous bootstrap could not be emulated."
 }
@@ -974,15 +973,11 @@ scenario_end_of_life() {
   [[ -x "$pydir/cpython-$end_of_life_version-linux-x86_64-gnu/bin/python${end_of_life_version%.*}" ]] ||
     die "The move removed the earlier runtime."
 }
-# An engine published before v1.0.0b8 installs with the helper of its own release, which takes three
-# installation values and checks only the tools that uv 0.12.20 builds. Such a helper cannot check a
-# tool that another uv built or move a tool to another runtime, so the bootstrap stops before it
-# changes either.
+# The installer helper of an engine published before v1.0.0b8 takes other calls and checks only tools that
+# uv 0.12.20 built, so the bootstrap refuses such an engine before the installation changes.
 scenario_earlier_engine() {
-  local configuration mirrored message
-  [[ -f "${TEST_EARLIER_ARCHIVE:-}" && -f "${TEST_PREVIOUS_UV_ARCHIVE:-}" &&
-     -f "${TEST_PREVIOUS_PYTHON_ARCHIVE:-}" ]] ||
-    die "The earlier engine bundle, the previous uv and the previous runtime archive are required."
+  local message configuration bundles
+  [[ -f "${TEST_EARLIER_ARCHIVE:-}" ]] || die "The earlier engine bundle is required."
   "$real_python" -I - "$TEST_EARLIER_ARCHIVE" <<'PY' || die "The earlier engine bundle must carry a helper without an interface."
 import re
 import sys
@@ -993,55 +988,27 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 if re.search(r"(?m)^INSTALLER_INTERFACE = ", helper) or '"install": 3, "replace": 3' not in helper:
     raise SystemExit(1)
 PY
-  message="The installer of Site Ops release siteops/v0.9.0 cannot"
+  message="Site Ops release siteops/v0.9.0 was published before v1.0.0b8, and this bootstrap cannot install it. Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer."
 
+  # Reading the archive needs the pinned uv copy and the runtime. Nothing else is written.
   fresh_home earlier
-  succeeds earlier-install "${earlier[@]}"
-  grep -qxF "Site Ops installation: Downloading uv 0.12.20 for the pinned uv copy." "$logs/earlier-install.out" &&
-    [[ "$(grep -cxF "$previous_uv_url" "$logs/curl")" == 1 ]] &&
-    binding "$python_version" && grep -qxF "uv = 0.12.20" "$tools/siteops/pyvenv.cfg" &&
-    [[ -f "$tools/siteops/lib/python$python_minor/site-packages/_virtualenv.pth" &&
-       "$(sha256sum < "$data/tools/uv/0.12.20/uv" | cut -d ' ' -f 1)" == "$previous_uv_sha" &&
-       "$(sha256sum < "$bin/uv" | cut -d ' ' -f 1)" == "$uv_sha" &&
-       "$(installed_version "$bin")" == "siteops $earlier_version" ]] ||
-    die "The earlier engine did not install with its own helper and uv 0.12.20."
-  configuration="$(sha256sum < "$tools/siteops/pyvenv.cfg")"
-  succeeds earlier-repeat "${earlier[@]}"
-  [[ "$(grep -cxF "$previous_uv_url" "$logs/curl")" == 1 &&
-     "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" ]] ||
-    die "A repeat of the earlier engine downloaded uv again or changed the tool."
-  # The removal command that the run printed, with the maintenance uv 0.13.14, removes that tool.
-  uninstall earlier-uninstall
-  [[ ! -e "$tools/siteops" && ! -e "$bin/siteops" && ! -L "$bin/siteops" ]] ||
-    die "The maintenance uv did not remove the earlier engine's tool."
+  refuses earlier-fresh "$message" "${earlier[@]}"
+  [[ ! -e "$tools/siteops" && ! -L "$tools/siteops" && ! -e "$bin/siteops" && ! -L "$bin/siteops" &&
+     ! -e "$bin/uv" && ! -L "$bin/uv" && ! -e "$data/bundles" && ! -e "$data/tools/uv/0.12.20" &&
+     -z "$(find "$data/install-downloads" -mindepth 1 -print -quit)" ]] ||
+    die "The earlier engine changed the installation before its refusal."
+  ! grep -qxF "$previous_uv_url" "$logs/curl" || die "The earlier engine acquired uv 0.12.20."
 
-  # A tool that uv 0.13.14 built stays unchanged, even with --replace.
-  fresh_home earlier-other-uv
+  # An existing installation stays as it is, even with --replace.
+  fresh_home earlier-existing
   succeeds earlier-current "${first[@]}"
   configuration="$(sha256sum < "$tools/siteops/pyvenv.cfg")"
-  refuses earlier-other-uv \
-    "$message check an existing Site Ops tool that a uv release other than 0.12.20 built. Install a newer Site Ops release, or run '$data/tools/uv/0.13.14/uv' tool uninstall siteops, then run this command again." \
-    "${earlier[@]}" --replace
+  bundles="$(find "$data/bundles" -mindepth 1 -maxdepth 1 | sort)"
+  refuses earlier-replace "$message" "${earlier[@]}" --replace
   [[ "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" &&
+     "$(find "$data/bundles" -mindepth 1 -maxdepth 1 | sort)" == "$bundles" &&
      "$(installed_version "$bin")" == "siteops $first_version" ]] ||
-    die "The earlier engine changed a tool that another uv built."
-
-  # An installation that a newer patch release would move stays on its runtime.
-  cp -- "$TEST_PREVIOUS_PYTHON_ARCHIVE" \
-    "$root/mirror/20260924/cpython-$previous_version+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-  emulate_previous_bootstrap "$previous_version" "$root/previous-bootstrap.sh"
-  fresh_home earlier-move
-  bootstrap="$root/previous-bootstrap.sh" succeeds earlier-previous "${first[@]}"
-  binding "$previous_version" && grep -qxF "uv = 0.12.20" "$tools/siteops/pyvenv.cfg" ||
-    die "The previous bootstrap did not install on its own uv and runtime."
-  configuration="$(sha256sum < "$tools/siteops/pyvenv.cfg")"
-  mirrored="$(count "$logs/mirror")"
-  refuses earlier-move \
-    "$message move the existing Site Ops installation from CPython $previous_version to $moved_version. Install a newer Site Ops release, or run '$data/tools/uv/0.13.14/uv' tool uninstall siteops, then run this command again." \
-    "${earlier[@]}" --replace
-  ! grep -qF "Provisioning" "$logs/earlier-move.out" &&
-    [[ "$(sha256sum < "$tools/siteops/pyvenv.cfg")" == "$configuration" && "$(count "$logs/mirror")" == "$mirrored" ]] ||
-    die "The earlier engine moved or provisioned a runtime."
+    die "The earlier engine changed an existing installation."
 }
 # A refused runtime download names its cause. The pinned uv carries the runtime's digest, so
 # a mirror cannot substitute other bytes.

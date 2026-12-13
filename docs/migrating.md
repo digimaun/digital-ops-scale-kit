@@ -306,12 +306,12 @@ These need action only in uncommon cases.
   0.13.14 built, as an online installation with another uv can be, before
   it changes that tool. Run the removal command that the message names,
   then rerun the bootstrap.
-- `The installer of Site Ops release`: an engine published before
-  v1.0.0b8 still installs, with the installer and uv 0.12.20 that it was
-  published for, and the bootstrap stops before that installer would change
-  a tool that it cannot move to a newer CPython patch release or check.
-  Install a newer release, or run the removal command that the message
-  names and rerun the bootstrap.
+- `was published before v1.0.0b8, and this bootstrap cannot install it`:
+  so that no installer changes a tool or runtime that it cannot check, the
+  bootstrap now refuses an engine published before v1.0.0b8, selected
+  directly or by a content release, before the installation changes. Run
+  the bootstrap script from that release, or select a release with Site Ops
+  v1.0.0b8 or newer.
 - `is installed, but source`: the installation completes and stays when
   only enrollment fails. Run the command after `To retry, run:`.
 - `was not retained, so the next run downloads it again`: the installation
@@ -1097,7 +1097,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `requires a different Python`, `Ignored the following versions that require a different python version` or `Site Ops needs Python 3.11 or newer` | v1.0.0b8 | [Python 3.11 or newer](#python-311-or-newer) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
-| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `is incomplete`, `was built by a uv release that this installer does not recognize`, `The installer of Site Ops release`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `A parameter cannot be found that matches parameter name`, `Cannot validate argument on parameter 'ErrorAction'`, `Keep: the other uv installation unchanged.`, `stays unchanged because it is not uv 0.13.14`, `Your user PATH is unchanged because adding`, `Another Site Ops installation`, `which an interrupted earlier installation can leave`, `The base system tool`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `The trusted-root snapshot must be JSON Lines`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `may have reached Azure`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `is incomplete`, `was built by a uv release that this installer does not recognize`, `was published before v1.0.0b8, and this bootstrap cannot install it`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `A parameter cannot be found that matches parameter name`, `Cannot validate argument on parameter 'ErrorAction'`, `Keep: the other uv installation unchanged.`, `stays unchanged because it is not uv 0.13.14`, `Your user PATH is unchanged because adding`, `Another Site Ops installation`, `which an interrupted earlier installation can leave`, `The base system tool`, `Run the installer as your own user, without sudo.`, `A positional parameter cannot be found that accepts argument` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |
 | `Azure CLI 2.70.0 or newer is required` or `A required local tool is unavailable` | v1.0.0b7 | [Azure CLI and local tools](#azure-cli-and-local-tools) |
 | `Noninteractive deployment requires --yes` | v1.0.0b7 | [Deployment confirmation](#deployment-confirmation) |

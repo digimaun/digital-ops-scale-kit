@@ -36,7 +36,7 @@ SCRIPT = ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.sh"
 HARNESS = ROOT / "tests" / "fixtures" / "bootstrap-harness.sh"
 HELPER = ROOT / "scripts" / "siteops_distribution.py"
 # The helper that v1.0.0b7 published, which takes only three installation values and checks only tools that uv
-# 0.12.20 builds, and the CPython releases that its bundles carried wheels for.
+# 0.12.20 built, and the CPython releases that its bundles carried wheels for.
 EARLIER_HELPER = ROOT / "tests" / "fixtures" / "compatibility" / "v1.0.0b7" / "siteops-install.py"
 EARLIER_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
 linux_only = pytest.mark.skipif(
@@ -252,11 +252,10 @@ def test_linux_existing_installation_moves_to_the_newest_patch_release(
 
 
 @linux_only
-def test_linux_engine_published_before_the_helper_interface_installs_with_its_own_helper(
+def test_linux_engine_published_before_the_helper_interface_is_refused_before_any_change(
     tmp_path,
     published,
     native_inputs,
-    previous_archives,
     bundle_factory,
 ):
     root, manifest = bundle_factory(
@@ -264,10 +263,7 @@ def test_linux_engine_published_before_the_helper_interface_installs_with_its_ow
         helper=EARLIER_HELPER.read_bytes().replace(b"\r\n", b"\n"),
     )
     earlier, _ = publish_assets(root, manifest, tmp_path / "release-5")
-    _harness(
-        tmp_path, "earlier-engine", SCRIPT, published, native_inputs, **previous_archives,
-        TEST_EARLIER_ARCHIVE=str(earlier),
-    )
+    _harness(tmp_path, "earlier-engine", SCRIPT, published, native_inputs, TEST_EARLIER_ARCHIVE=str(earlier))
 
 
 @linux_only
@@ -525,7 +521,7 @@ def test_linux_bootstrap_admits_uv_storage_and_runtime_before_execution():
 
 def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool = False, install: str = "ok",
                  present: bool = False, exposed: str = "own", refusal: str = "",
-                 interface: int = 2, command: bool = True) -> subprocess.CompletedProcess[str]:
+                 command: bool = True) -> subprocess.CompletedProcess[str]:
     """Run the production move with a helper double, a uv double and fixture runtimes."""
     tmp_path.chmod(0o700)
     pydir = tmp_path / "python"
@@ -564,7 +560,7 @@ def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool =
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "admit_runtime_tree",
                  "runtime_patch", "install_runtime", "runtime_failure", "admit_runtime", "select_move",
                  "check_payload", "helper_failure", "quoted", "removal_command", "incomplete_tool", "tool_review",
-                 "unrecognized_tool", "earlier_engine"):
+                 "unrecognized_tool"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
@@ -596,8 +592,6 @@ repository=example/publisher
 engine_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 engine_ref=refs/heads/main
 replace="$TEST_REPLACE"
-helper_interface="$TEST_INTERFACE"
-engine_release=siteops/v1.0.0b7
 # The helper runs on the bound runtime, here a double that reports the selection status.
 python="$TEST_ROOT/selection"
 select_move
@@ -608,7 +602,7 @@ printf 'EARLIER %s\nPYTHON %s\n' "$earlier" "$python"
     return subprocess.run(
         ["bash", str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30,
         env={**os.environ, "TEST_ROOT": str(tmp_path), "TEST_BOUND": bound, "TEST_INSTALL": install,
-             "TEST_REPLACE": "true" if replace else "false", "TEST_INTERFACE": str(interface)},
+             "TEST_REPLACE": "true" if replace else "false"},
     )
 
 
@@ -678,28 +672,6 @@ def test_linux_move_waits_for_the_selection_before_any_download(tmp_path, status
     assert result.stdout.splitlines()[-1].startswith(expected.format(root=tmp_path))
     assert "Provisioning" not in result.stdout and "Moving" not in result.stdout
     assert not (tmp_path / "uv.log").exists() and not list(tmp_path.glob("ran-*"))
-
-
-@linux_only
-@pytest.mark.parametrize(("bound", "moved"), [
-    pytest.param(PREVIOUS_PYTHON, MOVED_PYTHON, id="move"),
-    pytest.param("3.10.20", MANAGED_PYTHON, id="end-of-life"),
-    pytest.param(MOVED_PYTHON, None, id="current"),
-])
-def test_linux_earlier_engine_stops_before_a_move(tmp_path, bound, moved):
-    # The helper of an engine published before v1.0.0b8 has no selection operation and cannot move a tool.
-    result = _select_move(tmp_path, bound, interface=1)
-    if moved is None:
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert result.stdout.splitlines() == ["EARLIER -", f"PYTHON {tmp_path}/selection"]
-    else:
-        assert result.returncode == 1, result.stdout + result.stderr
-        assert result.stdout.splitlines()[-1] == (
-            f"FAIL: The installer of Site Ops release siteops/v1.0.0b7 cannot move the existing Site Ops installation "
-            f"from CPython {bound} to {moved}. Install a newer Site Ops release, or run '{tmp_path}/uv' tool "
-            "uninstall siteops, then run this command again."
-        )
-    assert not (tmp_path / "selection.args").exists() and not (tmp_path / "uv.log").exists()
 
 
 @linux_only

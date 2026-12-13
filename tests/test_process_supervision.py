@@ -356,6 +356,7 @@ def test_repeated_windows_calls_reuse_their_native_types(monkeypatch):
         process_supervision.run([PYTHON, "-c", "pass"], timeout=30, env=None, stdout_limit=64, stderr_limit=64)
 
     call()
+    loads = process_supervision._kernel32.cache_info().misses
     declared = []
     pointer, library = ctypes.POINTER, ctypes.WinDLL
     monkeypatch.setattr(ctypes, "POINTER", lambda kind: declared.append(kind) or pointer(kind))
@@ -364,7 +365,8 @@ def test_repeated_windows_calls_reuse_their_native_types(monkeypatch):
         call()
     # ctypes keeps every pointer type it makes, so a type declared per call would stay for the process.
     assert declared == []
-    assert process_supervision._kernel32.cache_info().misses == 1
+    # Calls that start at once on several threads can each load them first, so only later loads count.
+    assert process_supervision._kernel32.cache_info().misses == loads
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows batch launchers")

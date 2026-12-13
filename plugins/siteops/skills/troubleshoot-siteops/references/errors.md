@@ -271,7 +271,9 @@ subscription or resource group than the Site. Site Ops supports them only in
 the Site's subscription and resource group, and stopped before it read them.
 
 Fix: Show the message to the user and report that Site Ops does not support
-this layout for the route. Do not propose moving the instance's resources.
+this layout for the route. The user can manage that instance with the Azure
+CLI, such as `az iot ops`, or their own templates. Do not propose moving the
+instance's resources.
 
 ### "Arc cluster '...' reports"
 

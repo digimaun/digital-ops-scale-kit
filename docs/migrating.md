@@ -79,7 +79,7 @@ use Scale Kit.
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or set `skipSchemaRegistryRoleAssignment`. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
 | Upgrade AIO with `aio-upgrade` | `aio-upgrade` now stops before any change on an upgrade path that Microsoft does not support, and on an instance on AIO 1.1, whose migrations only the AIO CLI runs. Upgrade to the AIO release that the message names first. Upgrade an instance on AIO 1.1 to AIO release 2606 with AIO CLI v2.7.0 first. See [upgrade path check](#upgrade-path-check). |
-| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Site Ops no longer acts on a resource that only shares a name with the instance's own. It runs these routes on an instance whose custom location and Arc cluster are in the Site's subscription and resource group. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
+| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Site Ops no longer reads a custom location or Arc cluster that only shares a name with the instance's own. It runs these routes on an instance whose custom location and Arc cluster are in the Site's subscription and resource group. For another layout, use the Azure CLI or your own templates. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
 | Install AIO, or upgrade it with `aio-upgrade` | AIO writes no longer start on an Arc cluster that cannot complete them. Deploy when the cluster shows connectivity status Connected and provisioning state Succeeded. See [Arc cluster readiness](#arc-cluster-readiness). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
@@ -203,14 +203,19 @@ and `clusterProvisioningState`, as `resolve-aio-extension` outputs them.
 The instance's custom location /subscriptions/<subscription>/resourceGroups/rg-iot-shared/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl is outside the Site's subscription and resource group, so Site Ops stopped this Site before it read it. Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and resource group.
 ```
 
-Site Ops no longer acts on a resource that only shares a name with the
-instance's own. `secretsync`, `aio-resources`, `aio-upgrade` and the samples
-that run on an existing instance now stop before they read the instance's
-custom location or Arc cluster when the instance names one in another
-subscription or resource group. Earlier releases read a resource with the
-same name in the Site's resource group instead. Site Ops runs these routes
-on an instance whose custom location, Arc cluster and ADR namespace are in
-the Site's subscription and resource group.
+Site Ops no longer reads a custom location or Arc cluster that only shares a
+name with the instance's own. `secretsync`, `aio-resources`, `aio-upgrade`
+and the samples that run on an existing instance now stop before they read
+the instance's custom location or Arc cluster when the instance names one in
+another subscription or resource group. Earlier releases read a resource
+with the same name in the Site's resource group instead.
+
+Site Ops runs these routes on an instance whose custom location, Arc cluster
+and ADR namespace are in the Site's subscription and resource group. It
+checks where the custom location and Arc cluster are, and it finds the ADR
+namespace by its name in the Site's resource group. For an instance with
+another layout, use the Azure CLI, such as `az iot ops`, or your own
+templates.
 
 ### Arc cluster readiness
 

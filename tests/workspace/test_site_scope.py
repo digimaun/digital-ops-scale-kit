@@ -398,9 +398,26 @@ def _resolve_aio_subjects(workspace: Path) -> dict:
     }
 
 
+def test_the_migration_guide_claims_only_the_reads_that_are_checked(workspace):
+    """The guide claims the protection for the custom location and the Arc cluster, which the routes
+    check, says how the ADR namespace is found while resolve-aio takes it by name alone, and gives a
+    way on for a layout that Site Ops does not run."""
+    text = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
+    (row,) = [line for line in text.splitlines() if line.startswith("| Run `secretsync`, `aio-resources`")]
+    guide = " ".join(text.split())
+    section = guide.split("### Instance resources in the Site's resource group", 1)[1].split(" ### ", 1)[0]
+    for text in (section, row):
+        assert "no longer reads a custom location or Arc cluster that only shares a name" in text, text
+        assert "Azure CLI" in text, text
+    resolve = (workspace / "templates" / "aio" / "resolve-aio.bicep").read_text(encoding="utf-8")
+    if "last(split(activeInstance.adrNamespaceResourceId, '/'))" in resolve:
+        assert "finds the ADR namespace by its name in the Site's resource group" in section
+
+
 def test_every_reader_of_a_named_id_checks_its_form_first(workspace):
-    """Each template that turns a full ID into a lookup or a scope checks the ID's form, and none
-    reads a segment of an ID through `last(split(...))` alone."""
+    """Each template that turns the full ID of a custom location, an Arc cluster, a Key Vault or a
+    Secret Provider Class into a lookup or a scope checks the ID's form first, and none of them reads a
+    segment of such an ID through `last(split(...))` alone."""
     for relative, expected in {
         "templates/common/modules/resolve-custom-location.bicep": [
             "param subject string = 'custom location'", "siteResourceProblem(subject, customLocationResourceId",

@@ -335,6 +335,22 @@ def test_a_windows_stop_that_ctrl_c_interrupts_after_its_list_closes_what_it_ope
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+def test_closing_a_windows_job_closes_a_handle_its_stop_kept():
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    job = process_supervision.WindowsJob()
+    # As if an interrupt kept the stop from closing a handle it opened.
+    handle = kernel.OpenProcess(0x00100000, False, os.getpid())
+    job._members.append(handle)
+    job.close()
+    information = ctypes.c_ulong()
+    still_open = kernel.GetHandleInformation(ctypes.c_void_p(handle), ctypes.byref(information))
+    if still_open:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+    assert not still_open and job._members == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
 def test_repeated_windows_calls_reuse_their_native_types(monkeypatch):
     def call():
         process_supervision.run([PYTHON, "-c", "pass"], timeout=30, env=None, stdout_limit=64, stderr_limit=64)

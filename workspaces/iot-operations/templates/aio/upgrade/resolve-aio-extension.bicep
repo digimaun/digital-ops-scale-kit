@@ -82,7 +82,7 @@ module extension 'modules/read-aio-extension.bicep' = {
   }
 }
 
-@description('Name of the Arc-connected cluster that hosts the instance, from its custom location.')
+@description('Name of the Arc cluster that hosts the instance, from its custom location.')
 output connectedClusterName string = extension.outputs.connectedClusterName
 
 @description('Full ARM resource ID of that cluster, from which the AIO Arc extension name is derived as the install derived it.')

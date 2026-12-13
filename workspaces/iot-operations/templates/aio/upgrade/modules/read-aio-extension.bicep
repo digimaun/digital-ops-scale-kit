@@ -12,7 +12,7 @@
 import { aioExtensionName } from '../../../common/extension-names.bicep'
 import { aioExtensionSnapshot } from '../extension-snapshots.bicep'
 
-@description('Name of the Arc-connected cluster that hosts the AIO instance.')
+@description('Name of the Arc cluster that hosts the AIO instance.')
 param connectedClusterName string
 
 resource cluster 'Microsoft.Kubernetes/connectedClusters@2024-07-15-preview' existing = {

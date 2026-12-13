@@ -1,5 +1,12 @@
 """Integration result diagnostics respect the publication boundary."""
 
+import os
+import re
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
 import pytest
 
 from siteops.planning import OperationIdentity, OperationKind, TargetKind
@@ -13,6 +20,8 @@ from siteops.results import (
 )
 from tests.integration.conftest import _assert_deployed
 from tests.integration.helpers.assertions import assert_same_resource_id, assert_step_succeeded
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _run(status, *, interrupted=False):
@@ -150,3 +159,54 @@ def test_live_readiness_checks_fail_without_publishing_a_site_or_resource(monkey
         message = str(error.value)
         for private in ("private-site", "private-arc", "rg-private-marker", "0b5d4c1e"):
             assert private not in message, (outputs, message)
+
+MARKER = "plantmarkerqz"
+MARKED_OUTPUTS = {
+    "check-aio": [{"clusterId": MARKER}],
+    "resolve-aio-extension": [
+        {"aio": {"provisioningState": MARKER}},
+        {"identity": {"clusterConnectivityStatus": MARKER, "clusterProvisioningState": "Succeeded"}},
+        {"identity": {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": MARKER}},
+    ],
+}
+
+
+def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
+    """An unexpected value in a readiness output can be a name that no masker knows. A failure prints a
+    fixed category for it, in pytest's long report and in JUnit, as the E2E workflow runs them."""
+    cases = [(step, outputs) for step, items in MARKED_OUTPUTS.items() for outputs in items]
+    script = tmp_path / "test_marked_values.py"
+    # The script reads the cases by index, so no marked value appears in the source that pytest prints.
+    script.write_text(textwrap.dedent(f"""
+        import pytest
+
+        from tests.integration.test_aio_install_manifest import TestAioInstallDeployment
+        from tests.integration.test_aio_upgrade_manifest import TestAioUpgradeResolveAioExtension
+        from tests.test_result_assertions import MARKED_OUTPUTS, _step_run
+
+        CASES = [(step, outputs) for step, items in MARKED_OUTPUTS.items() for outputs in items]
+        CHECKS = {{
+            "check-aio": [TestAioInstallDeployment().test_arc_cluster_readiness_check_passes],
+            "resolve-aio-extension": [TestAioUpgradeResolveAioExtension().test_aio_extension_is_settled,
+                                      TestAioUpgradeResolveAioExtension().test_arc_cluster_is_ready],
+        }}
+
+        @pytest.mark.parametrize("case", range({len(cases)}))
+        def test_marked(case):
+            step, outputs = CASES[case]
+            for check in CHECKS[step]:
+                check(_step_run(step, outputs))
+    """), encoding="utf-8")
+    junit = tmp_path / "results.xml"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", str(script), "-p", "no:cacheprovider", "--tb=long", "-v",
+         f"--junitxml={junit}", "--rootdir", str(ROOT)],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+        env={**os.environ, "GITHUB_ACTIONS": "true", "SITEOPS_REDACT_OUTPUT": ""},
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and junit.exists(), (result.returncode, output[-4000:])
+    report = junit.read_text(encoding="utf-8")
+    assert re.search(rf'failures="{len(cases)}"', report), output[-4000:]
+    for name, text in (("pytest", output), ("JUnit", report)):
+        assert MARKER not in text, f"{name} published the unrecognized value."

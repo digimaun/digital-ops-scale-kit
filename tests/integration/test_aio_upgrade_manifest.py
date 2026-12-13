@@ -8,7 +8,6 @@ and releaseNamespace rather than trigger a full-replace.
 """
 
 import os
-import re
 from pathlib import Path
 
 import pytest
@@ -120,30 +119,45 @@ class TestAioUpgradeResolveAioExtension:
     """resolve-aio-extension outputs the states that check-upgrade-path and
     update-extensions refuse on, so a passing upgrade read them settled."""
 
-    # Each failure is raised rather than asserted, so pytest prints no output value, and it names
-    # the Site as the output destination allows and a state only when it is one plain word.
+    # A failure is raised from the test itself, so pytest's long report shows no helper's arguments and
+    # no compared value. It names the Site as the output destination allows, and a state only by its
+    # label from the closed list of states that Azure documents for it.
 
     def test_aio_extension_is_settled(self, aio_upgrade_result):
         for name in site_names(aio_upgrade_result):
             step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
-            aio = assert_output_exists(step, "aio")
-            _require_state(name, aio, "provisioningState", "Succeeded", "the AIO extension reports provisioning state")
+            problem = _state_problem(assert_output_exists(step, "aio"), "provisioningState", "Succeeded",
+                                     EXTENSION_PROVISIONING, "the AIO extension's provisioning state")
+            if problem:
+                raise AssertionError(f"Site '{site_name_for_output(name)}': {problem}")
 
     def test_arc_cluster_is_ready(self, aio_upgrade_result):
         for name in site_names(aio_upgrade_result):
             step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
             identity = assert_output_exists(step, "identity")
-            _require_state(name, identity, "clusterConnectivityStatus", "Connected",
-                           "the Arc cluster reports connectivity status")
-            _require_state(name, identity, "clusterProvisioningState", "Succeeded",
-                           "the Arc cluster reports provisioning state")
+            problem = _state_problem(identity, "clusterConnectivityStatus", "Connected", CLUSTER_CONNECTIVITY,
+                                     "the Arc cluster's connectivity status") or _state_problem(
+                identity, "clusterProvisioningState", "Succeeded", CLUSTER_PROVISIONING,
+                "the Arc cluster's provisioning state")
+            if problem:
+                raise AssertionError(f"Site '{site_name_for_output(name)}': {problem}")
 
 
-def _require_state(site: str, snapshot, key: str, expected: str, reports: str) -> None:
+EXTENSION_PROVISIONING = ("Succeeded", "Failed", "Canceled", "Creating", "Updating", "Deleting")
+CLUSTER_CONNECTIVITY = ("Connected", "Connecting", "Offline", "Expired", "AgentNotInstalled")
+CLUSTER_PROVISIONING = ("Succeeded", "Failed", "Canceled", "Provisioning", "Updating", "Deleting", "Accepted")
+
+
+def _state_problem(snapshot, key: str, expected: str, states: tuple[str, ...], subject: str) -> str:
+    """Why a reported state is not the expected one, or empty when it is, printing only a label from
+    states. Any other value prints as a fixed category, since it could name something."""
     state = snapshot.get(key) if isinstance(snapshot, dict) else None
-    if state != expected:
-        shown = state if isinstance(state, str) and re.fullmatch(r"[A-Za-z]{1,32}", state) else "no plain value"
-        raise AssertionError(f"Site '{site_name_for_output(site)}': {reports} {shown}, not {expected}.")
+    label = next((known for known in states if isinstance(state, str) and state.lower() == known.lower()), None)
+    if label == expected:
+        return ""
+    if label is None:
+        return f"{subject} is missing or is not a state Azure documents, so it is not {expected}."
+    return f"{subject} is {label}, not {expected}."
 
 
 class TestAioUpgradeOidcOptionality:

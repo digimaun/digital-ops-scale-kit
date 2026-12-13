@@ -179,13 +179,14 @@ new name and remove the old one in that file. See
 ## content.site-path-templated
 
 A Site file names a parameter with a template, such as
-`"{{ site.labels.roleSkip }}": true`, in a mapping where the selected content
-lists or renamed settings. For the shipped AIO content, that is the top level
-of `parameters`. Deployment resolves the name later, so validation could not
-tell whether the Site sets a setting that needs a feature, or a renamed one.
-Local output names the file and the parameter. Write that parameter name
-without a template. A template in a name nested under another parameter
-still works. See
+`"{{ site.labels.roleSkip }}": true`, in a mapping that holds, or leads to, a
+setting the selected content lists or renamed. For the shipped AIO content,
+that is the top level of `parameters`. Deployment resolves the name later, so
+validation could not tell whether the Site sets a setting that needs a
+feature, or a renamed one. Local output names the file and the parameter.
+Write that parameter name without a template. A template in a name nested
+outside those mappings still works, such as one under `siteRoles` with the
+shipped AIO content. See
 [templates in a parameter name](site-configuration.md#templates-in-a-parameter-name).
 
 ## content.step-type-unsupported

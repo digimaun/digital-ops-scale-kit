@@ -166,13 +166,17 @@ sites/plant-a.yaml names the parameter {{ site.labels.roleSkip }} with a templat
 ```
 
 So that every role skip gets the checks that protect it, validation refuses
-a Site that names a parameter with a template at the top level of
+a Site file that names a parameter with a template at the top level of
 `parameters`, with
 [`content.site-path-templated`](diagnostics.md#contentsite-path-templated).
-Validation reads names as written, and such a name can resolve to a role
-skip at deployment: as `skipAllRoleAssignments: true` it would skip the
-`aio.role-assignment-control/v1` check, and as `skipRoleAssignments` it would
-not reach its new name, so the skip would not apply. Write the name without
+This applies to every file of a Site: Site and parent template files,
+`sites.local` overlays, including pipeline Site overrides, extra Site
+directories and `--site-file`. Validation reads names as written, and such a
+name can resolve to a role skip at deployment. As
+`skipAllRoleAssignments: true`, it would skip the
+`aio.role-assignment-control/v1` check. As `skipRoleAssignments`, it would
+skip the rename warning and the checks that keep the old and new names from
+disagreeing, though the AIO templates still apply it. Write the name without
 a template. A template in a nested name, as in
 [templates in a parameter name](site-configuration.md#templates-in-a-parameter-name),
 still works.
@@ -1064,6 +1068,7 @@ Find text from the message in the first column, then follow the link.
 | `has unknown step`, `has unsupported type` or `to text, one of:` | v1.0.0b8 | [Unknown step fields and types](#unknown-step-fields-and-types) |
 | `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [Schema registry role](#schema-registry-role) |
 | `renamed parameters.skipKeyVaultRoleAssignments`, `which needs aio.role-assignment-control/v1` or `Set skipKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Key Vault role skip](#key-vault-role-skip) |
+| `with a template, under` or `content.site-path-templated` | v1.0.0b8 | [Templated parameter names](#templated-parameter-names) |
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |
 | `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
 | `Secret Sync needs` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |

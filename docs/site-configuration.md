@@ -472,8 +472,9 @@ level is itself a declared template parameter. Executable preparation filters
 a name at the top level that the acquired template does not accept and reports any
 required parameter that remains missing.
 
-A name in a mapping where the selected content lists or renamed settings
-cannot use a template, since validation must see which setting a Site sets.
+A name in a mapping that holds, or leads to, a setting the selected content
+lists or renamed cannot use a template, since validation must see which
+setting a Site sets.
 For the shipped AIO content, that is the top level of `parameters`, where
 `skipAllRoleAssignments` and the other role skips live. Validation refuses
 such a name with

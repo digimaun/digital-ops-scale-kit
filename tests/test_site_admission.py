@@ -148,6 +148,22 @@ def test_a_templated_parameter_name_is_refused_only_on_the_way_to_a_setting(root
     assert _codes(_validate(root)) == codes
 
 
+def test_the_migration_guide_says_what_a_templated_role_skip_name_would_skip(root):
+    guide = (ROOT / "docs" / "migrating.md").read_text(encoding="utf-8")
+    section = " ".join(guide.split("### Templated parameter names", 1)[1].split("\n### ", 1)[0].split())
+    secret_sync = ROOT / "workspaces" / "iot-operations" / "templates" / "secretsync" / "enable-secretsync.bicep"
+    # The AIO templates still read the released name, so the skip itself still applies.
+    assert "param skipRoleAssignments bool?" in secret_sync.read_text(encoding="utf-8")
+    assert "though the AIO templates still apply it" in section and "would not apply" not in section
+    # A message the guide quotes is in its lookup table, as the text the command prints.
+    lookup = guide.split("## If you see this message", 1)[1].split("\n## ", 1)[0]
+    (row,) = [line for line in lookup.splitlines() if "(#templated-parameter-names)" in line]
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={TEMPLATED: True}))
+    (diagnostic,) = _validate(root).diagnostics
+    assert "`with a template, under`" in row and "with a template, under" in diagnostic.private_detail
+    assert f"`{diagnostic.code}`" in row and "| v1.0.0b8 |" in row
+
+
 def _nested_only(root):
     _write(root / "contracts" / "content-interface.yaml", {
         "apiVersion": "siteops/v1", "kind": "ContentInterface",

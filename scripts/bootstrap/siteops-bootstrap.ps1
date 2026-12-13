@@ -532,6 +532,13 @@ function Require-PrivateDataRoot([string]$Path, [switch]$Managed, [switch]$NoCre
             Reject 'ROOT_DATA_ACL'
         }
     }
+    # A rule can deny this user what the rules above grant, so the directory must also list.
+    try {
+        $entries = [IO.Directory]::EnumerateFileSystemEntries($Path).GetEnumerator()
+        try { $null = $entries.MoveNext() } finally { $entries.Dispose() }
+    } catch {
+        Reject 'ROOT_DATA_ACL'
+    }
 }
 function Ensure-UvStorage([string]$Path) {
     if ($Path -cnotmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFullPath($Path) -cne $Path) {

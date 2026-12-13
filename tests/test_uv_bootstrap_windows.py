@@ -3074,15 +3074,29 @@ def test_native_staging_is_private_per_run_and_replaces_temporary_storage(tmp_pa
     assert "ORIGINAL_FAILURE" in failed.stdout + failed.stderr
     leftover = [path for path in staging.iterdir() if path.name != "stale-linked"]
     assert len(leftover) == 1 and (leftover[0] / "temp" / "held").is_file()
-    # A bundle store that cannot be listed is left for its admission, which names its category.
+    # A bundle store that cannot be listed passes the scan and is refused with its category at its admission.
     shutil.rmtree(leftover[0], ignore_errors=True)
+    admission = "    $root = Join-Path $data 'bundles'\n    Require-PrivateDataRoot $root\n"
+    assert source.count(admission) == 1
+    admitted = tmp_path / "admitted.ps1"
+    admitted.write_text(
+        _functions("Require-PrivateDataRoot")
+        + "\n$data = $env:TEST_DATA\nRequire-PrivateDataRoot $data\n"
+        + setup
+        + admission
+        + "    'ADMITTED'\n}\n"
+        + cleanup,
+        encoding="utf-8",
+    )
     subprocess.run(["icacls.exe", str(bundles), "/deny", "*S-1-1-0:(RD)"], capture_output=True, check=True, timeout=20)
     try:
-        unlisted = _run(wrapper, tmp_path, program=program, **environment)
+        unlisted = _run(admitted, tmp_path, program=program, **environment)
     finally:
         subprocess.run(["icacls.exe", str(bundles), "/remove:d", "*S-1-1-0"], capture_output=True, check=True, timeout=20)
-    assert unlisted.returncode == 0, unlisted.stdout + unlisted.stderr
-    assert "RUN=" in unlisted.stdout and kept.is_dir()
+    output = "".join((unlisted.stdout + unlisted.stderr).split())
+    assert unlisted.returncode != 0 and "ADMITTED" not in unlisted.stdout
+    assert "ConfigureaprivateSiteOpsdataroot.ROOT_DATA_ACL" in output, unlisted.stdout + unlisted.stderr
+    assert "Accesstothepath" not in output and kept.is_dir()
 
 
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])

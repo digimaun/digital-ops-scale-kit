@@ -241,9 +241,17 @@ user_command() {
 empty_directory() {
   local entries
   [[ -d "$1" && ! -L "$1" ]] || return 1
-  entries="$(find "$1" -mindepth 1 -maxdepth 1 -printf x)" ||
+  entries="$(find "$1" -mindepth 1 -maxdepth 1 -printf x 2>/dev/null)" ||
     fail "Retained files in $1 cannot be read. Inspect that directory before repair."
   [[ -z "$entries" ]]
+}
+# Admit a retained directory that is already there, even an empty one, before anything reads it, failing with
+# the second argument. Succeeds when it holds anything.
+retained_directory() {
+  if [[ -e "$1" || -L "$1" ]]; then
+    admit_directory "$1" private existing || fail "$2"
+  fi
+  [[ -e "$1" ]] && ! empty_directory "$1"
 }
 retained_incomplete() {
   fail "Retained files in $1 are incomplete, which an interrupted earlier installation can leave. Remove that directory, then run this command again."
@@ -287,12 +295,7 @@ select_uv() {
     fail "The pinned uv copy must use private storage. Inspect it before repair."
   tooling="$admitted/0.13.14"
   cached="$tooling/uv"
-  # The copy's directory is admitted before it is read, even when it is empty.
-  if [[ -e "$tooling" || -L "$tooling" ]]; then
-    admit_directory "$tooling" private existing ||
-      fail "The pinned uv copy must use private storage. Inspect it before repair."
-  fi
-  if [[ -e "$tooling" ]] && ! empty_directory "$tooling"; then
+  if retained_directory "$tooling" "The pinned uv copy must use private storage. Inspect it before repair."; then
     # Only an interrupted earlier run leaves the copy's directory without its one file. Other bytes need
     # inspection rather than removal.
     [[ ( -e "$cached" || -L "$cached" ) && "$(find "$tooling" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 1 ]] ||
@@ -852,7 +855,11 @@ admit_directory "$data/install-staging" private ||
 staging_root="$admitted"
 # Under the lock, no other run uses staging, or the scratch that earlier helpers left beside the bundles.
 find "$staging_root" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
-if [[ -d "$data/bundles" && ! -L "$data/bundles" ]]; then
+# The bundle store is admitted before its leftovers are read or removed, and before any download. The
+# installation creates it.
+admit_directory "$data/bundles" private check ||
+  fail "The retained bundle store must be private. Inspect it before repair."
+if [[ -d "$data/bundles" ]]; then
   find "$data/bundles" -mindepth 1 -maxdepth 1 \( -name 'uv-install-*' -o -name 'bundle-staging-*' \) \
     -exec rm -rf -- {} + 2>/dev/null || true
 fi
@@ -901,9 +908,8 @@ if [[ -n "$content_release" ]]; then
     fail "The engine reference cache must use private storage."
   reference_cache="$admitted/$reference_id"
   reference_assets="$reference_cache"
-  if [[ -e "$reference_cache" || -L "$reference_cache" ]] && ! empty_directory "$reference_cache"; then
-    admit_directory "$reference_cache" private existing &&
-      [[ "$(find "$reference_cache" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 2 ]] ||
+  if retained_directory "$reference_cache" "The engine reference cache must use private storage."; then
+    [[ "$(find "$reference_cache" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 2 ]] ||
       retained_incomplete "$reference_cache"
     stage "Rechecking the retained content release's engine selection."
   elif [[ -n "$discovery_assets" ]]; then
@@ -951,9 +957,8 @@ cache="$admitted/$selection_id"
 encoded_release="${engine_release//\//%2F}"
 url="https://github.com/$repository/releases/download/$encoded_release/"
 assets="$staging"
-if [[ -e "$cache" || -L "$cache" ]] && ! empty_directory "$cache"; then
-  admit_directory "$cache" private existing &&
-    [[ "$(find "$cache" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 2 ]] ||
+if retained_directory "$cache" "The authenticated release cache must be private. Inspect it before retrying."; then
+  [[ "$(find "$cache" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 2 ]] ||
     retained_incomplete "$cache"
   assets="$cache"
   stage "Rechecking the retained release without downloading its assets."

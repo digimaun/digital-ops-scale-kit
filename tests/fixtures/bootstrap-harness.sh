@@ -419,6 +419,17 @@ scenario_legacy_partial() {
   refuses legacy-download "Retained files in $cache $message" "${first[@]}"
   rm -rf -- "$cache"
   succeeds legacy-download-removed "${first[@]}"
+  # A retained release download is admitted before it is read, even when it is empty.
+  cache="$(find "$data/install-downloads" -mindepth 1 -maxdepth 1 -type d)"
+  chmod 0755 -- "$cache"
+  refuses shared-download "The authenticated release cache must be private. Inspect it before retrying." "${first[@]}"
+  ! grep -qF "$message" "$logs/shared-download.out" || die "A shared release download was reported as incomplete."
+  find "$cache" -mindepth 1 -delete
+  downloads="$(count "$logs/curl")"
+  refuses shared-empty-download "The authenticated release cache must be private. Inspect it before retrying." \
+    "${first[@]}"
+  [[ "$(count "$logs/curl")" == "$downloads" && -d "$cache" ]] || die "A shared empty release download was replaced."
+  chmod 0700 -- "$cache"
   bundle="$(find "$data/bundles" -mindepth 1 -maxdepth 1 -type d)"
   find "$bundle/wheels" -type f -name '*.whl' -print -quit | xargs rm --
   refuses legacy-bundle "Retained files in $bundle $message" "${first[@]}"
@@ -696,6 +707,16 @@ scenario_storage() {
   downloads="$(count "$logs/curl")"
   refuses inherited-data "New files in the Site Ops data root do not stay private." "${first[@]}"
   [[ "$(count "$logs/curl")" == "$downloads" ]] || die "Storage that widens new files downloaded content."
+
+  # The bundle store is admitted before its leftovers are removed, and before any download.
+  fresh_home storage-bundles
+  mkdir -p "$data/bundles/bundle-staging-left"
+  chmod 0700 "$data" "$data/bundles/bundle-staging-left"
+  chmod 0755 "$data/bundles"
+  downloads="$(count "$logs/curl")"
+  refuses shared-bundles "The retained bundle store must be private. Inspect it before repair." "${first[@]}"
+  [[ "$(count "$logs/curl")" == "$downloads" && -d "$data/bundles/bundle-staging-left" ]] ||
+    die "A shared bundle store was read or changed before its admission."
 }
 scenario_policy() {
   local setting
@@ -1102,7 +1123,7 @@ scenario_prerequisites() {
   [[ ! -s "$logs/curl" && ! -e "$data" ]] || die "A rejected GitHub CLI changed installation state."
 }
 scenario_content() {
-  local downloads combined referenced
+  local downloads combined referenced reference
   combined=(--content-release v1.0.0b7 --source-commit "$(printf 'a%.0s' {1..40})" --yes)
   referenced=(--content-release v1.0.0b8 --source-commit "$(printf 'c%.0s' {1..40})" \
     --source-ref refs/heads/content-preview --caller ci.yaml --yes)
@@ -1149,6 +1170,16 @@ PY
   succeeds content-repeat "${combined[@]}"
   [[ "$(count "$logs/curl")" == "$downloads" ]] || die "Repeated content resolution redownloaded assets."
   verify=false refuses content-bundle-proof "asset certificate does not match" "${combined[@]}"
+  # A retained engine reference is admitted before it is read, even when it is empty.
+  reference="$(find "$data/engine-references" -mindepth 1 -maxdepth 1 -type d)"
+  chmod 0755 -- "$reference"
+  refuses shared-reference "The engine reference cache must use private storage." "${combined[@]}"
+  ! grep -qF "are incomplete" "$logs/shared-reference.out" || die "A shared engine reference was reported as incomplete."
+  find "$reference" -mindepth 1 -delete
+  downloads="$(count "$logs/curl")"
+  refuses shared-empty-reference "The engine reference cache must use private storage." "${combined[@]}"
+  [[ "$(count "$logs/curl")" == "$downloads" && -d "$reference" ]] || die "A shared empty engine reference was replaced."
+  chmod 0700 -- "$reference"
   fresh_home content-reference
   refuses content-preview-enrollment "Source enrollment applies to releases built by release.yaml" \
     "${referenced[@]}" --enroll-source demo

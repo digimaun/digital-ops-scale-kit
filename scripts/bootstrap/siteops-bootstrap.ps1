@@ -852,6 +852,14 @@ function Remove-EmptyDirectory([string]$Path) {
         [IO.Directory]::Delete($Path)
     }
 }
+# A retained directory that is already there, even an empty one, is admitted before anything reads or removes it.
+# Returns whether it holds anything.
+function Test-RetainedDirectory([string]$Path) {
+    if (-not (Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) { return $false }
+    Require-PrivateDataRoot $Path
+    Remove-EmptyDirectory $Path
+    return (Test-Path -LiteralPath $Path)
+}
 # Retained files are assembled in their admitted staging directory and published with one rename, so an
 # interrupted run never leaves a partial cache. A directory that is already there is never replaced. Returns
 # whether the files were retained. The installation is complete by then, so storage that refuses a change only
@@ -903,9 +911,7 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
     $cache = Join-Path $parent '0.13.14'
     $archive = Join-Path $cache 'uv-windows.zip'
     $uv = Join-Path $cache 'uv.exe'
-    Remove-EmptyDirectory $cache
-    if (Test-Path -LiteralPath $cache) {
-        Require-PrivateDataRoot $cache
+    if (Test-RetainedDirectory $cache) {
         if (@(Get-ChildItem -LiteralPath $cache -Force).Count -ne 2) { Fail-Incomplete $cache }
         Require-PrivateExecutablePath $archive $cache
         Assert-UvArchive $archive
@@ -1498,15 +1504,14 @@ try {
     Require-PrivateDataRoot $staging
     # Under the lock, no other run uses staging, or the scratch that earlier helpers left beside the bundles.
     $leftovers = @(Get-ChildItem -LiteralPath $staging -Force)
+    # The bundle store is admitted before its leftovers are read or removed, and before any download. The
+    # installation creates it.
     $bundles = Join-Path $data 'bundles'
-    $node = Get-Item -LiteralPath $bundles -Force -ErrorAction SilentlyContinue
-    if ($node -and $node.PSIsContainer -and -not ($node.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        # A store that cannot be listed is refused with its category when the bundle is selected.
-        try {
-            $leftovers += @(Get-ChildItem -LiteralPath $bundles -Force -ErrorAction Stop | Where-Object {
-                $_.Name -clike 'uv-install-*' -or $_.Name -clike 'bundle-staging-*'
-            })
-        } catch [IO.IOException], [UnauthorizedAccessException] { }
+    Require-PrivateDataRoot $bundles -NoCreate
+    if (Test-Path -LiteralPath $bundles) {
+        $leftovers += @(Get-ChildItem -LiteralPath $bundles -Force | Where-Object {
+            $_.Name -clike 'uv-install-*' -or $_.Name -clike 'bundle-staging-*'
+        })
     }
     foreach ($entry in $leftovers) {
         # .NET deletes a link itself and never recurses through it.
@@ -1558,9 +1563,7 @@ try {
         Require-PrivateDataRoot $referenceRoot
         $referenceCache = Join-Path $referenceRoot $referenceId
         $referenceAssets = $referenceCache
-        Remove-EmptyDirectory $referenceCache
-        if (Test-Path -LiteralPath $referenceCache) {
-            Require-PrivateDataRoot $referenceCache
+        if (Test-RetainedDirectory $referenceCache) {
             if (@(Get-ChildItem -LiteralPath $referenceCache -Force).Count -ne 2) { Fail-Incomplete $referenceCache }
             Stage "Rechecking the retained content release's engine selection."
         } elseif ($discoveryAssets) {
@@ -1606,9 +1609,7 @@ try {
     $cacheRoot = Join-Path $data 'install-downloads'
     Require-PrivateDataRoot $cacheRoot
     $assets = $download
-    Remove-EmptyDirectory $cache
-    if (Test-Path -LiteralPath $cache) {
-        Require-PrivateDataRoot $cache
+    if (Test-RetainedDirectory $cache) {
         $node = Get-Item -LiteralPath $cache -Force
         if (-not $node.PSIsContainer -or ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             Fail 'Retained release bytes have an unsupported path or inventory.'

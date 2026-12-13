@@ -780,6 +780,27 @@ def test_both_bootstraps_refuse_an_earlier_engine_before_the_installation_change
         assert refusal < flow.index(later), later
 
 
+def test_both_bootstraps_admit_retained_storage_before_reading_or_removing_it():
+    # A retained directory is admitted, even when it is empty, before anything reads, removes or replaces it.
+    powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
+    helper = powershell.split("function Test-RetainedDirectory(", 1)[1].split("\n}\n", 1)[0]
+    assert helper.index("Require-PrivateDataRoot $Path") < helper.index("Remove-EmptyDirectory $Path")
+    # The other removals are of a target admitted when this run began, and of the staging the run created.
+    assert sorted(re.findall(r"Remove-EmptyDirectory \$(\w+)", powershell)) == ["Path", "Target", "bundleStaging"]
+    assert powershell.count("if (Test-RetainedDirectory $cache) {") == 2
+    assert powershell.count("if (Test-RetainedDirectory $referenceCache) {") == 1
+    assert powershell.index("Require-PrivateDataRoot $bundles -NoCreate") < powershell.index(
+        "Get-ChildItem -LiteralPath $bundles",
+    )
+    bash = (SCRIPTS / "siteops-bootstrap.sh").read_text(encoding="utf-8")
+    helper = bash.split("retained_directory() {", 1)[1].split("\n}\n", 1)[0]
+    assert helper.index('admit_directory "$1" private existing') < helper.index('empty_directory "$1"')
+    assert re.findall(r"empty_directory \"\$(\w+)\"", bash) == ["1"]
+    for directory in ("tooling", "reference_cache", "cache"):
+        assert f'if retained_directory "${directory}" ' in bash, directory
+    assert bash.index('admit_directory "$data/bundles" private check') < bash.index('find "$data/bundles"')
+
+
 def test_windows_bootstrap_checks_managed_executables_before_running_them():
     powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
     assert powershell.index("Require-PrivateExecutablePath $available (Split-Path -Parent $available) -Optional") < (

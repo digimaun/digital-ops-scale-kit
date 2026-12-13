@@ -78,7 +78,7 @@ def _functions(*names):
         ("Read-NodeAcl", "Invoke-Tool", "Get-SystemTool", "Fail-Incomplete", "Remove-EmptyDirectory",
          "Expose-MaintenanceUv", "Require-PrivateDescendants", "Invoke-Helper", "Get-RemovalCommand",
          "Fail-IncompleteTool", "Fail-ToolReview", "Fail-UnrecognizedTool", "Get-HelperInterface",
-         "Fail-EarlierEngine", *names),
+         "Fail-EarlierEngine", "Test-RetainedDirectory", *names),
     ):
         found = re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", source)
         assert found, f"The production {name} helper is missing."
@@ -928,11 +928,10 @@ def test_windows_maintenance_uv_goes_to_the_directory_uv_reports():
 
 def test_windows_retained_proof_and_archive_paths_are_admitted_before_verification():
     source = SCRIPT.read_text(encoding="utf-8")
-    assert source.index("Require-PrivateDataRoot $cacheRoot") < source.index(
-        "if (Test-Path -LiteralPath $cache) {", source.index("$cacheRoot =")
-    )
-    assert source.index("Require-PrivateDataRoot $cache") < source.index(
-        "Get-ChildItem -LiteralPath $cache -Force"
+    # The retained release is admitted, even when it is empty, before its entries are counted.
+    flow = source.split("    $cacheRoot = Join-Path $data 'install-downloads'\n", 1)[1]
+    assert flow.index("Require-PrivateDataRoot $cacheRoot") < flow.index("if (Test-RetainedDirectory $cache) {") < (
+        flow.index("Get-ChildItem -LiteralPath $cache -Force")
     )
     assert source.index("Require-PrivateExecutablePath $asset $assets") < source.index(
         "Verify-ReleaseAsset $archive $engineCommit"
@@ -1546,6 +1545,77 @@ Expose-MaintenanceUv $env:TEST_UV $env:TEST_DENIED
             "maintenance": "FAIL: The maintenance uv could not be added.",
         }[operation]
         assert result.stdout.splitlines()[-1] == expected
+
+
+@pytest.mark.parametrize("state", ["shared-empty", "unlisted"])
+def test_native_retained_uv_copy_is_admitted_before_it_is_read_or_removed(tmp_path, state):
+    # An empty directory that other users can read, or one that cannot be listed, is refused with its category before
+    # anything reads, removes or replaces it.
+    copy = tmp_path / "siteops" / "tools" / "uv" / "0.13.14"
+    copy.mkdir(parents=True)
+    if state == "unlisted":
+        (copy / "uv.exe").write_bytes(b"retained")
+    rule = {"shared-empty": ["/grant", "*S-1-1-0:(R)"], "unlisted": ["/deny", "*S-1-1-0:(RD)"]}[state]
+    wrapper = tmp_path / "retained-uv.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot", "Ensure-UvStorage", "Require-PrivateExecutablePath",
+                   "Assert-UvArchive", "Assert-PinnedUv", "Select-Uv")
+        + _REPORTED_FAIL
+        + """
+function Stage([string]$message) { }
+function Native([string]$name) { return $null }
+function ControlledCurl { [IO.File]::WriteAllText($env:TEST_CURLED, 'called'); $global:LASTEXITCODE = 22 }
+$download = Join-Path $env:TEST_HOME 'download'
+Require-PrivateDataRoot $download
+$null = Select-Uv (Join-Path $env:TEST_HOME 'siteops') $download 'ControlledCurl'
+'SELECTED'
+""",
+        encoding="utf-8",
+    )
+    curled = tmp_path / "curled"
+    subprocess.run(["icacls.exe", str(copy), *rule], capture_output=True, check=True, timeout=20)
+    try:
+        result = _run(wrapper, tmp_path, TEST_HOME=tmp_path, TEST_CURLED=curled)
+    finally:
+        subprocess.run(["icacls.exe", str(copy), "/remove", "*S-1-1-0"], capture_output=True, timeout=20)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert result.stdout.splitlines()[-1] == (
+        "FAIL: Configure a private Site Ops data root. ROOT_DATA_ACL Use trusted, non-symlinked directories."
+    ), output
+    assert "Access to the path" not in output and not curled.exists() and copy.is_dir()
+
+
+def test_native_bundle_store_is_admitted_before_its_leftovers_are_removed(tmp_path):
+    # A bundle store that other users can read is refused with its category before the scan reads or removes anything.
+    source = SCRIPT.read_text(encoding="utf-8")
+    prefix = "# One installation runs at a time for this account."
+    setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
+    cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
+    wrapper = tmp_path / "bundles.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot")
+        + "\n$data = $env:TEST_DATA\nRequire-PrivateDataRoot $data\n"
+        + setup
+        + "    'RUN=' + $download\n}\n"
+        + cleanup,
+        encoding="utf-8",
+    )
+    data = tmp_path / "siteops"
+    first = _run(wrapper, tmp_path, TEST_DATA=data, TEMP=tmp_path, TMP=tmp_path)
+    assert first.returncode == 0, first.stdout + first.stderr
+    bundles = data / "bundles"
+    left = bundles / "bundle-staging-left"
+    left.mkdir(parents=True)
+    subprocess.run(["icacls.exe", str(bundles), "/grant", "*S-1-1-0:(R)"], capture_output=True, check=True, timeout=20)
+    try:
+        shared = _run(wrapper, tmp_path, TEST_DATA=data, TEMP=tmp_path, TMP=tmp_path)
+    finally:
+        subprocess.run(["icacls.exe", str(bundles), "/remove", "*S-1-1-0"], capture_output=True, timeout=20)
+    output = "".join((shared.stdout + shared.stderr).split())
+    assert shared.returncode != 0 and "RUN=" not in shared.stdout
+    assert "ConfigureaprivateSiteOpsdataroot.ROOT_DATA_ACL" in output, shared.stdout + shared.stderr
+    assert left.is_dir()
 
 
 @pytest.mark.parametrize("tamper", [False, True])
@@ -3074,7 +3144,7 @@ def test_native_staging_is_private_per_run_and_replaces_temporary_storage(tmp_pa
     assert "ORIGINAL_FAILURE" in failed.stdout + failed.stderr
     leftover = [path for path in staging.iterdir() if path.name != "stale-linked"]
     assert len(leftover) == 1 and (leftover[0] / "temp" / "held").is_file()
-    # A bundle store that cannot be listed passes the scan and is refused with its category at its admission.
+    # A bundle store that cannot be listed is refused with its category before the scan reads it.
     shutil.rmtree(leftover[0], ignore_errors=True)
     admission = "    $root = Join-Path $data 'bundles'\n    Require-PrivateDataRoot $root\n"
     assert source.count(admission) == 1

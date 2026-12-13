@@ -252,7 +252,7 @@ def test_linux_existing_installation_moves_to_the_newest_patch_release(
 
 
 @linux_only
-def test_linux_engine_published_before_the_helper_interface_is_refused_before_any_change(
+def test_linux_engine_published_before_the_helper_interface_is_refused_before_the_installation_changes(
     tmp_path,
     published,
     native_inputs,

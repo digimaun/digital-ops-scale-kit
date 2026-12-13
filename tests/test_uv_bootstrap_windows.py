@@ -2373,7 +2373,7 @@ EARLIER_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
 
 
 @pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
-def test_native_earlier_engine_is_refused_before_any_change(bundle_factory, tmp_path, existing):
+def test_native_earlier_engine_is_refused_before_the_installation_changes(bundle_factory, tmp_path, existing):
     executable, _ = _native_fixture()
     managed = _managed_fixture()
     root, manifest = bundle_factory(

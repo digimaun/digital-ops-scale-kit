@@ -340,7 +340,7 @@ These need action only in uncommon cases.
   the one that runs to finish, then run the command again. On Linux, a uv
   that a stopped installation started holds the lock until it ends.
 - `which an interrupted earlier installation can leave`: an interrupted run
-  no longer leaves half-written retained files, and the bootstrap stops at
+  no longer leaves half written retained files, and the bootstrap stops at
   retained files that an earlier release left incomplete. Remove the
   directory that the message names, then run the bootstrap again.
 - `The base system tool`: so that no file that another user can change runs

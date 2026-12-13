@@ -171,6 +171,16 @@ def _nested_only(root):
     })
 
 
+def test_a_templated_name_that_a_later_file_clears_is_still_refused_in_its_own_file(root):
+    """Each file is checked, as for a listed value, so a shared parent cannot carry the name to other Sites."""
+    _nested_only(root)
+    fleet = _write(root / "sites" / "fleet.yaml", {"apiVersion": "siteops/v1", "kind": "SiteTemplate",
+                                                   "parameters": {"broker": {TEMPLATED: True}}})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", parameters={"broker": None}))
+    (diagnostic,) = _validate(root).diagnostics
+    assert (diagnostic.code, diagnostic.source_path) == ("content.site-path-templated", fleet)
+
+
 @pytest.mark.parametrize("nested", [False, True], ids=["top level", "nested"])
 @pytest.mark.parametrize("change", ["added", "removed"])
 def test_a_templated_name_changed_after_loading_is_admitted_as_the_site_now_holds_it(root, nested, change):

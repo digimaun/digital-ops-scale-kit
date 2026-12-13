@@ -859,6 +859,23 @@ def test_helper_refuses_another_form_of_the_module_that_startup_imports(
     assert synthetic_state.calls == []
 
 
+@pytest.mark.parametrize("missing", ["command", "package-file"])
+def test_helper_reports_a_repeat_over_an_incomplete_tool_with_the_uninstall_remedy(bundle, native_state, missing):
+    # A repeat of the installed selection checks the tool without uv, so a file that a stopped change removed is
+    # reported with the removal command rather than as another installation or a validation failure.
+    root, manifest, _ = bundle
+    uv, home, environment = native_state
+    assert _install(bundle, native_state).version == manifest.version
+    if missing == "command":
+        (home / "bin" / ("siteops.exe" if os.name == "nt" else "siteops")).unlink()
+    else:
+        package = next(home.joinpath("tools", "siteops").rglob("siteops/cli.py"))
+        package.unlink()
+    with pytest.raises(distribution.InstallationError, match="uv tool uninstall siteops after review") as refused:
+        _install(bundle, native_state)
+    assert refused.value.exit_code == 5
+
+
 @pytest.mark.parametrize(("creator", "startup"), [
     # A uv that writes no startup files leaves no room for one named like another creator's.
     pytest.param("0.13.14", {"_virtualenv.pth": _PTH_0_12_20}, id="planted-pth"),
@@ -1058,7 +1075,7 @@ def test_native_pinned_uv_moves_a_tool_that_the_previous_uv_created(bundle, nati
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("same", 0), ("other", 2), ("startup", 4), ("missing", 5), ("partial", 5), ("creator", 7),
+    ("same", 0), ("other", 2), ("startup", 4), ("missing", 5), ("partial", 5), ("emptied", 5), ("creator", 7),
     ("relative", "failed validation"), ("count", "failed validation"),
 ])
 def test_helper_selection_check_reports_the_installed_selection_without_uv(
@@ -1075,6 +1092,9 @@ def test_helper_selection_check_reports_the_installed_selection_without_uv(
     if case == "partial":
         # A uv change stopped by a running command can leave the tool without its packages.
         shutil.rmtree(_packages(synthetic_state.tools / "siteops"))
+    elif case == "emptied":
+        # Or with its package directory and none of the packages in it.
+        shutil.rmtree(next(_packages(synthetic_state.tools / "siteops").glob("siteops-*.dist-info")))
     tools = "tools" if case == "relative" else str(synthetic_state.tools)
     values = [tools, "extra"] if case == "count" else [tools]
     monkeypatch.setattr(sys, "argv", [
@@ -1099,13 +1119,18 @@ def test_helper_selection_check_reports_the_installed_selection_without_uv(
     assert synthetic_state.calls == []
 
 
-@pytest.mark.parametrize("stage", ["command", "packages", "uv"])
+@pytest.mark.parametrize("stage", ["command", "packages", "emptied", "configuration", "uv"])
 @pytest.mark.parametrize("replace", [False, True])
 def test_helper_reports_an_incomplete_tool_with_the_uninstall_remedy(
     bundle, synthetic_state, monkeypatch, stage, replace,
 ):
     tool = _synthetic_tool(synthetic_state.tools, home=synthetic_state.earlier, wheel=synthetic_state.wheel)
-    if stage == "command":
+    if stage == "emptied":
+        shutil.rmtree(next(_packages(tool).glob("siteops-*.dist-info")))
+    elif stage == "configuration":
+        # A rebuild that did not finish can leave the tool without its configuration.
+        (tool / "pyvenv.cfg").unlink()
+    elif stage == "command":
         # The exposed command remains while the tool's own copy is gone.
         command = synthetic_state.tools.parent / "bin" / ("siteops.exe" if os.name == "nt" else "siteops")
         command.write_bytes(b"exposed command")

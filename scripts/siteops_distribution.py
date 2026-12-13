@@ -515,7 +515,10 @@ def verify_installed_payload(
             raise DistributionError("The installed environment hook differs from the qualified tool.")
     files, _ = _inventory(packages)
     for name, identity in expected.items():
-        if name not in files or _hash_regular_file(packages.joinpath(*name.split("/"))) != identity:
+        if name not in files:
+            # A uv change that did not finish can leave the tool without some of its files.
+            raise DistributionError("Installed package files are missing.") from FileNotFoundError(name)
+        if _hash_regular_file(packages.joinpath(*name.split("/"))) != identity:
             raise DistributionError("Installed package bytes differ from the authenticated wheels.")
     for name in files - expected.keys() - hooks.keys():
         parts = name.split("/")
@@ -548,6 +551,9 @@ def _uv_command(environment: Path) -> Path:
 
 
 def _verify_uv_command(command: Path, environment: Path) -> None:
+    if not os.path.lexists(command):
+        # A uv change that did not finish can leave the tool without its exposed command.
+        raise InstallationError(_INCOMPLETE_TOOL, exit_code=5)
     selected = _uv_command(environment)
     _require_node(selected.parent, directory=True, label="uv executable directory")
     _require_node(selected, directory=False, label="uv Site Ops executable")
@@ -607,6 +613,9 @@ def _uv_matches_selection(environment: Path, bundle: Path, manifest: BundleManif
             raise InstallationError(_UNRECOGNIZED_STARTUP, exit_code=4)
     metadata = [path for path in packages.iterdir() if path.name.startswith("siteops-")
                 and path.name.endswith(".dist-info")]
+    if not metadata:
+        # A uv change that did not finish can remove every package and leave the environment.
+        raise InstallationError(_INCOMPLETE_TOOL, exit_code=5)
     if len(metadata) != 1:
         raise DistributionError("The existing Site Ops tool has an ambiguous package identity.")
     _require_node(metadata[0], directory=True, label="uv application metadata")
@@ -695,16 +704,16 @@ def install_verified_bundle(
         with _inspecting_tool():
             if os.path.lexists(command):
                 _verify_uv_command(command, tool)
-        earlier = _uv_runtime_binding(tool, earlier_home)
-        with _inspecting_tool():
+            earlier = _uv_runtime_binding(tool, earlier_home)
             matching = _uv_matches_selection(tool, bundle, manifest)
         if not matching and not replace:
             raise InstallationError(
                 "Another Site Ops selection is installed. Use --replace after review.", exit_code=2,
             )
         if not replace and not earlier:
-            verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
-            _verify_uv_command(command, tool)
+            with _inspecting_tool():
+                verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
+                _verify_uv_command(command, tool)
             return manifest
     child = {
         key: value for key, value in (os.environ if environment is None else environment).items()

@@ -487,6 +487,8 @@ select_move() {
   minor="${minor%%.*}" bound_minor="${bound_minor%%.*}"
   (( 10#$minor > 10#$bound_minor ||
      10#$minor == 10#$bound_minor && 10#${target##*.} > 10#${bound_version##*.} )) || return 0
+  # A tool without its own command is incomplete, so no runtime is downloaded for it.
+  [[ -f "$tools/siteops/bin/siteops" ]] || incomplete_tool
   (( helper_interface > 1 )) ||
     earlier_engine "move the existing Site Ops installation from CPython $bound_version to $target"
   check_payload selection "$archive" "$bundle" "$repository" "$engine_commit" "$engine_ref" "$tools" \

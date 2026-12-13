@@ -525,7 +525,7 @@ def test_linux_bootstrap_admits_uv_storage_and_runtime_before_execution():
 
 def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool = False, install: str = "ok",
                  present: bool = False, exposed: str = "own", refusal: str = "",
-                 interface: int = 2) -> subprocess.CompletedProcess[str]:
+                 interface: int = 2, command: bool = True) -> subprocess.CompletedProcess[str]:
     """Run the production move with a helper double, a uv double and fixture runtimes."""
     tmp_path.chmod(0o700)
     pydir = tmp_path / "python"
@@ -540,6 +540,8 @@ def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool =
         if present:
             _fake_runtime(pydir, target, tmp_path)
     (tools / "siteops" / "bin").mkdir(parents=True, mode=0o700)
+    if command:
+        (tools / "siteops" / "bin" / "siteops").write_text("#!/bin/sh\n", encoding="utf-8")
     (tmp_path / "bin").mkdir(mode=0o700)
     if exposed == "own":
         (tmp_path / "bin" / "siteops").symlink_to(tools / "siteops" / "bin" / "siteops")
@@ -697,6 +699,18 @@ def test_linux_earlier_engine_stops_before_a_move(tmp_path, bound, moved):
             f"from CPython {bound} to {moved}. Install a newer Site Ops release, or run '{tmp_path}/uv' tool "
             "uninstall siteops, then run this command again."
         )
+    assert not (tmp_path / "selection.args").exists() and not (tmp_path / "uv.log").exists()
+
+
+@linux_only
+def test_linux_move_refuses_a_tool_without_its_command_before_any_download(tmp_path):
+    # A rebuild that did not finish can leave the tool without its own command, which the move would not restore.
+    result = _select_move(tmp_path, PREVIOUS_PYTHON, command=False)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == (
+        f"FAIL: The Site Ops tool in {tmp_path}/tools/siteops is incomplete. Close every running siteops command, "
+        f"run '{tmp_path}/uv' tool uninstall siteops, then run this command again."
+    )
     assert not (tmp_path / "selection.args").exists() and not (tmp_path / "uv.log").exists()
 
 

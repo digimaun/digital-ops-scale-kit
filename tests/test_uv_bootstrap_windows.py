@@ -2474,7 +2474,7 @@ Select-ManagedPython 'unused' $env:TEST_MANAGED $null $null
 
 @pytest.mark.parametrize("bound", [MANAGED_PYTHON, PREVIOUS_PYTHON], ids=["current", "moving"])
 @pytest.mark.parametrize(
-    "previous", ["external", "writable-interpreter", "writable-library", "other-command", "safe"],
+    "previous", ["external", "writable-interpreter", "writable-library", "other-command", "missing-command", "safe"],
 )
 def test_native_replacement_admits_previous_tool_before_uv(tmp_path, previous, bound):
     bound_key = f"cpython-{bound}-windows-x86_64-none"
@@ -2488,10 +2488,12 @@ def test_native_replacement_admits_previous_tool_before_uv(tmp_path, previous, b
     shutil.copy2(shutil.which("where.exe"), interpreter)
     library = scripts / LIBRARY
     library.write_bytes(b"synthetic library")
+    # A rebuild that did not finish can leave the tool without its own command.
+    if previous != "missing-command":
+        shutil.copy2(shutil.which("where.exe"), scripts / "siteops.exe")
     # The exposed command must be the tool's own copy before anything reads or changes the tool.
     command = tmp_path / "bin" / "siteops.exe"
     if previous == "other-command":
-        shutil.copy2(shutil.which("where.exe"), scripts / "siteops.exe")
         command.parent.mkdir()
         command.write_bytes(b"another installation's command")
     home = concrete if previous != "external" else tmp_path / "external"
@@ -2560,7 +2562,7 @@ $engineRef = 'refs/heads/main'
             TEST_GATE=gate,
             TEST_COMMAND=command,
         )
-        if previous == "safe":
+        if previous == "safe" or (previous == "missing-command" and bound == MANAGED_PYTHON):
             assert result.returncode == 0, result.stdout + result.stderr
             arguments = marker.read_text(encoding="utf-8").split("|")
             # The helper takes the earlier runtime, then the bundle staging the bootstrap created.
@@ -2583,8 +2585,11 @@ $engineRef = 'refs/heads/main'
                 "writable-interpreter": "TOOL_ACL",
                 "writable-library": "RUNTIME_ACL",
                 "other-command": "The exposed command belongs to another installation.",
+                # Before the move downloads a runtime for it.
+                "missing-command": " is incomplete. Close every running siteops command",
             }[previous]
-            assert expected in result.stderr
+            # Windows PowerShell wraps a long error at the console width, inside a word too.
+            assert "".join(expected.split()) in "".join(result.stderr.split()), result.stderr
             assert not marker.exists() and not gate.exists()
             assert "Moving" not in result.stdout and "Provisioning" not in result.stdout
     finally:

@@ -1726,6 +1726,10 @@ try {
     }
     $target = if ($bound) { Get-RuntimePatch $bound.Minor } else { $null }
     $moving = $bound -and $target -and [version]$target -gt [version]$bound.Version
+    # A tool without its own command is incomplete, so no runtime is downloaded for it.
+    if ($moving -and -not (Test-Path -LiteralPath (Join-Path $toolHome 'Scripts\siteops.exe') -PathType Leaf)) {
+        Fail-IncompleteTool
+    }
     $helperUv = $uv
     if ($helperInterface -lt 2) {
         if ($bound -and $bound.Uv -cne '0.12.20') {

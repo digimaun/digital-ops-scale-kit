@@ -845,19 +845,18 @@ function Remove-EmptyDirectory([string]$Path) {
         [IO.Directory]::Delete($Path)
     }
 }
-# Retained files are assembled in staging and published with one rename, so an interrupted run never
-# leaves a partial cache. A directory that is already there is never replaced. Returns whether the
-# files were retained. The installation is complete by then, so storage that refuses a change only loses them.
-function Publish-Retained([string]$Target, [string]$Source, [string[]]$Names) {
+# Retained files are assembled in their admitted staging directory and published with one rename, so an
+# interrupted run never leaves a partial cache. A directory that is already there is never replaced. Returns
+# whether the files were retained. The installation is complete by then, so storage that refuses a change only
+# loses them.
+function Publish-Retained([string]$Target, [string]$Assembly, [string]$Source, [string[]]$Names) {
     try {
         Remove-EmptyDirectory $Target
         if (Test-Path -LiteralPath $Target) { return $false }
-        $assembly = Join-Path $download ('retain-' + [guid]::NewGuid().ToString('N'))
-        Require-PrivateDataRoot $assembly
         foreach ($name in $Names) {
-            [IO.File]::Move((Join-Path $Source $name), (Join-Path $assembly $name))
+            [IO.File]::Move((Join-Path $Source $name), (Join-Path $Assembly $name))
         }
-        [IO.Directory]::Move($assembly, $Target)
+        [IO.Directory]::Move($Assembly, $Target)
     } catch [IO.IOException], [UnauthorizedAccessException] {
         return $false
     }
@@ -1647,6 +1646,12 @@ try {
     $installerHelper = Get-InstallerHelper $archive $download $engineVersion
     Require-PrivateExecutablePath $installerHelper $download
     if ((Get-HelperInterface $installerHelper) -lt 2) { Fail-EarlierEngine }
+    # Staging for the retained files is admitted now, so storage that refuses it stops the run before the
+    # installation changes rather than after it.
+    $retention = @{}
+    if ($assets -eq $download) { $retention.Release = Join-Path $download 'retain-release' }
+    if ($referenceDownload) { $retention.Reference = Join-Path $download 'retain-reference' }
+    foreach ($assembly in $retention.Values) { Require-PrivateDataRoot $assembly }
     $root = Join-Path $data 'bundles'
     Require-PrivateDataRoot $root
     $bundle = Join-Path $root $bundleId
@@ -1728,11 +1733,11 @@ try {
         Fail 'The exposed siteops command does not match the selected build.'
     }
     # Retained files are kept before enrollment, so a failed enrollment leaves a complete installation.
-    if ($assets -eq $download -and
-        -not (Publish-Retained $cache $download @('siteops-install.zip', 'siteops-install.zip.attestation.jsonl'))) {
+    if ($retention.Release -and -not (Publish-Retained $cache $retention.Release $download @(
+            'siteops-install.zip', 'siteops-install.zip.attestation.jsonl'))) {
         Stage 'The release download was not retained, so the next run downloads it again.'
     }
-    if ($referenceDownload -and -not (Publish-Retained $referenceCache $referenceDownload @(
+    if ($retention.Reference -and -not (Publish-Retained $referenceCache $retention.Reference $referenceDownload @(
             'siteops-engine.json', 'siteops-engine.json.attestation.jsonl'))) {
         Stage 'The engine reference download was not retained, so the next run downloads it again.'
     }

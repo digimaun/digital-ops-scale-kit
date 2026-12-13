@@ -267,6 +267,15 @@ def test_native_uv_invocation_isolates_policy_and_restores_caller_settings(
     assert value not in result.stdout + result.stderr
 
 
+def _retention_admission() -> str:
+    """The production lines that admit the staging for retained files before the installation changes."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    start = "    # Staging for the retained files is admitted now"
+    end = "    foreach ($assembly in $retention.Values) { Require-PrivateDataRoot $assembly }\n"
+    assert source.count(start) == 1 and source.count(end) == 1
+    return start + source.split(start, 1)[1].split(end, 1)[0] + end
+
+
 @pytest.mark.parametrize("fault", [None, "version", "enrollment"])
 def test_native_siteops_calls_run_without_the_callers_python_settings(tmp_path, fault):
     source = SCRIPT.read_text(encoding="utf-8")
@@ -328,6 +337,7 @@ $referenceDownload = $null
 $callerPath = $env:PATH
 try {
 """
+        + _retention_admission()
         + block
         + r"""
     Write-Host 'BLOCK_COMPLETED'
@@ -931,8 +941,8 @@ def test_windows_retained_proof_and_archive_paths_are_admitted_before_verificati
         "Verify-ReleaseAsset $referencePath $SourceCommit"
     )
     # Retained files are assembled in staging and published with one rename.
-    assert "[IO.Directory]::Move($assembly, $Target)" in source
-    assert "Publish-Retained $cache $download" in source
+    assert "[IO.Directory]::Move($Assembly, $Target)" in source
+    assert "Publish-Retained $cache $retention.Release $download" in source
     assert "[IO.File]::Copy($source, $target" not in source
 
 
@@ -1468,17 +1478,21 @@ function Deny-Removal([string]$File) {
         "retained-move": """
 $download = Join-Path $env:TEST_HOME 'download'
 Require-PrivateDataRoot $download
+$assembly = Join-Path $download 'retain-release'
+Require-PrivateDataRoot $assembly
 $source = $env:TEST_DENIED
 [void][IO.Directory]::CreateDirectory($source)
 [IO.File]::WriteAllText((Join-Path $source 'siteops-install.zip'), 'archive')
 Deny-Removal (Join-Path $source 'siteops-install.zip')
-'RETAINED=' + (Publish-Retained (Join-Path $env:TEST_HOME 'release') $source @('siteops-install.zip'))
+'RETAINED=' + (Publish-Retained (Join-Path $env:TEST_HOME 'release') $assembly $source @('siteops-install.zip'))
 """,
         "retained-empty": """
 function Remove-EmptyDirectory([string]$Path) { throw [UnauthorizedAccessException]::new('Access is denied.') }
 $download = Join-Path $env:TEST_HOME 'download'
 Require-PrivateDataRoot $download
-'RETAINED=' + (Publish-Retained (Join-Path $env:TEST_HOME 'release') $env:TEST_HOME @('siteops-install.zip'))
+$assembly = Join-Path $download 'retain-release'
+Require-PrivateDataRoot $assembly
+'RETAINED=' + (Publish-Retained (Join-Path $env:TEST_HOME 'release') $assembly $env:TEST_HOME @('siteops-install.zip'))
 """,
         "pinned-copy": """
 function Stage([string]$message) { }
@@ -1891,8 +1905,13 @@ $env:UV_TOOL_DIR = $env:TEST_UNSAFE
         )
 
 
-def _production_install_wrapper(wrapper: Path, *, pinned: str = MANAGED_PYTHON, reported: bool = False) -> Path:
-    """Write the production install block with fixture inputs, an optional earlier pin and failures on stdout."""
+def _production_install_wrapper(
+    wrapper: Path, *, pinned: str = MANAGED_PYTHON, reported: bool = False, retained: bool = False,
+) -> Path:
+    """Write the production install block with fixture inputs, an optional earlier pin and failures on stdout.
+
+    With retained set, the run downloaded the release into staging, so the block keeps it in the release cache.
+    """
     source = SCRIPT.read_text(encoding="utf-8")
     install = source.split("    $installerHelper = Get-InstallerHelper $archive $download $engineVersion\n", 1)[
         1
@@ -1911,6 +1930,7 @@ def _production_install_wrapper(wrapper: Path, *, pinned: str = MANAGED_PYTHON, 
         "Assert-PinnedUv",
         "Select-Uv",
         "Select-ManagedPython",
+        "Publish-Retained",
     )
     current = f"    $pinned = '{MANAGED_PYTHON}'\n"
     assert functions.count(current) == 1
@@ -1940,6 +1960,7 @@ $engineVersion = ''
 $Replace = $env:TEST_REPLACE -eq '1'
 $bundleId = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 """
+        + (_RETAINED_DOWNLOAD if retained else "")
         + "    $installerHelper = Get-InstallerHelper $archive $download $engineVersion\n"
         + install
         + "\n'PRODUCTION_INSTALL_ACCEPTED'\n",
@@ -1948,12 +1969,62 @@ $bundleId = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerI
     return wrapper
 
 
+# A run that downloaded the release into staging, as the bootstrap does before it retains the download.
+_RETAINED_DOWNLOAD = """
+$assets = $download
+Copy-Item -LiteralPath $archive -Destination (Join-Path $download 'siteops-install.zip')
+[IO.File]::WriteAllText((Join-Path $download 'siteops-install.zip.attestation.jsonl'), 'proof')
+$cache = Join-Path $data 'install-downloads\\selection'
+Require-PrivateDataRoot (Split-Path -Parent $cache)
+"""
+
+
 def _runtime_binding(tool: Path) -> tuple[str, Path]:
     settings = dict(
         line.split(" = ", 1) for line in (tool / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
         if " = " in line
     )
     return settings["version_info"], Path(settings["home"])
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["admitted", "refused"])
+def test_native_retention_staging_is_admitted_before_the_installation_changes(bundle_factory, tmp_path, refused):
+    # Storage that refuses the staging for retained files stops the run before the tool changes, never after a
+    # completed installation.
+    executable, _ = _native_fixture()
+    managed = _managed_fixture()
+    root, manifest = bundle_factory()
+    archive, _ = publish_assets(root, manifest, tmp_path / "assets")
+    download, data, storage = tmp_path / "staging", tmp_path / "siteops", tmp_path / "uv"
+    wrapper = _production_install_wrapper(tmp_path / "retained.ps1", reported=True, retained=True)
+    # The run's own uv cache is already there, so only new staging directories meet the refusal.
+    source = wrapper.read_text(encoding="utf-8")
+    anchor = "    $installerHelper = Get-InstallerHelper $archive $download $engineVersion\n"
+    wrapper.write_text(source.replace(anchor, """
+Ensure-UvStorage (Join-Path $download 'uv-cache')
+if ($env:TEST_REFUSED) { & icacls.exe $download /deny '*S-1-1-0:(AD)' | Out-Null }
+""" + anchor, 1), encoding="utf-8")
+    try:
+        result = _run(
+            wrapper, tmp_path, TEST_UV=executable, TEST_ARCHIVE=archive, TEST_DOWNLOAD=download, TEST_DATA=data,
+            UV_TOOL_DIR=storage / "tools", UV_TOOL_BIN_DIR=storage / "bin", UV_PYTHON_INSTALL_DIR=managed,
+            TEST_REPLACE="", TEST_REFUSED="1" if refused else "",
+        )
+    finally:
+        subprocess.run(["icacls.exe", str(download), "/remove:d", "*S-1-1-0"], capture_output=True, timeout=20)
+    cache = data / "install-downloads" / "selection"
+    if refused:
+        assert result.returncode != 0
+        assert result.stdout.splitlines()[-1] == (
+            "FAIL: Configure a private Site Ops data root. ROOT_DATA_CREATE Use trusted, non-symlinked directories."
+        ), result.stdout + result.stderr
+        assert not (storage / "tools" / "siteops").exists() and not cache.exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "PRODUCTION_INSTALL_ACCEPTED" in result.stdout
+        assert sorted(item.name for item in cache.iterdir()) == [
+            "siteops-install.zip", "siteops-install.zip.attestation.jsonl",
+        ]
 
 
 def test_native_production_install_block_executes_the_actual_verified_helper(
@@ -3150,6 +3221,7 @@ if ($env:TEST_OCCUPIED -eq '1') { [IO.File]::WriteAllText((Join-Path $cache 'oth
 # A move that fails partway, as an interrupted run would, publishes no cache.
 if ($env:TEST_OCCUPIED -eq 'partial') { Remove-Item -LiteralPath (Join-Path $download 'siteops-install.zip.attestation.jsonl') }
 """
+        + _retention_admission()
         + retain
         + "\n'RETAINED'\n",
         encoding="utf-8",

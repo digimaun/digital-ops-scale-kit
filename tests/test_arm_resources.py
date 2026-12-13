@@ -2356,12 +2356,13 @@ def test_a_list_refuses_a_per_call_bound_its_reader_cannot_give(azure_cli, call_
     budget = replace(arm_resources.ARC_CLUSTER_EXTENSIONS.budget, call_seconds=call_seconds)
     definition = replace(arm_resources.ARC_CLUSTER_EXTENSIONS, budget=budget)
     request = arm_resources.ListRequest(definition, cluster_request().parent)
+    # Answers for a list that runs, so a refusal is told from a list that never found its answers.
+    azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page(extension("alpha"), next_link=None))
     if refused:
         with pytest.raises(ValueError, match="one minute"):
             list_extensions(request=request)
         assert azure_cli.calls == []
         return
-    azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page(extension("alpha"), next_link=None))
     list_extensions(request=request)
     assert [call.timeout for call in azure_cli.calls] == [60.0, 60.0]
 

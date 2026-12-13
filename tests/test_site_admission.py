@@ -142,13 +142,45 @@ def test_a_templated_parameter_name_is_refused_where_the_content_lists_settings(
 ])
 def test_a_templated_parameter_name_is_refused_only_on_the_way_to_a_setting(root, parameters, codes):
     # Only a nested setting, so a mapping above it is checked for its own sake.
+    _nested_only(root)
+    _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "roleSkip": "skip"},
+                                                  parameters=parameters, requiredFeatures=[FEATURE]))
+    assert _codes(_validate(root)) == codes
+
+
+def _nested_only(root):
     _write(root / "contracts" / "content-interface.yaml", {
         "apiVersion": "siteops/v1", "kind": "ContentInterface",
         "features": [{"name": FEATURE, "sitePaths": {"parameters.broker.skip": False}}],
     })
-    _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "roleSkip": "skip"},
-                                                  parameters=parameters, requiredFeatures=[FEATURE]))
-    assert _codes(_validate(root)) == codes
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["top level", "nested"])
+@pytest.mark.parametrize("change", ["added", "removed"])
+def test_a_templated_name_changed_after_loading_is_admitted_as_the_site_now_holds_it(root, nested, change):
+    """Admission reads the values deployment will use, not the files the Site loaded from."""
+    if nested:
+        _nested_only(root)
+    loaded = {"other": 1, **({TEMPLATED: True} if change == "removed" else {})}
+    _write(root / "sites" / "plant-a.yaml", _site(
+        labels={"environment": "dev", "roleSkip": "skip" if nested else ALL},
+        parameters={"broker": loaded} if nested else loaded, requiredFeatures=[FEATURE],
+    ))
+    orchestrator = Orchestrator(root)
+    site = orchestrator.load_site("plant-a")
+    mapping = site.parameters["broker"] if nested else site.parameters
+    if change == "added":
+        mapping[TEMPLATED] = True
+    else:
+        del mapping[TEMPLATED]
+    manifest = root / "manifests" / "widget.yaml"
+    expected = ["content.site-path-templated"] if change == "added" else []
+    assert _codes(orchestrator.validate(manifest, sites=[site])) == expected
+    plan = _codes(orchestrator.build_plan(manifest, sites=[site]))
+    assert ("content.site-path-templated" in plan, plan == []) == (change == "added", change == "removed")
+    if change == "added":
+        (diagnostic,) = orchestrator.validate(manifest, sites=[site]).diagnostics
+        assert diagnostic.private_detail.startswith(f"Site 'plant-a' names the parameter {TEMPLATED} with a template")
 
 
 @pytest.mark.parametrize("value,phrase", [

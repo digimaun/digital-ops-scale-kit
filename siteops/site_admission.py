@@ -164,15 +164,44 @@ def _agrees(replayed: Any, actual: Any) -> bool:
     return _same(replayed, actual)
 
 
+def _templated(node: Any) -> frozenset[str]:
+    """Return the names in a mapping that carry a template, which deployment resolves later."""
+    if not isinstance(node, dict):
+        return frozenset()
+    return frozenset(key for key in node if isinstance(key, str) and "{{" in key)
+
+
+def _merged_templated(files: list[dict[str, Any]], mapping: tuple[str, ...]) -> frozenset[str]:
+    """Return the templated names that merging the files in order leaves in a mapping.
+
+    As in the Site merge, a file that sets the mapping, or a key above it, to
+    anything but a mapping removes what earlier files set in it.
+    """
+    names: frozenset[str] = frozenset()
+    for containers in files:
+        node: Any = containers
+        for part in mapping:
+            if part not in node:
+                break
+            node = node[part]
+            if not isinstance(node, dict):
+                names = frozenset()
+                break
+        else:
+            names |= _templated(node)
+    return names
+
+
 def _layers(
-    site: Site, paths: list[tuple[str, ...]],
+    site: Site, paths: list[tuple[str, ...]], named: list[tuple[str, ...]],
 ) -> tuple[tuple[SiteLayer, ...], list[dict[str, Any]]]:
     """Return the layers that describe the Site's values for every path admission reads, with their containers.
 
     Replaying the merge of the Site's files must give the Site's values at
-    each path and at each mapping above it. A Site built in Python, or one
-    whose values a caller changed after it loaded, is read as one layer of its
-    own values, since its files no longer say what it holds.
+    each path and at each mapping above it, and the templated names in each
+    mapping of `named`. A Site built in Python, or one whose values a caller
+    changed after it loaded, is read as one layer of its own values, since its
+    files no longer say what it holds.
     """
     if site._layers:
         files = [_containers(layer.data) for layer in site._layers]
@@ -180,6 +209,8 @@ def _layers(
         if all(
             _agrees(_merged(files, segments[:depth])[0], read_site_value(merged, segments[:depth]))
             for segments in paths for depth in range(2, len(segments) + 1)
+        ) and all(
+            _merged_templated(files, mapping) == _templated(read_site_value(merged, mapping)) for mapping in named
         ):
             return site._layers, files
     own = SiteLayer(f"Site '{site.name}'", site_containers(site), site.required_features)
@@ -260,23 +291,16 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
     if not listed and not interface.renamed:
         return Admission(None if diagnostics else site, tuple(diagnostics))
     segments = _segments(interface)
-    layers, files = _layers(site, list(segments.values()))
-    # Each parameter mapping on the way to a listed or renamed setting. A
-    # templated name in one could resolve to the setting or to a key above it.
-    named = sorted({
-        path_segments[:depth]
-        for path_segments in segments.values() if path_segments[0] == "parameters"
-        for depth in range(1, len(path_segments))
-    })
+    named = _named(segments)
+    layers, files = _layers(site, list(segments.values()), named)
 
     refused = False
     for layer, containers in zip(layers, files):
         for mapping in named:
             node = read_site_value(containers, mapping)
-            if not isinstance(node, dict):
-                continue
-            for key in node:
-                if isinstance(key, str) and "{{" in key:
+            templated = _templated(node)
+            for key in node if templated else ():
+                if key in templated:
                     refused = True
                     diagnostics.append(ContentDiagnostic(
                         "content.site-path-templated",
@@ -402,7 +426,7 @@ def selection_labels(site: Site, interface: ContentInterface) -> dict[str, Any]:
     if not any(site_path_segments(item.path)[0] == "labels" for item in interface.renamed):
         return site.labels
     segments = _segments(interface)
-    _, files = _layers(site, list(segments.values()))
+    _, files = _layers(site, list(segments.values()), _named(segments))
     carried, used = _carry_renamed(site_containers(site), files, segments, interface)
     read = replace(
         site, labels=carried["labels"], parameters=carried["parameters"], properties=carried["properties"],
@@ -417,6 +441,18 @@ def _segments(interface: ContentInterface) -> dict[str, tuple[str, ...]]:
         path: site_path_segments(path)
         for path in (*interface.listed_paths, *(item.path for item in interface.renamed))
     }
+
+
+def _named(segments: dict[str, tuple[str, ...]]) -> list[tuple[str, ...]]:
+    """Return each parameter mapping on the way to a listed or renamed setting.
+
+    A templated name in one could resolve to the setting or to a key above it.
+    """
+    return sorted({
+        path_segments[:depth]
+        for path_segments in segments.values() if path_segments[0] == "parameters"
+        for depth in range(1, len(path_segments))
+    })
 
 
 def _carry_renamed(

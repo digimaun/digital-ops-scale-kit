@@ -1,6 +1,7 @@
 """Integration result diagnostics respect the publication boundary."""
 
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -172,6 +173,7 @@ MARKED_CASES = [
     ("ready", "resolve-aio-extension",
      {"identity": {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": MARKER}},
      "provisioning state is missing or is not a state Azure documents"),
+    ("fields", "resolve-extensions", {"aio": {"id": MARKER}}, "the aio snapshot is missing"),
 ]
 
 
@@ -184,14 +186,16 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
     script.write_text(textwrap.dedent(f"""
         import pytest
 
-        from tests.integration.test_aio_install_manifest import TestAioInstallDeployment
-        from tests.integration.test_aio_upgrade_manifest import TestAioUpgradeResolveAioExtension
+        import tests.integration.test_aio_install_manifest as install
+        import tests.integration.test_aio_upgrade_manifest as upgrade
         from tests.test_result_assertions import MARKED_CASES, _step_run
 
+        # Module attributes rather than imported names, so this module collects no live test class.
         CHECKS = {{
-            "check-aio": TestAioInstallDeployment().test_arc_cluster_readiness_check_passes,
-            "settled": TestAioUpgradeResolveAioExtension().test_aio_extension_is_settled,
-            "ready": TestAioUpgradeResolveAioExtension().test_arc_cluster_is_ready,
+            "check-aio": install.TestAioInstallDeployment().test_arc_cluster_readiness_check_passes,
+            "settled": upgrade.TestAioUpgradeResolveAioExtension().test_aio_extension_is_settled,
+            "ready": upgrade.TestAioUpgradeResolveAioExtension().test_arc_cluster_is_ready,
+            "fields": upgrade.TestAioUpgradeResolveExtensions().test_aio_snapshot_fields,
         }}
 
         @pytest.mark.parametrize("case", range({len(MARKED_CASES)}))
@@ -213,7 +217,9 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
         case.get("name"): case.find("failure").get("message", "")
         for case in ElementTree.fromstring(report).iter("testcase") if case.find("failure") is not None
     }
-    # Each case fails on its own check's fixed text, not on a missing output or another check.
+    # Each case fails on its own check's fixed text, not on a missing output or another check, and the
+    # script runs no other test.
+    assert re.search(rf'tests="{len(MARKED_CASES)}"', report), output[-4000:]
     assert sorted(failures) == [f"test_marked[{index}]" for index in range(len(MARKED_CASES))], output[-4000:]
     for index, (_, _, _, expected) in enumerate(MARKED_CASES):
         assert expected in failures[f"test_marked[{index}]"], (index, output[-4000:])

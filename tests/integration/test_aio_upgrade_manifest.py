@@ -199,16 +199,23 @@ class TestAioUpgradeResolveExtensions:
         for name in site_names(aio_upgrade_result):
             step = assert_step_succeeded(aio_upgrade_result, name, "resolve-extensions")
             aio = assert_output_exists(step, "aio")
-            for key in ("id", "name", "extensionType", "version", "currentVersion", "releaseTrain",
-                        "provisioningState", "configurationSettings", "identity", "releaseNamespace"):
-                assert key in aio, f"Site '{name}': aio snapshot missing '{key}': {aio}"
-            assert aio["id"].startswith("/subscriptions/"), aio["id"]
+            # Raised with field names only, so a failure prints no snapshot value.
+            missing = [key for key in ("id", "name", "extensionType", "version", "currentVersion", "releaseTrain",
+                                       "provisioningState", "configurationSettings", "identity", "releaseNamespace")
+                       if not isinstance(aio, dict) or key not in aio]
+            if missing:
+                raise AssertionError(
+                    f"Site '{site_name_for_output(name)}': the aio snapshot is missing {', '.join(missing)}."
+                )
+            if not str(aio["id"]).startswith("/subscriptions/"):
+                raise AssertionError(f"Site '{site_name_for_output(name)}': the aio snapshot id is not a resource ID.")
             # configurationSettings must be non-empty: union(empty, overrides)
             # would silently wipe operator-applied config on the upgrade PUT.
-            assert aio["configurationSettings"], (
-                f"Site '{name}': aio.configurationSettings is empty. "
-                f"upgrade would wipe operator config"
-            )
+            if not aio["configurationSettings"]:
+                raise AssertionError(
+                    f"Site '{site_name_for_output(name)}': aio.configurationSettings is empty. "
+                    "upgrade would wipe operator config"
+                )
 
     def test_aio_release_namespace_non_empty(self, aio_upgrade_result):
         """Snapshot must populate releaseNamespace. Empty risks destructive PUT."""

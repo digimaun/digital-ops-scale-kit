@@ -902,7 +902,11 @@ install it, for example because an approved HTTPS `UV_PYTHON_INSTALL_MIRROR`
 does not serve it. When another tool has already installed that release in
 the directory, the bootstrap moves to it. An installation on CPython 3.10
 stops instead of keeping its runtime, and a new installation always uses
-CPython 3.14.10.
+CPython 3.14.10. When your policy allows only one exact CPython patch
+release, install the [release wheel](#install-the-release-wheel) with that
+release in `--python`, or follow the
+[restricted-network steps](#inside-your-network) with an interpreter that
+your policy approves.
 A move or replacement uses native uv and the selected admitted runtime. It does not
 edit uv's environment or metadata by hand. Keep tool maintenance and Python
 runtime maintenance separate from application replacement.

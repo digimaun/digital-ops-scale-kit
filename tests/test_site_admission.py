@@ -749,11 +749,11 @@ def test_the_renamed_warning_says_what_renaming_the_value_takes(root, caplog, va
 
 
 @pytest.mark.parametrize("tier,advice", [
-    ("gold", f"Use the new name, in the Site and in selectors, and add {FEATURE} to the Site's requiredFeatures."),
-    ("basic", "Use the new name, in the Site and in selectors."),
+    ("gold", f"Use the new name in selectors, then in the Site, and add {FEATURE} to the Site's requiredFeatures."),
+    ("basic", "Use the new name in selectors, then in the Site."),
 ])
-def test_the_renamed_label_warning_says_to_rename_it_in_selectors_too(root, caplog, tier, advice):
-    """A selector that names the old label matches only Sites that still set it."""
+def test_the_renamed_label_warning_says_to_rename_it_in_selectors_first(root, caplog, tier, advice):
+    """A selector on the old name stops selecting a Site once its file uses the new name."""
     manifest = _tiered(root)
     _write(root / "sites" / "plant-a.yaml", _site("plant-a", labels={"environment": "dev", "tier": tier}))
     with caplog.at_level(logging.WARNING, logger="siteops"):

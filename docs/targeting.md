@@ -112,7 +112,10 @@ that set `tier: gold` and Sites that set `widgetTier: gold`, while
 `-l tier=gold` selects only the first. This holds for `-l`, a Manifest
 `selector:` and the
 [label requirements for an explicit Site](#label-requirements-for-an-explicit-site).
-Rename the label in your selectors when you rename it in your Sites.
+
+Rename the label in your selectors first, then in your Sites. A selector on
+the new name already selects both, while a selector on the old name stops
+selecting a Site once its file uses the new name.
 
 `siteops sites -l` matches labels as the Site files write them, since
 `siteops sites` inspects Site files without opening the content. To see the

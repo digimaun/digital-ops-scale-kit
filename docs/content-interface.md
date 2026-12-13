@@ -64,7 +64,7 @@ Site Ops passes the value to templates under the new name only, and a
 reads it. A label selector on `validate`, `plan` and `deploy` reads a renamed
 label the same way: the new name matches whichever name a Site sets, and the
 old name matches only Sites that still set it. The warning for a renamed label
-says to rename it in selectors too. See
+says to rename it in selectors first. See
 [renamed labels](targeting.md#renamed-labels).
 One file that sets both names is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).

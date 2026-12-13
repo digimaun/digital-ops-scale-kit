@@ -218,8 +218,9 @@ def _renamed_warning(
         f"{_files(files)} {'sets' if len(files) == 1 else 'set'} {item.path}, renamed {item.replacement}. "
         "The old name still works."
     )
-    # A selector that names the old label matches only Sites that still set it.
-    rename = "Use the new name, in the Site and in selectors" if item.path.startswith("labels.") else "Use the new name"
+    # A selector on the new name already selects both, while one on the old name
+    # stops selecting a Site once its file uses the new name.
+    rename = "Use the new name in selectors, then in the Site" if item.path.startswith("labels.") else "Use the new name"
     if listing is None:
         return f"{text} {rename}."
     feature, neutral = listing

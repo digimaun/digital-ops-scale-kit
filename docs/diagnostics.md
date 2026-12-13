@@ -212,9 +212,9 @@ Each selected Site warns once for each renamed setting it uses, on
 that share the warning's text, such as Sites that inherit the setting from
 one template, print it once, and a plain plan labels it with the number of
 Sites. Use the new name in the file that the local
-output names, and for a label, in your selectors too, since a selector that
-names the old label matches only Sites that still set it. When the local
-output also names a feature, add it to the
+output names. For a label, rename it in your selectors first, since a selector
+that names the old label stops matching a Site once its file uses the new
+name. When the local output also names a feature, add it to the
 Site's `requiredFeatures`, since the new name with that value needs it. Run
 `validate` locally to see the Site file in the command log on stderr. A file
 that sets both names is refused with

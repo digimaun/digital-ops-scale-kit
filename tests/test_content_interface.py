@@ -386,6 +386,33 @@ def test_the_producer_records_the_feature_and_the_package_route_reads_the_interf
     ]
 
 
+@pytest.mark.parametrize("route", ["package", "local workspace with project Sites"])
+def test_selection_reads_a_renamed_label_from_the_content_the_command_uses(tmp_path, route):
+    """Selection reads the interface of the content a command uses, wherever its Sites come from."""
+    workspace = tmp_path / "content"
+    shutil.copytree(FIXTURE, workspace)
+    path = workspace / "contracts" / "content-interface.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["features"][0]["sitePaths"]["labels.widgetTier"] = "basic"
+    document["deprecatedSitePaths"].append({"path": "labels.tier", "replacement": "labels.widgetTier"})
+    _write(path, document)
+    sites = tmp_path / "project"
+    _write(sites / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "tier": "gold"}))
+    if route == "package":
+        inspection = _build(_snapshot(tmp_path, workspace), tmp_path / "widget.zip")
+        materialized = tmp_path / "materialized"
+        package.extract_package(tmp_path / "widget.zip", inspection.sha256, materialized)
+        binding = package.MaterializedPackageBinding.bind(inspection, materialized, "manifests/widget.yaml")
+        orchestrator = Orchestrator(binding.workspace, site_config_root=sites, materialized_package=binding)
+        manifest = binding.manifest_path
+    else:
+        orchestrator = Orchestrator(workspace, site_config_root=sites)
+        manifest = workspace / "manifests" / "widget.yaml"
+    selected = orchestrator.resolve_sites(orchestrator.load_manifest(manifest), "widgetTier=gold")
+    assert [site.name for site in selected] == ["plant-a"]
+    assert orchestrator.validate(manifest, "widgetTier=gold").diagnostics == ()
+
+
 def test_a_package_without_an_interface_records_no_interface_feature(tmp_path):
     snapshot = _snapshot(tmp_path)
     shutil.rmtree(snapshot / "workspace" / "contracts")

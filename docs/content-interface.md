@@ -61,10 +61,11 @@ gives the value, so a file that clears a mapping with `null` also clears an
 old name that earlier files set under it.
 Site Ops passes the value to templates under the new name only, and a
 `{{ site.* }}` reference or a step condition that names the old name still
-reads it. A label selector reads a renamed label the same way: the new name
-matches whichever name a Site sets, and the old name matches only Sites that
-still set it. The warning for a renamed label says to rename it in selectors
-too. See [renamed labels](targeting.md#renamed-labels).
+reads it. A label selector on `validate`, `plan` and `deploy` reads a renamed
+label the same way: the new name matches whichever name a Site sets, and the
+old name matches only Sites that still set it. The warning for a renamed label
+says to rename it in selectors too. See
+[renamed labels](targeting.md#renamed-labels).
 One file that sets both names is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
 A Site whose new name overrides a different value under the old name needs the
@@ -110,8 +111,7 @@ package. An absent document means the content provides no features. An
 invalid document refuses `siteops validate`, `plan`, `deploy` and `inputs`
 with [`content.invalid-type`](diagnostics.md#contentinvalid-type), rather than
 being read as absent. The file name is exact, and a name that differs only in
-case is refused. `siteops sites` reads it only to match a label selector, and
-`browse` and `index` do not read it.
+case is refused. `siteops sites`, `browse` and `index` do not read it.
 
 When a workspace has the document, the package producer checks it before any
 template compiles and records the engine feature `content-interface/v1`. An

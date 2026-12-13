@@ -343,10 +343,30 @@ def test_the_no_match_diagnostic_lists_renamed_label_values_under_the_new_name(r
     assert "Workspace `widgetTier` values: 'gold', 'silver'." in detail
 
 
-def test_sites_lists_the_sites_a_renamed_label_selects(root, monkeypatch, capsys):
+@pytest.mark.parametrize("route", ["workspace", "project", "workspace and project"])
+def test_sites_matches_labels_as_the_files_write_them_on_every_route(root, tmp_path, monkeypatch, capsys, route):
+    """`siteops sites` inspects Site files without opening content, so its output always matches its selector."""
     _tiered(root)
-    assert _inputs(monkeypatch, "-w", str(root), "sites", "-l", "widgetTier=gold", "--output", "json") == 0
-    assert sorted(site["name"] for site in json.loads(capsys.readouterr().out)) == ["plant-a", "plant-b"]
+    # An interface that cannot be read shows that `sites -l` never reads it.
+    (root / "contracts" / "content-interface.yaml").write_text("kind: [", encoding="utf-8")
+    project = tmp_path / "project"
+    shutil.copytree(root / "sites", project / "sites")
+    where = {
+        "workspace": ["-w", str(root)], "project": ["--project", str(project)],
+        "workspace and project": ["-w", str(root), "--project", str(project)],
+    }[route]
+    for selector, names in (("widgetTier=gold", ["plant-b"]), ("tier=gold", ["plant-a"]),
+                            ("environment=dev", ["plant-a", "plant-b", "plant-c"])):
+        assert _inputs(monkeypatch, *where, "sites", "-l", selector, "--output", "json") == 0, selector
+        assert sorted(site["name"] for site in json.loads(capsys.readouterr().out)) == names, selector
+
+
+def test_a_label_selector_reads_the_interface_even_with_no_sites(root):
+    (root / "contracts" / "content-interface.yaml").write_text("kind: [", encoding="utf-8")
+    orchestrator = Orchestrator(root)
+    assert orchestrator.filter_sites({"name": ["plant-a"]}) == []
+    with pytest.raises(ContentError):
+        orchestrator.filter_sites({"environment": ["dev"]})
 
 
 def test_an_explicit_site_meets_a_label_requirement_under_the_renamed_name(root, tmp_path, monkeypatch, capsys):

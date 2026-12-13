@@ -2403,8 +2403,10 @@ def cmd_sites(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
             return 1
         # Use filter_sites for parity with deploy: trusted-file fast
         # path resolves path-form names like `regions/eu/munich-dev`.
+        # Labels match as the Site files write them, since `sites`
+        # inspects Site files without opening content.
         try:
-            sites = orchestrator.filter_sites(selector)
+            sites = orchestrator.filter_sites(selector, as_written=True)
         except (ValueError, FileNotFoundError) as e:
             # `sites` is the command an operator reaches for to find out why a
             # site was rejected, so it has to report that rather than raise

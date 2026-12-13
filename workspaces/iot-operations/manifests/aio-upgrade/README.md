@@ -126,8 +126,9 @@ A `Failed` or `Canceled` change is settled, so the check decides on it, and
 a target selected explicitly repairs it. The extension update applies the
 same rule to the same extension before it writes.
 
-If the instance's custom location ID changes after the check, the upgrade
-stops before any change:
+If the instance names another custom location when the upgrade reads it
+again at the target AIO release's API version, the upgrade stops before it
+updates any extension:
 
 ```text
 resolve-aio read the custom location /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl-2, but check-upgrade-path checked /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl, so aio-upgrade stopped before any change. Run aio-upgrade again.

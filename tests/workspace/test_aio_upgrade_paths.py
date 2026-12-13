@@ -1563,7 +1563,10 @@ class TestCustomLocationBinding:
             "checkedCustomLocationId": checked, "resolvedCustomLocationId": read,
         })
         assert quoted[1] in " ".join(result.stderr.split())
-        assert "If the instance's custom location ID changes after the check" in " ".join(guide.split())
+        prose = " ".join(guide.split())
+        assert ("If the instance names another custom location when the upgrade reads it again at the target AIO "
+                "release's API version, the upgrade stops before it updates any extension") in prose
+        assert "changes after the check" not in prose
 
     def test_the_dependency_read_takes_no_second_cluster(self, workspace):
         """The writers take the cluster from resolve-aio-extension. resolve-aio's cluster hosts the custom

@@ -296,3 +296,5 @@ def test_saved_data_lists_every_bootstrap_store():
     guide = (ROOT / "docs" / "saved-data.md").read_text(encoding="utf-8")
     listed = [f"| `<data>/{store}`" if "." in store else f"| `<data>/{store}/" for store in sorted(stores)]
     assert [entry for entry in listed if entry not in guide] == []
+    # The table lists a file as well as directories.
+    assert "| Entry | Location | Contents | Kept when |" in guide

@@ -1837,6 +1837,9 @@ def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
         "move the existing Site Ops installation from CPython ",
         "Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python. The installer of an "
         "engine published before v1.0.0b8 runs checksum-pinned uv 0.12.20.",
+        # --replace and -Replace rebuild a complete tool, and an incomplete one needs its removal first.
+        "The selected build will explicitly replace an existing Site Ops installation or repair its package files. "
+        "An incomplete tool needs the removal command first.",
         "has a runtime configuration that this installer cannot read safely",
         "Retained files: install-downloads, engine-references, bundles and tools in ", ", reused by the next run.",
         "To remove Site Ops, run: ",

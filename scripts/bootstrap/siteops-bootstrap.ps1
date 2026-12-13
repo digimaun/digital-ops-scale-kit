@@ -1460,7 +1460,7 @@ if ($NoModifyPath) {
 } else {
     Stage "Add: uv's command directory to your user PATH, so new terminals find siteops. Pass -NoModifyPath to skip this."
 }
-if ($Replace) { Stage 'The selected build will explicitly replace or repair an existing Site Ops installation.' }
+if ($Replace) { Stage 'The selected build will explicitly replace an existing Site Ops installation or repair its package files. An incomplete tool needs the removal command first.' }
 if (-not (Get-Command 'az.cmd', 'az.exe' -CommandType Application -ErrorAction SilentlyContinue)) {
     Stage 'Azure CLI was not found. Install it before deploying: https://aka.ms/installazurecli'
 }

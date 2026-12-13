@@ -815,7 +815,7 @@ else
 fi
 stage "Check: ordinary uv tool, command, and managed Python storage."
 if $replace; then
-  stage "The selected build will explicitly replace or repair an existing Site Ops installation."
+  stage "The selected build will explicitly replace an existing Site Ops installation or repair its package files. An incomplete tool needs the removal command first."
 fi
 user_command az >/dev/null ||
   stage "Azure CLI was not found. Install it before deploying: https://aka.ms/installazurecli"

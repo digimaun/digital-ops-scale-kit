@@ -40,7 +40,7 @@ one rename, or not at all. When a directory that an earlier release left
 incomplete is found, the run stops and names it, so you can remove it and run
 the bootstrap again.
 
-| Directory | Location | Contents | Kept when |
+| Entry | Location | Contents | Kept when |
 |---|---|---|---|
 | Retained release download | `<data>/install-downloads/<selection>/` | `siteops-install.zip` and its `.attestation.jsonl` proof | An installation succeeds. The next run with the same selection verifies them again instead of downloading. |
 | Engine reference | `<data>/engine-references/<selection>/` | `siteops-engine.json`, JSON `siteops.release.engine/v1` `EngineReference`, and its `.attestation.jsonl` proof | A content release selects its engine |

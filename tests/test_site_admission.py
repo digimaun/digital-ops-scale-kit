@@ -311,6 +311,32 @@ def test_a_refused_site_that_sets_the_old_label_is_still_selected_and_refused(ro
     assert _codes(orchestrator.validate(manifest, "widgetTier=gold")) == ["content.site-feature-undeclared"]
 
 
+def test_a_refused_site_is_selected_by_the_label_value_admission_gives_it(root):
+    """Across a parent and a child, the last file that sets either name gives the value, whether or not admission
+    refuses the Site."""
+    _interface(root, {"labels.widgetTier": "basic"}, [("labels.tier", "labels.widgetTier")])
+    template = {"apiVersion": "siteops/v1", "kind": "SiteTemplate"}
+    _write(root / "sites" / "base-new.yaml", {**template, "labels": {"widgetTier": "silver"}})
+    _write(root / "sites" / "base-old.yaml", {**template, "labels": {"tier": "gold"}})
+    # The child's old name overrides its parent's new name, and an unrelated setting refuses the Site.
+    _write(root / "sites" / "old-over-new.yaml", _site(
+        "old-over-new", inherits="base-new.yaml", labels={"environment": "dev", "tier": "gold"},
+        parameters={ALL: True},
+    ))
+    # The child's new name overrides its parent's old name without the feature, which refuses the Site.
+    _write(root / "sites" / "new-over-old.yaml", _site(
+        "new-over-old", inherits="base-old.yaml", labels={"environment": "dev", "widgetTier": "silver"},
+    ))
+    manifest = root / "manifests" / "widget.yaml"
+    orchestrator = Orchestrator(root)
+    for selector, selected in (
+        ("widgetTier=gold", ["old-over-new"]), ("tier=gold", ["old-over-new"]),
+        ("widgetTier=silver", ["new-over-old"]), ("tier=silver", ["new-over-old"]),
+    ):
+        assert _selected(orchestrator, manifest, selector) == selected, selector
+        assert _codes(orchestrator.validate(manifest, selector)) == ["content.site-feature-undeclared"]
+
+
 def test_the_no_match_diagnostic_lists_renamed_label_values_under_the_new_name(root):
     _tiered(root)
     detail = Orchestrator(root).explain_no_match("widgetTier=bronze")

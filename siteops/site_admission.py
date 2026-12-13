@@ -255,7 +255,7 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
     listed = interface.listed_paths
     if not listed and not interface.renamed:
         return Admission(None if diagnostics else site, tuple(diagnostics))
-    segments = {path: site_path_segments(path) for path in (*listed, *(item.path for item in interface.renamed))}
+    segments = _segments(interface)
     layers, files = _layers(site, list(segments.values()))
 
     refused = False
@@ -303,22 +303,16 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
         return Admission(None, tuple(diagnostics))
 
     merged = site_containers(site)
-    admitted = copy.deepcopy(merged)
+    admitted, used = _carry_renamed(merged, files, segments, interface)
     writers = {path: _merged(files, path_segments)[1] for path, path_segments in segments.items()}
     warnings = []
     applied = []
-    for item in interface.renamed:
+    for item in used:
         old, new = segments[item.path], segments[item.replacement]
-        old_writer, new_writer = writers[item.path], writers[item.replacement]
-        if old_writer is None:
-            continue
         old_files = [
             layer.origin for layer, containers in zip(layers, files)
             if read_site_value(containers, old) is not SITE_VALUE_ABSENT
         ]
-        if new_writer is None or new_writer < old_writer:
-            _put(admitted, new, copy.deepcopy(read_site_value(merged, old)))
-        remove_site_value(admitted, old)
         applied.append((old, new))
         warnings.append(_renamed_warning(
             old_files, item, read_site_value(merged, old), listed.get(item.replacement), site.required_features,
@@ -375,25 +369,53 @@ def selection_labels(site: Site, interface: ContentInterface) -> dict[str, Any]:
     """Return a Site's labels as a selector reads them, which is as the content reads them.
 
     A renamed label is read under its new name, and under its old name too
-    when the Site sets the old name, as a step condition reads it. A Site that
-    the content refuses is read with each old label under its new name as
-    well, unless the Site sets the new name, so a selector on either name
-    still reaches the Site and validation reports why it is refused.
+    when the Site sets the old name, as a step condition reads it. The value
+    comes from rule 3 of `admit_site`, whether or not the content refuses the
+    Site, so a selector reaches a refused Site by the value admission gives
+    it, and validation reports why it is refused.
     """
-    renamed = [
-        (site_path_segments(item.path)[1], site_path_segments(item.replacement)[1])
-        for item in interface.renamed if site_path_segments(item.path)[0] == "labels"
-    ]
-    if not renamed:
+    if not any(site_path_segments(item.path)[0] == "labels" for item in interface.renamed):
         return site.labels
-    admitted = admit_site(site, interface, interface.feature_names).site
-    if admitted is not None:
-        return admitted.reference_view().labels
-    labels = dict(site.labels)
-    for old, new in renamed:
-        if old in labels and new not in labels:
-            labels[new] = labels[old]
-    return labels
+    segments = _segments(interface)
+    _, files = _layers(site, list(segments.values()))
+    carried, used = _carry_renamed(site_containers(site), files, segments, interface)
+    read = replace(
+        site, labels=carried["labels"], parameters=carried["parameters"], properties=carried["properties"],
+        _renamed=tuple((segments[item.path], segments[item.replacement]) for item in used),
+    )
+    return read.reference_view().labels
+
+
+def _segments(interface: ContentInterface) -> dict[str, tuple[str, ...]]:
+    """Return the segments of every path that the interface lists or renamed."""
+    return {
+        path: site_path_segments(path)
+        for path in (*interface.listed_paths, *(item.path for item in interface.renamed))
+    }
+
+
+def _carry_renamed(
+    merged: dict[str, Any], files: list[dict[str, Any]], segments: dict[str, tuple[str, ...]],
+    interface: ContentInterface,
+) -> tuple[dict[str, Any], list[RenamedSitePath]]:
+    """Carry each renamed setting a Site uses to its new name, as rule 3 of `admit_site` says.
+
+    Returns the Site's containers with each renamed setting under its new name
+    only, and the renamed settings the Site uses.
+    """
+    carried = copy.deepcopy(merged)
+    used = []
+    for item in interface.renamed:
+        old, new = segments[item.path], segments[item.replacement]
+        old_writer = _merged(files, old)[1]
+        if old_writer is None:
+            continue
+        new_writer = _merged(files, new)[1]
+        if new_writer is None or new_writer < old_writer:
+            _put(carried, new, copy.deepcopy(read_site_value(merged, old)))
+        remove_site_value(carried, old)
+        used.append(item)
+    return carried, used
 
 
 def _kind(value: Any) -> str:

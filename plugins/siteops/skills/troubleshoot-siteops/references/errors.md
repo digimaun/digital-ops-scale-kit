@@ -275,16 +275,26 @@ this layout for the route. The user can manage that instance with the Azure
 CLI, such as `az iot ops`, or their own templates. Do not propose moving the
 instance's resources.
 
-### "aio-upgrade supports an instance whose"
+### "among its cluster extensions"
 
-Cause: `aio-upgrade` read a custom location, host cluster or AIO extension
-that is not the instance's own, or a custom location that does not list the
-AIO extension among its cluster extensions. It stopped before any change.
+Cause: The instance's custom location does not list the AIO extension that
+`aio-upgrade` read among its cluster extensions, so `aio-upgrade` stopped
+before any change.
 
-Fix: Show the message to the user. When the custom location does not list
-the AIO extension, the user adds the extension's ID to the custom location's
-cluster extensions, or installs AIO again. For any other case, report that
-`aio-upgrade` does not support this layout. Do not change the resources
+Fix: Show the message to the user. The user adds the AIO extension's ID to
+the custom location's cluster extensions, or installs AIO again. Do not
+change the resources yourself.
+
+### "which is not ... in the Site's subscription and resource group", "is not an extension of the cluster" or "not microsoft.iotoperations"
+
+Cause: `aio-upgrade` read the instance's custom location, its host cluster
+and the AIO extension, and one of them is not the instance's own. The reads
+place an ID elsewhere, the extension belongs to another cluster, or it has
+another type. `aio-upgrade` stopped before any change.
+
+Fix: Show the message to the user and report that `aio-upgrade` does not
+support this layout. The user can manage that instance with the Azure CLI,
+such as `az iot ops`, or their own templates. Do not change the resources
 yourself.
 
 ### "supports AIO 1.2 and later"

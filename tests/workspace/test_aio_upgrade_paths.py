@@ -1879,20 +1879,30 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
             entries[heading] = [re.compile(".*?".join(map(re.escape, fragment.split("...")))) for fragment in fragments]
     layout = ("Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and "
               "resource group.")
+    other_cluster = f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"
+    outside = "is outside the Site's subscription and resource group, so Site Ops stopped this Site before it read it."
     refusals = {
+        # The refusals before a read, from resolve-aio and from resolve-aio-extension, with each caller's support.
+        f"The instance's custom location {OTHER_LOCATION} {outside} {layout}": "is outside the Site's",
+        f"The custom location's host cluster {other_cluster} {outside} {layout}": "is outside the Site's",
+        f"The instance's custom location {OTHER_LOCATION} {outside} {SUPPORTED_IDENTITY}": "is outside the Site's",
+        f"The custom location's host cluster {other_cluster} {outside} {SUPPORTED_IDENTITY}": "is outside the Site's",
+        # The identity refusals after the reads, as TestIdentity checks them.
+        (f"The AIO extension {SITE_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc-2/providers/"
+         f"Microsoft.KubernetesConfiguration/extensions/azure-iot-operations-abcde is not an extension of the cluster "
+         f"{CLUSTER}. {SUPPORTED_IDENTITY}"): "which is not",
+        (f"The extension {EXTENSIONS}/azure-iot-operations-abcde has the type microsoft.azure.secretstore, not "
+         f"microsoft.iotoperations. {SUPPORTED_IDENTITY}"): "which is not",
         _readiness("Offline", "Succeeded"): "Arc cluster",
         _readiness("Connected", "Updating"): "Arc cluster",
         _readiness("", ""): "Arc cluster",
         _unsettled("Updating"): "The AIO extension",
         _unsettled(""): "The AIO extension",
         _too_old("1.1.69"): "supports AIO 1.2",
-        (f"The instance's custom location {OTHER_LOCATION} is outside the Site's subscription and resource group, so "
-         f"Site Ops stopped this Site before it read it. {layout}"): "is outside the Site's",
         (f"The custom location {LOCATION} does not list the AIO extension {EXTENSIONS}/azure-iot-operations-abcde "
-         f"among its cluster extensions. {SUPPORTED_IDENTITY}"): "aio-upgrade supports an instance whose",
-        (f"The custom location's host cluster is {OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc, which is "
-         f"not {CLUSTER} in the Site's subscription and resource group. {SUPPORTED_IDENTITY}"):
-            "aio-upgrade supports an instance whose",
+         f"among its cluster extensions. {SUPPORTED_IDENTITY}"): "among its cluster extensions",
+        (f"The custom location's host cluster is {other_cluster}, which is not {CLUSTER} in the Site's subscription and "
+         f"resource group. {SUPPORTED_IDENTITY}"): "which is not",
     }
     for message, entry in refusals.items():
         found = [heading for heading, patterns in entries.items() if any(p.search(message) for p in patterns)]

@@ -1,11 +1,11 @@
 """Integration result diagnostics respect the publication boundary."""
 
 import os
-import re
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -161,20 +161,24 @@ def test_live_readiness_checks_fail_without_publishing_a_site_or_resource(monkey
             assert private not in message, (outputs, message)
 
 MARKER = "plantmarkerqz"
-MARKED_OUTPUTS = {
-    "check-aio": [{"clusterId": MARKER}],
-    "resolve-aio-extension": [
-        {"aio": {"provisioningState": MARKER}},
-        {"identity": {"clusterConnectivityStatus": MARKER, "clusterProvisioningState": "Succeeded"}},
-        {"identity": {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": MARKER}},
-    ],
-}
+# Each published check with a step output that holds an unconfigured name, and the fixed text its failure
+# prints instead of that name.
+MARKED_CASES = [
+    ("check-aio", "check-aio", {"clusterId": MARKER}, "is not an Arc cluster resource ID"),
+    ("settled", "resolve-aio-extension", {"aio": {"provisioningState": MARKER}}, "is not a state Azure documents"),
+    ("ready", "resolve-aio-extension",
+     {"identity": {"clusterConnectivityStatus": MARKER, "clusterProvisioningState": "Succeeded"}},
+     "connectivity status is missing or is not a state Azure documents"),
+    ("ready", "resolve-aio-extension",
+     {"identity": {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": MARKER}},
+     "provisioning state is missing or is not a state Azure documents"),
+]
 
 
 def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
-    """An unexpected value in a readiness output can be a name that no masker knows. A failure prints a
-    fixed category for it, in pytest's long report and in JUnit, as the E2E workflow runs them."""
-    cases = [(step, outputs) for step, items in MARKED_OUTPUTS.items() for outputs in items]
+    """An unexpected value in a readiness output can be a name that no masker knows. Each published check
+    fails on it with fixed text, and prints the name neither in pytest's long report nor in JUnit, as the
+    E2E workflow runs them."""
     script = tmp_path / "test_marked_values.py"
     # The script reads the cases by index, so no marked value appears in the source that pytest prints.
     script.write_text(textwrap.dedent(f"""
@@ -182,20 +186,18 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
 
         from tests.integration.test_aio_install_manifest import TestAioInstallDeployment
         from tests.integration.test_aio_upgrade_manifest import TestAioUpgradeResolveAioExtension
-        from tests.test_result_assertions import MARKED_OUTPUTS, _step_run
+        from tests.test_result_assertions import MARKED_CASES, _step_run
 
-        CASES = [(step, outputs) for step, items in MARKED_OUTPUTS.items() for outputs in items]
         CHECKS = {{
-            "check-aio": [TestAioInstallDeployment().test_arc_cluster_readiness_check_passes],
-            "resolve-aio-extension": [TestAioUpgradeResolveAioExtension().test_aio_extension_is_settled,
-                                      TestAioUpgradeResolveAioExtension().test_arc_cluster_is_ready],
+            "check-aio": TestAioInstallDeployment().test_arc_cluster_readiness_check_passes,
+            "settled": TestAioUpgradeResolveAioExtension().test_aio_extension_is_settled,
+            "ready": TestAioUpgradeResolveAioExtension().test_arc_cluster_is_ready,
         }}
 
-        @pytest.mark.parametrize("case", range({len(cases)}))
+        @pytest.mark.parametrize("case", range({len(MARKED_CASES)}))
         def test_marked(case):
-            step, outputs = CASES[case]
-            for check in CHECKS[step]:
-                check(_step_run(step, outputs))
+            check, step, outputs, _ = MARKED_CASES[case]
+            CHECKS[check](_step_run(step, outputs))
     """), encoding="utf-8")
     junit = tmp_path / "results.xml"
     result = subprocess.run(
@@ -207,6 +209,13 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
     output = result.stdout + result.stderr
     assert result.returncode == 1 and junit.exists(), (result.returncode, output[-4000:])
     report = junit.read_text(encoding="utf-8")
-    assert re.search(rf'failures="{len(cases)}"', report), output[-4000:]
+    failures = {
+        case.get("name"): case.find("failure").get("message", "")
+        for case in ElementTree.fromstring(report).iter("testcase") if case.find("failure") is not None
+    }
+    # Each case fails on its own check's fixed text, not on a missing output or another check.
+    assert sorted(failures) == [f"test_marked[{index}]" for index in range(len(MARKED_CASES))], output[-4000:]
+    for index, (_, _, _, expected) in enumerate(MARKED_CASES):
+        assert expected in failures[f"test_marked[{index}]"], (index, output[-4000:])
     for name, text in (("pytest", output), ("JUnit", report)):
         assert MARKER not in text, f"{name} published the unrecognized value."

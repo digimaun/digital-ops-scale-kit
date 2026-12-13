@@ -1831,3 +1831,37 @@ def test_the_broker_is_read_with_the_extension_before_any_write(workspace, tmp_p
     assert re.search(r"resource \w+ 'Microsoft\.IoTOperations/instances/brokers@[\w-]+' existing = \{\s*"
                      r"parent: instance\s*name: 'default'", identity)
     assert "properties.?cardinality.?backendChain.?redundancyFactor" in identity
+
+def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
+    """An agent that follows the troubleshooting reference finds exactly one entry for each refusal that
+    aio-install and aio-upgrade can now show, and the entry it finds is the one for that refusal."""
+    from tests.workspace.test_arc_readiness import _readiness
+
+    reference = (WORKSPACE_PATH.parents[1] / "plugins" / "siteops" / "skills" / "troubleshoot-siteops" / "references"
+                 / "errors.md").read_text(encoding="utf-8")
+    entries = {}
+    for heading in re.findall(r"^### (.+)$", reference, re.MULTILINE):
+        fragments = re.findall(r'"([^"]+)"', heading)
+        if fragments:
+            entries[heading] = [re.compile(".*?".join(map(re.escape, fragment.split("...")))) for fragment in fragments]
+    layout = ("Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and "
+              "resource group.")
+    refusals = {
+        _readiness("Offline", "Succeeded"): "Arc cluster",
+        _readiness("Connected", "Updating"): "Arc cluster",
+        _readiness("", ""): "Arc cluster",
+        _unsettled("Updating"): "The AIO extension",
+        _unsettled(""): "The AIO extension",
+        _too_old("1.1.69"): "supports AIO 1.2",
+        (f"The instance's custom location {OTHER_LOCATION} is outside the Site's subscription and resource group, so "
+         f"Site Ops stopped this Site before it read it. {layout}"): "is outside the Site's",
+        (f"The custom location {LOCATION} does not list the AIO extension {EXTENSIONS}/azure-iot-operations-abcde "
+         f"among its cluster extensions. {SUPPORTED_IDENTITY}"): "aio-upgrade supports an instance whose",
+        (f"The custom location's host cluster is {OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc, which is "
+         f"not {CLUSTER} in the Site's subscription and resource group. {SUPPORTED_IDENTITY}"):
+            "aio-upgrade supports an instance whose",
+    }
+    for message, entry in refusals.items():
+        found = [heading for heading, patterns in entries.items() if any(p.search(message) for p in patterns)]
+        assert len(found) == 1 and entry in found[0], (message, found)
+    assert f"--version {_table()['oldestSource']['upgradeWith']['aioCli'][1:]}\n" in reference.replace("\r\n", "\n")

@@ -264,7 +264,7 @@ group.
 Fix: The user checks role assignments with their administrator. Do not
 change roles yourself.
 
-### "in the Site's subscription and resource group"
+### "is outside the Site's subscription and resource group"
 
 Cause: The AIO instance names a custom location or Arc cluster in another
 subscription or resource group than the Site. Site Ops supports them only in
@@ -274,6 +274,34 @@ Fix: Show the message to the user and report that Site Ops does not support
 this layout for the route. The user can manage that instance with the Azure
 CLI, such as `az iot ops`, or their own templates. Do not propose moving the
 instance's resources.
+
+### "aio-upgrade supports an instance whose"
+
+Cause: `aio-upgrade` read a custom location, host cluster or AIO extension
+that is not the instance's own, or a custom location that does not list the
+AIO extension among its cluster extensions. It stopped before any change.
+
+Fix: Show the message to the user. When the custom location does not list
+the AIO extension, the user adds the extension's ID to the custom location's
+cluster extensions, or installs AIO again. For any other case, report that
+`aio-upgrade` does not support this layout. Do not change the resources
+yourself.
+
+### "supports AIO 1.2 and later"
+
+Cause: The instance runs AIO 1.1, whose one time migrations only the AIO CLI
+runs, so `aio-upgrade` stopped before any change.
+
+Fix: Show the message to the user. The user upgrades the instance to the AIO
+release that the message names with the AIO CLI version it names, for
+example:
+
+```text
+az extension add --upgrade --name azure-iot-ops --version 2.7.0
+az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> --name <instance>
+```
+
+Then prepare the `aio-upgrade` plan again for the target.
 
 ### "Arc cluster '...' reports"
 
@@ -285,7 +313,7 @@ Fix: Show the message to the user and follow its remedy. An `Expired`
 cluster needs its owner to connect it to Azure Arc again. Prepare the plan
 again once the cluster shows `Connected` and `Succeeded`.
 
-### "reports provisioning state" or "reports no provisioning state"
+### "The AIO extension '...' reports"
 
 Cause: `aio-upgrade` found the AIO extension in the middle of a change, or
 without a provisioning state, and stopped before any change.

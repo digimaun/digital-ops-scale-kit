@@ -1608,6 +1608,28 @@ class TestCustomLocationBinding:
                 "Earlier steps may have updated the AIO extensions.") in result.stderr
         assert not (templates / f"{name}.snapshot.json").exists()
 
+    @pytest.mark.parametrize(("template", "parameters", "message"), [
+        pytest.param(RESOLVE_EXTENSIONS, {"connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER,
+                                          "enableCertManager": True, "resolvedCustomLocationId": ""},
+                     f"resolve-aio read no custom location, but check-upgrade-path checked {LOCATION}, so aio-upgrade "
+                     "stopped before any change.", id="dependency-read"),
+        pytest.param(RELEASE_RESOURCES, {"aioInstanceName": "plant-aio", "aioApiVersion": "2026-07-01",
+                                         "customLocationId": ""},
+                     f"deploy-release-resources has no custom location to write through, but check-upgrade-path "
+                     f"checked {LOCATION}, so it stopped before it wrote any release resource.", id="release-write"),
+    ])
+    def test_a_binding_refusal_without_a_custom_location_says_so_and_is_indexed(self, templates, template, parameters,
+                                                                               message):
+        from tests.test_diagnostic_documentation import _index_rows
+
+        result = _snapshot(templates, f"binding-empty-{len(message)}", template,
+                           {**parameters, "checkedCustomLocationId": LOCATION})
+        assert result.returncode != 0 and message in " ".join(result.stderr.split()), result.stderr
+        guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+        sections = {section for fragments, section in _index_rows(guide, "v1.0.0b8")
+                    if any(fragment in message for fragment in fragments)}
+        assert sections == {"other-changes-in-v100b8"}, sections
+
     @pytest.mark.parametrize("checked", [LOCATION.lower(), ""], ids=["checked", "no-check"])
     def test_a_release_resource_step_writes_through_the_checked_or_an_unchecked_custom_location(self, templates,
                                                                                               checked):

@@ -61,8 +61,9 @@ param checkedCustomLocationId string = ''
 // read. Another custom location than the checked one stops the upgrade here,
 // before update-extensions writes anything. The writers take the cluster from
 // resolve-aio-extension, and the checked custom location names its host.
+var resolvedLocation = empty(resolvedCustomLocationId) ? 'no custom location' : 'the custom location ${resolvedCustomLocationId}'
 var bindingRefusal = !empty(checkedCustomLocationId) && toLower(resolvedCustomLocationId) != toLower(checkedCustomLocationId)
-  ? 'resolve-aio read the custom location ${resolvedCustomLocationId}, but check-upgrade-path checked ${checkedCustomLocationId}, so aio-upgrade stopped before any change. Run aio-upgrade again.'
+  ? 'resolve-aio read ${resolvedLocation}, but check-upgrade-path checked ${checkedCustomLocationId}, so aio-upgrade stopped before any change. Run aio-upgrade again.'
   : ''
 
 // =====================================================================================

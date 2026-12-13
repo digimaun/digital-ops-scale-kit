@@ -387,9 +387,18 @@ scenario_legacy_partial() {
   fresh_home legacy-partial
   succeeds legacy-first "${first[@]}"
   # An interrupted earlier release could leave any retained directory with only some of its files.
-  head -c 4096 -- "$data/tools/uv/0.13.14/uv" > "$root/partial-uv"
-  cat -- "$root/partial-uv" > "$data/tools/uv/0.13.14/uv"
+  mv -- "$data/tools/uv/0.13.14/uv" "$root/retained-uv"
+  printf 'partial' > "$data/tools/uv/0.13.14/uv.partial"
   refuses legacy-uv "Retained files in $data/tools/uv/0.13.14 $message" "${first[@]}"
+  # A copy with other bytes needs inspection, so it is never reported as incomplete.
+  rm -- "$data/tools/uv/0.13.14/uv.partial"
+  head -c 4096 -- "$root/retained-uv" > "$data/tools/uv/0.13.14/uv"
+  chmod 0700 -- "$data/tools/uv/0.13.14/uv"
+  refuses changed-uv "The retained native uv copy differs from the selected release. Inspect it before repair." "${first[@]}"
+  ! grep -qF "$message" "$logs/changed-uv.out" || die "A changed uv copy was reported as incomplete."
+  chmod 0755 -- "$data/tools/uv/0.13.14"
+  refuses open-uv "The pinned uv copy must use private storage. Inspect it before repair." "${first[@]}"
+  ! grep -qF "$message" "$logs/open-uv.out" || die "Shared uv copy storage was reported as incomplete."
   rm -rf -- "$data/tools/uv/0.13.14"
   succeeds legacy-uv-removed "${first[@]}"
   cache="$(find "$data/install-downloads" -mindepth 1 -maxdepth 1 -type d)"

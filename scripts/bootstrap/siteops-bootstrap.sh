@@ -307,9 +307,14 @@ retain_uv() {
   tooling="$admitted/$version"
   cached="$tooling/uv"
   if [[ -e "$tooling" || -L "$tooling" ]] && ! empty_directory "$tooling"; then
-    admit_directory "$tooling" private existing &&
-      [[ "$(find "$tooling" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 1 ]] &&
-      admit_file "$cached" private && pinned_uv "$cached" "$version" || retained_incomplete "$tooling"
+    admit_directory "$tooling" private existing ||
+      fail "The pinned uv copy must use private storage. Inspect it before repair."
+    # Only an interrupted earlier run leaves the copy's directory without its one file. Other bytes need
+    # inspection rather than removal.
+    [[ ( -e "$cached" || -L "$cached" ) && "$(find "$tooling" -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 1 ]] ||
+      retained_incomplete "$tooling"
+    admit_file "$cached" private && pinned_uv "$cached" "$version" ||
+      fail "The retained native uv copy differs from the selected release. Inspect it before repair."
   else
     stage "Downloading uv $version for the pinned uv copy."
     curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \

@@ -126,7 +126,7 @@ class TestAioUpgradeResolveAioExtension:
     def test_aio_extension_is_settled(self, aio_upgrade_result):
         for name in site_names(aio_upgrade_result):
             step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
-            problem = _state_problem(assert_output_exists(step, "aio"), "provisioningState", "Succeeded",
+            problem = _state_problem(assert_output_exists(step, "aio"), "provisioningState", EXTENSION_SETTLED,
                                      EXTENSION_PROVISIONING, "the AIO extension's provisioning state")
             if problem:
                 raise AssertionError(f"Site '{site_name_for_output(name)}': {problem}")
@@ -135,26 +135,30 @@ class TestAioUpgradeResolveAioExtension:
         for name in site_names(aio_upgrade_result):
             step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
             identity = assert_output_exists(step, "identity")
-            problem = _state_problem(identity, "clusterConnectivityStatus", "Connected", CLUSTER_CONNECTIVITY,
+            problem = _state_problem(identity, "clusterConnectivityStatus", ("Connected",), CLUSTER_CONNECTIVITY,
                                      "the Arc cluster's connectivity status") or _state_problem(
-                identity, "clusterProvisioningState", "Succeeded", CLUSTER_PROVISIONING,
+                identity, "clusterProvisioningState", ("Succeeded",), CLUSTER_PROVISIONING,
                 "the Arc cluster's provisioning state")
             if problem:
                 raise AssertionError(f"Site '{site_name_for_output(name)}': {problem}")
 
 
 EXTENSION_PROVISIONING = ("Succeeded", "Failed", "Canceled", "Creating", "Updating", "Deleting")
+# The states in which aio-upgrade decides on the AIO extension, as settleProblem in upgrade-path.bicep
+# accepts them. A supported repair can start from a change that failed or was canceled.
+EXTENSION_SETTLED = ("Succeeded", "Failed", "Canceled")
 CLUSTER_CONNECTIVITY = ("Connected", "Connecting", "Offline", "Expired", "AgentNotInstalled")
 CLUSTER_PROVISIONING = ("Succeeded", "Failed", "Canceled", "Provisioning", "Updating", "Deleting", "Accepted")
 
 
-def _state_problem(snapshot, key: str, expected: str, states: tuple[str, ...], subject: str) -> str:
-    """Why a reported state is not the expected one, or empty when it is, printing only a label from
+def _state_problem(snapshot, key: str, accepted: tuple[str, ...], states: tuple[str, ...], subject: str) -> str:
+    """Why a reported state is not an accepted one, or empty when it is, printing only a label from
     states. Any other value prints as a fixed category, since it could name something."""
     state = snapshot.get(key) if isinstance(snapshot, dict) else None
     label = next((known for known in states if isinstance(state, str) and state.lower() == known.lower()), None)
-    if label == expected:
+    if label in accepted:
         return ""
+    expected = accepted[0] if len(accepted) == 1 else f"{', '.join(accepted[:-1])} or {accepted[-1]}"
     if label is None:
         return f"{subject} is missing or is not a state Azure documents, so it is not {expected}."
     return f"{subject} is {label}, not {expected}."

@@ -161,6 +161,28 @@ def test_live_readiness_checks_fail_without_publishing_a_site_or_resource(monkey
         for private in ("private-site", "private-arc", "rg-private-marker", "0b5d4c1e"):
             assert private not in message, (outputs, message)
 
+
+def test_live_settle_check_accepts_the_states_that_the_upgrade_accepts():
+    """aio-upgrade decides on an AIO extension in each state that settleProblem accepts, so a repair can
+    start from a change that failed or was canceled. The live check accepts those states and no other."""
+    from tests.integration.test_aio_upgrade_manifest import (
+        EXTENSION_PROVISIONING,
+        TestAioUpgradeResolveAioExtension,
+    )
+
+    source = (ROOT / "workspaces" / "iot-operations" / "templates" / "aio" / "upgrade" / "upgrade-path.bicep")
+    settled = re.findall(r"'(\w+)'", re.search(r"func settledProblem\(.*?contains\(\[([^\]]*)\]",
+                                               source.read_text(encoding="utf-8"), re.S)[1])
+    assert {state.lower() for state in settled} <= {state.lower() for state in EXTENSION_PROVISIONING}, settled
+    check = TestAioUpgradeResolveAioExtension().test_aio_extension_is_settled
+    for state in EXTENSION_PROVISIONING:
+        run = _step_run("resolve-aio-extension", {"aio": {"provisioningState": state}})
+        if state.lower() in settled:
+            check(run)
+        else:
+            with pytest.raises(AssertionError, match=f"is {state}, not Succeeded, Failed or Canceled"):
+                check(run)
+
 MARKER = "plantmarkerqz"
 # Each published check with a step output that holds an unconfigured name, and the fixed text its failure
 # prints instead of that name.

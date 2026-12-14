@@ -1172,7 +1172,7 @@ def test_admission_refuses_a_value_that_contains_itself_or_repeats_past_the_limi
         message = "Site 'plant-a' holds a mapping or list that contains itself."
     else:
         value = {"k": "v"}
-        for _ in range(20):
+        for _ in range(17):
             value = {"left": value, "right": value}
         message = "Site 'plant-a' holds more than 100,000 values once its YAML aliases are expanded."
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", properties={"box": value})
@@ -1240,19 +1240,36 @@ def test_a_value_a_caller_sets_at_the_new_name_of_an_admitted_site_is_checked_as
         assert _codes(validating.validate(root / "manifests" / "widget.yaml", sites=[admitted])) == [code]
 
 
-@pytest.mark.parametrize("record", ["unsealed", "forged seal", "sealed for another value"])
+@pytest.mark.parametrize("record", ["unsealed", "forged seal", "seal that is not text", "sealed for another value"])
 def test_a_site_cannot_claim_that_admission_carried_its_new_name(root, record):
-    """A Site built in Python with the new name is checked as written, whatever rename record it carries."""
+    """A Site built in Python with the new name is checked as written, whatever rename record it carries, and no
+    record admission did not write reaches the admitted Site, where references to the old name would read it."""
     orchestrator = Orchestrator(root)
     genuine = orchestrator.admitted_site(_skip({OLD: False}))._renamed[0]
-    claimed = {"unsealed": genuine[:4], "forged seal": (*genuine[:4], "0" * 64), "sealed for another value": genuine}
-    native = _skip({VAULT: True}, _renamed=(claimed[record],))
+    claimed = {
+        "unsealed": genuine[:4], "forged seal": (*genuine[:4], "0" * 64), "seal that is not text": (*genuine[:4], 0),
+        "sealed for another value": genuine,
+    }[record]
+    native = _skip({VAULT: True}, _renamed=(claimed,))
     interface = orchestrator.content_interface()
     admission = admit_site(native, interface, interface.feature_names)
     assert _codes(admission) == ["content.site-feature-undeclared"]
     assert _codes(orchestrator.validate(root / "manifests" / "widget.yaml", sites=[native])) == [
         "content.site-feature-undeclared",
     ]
+    declared = _skip({VAULT: True}, required_features=(FEATURE,), _renamed=(claimed,))
+    admitted = admit_site(declared, interface, interface.feature_names).site
+    assert (admitted.parameters, admitted.reference_view().parameters) == ({VAULT: True}, {VAULT: True})
+
+
+def test_admission_keeps_its_own_copy_of_the_files_a_site_merged(root):
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True}))
+    orchestrator = Orchestrator(root)
+    site = orchestrator.load_site("plant-a")
+    orchestrator.admitted_site(site)
+    site._layers[0].data["parameters"][OLD] = False
+    again = orchestrator.admitted_site(orchestrator.load_site("plant-a"))
+    assert again._layers[0].data["parameters"] == {OLD: True}
 
 
 def test_reading_an_admitted_site_as_its_files_wrote_it_leaves_the_site_unchanged(root):

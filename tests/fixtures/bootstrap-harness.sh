@@ -288,11 +288,19 @@ run_bootstrap() {
 }
 # Starts a run in its own process group, waits until it pauses in the bundle download, then sends
 # the signal to the whole group, as Ctrl+C or a closed terminal does.
+# Bash 5.3 starts a command from a background job with SIGINT and SIGQUIT ignored, and a shell cannot trap
+# a signal that was ignored when it started. A terminal starts the run with these signals at their
+# defaults and unblocked, so Python restores that, and its own ignored SIGPIPE and SIGXFSZ, before the run.
+terminal_signals='import os, signal, sys
+for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGPIPE, signal.SIGXFSZ):
+    signal.signal(number, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGQUIT, signal.SIGHUP})
+os.execvp(sys.argv[1], sys.argv[1:])'
 interrupted() {
   local label="$1" signal="$2" run group status=0
   shift 2
   rm -f -- "$root/paused"
-  launcher=(setsid)
+  launcher=(setsid "$real_python" -I -c "$terminal_signals")
   pause="$root/paused" run_bootstrap "$label" "$@" &
   run=$!
   launcher=()

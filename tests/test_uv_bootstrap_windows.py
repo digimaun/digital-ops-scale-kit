@@ -1621,6 +1621,42 @@ def test_native_bundle_store_is_admitted_before_its_leftovers_are_removed(tmp_pa
     assert left.is_dir()
 
 
+@pytest.mark.parametrize(("owner", "admitted"), [
+    pytest.param(None, True, id="user"),
+    pytest.param("S-1-5-32-544", True, id="administrators"),
+    pytest.param("S-1-5-32-545", False, id="users"),
+    pytest.param("S-1-5-18", False, id="system"),
+])
+def test_native_private_storage_admits_the_owner_an_elevated_terminal_assigns(tmp_path, owner, admitted):
+    # A directory that an elevated terminal creates belongs to Administrators rather than to the user. The owner is
+    # substituted in the ACL that the admission reads, since only an elevated process can assign it.
+    wrapper = tmp_path / "owner.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot")
+        + _REPORTED_FAIL
+        + """
+$target = Join-Path $env:TEST_HOME 'siteops'
+Require-PrivateDataRoot $target
+$script:readAcl = ${function:Read-NodeAcl}
+function Read-NodeAcl([string]$Path, [switch]$Directory) {
+    $acl = & $script:readAcl $Path -Directory:$Directory
+    if ($env:TEST_OWNER -and $Path -ceq $target) {
+        $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($env:TEST_OWNER))
+    }
+    return $acl
+}
+Require-PrivateDataRoot $target
+'ADMITTED'
+""",
+        encoding="utf-8",
+    )
+    result = _run(wrapper, tmp_path, TEST_HOME=tmp_path, TEST_OWNER=owner or "")
+    assert result.returncode == (0 if admitted else 1), result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == ("ADMITTED" if admitted else (
+        "FAIL: Configure a private Site Ops data root. ROOT_DATA_OWNER Use trusted, non-symlinked directories."
+    ))
+
+
 @pytest.mark.parametrize("tamper", [False, True])
 def test_native_uv_acquisition_uses_the_pinned_archive_without_other_downloads(tmp_path, tamper):
     _, archive = _native_fixture()

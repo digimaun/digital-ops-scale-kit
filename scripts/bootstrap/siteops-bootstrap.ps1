@@ -522,8 +522,9 @@ function Require-PrivateDataRoot([string]$Path, [switch]$Managed, [switch]$NoCre
         Reject 'ROOT_DATA_TYPE'
     }
     $access = Read-DirectoryAcl $Path 'ROOT_DATA_ACL'
+    # A directory that an elevated terminal created belongs to Administrators rather than to this user.
     if (($Managed -and $access.Owner -notin $trustedOwners) -or
-        (-not $Managed -and $access.Owner -cne $sid)) {
+        (-not $Managed -and $access.Owner -notin @($sid, 'S-1-5-32-544'))) {
         Reject 'ROOT_DATA_OWNER'
     }
     foreach ($rule in $access.Rules) {

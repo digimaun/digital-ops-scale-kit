@@ -725,8 +725,8 @@ def install_verified_bundle(
         )
     if existing:
         with _inspecting_tool():
-            if os.path.lexists(command):
-                _verify_uv_command(command, tool)
+            # Every installed tool exposes its command, so a missing one marks a change that did not finish.
+            _verify_uv_command(command, tool)
             earlier = _uv_runtime_binding(tool, earlier_home)
             matching = _uv_matches_selection(tool, bundle, manifest)
         if not matching and not replace:

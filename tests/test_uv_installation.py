@@ -747,6 +747,15 @@ def _synthetic_tool(tools, *, home, wheel, creator="0.13.14", startup=None, conf
     for name, content in (startup or {}).items():
         (_packages(tool) / name).parent.mkdir(parents=True, exist_ok=True)
         (_packages(tool) / name).write_bytes(content)
+    # The tool's own command, and the command that uv exposes for it: a copy on Windows and a link elsewhere.
+    own = tool / ("Scripts/siteops.exe" if os.name == "nt" else "bin/siteops")
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_bytes(b"siteops")
+    exposed = tools.parent / "bin" / own.name
+    if os.name == "nt":
+        exposed.write_bytes(b"siteops")
+    else:
+        exposed.symlink_to(own)
     return tool
 
 
@@ -1137,7 +1146,7 @@ def test_helper_selection_check_reports_the_installed_selection_without_uv(
     assert synthetic_state.calls == []
 
 
-@pytest.mark.parametrize("stage", ["command", "packages", "emptied", "configuration", "uv"])
+@pytest.mark.parametrize("stage", ["command", "exposed", "packages", "emptied", "configuration", "uv"])
 @pytest.mark.parametrize("replace", [False, True])
 def test_helper_reports_an_incomplete_tool_with_the_uninstall_remedy(
     bundle, synthetic_state, monkeypatch, stage, replace,
@@ -1150,8 +1159,10 @@ def test_helper_reports_an_incomplete_tool_with_the_uninstall_remedy(
         (tool / "pyvenv.cfg").unlink()
     elif stage == "command":
         # The exposed command remains while the tool's own copy is gone.
-        command = synthetic_state.tools.parent / "bin" / ("siteops.exe" if os.name == "nt" else "siteops")
-        command.write_bytes(b"exposed command")
+        (tool / ("Scripts/siteops.exe" if os.name == "nt" else "bin/siteops")).unlink()
+    elif stage == "exposed":
+        # The tool's own copy remains while the exposed command is gone, so a rebuild would not start.
+        (synthetic_state.tools.parent / "bin" / ("siteops.exe" if os.name == "nt" else "siteops")).unlink()
     elif stage == "packages":
         shutil.rmtree(_packages(tool))
     else:

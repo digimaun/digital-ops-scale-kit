@@ -57,7 +57,7 @@ def main():
     arguments = sys.argv[1:]
     logs = os.environ.get("TEST_LOGS")
     if logs and os.path.isdir("/proc/self/fd"):
-        # Only the installer helper and its uv inherit the installation lock.
+        # The installed command runs without the installation lock.
         for descriptor in os.listdir("/proc/self/fd"):
             try:
                 held = os.readlink("/proc/self/fd/" + descriptor).endswith("/install.lock")

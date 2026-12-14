@@ -88,7 +88,7 @@ for tool in apt apt-get dpkg gpg pip pip3 pipx python python3 sudo tdnf; do
 done
 cat > "$doubles/curl" <<'SH'
 #!/usr/bin/env bash
-# Only the installer helper and its uv inherit the installation lock.
+# Downloads run without the installation lock.
 for descriptor in /proc/$$/fd/*; do
   [[ "$(readlink -- "$descriptor" 2>/dev/null)" != */install.lock ]] ||
     echo "curl holds the installation lock" >> "$TEST_LOGS/rejected"
@@ -143,6 +143,7 @@ esac
 SH
 cat > "$doubles/gh" <<'SH'
 #!/usr/bin/env bash
+# Attestation checks run without the installation lock.
 for descriptor in /proc/$$/fd/*; do
   [[ "$(readlink -- "$descriptor" 2>/dev/null)" != */install.lock ]] ||
     echo "gh holds the installation lock" >> "$TEST_LOGS/rejected"

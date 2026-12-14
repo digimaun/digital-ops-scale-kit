@@ -858,10 +858,13 @@ lock_installation() {
     fail "Another Site Ops installation, or a uv that a stopped installation started, is running for this account. Wait for it to finish, then run this command again."
 }
 lock_installation
-# Only the installer helper that changes the tool, and the uv that it starts, inherit the lock, so a
-# uv that a stopped run left running keeps it until that uv ends. The rest of the run is in two blocks
-# that close descriptor 9 for every other command. Bash keeps the lock in a copy that no command
-# inherits until each block ends.
+# The lock is held while this run, or the uv that changes the tool, is alive. The installer helper that
+# changes the tool runs with descriptor 9 and passes it to its uv, so a uv that a stopped run left
+# running keeps the lock until it ends. The rest of the run is in two blocks that close descriptor 9 for
+# the commands they start, while Bash keeps the lock in a saved copy. Other processes can hold the lock
+# until they end: the EXIT trap's rm, which has descriptor 9 when the run ends outside the two blocks,
+# and a Bash subshell, which inherits the saved copy. Until then another run stops at the lock, which
+# fails closed.
 {
 # Staged files rely on umask 077. Inherited access rules can override it, so
 # check what new entries in private storage actually get.

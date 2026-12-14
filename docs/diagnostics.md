@@ -192,6 +192,15 @@ setting set to a template, such as `oldBox: "{{ site.properties.box }}"` for
 only at deployment. Write that mapping without a template. See
 [templates in a parameter name](site-configuration.md#templates-in-a-parameter-name).
 
+## content.site-too-large
+
+A Site holds more than 100,000 values in its labels, parameters and
+properties, counting each use of a YAML alias, or a mapping or list that
+contains itself. Validation reads each Site in bounded memory and time, so
+it refuses the Site before it reads its settings. Local output names the
+Site. Write repeated values with fewer YAML aliases, and remove any alias
+that refers back to the value that holds it.
+
 ## content.step-type-unsupported
 
 A step's `type` is not one the installed Site Ops engine supports. Correct the

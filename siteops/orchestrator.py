@@ -182,6 +182,7 @@ from siteops.sanitize import (
     site_name_for_output,
 )
 from siteops.site_admission import (
+    SITE_TOO_LARGE,
     Admission,
     admit_site,
     changed_settings,
@@ -3201,7 +3202,9 @@ class Orchestrator:
         against the selected content first, as planning admits it.
 
         Raises:
-            ContentError: The selected content refuses the Site.
+            ContentError: The selected content refuses the Site, or the Site
+                holds more than 100,000 values or a value that contains
+                itself.
         """
         if step not in manifest.steps:
             raise ValueError(
@@ -3750,10 +3753,14 @@ class Orchestrator:
         taken before either is read, in which each mapping sits at one
         path, and every return is a new copy. So a caller that changes the
         Site it passed in, even while this runs, or the Site it received,
-        changes no later admission.
+        changes no later admission. A Site too large to copy is refused with
+        its diagnostic and no cache entry.
         """
         interface = self.content_interface()
-        written = written_site(site, interface)
+        try:
+            written = written_site(site, interface)
+        except ContentError as error:
+            return Admission(None, (error.diagnostic,))
         key = _site_state_digest(written)
         with self._admission_lock:
             cached = self._admissions.get(key)
@@ -3775,8 +3782,10 @@ class Orchestrator:
         """Return a Site as validation admits it, with each renamed setting under its new name.
 
         Raises:
-            ContentError: The selected content refuses the Site. The error
-                carries the first diagnostic.
+            ContentError: The selected content refuses the Site, or the Site
+                holds more than 100,000 values, counting each use of a YAML
+                alias, or a value that contains itself. The error carries
+                the first diagnostic.
         """
         admission = self._admit(site)
         if admission.site is None:
@@ -3940,6 +3949,9 @@ class Orchestrator:
         for site in sites:
             admission = self._admit(site)
             errors = errors.extend(admission.diagnostics)
+            # Like a Site that fails to load, a Site past the value limit is left out of the checks that read it.
+            if admission.site is None and any(item.code == SITE_TOO_LARGE for item in admission.diagnostics):
+                continue
             admitted_sites.append(admission.site or site)
         sites = admitted_sites
 

@@ -18,10 +18,11 @@ import hashlib
 import hmac
 import secrets
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 from siteops.content_interface import ContentInterface, RenamedSitePath, site_path_segments
-from siteops.diagnostics import ContentDiagnostic
+from siteops.diagnostics import ContentDiagnostic, ContentError
 from siteops.models import (
     SITE_VALUE_ABSENT,
     Site,
@@ -211,8 +212,13 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
     The copy holds each mapping and list once, as the cache key counts them,
     so a write at one path never reaches another path that YAML aliases or
     Python references made share it.
+
+    Raises:
+        ContentError: `content.site-too-large`, when the Site holds more than
+            100,000 values, counting each use of a YAML alias, or a value
+            that contains itself.
     """
-    containers = _tree(site)
+    containers = _bounded(site_containers(site), f"Site '{site.name}'")
     if site._renamed:
         declared = [
             (site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed
@@ -257,33 +263,42 @@ def _frozen(value: Any) -> Any:
 # Far above the values any Site holds, so a value that YAML aliases repeat
 # many times over is refused rather than copied without end.
 _MAX_SITE_VALUES = 100_000
+SITE_TOO_LARGE = "content.site-too-large"
 
 
-def _tree(site: Site) -> dict[str, Any]:
-    """Copy a Site's labels, parameters and properties so that each mapping and list sits at one path."""
+def _bounded(value: Any, owner: str, source: Path | None = None) -> Any:
+    """Copy a value so that each mapping and list in it sits at one path.
+
+    Raises:
+        ContentError: `content.site-too-large`, naming `owner`, when the value
+            holds more than 100,000 values, counting each use of a YAML alias,
+            or a mapping or list that contains itself.
+    """
     count = 0
+
+    def refused(detail: str) -> ContentError:
+        return ContentError(f"{owner} {detail}", code=SITE_TOO_LARGE, subject="site", source=source)
 
     def copied(node: Any, above: frozenset[int]) -> Any:
         nonlocal count
         count += 1
         if count > _MAX_SITE_VALUES:
-            raise ValueError(
-                f"Site '{site.name}' holds more than {_MAX_SITE_VALUES:,} values once its YAML aliases are "
-                "expanded. Write the repeated values with fewer aliases."
+            raise refused(
+                f"holds more than {_MAX_SITE_VALUES:,} values, counting each use of a YAML alias. Write "
+                "repeated values with fewer aliases."
             )
         if not isinstance(node, (dict, list)):
             return copy.deepcopy(node)
         if id(node) in above:
-            raise ValueError(
-                f"Site '{site.name}' holds a mapping or list that contains itself. Remove the YAML alias that "
-                "refers back to it."
+            raise refused(
+                "holds a mapping or list that contains itself. Remove the YAML alias that refers back to it."
             )
         above = above | {id(node)}
         if isinstance(node, dict):
             return {key: copied(item, above) for key, item in node.items()}
         return [copied(item, above) for item in node]
 
-    return {name: copied(value, frozenset()) for name, value in site_containers(site).items()}
+    return copied(value, frozenset())
 
 
 def _undo(containers: dict[str, Any], old: tuple[str, ...], new: tuple[str, ...], depth: int, held: Any) -> bool:

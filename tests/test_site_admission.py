@@ -1174,10 +1174,31 @@ def test_admission_refuses_a_value_that_contains_itself_or_repeats_past_the_limi
         value = {"k": "v"}
         for _ in range(17):
             value = {"left": value, "right": value}
-        message = "Site 'plant-a' holds more than 100,000 values once its YAML aliases are expanded."
+        message = "Site 'plant-a' holds more than 100,000 values, counting each use of a YAML alias."
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", properties={"box": value})
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ContentError, match=message) as refused:
         Orchestrator(root).admitted_site(site)
+    assert (refused.value.diagnostic.code, refused.value.diagnostic.subject) == ("content.site-too-large", "site")
+    result = Orchestrator(root).validate(root / "manifests" / "widget.yaml", sites=[site])
+    assert [(item.code, item.private_detail.startswith(message)) for item in result.diagnostics] == [
+        ("content.site-too-large", True),
+    ]
+
+
+def test_validate_writes_a_json_document_for_a_site_past_the_value_limit(root, monkeypatch, capsys):
+    """A Site file whose YAML aliases repeat one mapping past the limit is refused with a diagnostic."""
+    levels = "".join(f"  v{n}: &v{n} {{left: *v{n - 1}, right: *v{n - 1}}}\n" for n in range(1, 18))
+    site_file = root / "sites" / "plant-a.yaml"
+    site_file.parent.mkdir(parents=True, exist_ok=True)
+    site_file.write_text(
+        "apiVersion: siteops/v1\nkind: Site\nname: plant-a\nsubscription: 00000000-0000-0000-0000-000000000001\n"
+        "resourceGroup: rg-plant-a\nlocation: eastus\nlabels: {environment: dev}\nproperties:\n"
+        "  v0: &v0 {k: v}\n" + levels,
+        encoding="utf-8",
+    )
+    code = _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml", "--output", "json")
+    document = json.loads(capsys.readouterr().out)
+    assert (code, [item["code"] for item in document["diagnostics"]]) == (1, ["content.site-too-large"])
 
 
 def _without_renames(root):

@@ -126,6 +126,11 @@ A `Failed` or `Canceled` change is settled, so the check decides on it, and
 a target selected explicitly repairs it. The extension update applies the
 same rule to the same extension before it writes.
 
+The check stops for a change that is in progress when it reads the
+extension, not for one that starts later, so until `aio-upgrade` finishes,
+make no other change to the cluster's extensions, such as with
+`az iot ops upgrade` or the Azure portal.
+
 If the instance names another custom location when the upgrade reads it
 again at the target AIO release's API version, the upgrade stops before it
 updates any extension:

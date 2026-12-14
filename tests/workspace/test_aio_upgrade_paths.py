@@ -1438,6 +1438,15 @@ class TestSettle:
             result = _snapshot(templates, "settle-unnamed-updating", CHECK, parameters)
             assert result.returncode != 0 and _unsettled(state) in result.stderr, result.stderr
 
+    def test_the_guide_says_the_check_reads_the_extension_once(self, workspace):
+        """The check and the extension update decide on one read of the extension. The operation guide says
+        that a change starting after that read goes unseen, and asks for no other writer until the upgrade
+        finishes."""
+        prose = " ".join((workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8").split())
+        assert ("The check stops for a change that is in progress when it reads the extension, not for one that "
+                "starts later, so until `aio-upgrade` finishes, make no other change to the cluster's extensions"
+                ) in prose
+
     def test_a_snapshot_without_the_field_stops_the_check_and_the_writer(self, templates):
         result = _snapshot(templates, "settle-check-missing", CHECK, {
             "aio": _writer("1.4.73", state=None)["aio"], "identity": IDENTITY, "broker": REPLICATED,

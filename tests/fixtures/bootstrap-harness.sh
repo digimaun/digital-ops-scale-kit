@@ -289,7 +289,7 @@ run_bootstrap() {
 # Starts a run in its own process group, waits until it pauses in the bundle download, then sends
 # the signal to the whole group, as Ctrl+C or a closed terminal does.
 interrupted() {
-  local label="$1" signal="$2" run group
+  local label="$1" signal="$2" run group status=0
   shift 2
   rm -f -- "$root/paused"
   launcher=(setsid)
@@ -300,7 +300,11 @@ interrupted() {
   [[ -s "$root/paused" ]] || die "$label did not reach its download."
   group="$(< "$root/paused")"
   kill -s "$signal" -- "-$group"
-  if wait "$run"; then cat "$logs/$label.out" >&2; die "$label succeeded after SIG$signal."; fi
+  wait "$run" || status=$?
+  ((status != 0)) || { cat "$logs/$label.out" >&2; die "$label succeeded after SIG$signal."; }
+  # An interrupt ends the run with status 130, not with an ordinary failure.
+  [[ "$signal" != INT || "$status" == 130 ]] ||
+    { cat "$logs/$label.out" >&2; die "$label exited $status after SIGINT."; }
   for _ in $(seq 100); do kill -0 -- "-$group" 2>/dev/null || break; sleep 0.1; done
 }
 # Retained files outside staging, apart from the lock and the empty stores a stopped run may create.

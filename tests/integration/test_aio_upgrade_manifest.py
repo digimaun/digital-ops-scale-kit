@@ -127,7 +127,7 @@ class TestAioUpgradeResolveAioExtension:
         for name in site_names(aio_upgrade_result):
             step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
             problem = _state_problem(assert_output_exists(step, "aio"), "provisioningState", EXTENSION_SETTLED,
-                                     EXTENSION_PROVISIONING, "the AIO extension's provisioning state")
+                                     EXTENSION_PROVISIONING, "the AIO extension's provisioning state", trim=True)
             if problem:
                 raise AssertionError(f"Site '{site_name_for_output(name)}': {problem}")
 
@@ -151,10 +151,14 @@ CLUSTER_CONNECTIVITY = ("Connected", "Connecting", "Offline", "Expired", "AgentN
 CLUSTER_PROVISIONING = ("Succeeded", "Failed", "Canceled", "Provisioning", "Updating", "Deleting", "Accepted")
 
 
-def _state_problem(snapshot, key: str, accepted: tuple[str, ...], states: tuple[str, ...], subject: str) -> str:
+def _state_problem(snapshot, key: str, accepted: tuple[str, ...], states: tuple[str, ...], subject: str,
+                   *, trim: bool = False) -> str:
     """Why a reported state is not an accepted one, or empty when it is, printing only a label from
-    states. Any other value prints as a fixed category, since it could name something."""
+    states. Any other value prints as a fixed category, since it could name something. With trim,
+    surrounding whitespace is not part of the state, as settleProblem in upgrade-path.bicep reads it."""
     state = snapshot.get(key) if isinstance(snapshot, dict) else None
+    if trim and isinstance(state, str):
+        state = state.strip()
     label = next((known for known in states if isinstance(state, str) and state.lower() == known.lower()), None)
     if label in accepted:
         return ""

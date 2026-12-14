@@ -163,8 +163,9 @@ def test_live_readiness_checks_fail_without_publishing_a_site_or_resource(monkey
 
 
 def test_live_settle_check_accepts_the_states_that_the_upgrade_accepts():
-    """aio-upgrade decides on an AIO extension in each state that settleProblem accepts, so a repair can
-    start from a change that failed or was canceled. The live check accepts those states and no other."""
+    """aio-upgrade decides on an AIO extension in each state that settleProblem lists, so a repair can
+    start from a change that failed or was canceled. The live check accepts those labels and refuses the
+    others, and like settleProblem it ignores surrounding whitespace and letter case."""
     from tests.integration.test_aio_upgrade_manifest import (
         EXTENSION_PROVISIONING,
         TestAioUpgradeResolveAioExtension,
@@ -182,6 +183,11 @@ def test_live_settle_check_accepts_the_states_that_the_upgrade_accepts():
         else:
             with pytest.raises(AssertionError, match=f"is {state}, not Succeeded, Failed or Canceled"):
                 check(run)
+    check(_step_run("resolve-aio-extension", {"aio": {"provisioningState": " \tsUcCeEdEd\n"}}))
+    # A refusal names the state by its documented label, not as the output spelled it.
+    with pytest.raises(AssertionError, match=r"is Updating, not Succeeded, Failed or Canceled\.$") as error:
+        check(_step_run("resolve-aio-extension", {"aio": {"provisioningState": "\u00a0uPdAtInG\t"}}))
+    assert "uPdAtInG" not in str(error.value)
 
 MARKER = "plantmarkerqz"
 # Each published check with a step output that holds an unconfigured name, and the fixed text its failure

@@ -1056,12 +1056,14 @@ def _legacy(root, case):
     fields = {"parameters": {OLD: True}}
     if case == "any old value":
         fields = {"parameters": {OLD: "yes"}, "requiredFeatures": [FEATURE]}
-    elif case in ("nested", "null above the new name"):
+    elif case in ("nested", "null above the new name", "empty mapping above the new name"):
         _interface(root, {BOX_NEW: "a"}, [(BOX_OLD, BOX_NEW)])
         fields = {"properties": {"oldBox": {"val": "custom"}}}
         if case == "null above the new name":
             _fleet(root, **fields)
             fields = {"inherits": "fleet.yaml", "properties": {"newBox": None}}
+        elif case == "empty mapping above the new name":
+            fields["properties"]["newBox"] = {}
     elif case == "label":
         _interface(root, {"labels.widgetTier": "basic"}, [("labels.tier", "labels.widgetTier")])
         fields = {"labels": {"environment": "dev", "tier": "gold"}}
@@ -1091,8 +1093,8 @@ def _outcome(admission):
 
 @pytest.mark.parametrize("change", _FIELD_CHANGES)
 @pytest.mark.parametrize("case", [
-    "built in Python", "one file", "any old value", "nested", "null above the new name", "label",
-    "new name over old", "old name over new",
+    "built in Python", "one file", "any old value", "nested", "null above the new name",
+    "empty mapping above the new name", "label", "new name over old", "old name over new",
 ])
 def test_an_admitted_site_admits_as_the_site_it_came_from_on_a_hit_or_a_miss(root, caplog, case, change):
     """Admission reads an admitted Site as its files wrote it, so the outcome, diagnostics, values and warnings are
@@ -1119,6 +1121,43 @@ def test_an_admitted_site_admits_as_the_site_it_came_from_on_a_hit_or_a_miss(roo
             expected[1])
     validated = Orchestrator(root).validate(root / "manifests" / "widget.yaml", sites=[changed(admitted)])
     assert _codes(validated) == [code for code, _ in expected[0]]
+
+
+def _without_renames(root):
+    path = root / "contracts" / "content-interface.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["deprecatedSitePaths"] = []
+    _write(path, document)
+
+
+@pytest.mark.parametrize("edit,codes,properties", [
+    pytest.param(lambda site: site.properties["newBox"].pop("val"), [], {"oldBox": {}, "newBox": {}},
+                 id="new name removed"),
+    pytest.param(lambda site: site.properties["oldBox"].update(val="custom"), ["content.site-path-conflict"], None,
+                 id="old name set again"),
+    pytest.param(lambda site: site.properties.update(oldBox="scalar"), [],
+                 {"oldBox": "scalar", "newBox": {"val": "custom"}}, id="value where the old name needs a mapping"),
+])
+def test_a_caller_change_to_a_renamed_setting_is_admitted_as_the_site_now_holds_it(root, edit, codes, properties):
+    """Admission undoes a rename only where the admitted Site still holds what the rename left, so it never reads a
+    value that deployment would not use."""
+    _interface(root, {BOX_NEW: "a"}, [(BOX_OLD, BOX_NEW)])
+    _write(root / "sites" / "plant-a.yaml", _site(properties={"oldBox": {"val": "custom"}}, requiredFeatures=[FEATURE]))
+    changed = _admitted(root)
+    edit(changed)
+    interface = Orchestrator(root).content_interface()
+    admission = admit_site(changed, interface, interface.feature_names)
+    assert _codes(admission) == codes
+    assert (admission.site and admission.site.properties) == properties
+
+
+def test_an_admitted_site_keeps_a_new_name_that_the_content_no_longer_renames(root):
+    admitted = Orchestrator(root).admitted_site(Site(
+        "plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", parameters={OLD: True},
+        required_features=(FEATURE,),
+    ))
+    _without_renames(root)
+    assert Orchestrator(root).admitted_site(admitted).parameters == {VAULT: True}
 
 
 def test_the_single_step_api_admits_its_site(root):

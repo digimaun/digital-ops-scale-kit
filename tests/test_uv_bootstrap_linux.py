@@ -1007,14 +1007,20 @@ def test_linux_install_lock_is_a_plain_file(tmp_path, lock):
 
 
 @linux_only
-def test_linux_installer_helper_receives_the_installation_lock(tmp_path):
-    # The helper passes the lock on to the uv that changes the tool, so it receives the descriptor that holds it.
+@pytest.mark.parametrize("operation", ["install", "replace", "selection"])
+def test_linux_installer_helper_receives_the_lock_only_to_change_the_tool(tmp_path, operation):
+    # The call that changes the tool names the descriptor that holds the lock, which the helper passes on
+    # to its uv. The selection check runs with the descriptor closed, as in the run, and names none,
+    # whatever the caller exported.
     tmp_path.chmod(0o700)
     data, staging = tmp_path / "data", tmp_path / "staging"
     for directory in (data, staging):
         directory.mkdir(mode=0o700)
     helper = tmp_path / "helper"
-    helper.write_text('#!/bin/bash\nreadlink -- "/proc/self/fd/$SITEOPS_INSTALL_LOCK_FD"\n', encoding="utf-8")
+    helper.write_text(
+        '#!/bin/bash\nprintf "%s %s\\n" "${SITEOPS_INSTALL_LOCK_FD-none}" "$(readlink -- /proc/$$/fd/9 || echo closed)"\n',
+        encoding="utf-8",
+    )
     helper.chmod(0o700)
     text = SCRIPT.read_text(encoding="utf-8")
     functions = []
@@ -1022,19 +1028,22 @@ def test_linux_installer_helper_receives_the_installation_lock(tmp_path):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
+    call = f"check_payload {operation}" if operation != "selection" else "{ check_payload selection; } 9>&-"
     script = tmp_path / "payload.sh"
     script.write_text(
         "set -euo pipefail\nfail() { printf 'FAIL: %s\\n' \"$1\"; exit 1; }\n" + "\n".join(functions)
         + '\ndata="$TEST_DATA"\nstaging="$TEST_STAGING"\npython="$TEST_HELPER"\ninstaller_helper=unused\n'
-        + "lock_installation\ncheck_payload install\n",
+        + f"lock_installation\n{call}\n",
         encoding="utf-8",
     )
     result = subprocess.run(
         ["bash", str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30,
-        env={**os.environ, "TEST_DATA": str(data), "TEST_STAGING": str(staging), "TEST_HELPER": str(helper)},
+        env={**os.environ, "TEST_DATA": str(data), "TEST_STAGING": str(staging), "TEST_HELPER": str(helper),
+             "SITEOPS_INSTALL_LOCK_FD": "7"},
     )
     assert result.returncode == 0, result.stdout + result.stderr + (staging / "helper-error").read_text()
-    assert result.stdout.splitlines() == [str(data / "install.lock")]
+    expected = "none closed" if operation == "selection" else f"9 {data / 'install.lock'}"
+    assert result.stdout.splitlines() == [expected]
 
 
 @linux_only

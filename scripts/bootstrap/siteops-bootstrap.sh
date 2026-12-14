@@ -71,9 +71,12 @@ except (OSError, ValueError, TypeError, AttributeError, zipfile.BadZipFile):
 PY
 }
 # Python reads no bytecode beside the helper's sources, and the helper's refusal goes to helper_failure.
-# The helper passes the installation lock on descriptor 9 to the uv that changes the tool.
+# Only the install and replace calls run with descriptor 9 open, so only they name it, and the helper
+# passes the installation lock to its uv. Other calls name no descriptor, whatever the caller exported.
 check_payload() {
-  SITEOPS_INSTALL_LOCK_FD=9 "$python" -I -S -B -X "pycache_prefix=$staging/pycache" "$installer_helper" "$@" \
+  local -a lock=(env -u SITEOPS_INSTALL_LOCK_FD)
+  [[ "$1" != install && "$1" != replace ]] || lock=(env SITEOPS_INSTALL_LOCK_FD=9)
+  "${lock[@]}" "$python" -I -S -B -X "pycache_prefix=$staging/pycache" "$installer_helper" "$@" \
     2> "$staging/helper-error"
 }
 # The helper's own refusal on one line, at most 1 KiB of it without control characters.

@@ -421,6 +421,19 @@ def test_an_admitted_site_is_selected_as_the_site_it_came_from(root, built):
         assert orchestrator._selects(site, {"tier": ["gold"]})
 
 
+def test_a_site_past_the_value_limit_fails_no_selection_and_is_refused_once_selected(root):
+    """Selection reads such a Site by its labels as written, and validation names it when a selector reaches it."""
+    value = {"k": "v"}
+    for _ in range(17):
+        value = {"left": value, "right": value}
+    manifest = _tiered(root, ("plant-x", {"labels": {"environment": "dev", "tier": "bronze"}, "properties": {"box": value}}))
+    orchestrator = Orchestrator(root)
+    assert _selected(orchestrator, manifest, "widgetTier=gold") == ["plant-a", "plant-b"]
+    assert _codes(orchestrator.validate(manifest, "widgetTier=gold")) == []
+    assert _selected(orchestrator, manifest, "tier=bronze") == ["plant-x"]
+    assert _codes(orchestrator.validate(manifest, "tier=bronze")) == ["content.site-too-large"]
+
+
 def test_a_refused_site_that_sets_the_old_label_is_still_selected_and_refused(root):
     manifest = _tiered(root, ("plant-d", {"labels": {"environment": "dev", "tier": "gold"}, "parameters": {ALL: True}}))
     orchestrator = Orchestrator(root)

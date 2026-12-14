@@ -569,11 +569,16 @@ def selection_labels(site: Site, interface: ContentInterface) -> dict[str, Any]:
     Site, so a selector reaches a refused Site by the value admission gives
     it, and validation reports why it is refused. An admitted Site is read
     as its files wrote it, as admission reads it, so it is selected as the
-    Site it came from.
+    Site it came from. A Site past the value limit is read by its labels as
+    written, so it fails no selection, and validation refuses it once it is
+    selected.
     """
     if not any(site_path_segments(item.path)[0] == "labels" for item in interface.renamed):
         return site.labels
-    site = written_site(site, interface)
+    try:
+        site = written_site(site, interface)
+    except ContentError:
+        return site.labels
     segments = _segments(interface)
     _, files = _layers(site, list(segments.values()), _named(segments))
     carried, _, applied = _carry_renamed(site_containers(site), files, segments, interface)

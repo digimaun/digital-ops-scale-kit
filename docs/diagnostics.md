@@ -194,12 +194,12 @@ only at deployment. Write that mapping without a template. See
 
 ## content.site-too-large
 
-A Site holds more than 100,000 values in its labels, parameters and
-properties, counting each use of a YAML alias, or a mapping or list that
-contains itself. Validation reads each Site in bounded memory and time, so
-it refuses the Site before it reads its settings. Local output names the
-Site. Write repeated values with fewer YAML aliases, and remove any alias
-that refers back to the value that holds it.
+A Site, or a file it merges, holds more than 100,000 values, counting each
+use of a YAML alias, or a mapping or list that contains itself. Validation
+reads each Site in bounded memory and time, so it refuses the Site before it
+reads its settings. Local output names the Site or the file. Write repeated
+values with fewer YAML aliases, and remove any alias that refers back to the
+value that holds it.
 
 ## content.step-type-unsupported
 

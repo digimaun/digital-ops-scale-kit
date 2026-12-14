@@ -155,8 +155,8 @@ _CONTENT = (
     ("site-path-templated", "A Site uses a template where the content lists settings, so validation cannot read them.",
      "Write that parameter name, or the mapping above a renamed setting, without a template, so validation sees "
      "which setting the Site sets."),
-    ("site-too-large", "A Site holds more values than validation reads, counting each use of a YAML alias, or a "
-     "value that contains itself.",
+    ("site-too-large", "A Site, or a file it merges, holds more values than validation reads, counting each use "
+     "of a YAML alias, or a value that contains itself.",
      "Write repeated values with fewer YAML aliases, and remove any alias that refers back to the value that "
      "holds it."),
     ("step-type-unsupported", "A step names a type that this engine does not support.",

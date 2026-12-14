@@ -1201,6 +1201,27 @@ def test_validate_writes_a_json_document_for_a_site_past_the_value_limit(root, m
     assert (code, [item["code"] for item in document["diagnostics"]]) == (1, ["content.site-too-large"])
 
 
+def test_a_file_that_a_site_merged_is_read_under_the_value_limit_too(root):
+    """The cache key reads each file a Site merged, even a value that a later file overrides."""
+    cyclic = {"k": "v"}
+    cyclic["self"] = cyclic
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", properties={"box": "small"},
+                _layers=(SiteLayer("sites/fleet.yaml", {"properties": {"box": cyclic}}),))
+    with pytest.raises(ContentError, match="sites/fleet.yaml holds a mapping or list that contains itself.") as refused:
+        Orchestrator(root).admitted_site(site)
+    assert refused.value.diagnostic.code == "content.site-too-large"
+    levels = "".join(f"    v{n}: &v{n} {{left: *v{n - 1}, right: *v{n - 1}}}\n" for n in range(1, 18))
+    fleet = root / "sites" / "fleet.yaml"
+    fleet.parent.mkdir(parents=True, exist_ok=True)
+    fleet.write_text(
+        "apiVersion: siteops/v1\nkind: SiteTemplate\nproperties:\n  box:\n    v0: &v0 {k: v}\n" + levels,
+        encoding="utf-8",
+    )
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", properties={"box": "small"}))
+    assert [(item.code, item.source_path, item.private_detail.split(" holds")[0])
+            for item in _validate(root).diagnostics] == [("content.site-too-large", fleet, "sites/fleet.yaml")]
+
+
 def _without_renames(root):
     path = root / "contracts" / "content-interface.yaml"
     document = yaml.safe_load(path.read_text(encoding="utf-8"))

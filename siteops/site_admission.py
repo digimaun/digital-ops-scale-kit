@@ -211,12 +211,13 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
 
     The copy holds each mapping and list once, as the cache key counts them,
     so a write at one path never reaches another path that YAML aliases or
-    Python references made share it.
+    Python references made share it. So does its copy of each file the Site
+    merged, which the key also reads.
 
     Raises:
-        ContentError: `content.site-too-large`, when the Site holds more than
-            100,000 values, counting each use of a YAML alias, or a value
-            that contains itself.
+        ContentError: `content.site-too-large`, when the Site, or a file it
+            merged, holds more than 100,000 values, counting each use of a
+            YAML alias, or a value that contains itself.
     """
     containers = _bounded(site_containers(site), f"Site '{site.name}'")
     if site._renamed:
@@ -236,7 +237,8 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
                 and read_site_value(containers, old) is SITE_VALUE_ABSENT
             ):
                 _undo(containers, old, new, depth, held)
-    return replace(site, **containers, _layers=copy.deepcopy(site._layers), _renamed=())
+    layers = tuple(replace(layer, data=_bounded(layer.data, layer.origin, layer.path)) for layer in site._layers)
+    return replace(site, **containers, _layers=layers, _renamed=())
 
 
 # Signs each record that admission writes, so a record that a caller wrote,

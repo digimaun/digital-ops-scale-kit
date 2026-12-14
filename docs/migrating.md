@@ -324,8 +324,9 @@ These need action only in uncommon cases.
   is refused.
 - `holds more than 100,000 values` or `contains itself`: validation now
   reads each Site in bounded memory and time, so a Site whose labels,
-  parameters and properties hold more than 100,000 values, counting each use
-  of a YAML alias, or a value that contains itself, is refused with
+  parameters and properties, or any file it merges, hold more than 100,000
+  values, counting each use of a YAML alias, or a value that contains
+  itself, is refused with
   [`content.site-too-large`](diagnostics.md#contentsite-too-large). Write
   repeated values with fewer YAML aliases, and remove any alias that refers
   back to the value that holds it.

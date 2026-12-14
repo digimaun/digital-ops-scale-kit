@@ -3203,8 +3203,8 @@ class Orchestrator:
 
         Raises:
             ContentError: The selected content refuses the Site, or the Site
-                holds more than 100,000 values or a value that contains
-                itself.
+                or a file it merges holds more than 100,000 values or a value
+                that contains itself.
         """
         if step not in manifest.steps:
             raise ValueError(
@@ -3783,9 +3783,9 @@ class Orchestrator:
 
         Raises:
             ContentError: The selected content refuses the Site, or the Site
-                holds more than 100,000 values, counting each use of a YAML
-                alias, or a value that contains itself. The error carries
-                the first diagnostic.
+                or a file it merges holds more than 100,000 values, counting
+                each use of a YAML alias, or a value that contains itself.
+                The error carries the first diagnostic.
         """
         admission = self._admit(site)
         if admission.site is None:

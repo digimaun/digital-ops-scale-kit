@@ -14,6 +14,9 @@ Their examples come from the interface document.
 from __future__ import annotations
 
 import copy
+import hashlib
+import hmac
+import secrets
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -199,32 +202,56 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
     Admission records what it changed for each setting it carries to a new
     name, and reads an admitted Site through this, so admitting it again, or
     after a change elsewhere, reads what admitting the Site it came from
-    reads. A rename stays recorded, and is not undone, when the content no
-    longer declares it, the Site no longer sets the new name or sets the old
-    name again, or a value now stands where the old name needs a mapping.
+    reads. A record is undone only when admission in this process wrote it,
+    the content still declares the rename, the new name still holds the
+    value admission gave it, and the old name can take its value back. The
+    copy drops every other record, so admission reads those values as the
+    Site's own, with every check.
 
     The copy holds each mapping and list once, as the cache key counts them,
     so a write at one path never reaches another path that YAML aliases or
     Python references made share it.
     """
     containers = _tree(site)
-    kept = []
     if site._renamed:
-        declared = {
+        declared = [
             (site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed
-        }
+        ]
         for entry in site._renamed:
-            old, new, *undo = entry
+            if not isinstance(entry, tuple) or len(entry) != 5:
+                continue
+            old, new, depth, held, seal = entry
+            if not any((old, new) == pair for pair in declared):
+                continue
+            value = read_site_value(containers, new)
             if (
-                not undo or (old, new) not in declared
-                or read_site_value(containers, new) is SITE_VALUE_ABSENT
-                or read_site_value(containers, old) is not SITE_VALUE_ABSENT
-                or not _undo(containers, old, new, *undo)
+                value is not SITE_VALUE_ABSENT and isinstance(seal, str)
+                and hmac.compare_digest(seal, _seal(old, new, depth, held, value))
+                and read_site_value(containers, old) is SITE_VALUE_ABSENT
             ):
-                kept.append(entry)
-    return replace(
-        site, **containers, _layers=copy.deepcopy(site._layers), _renamed=copy.deepcopy(tuple(kept)),
-    )
+                _undo(containers, old, new, depth, held)
+    return replace(site, **containers, _layers=copy.deepcopy(site._layers), _renamed=())
+
+
+# Signs each record that admission writes, so a record that a caller wrote,
+# or one whose new name a caller changed since, is never undone. It lives
+# only as long as this process.
+_RECORD_KEY = secrets.token_bytes(32)
+
+
+def _seal(old: tuple[str, ...], new: tuple[str, ...], depth: Any, held: Any, value: Any) -> str:
+    """Sign a record of one rename together with the value that admission gave the new name."""
+    message = repr(_frozen((old, new, depth, held, value))).encode("utf-8")
+    return hmac.new(_RECORD_KEY, message, hashlib.sha256).hexdigest()
+
+
+def _frozen(value: Any) -> Any:
+    """Return a value as nested tuples that tell types apart, with each mapping's keys in a fixed order."""
+    if isinstance(value, dict):
+        return ("mapping", tuple(sorted(((_frozen(key), _frozen(item)) for key, item in value.items()), key=repr)))
+    if isinstance(value, (list, tuple)):
+        return (type(value).__name__, tuple(_frozen(item) for item in value))
+    return (type(value).__name__, repr(value))
 
 
 # Far above the values any Site holds, so a value that YAML aliases repeat
@@ -572,7 +599,8 @@ def _carry_renamed(
     segments, then what `written_site` needs to undo the rename: depth 0
     and the old name's value when the new name kept its own value, or else
     the shallowest depth along the new name where the Site held no mapping,
-    and what it held there, if anything, as a tuple of one value.
+    and what it held there, if anything, as a tuple of one value. Last is
+    a seal over the record and the value the new name holds.
     """
     carried = copy.deepcopy(merged)
     used = []
@@ -596,7 +624,11 @@ def _carry_renamed(
         remove_site_value(carried, old)
         used.append(item)
         applied.append((old, new, *undo))
-    return carried, used, tuple(applied)
+    sealed = tuple(
+        (old, new, depth, held, _seal(old, new, depth, held, read_site_value(carried, new)))
+        for old, new, depth, held in applied
+    )
+    return carried, used, sealed
 
 
 def _kind(value: Any) -> str:

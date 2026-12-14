@@ -1200,8 +1200,9 @@ class Site:
     # Python, which admission reads as one layer of its own values.
     _layers: tuple["SiteLayer", ...] = field(default=(), compare=False, repr=False)
     # Old and new segments of each setting admission renamed, so a reference
-    # to the old name still reads the value, then what the rename replaced,
-    # so admission can read the Site as its files wrote it.
+    # to the old name still reads the value, then what the rename replaced
+    # and a seal over the record and the new name's value, so admission can
+    # read the Site as its files wrote it while that value is unchanged.
     _renamed: tuple[tuple[Any, ...], ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self) -> None:

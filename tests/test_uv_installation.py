@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests import native_bundle
+from tests.file_holds import hold_for_scan
 from tests.installed_runtime import isolated_environment
 from tests.native_bundle import DEPENDENCY_NAME, publish_assets
 from tests.native_bundle import bundle_factory as bundle_factory
@@ -289,6 +291,131 @@ def test_a_writer_that_finds_the_bundle_published_leaves_it_in_place(bundle, tmp
     monkeypatch.undo()
     assert [path.name for path in bundles.iterdir()] == ["selected"]
     distribution.verify_payload(destination, manifest)
+
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="Only Windows refuses a rename for an open file.")
+
+
+def _scanned_staging(monkeypatch, manifest, destination, at_first_pause=None):
+    """Hold the staged application wheel open, as a file scanner does, once staging is verified.
+
+    at_first_pause runs with the hold's closer during the first pause that publication takes, after Windows
+    refused the first rename. Returns the closers to run at the end, and the pauses taken.
+    """
+    verify = distribution.verify_payload
+    holds, pauses = [], []
+
+    def verified_then_scanned(root, *arguments, **keywords):
+        verify(root, *arguments, **keywords)
+        if Path(root) != destination and not holds:
+            holds.append(hold_for_scan(Path(root) / manifest.application_wheel))
+
+    def pause(seconds):
+        pauses.append(seconds)
+        if at_first_pause is not None and len(pauses) == 1:
+            at_first_pause(holds[0])
+        time.sleep(seconds)
+
+    monkeypatch.setattr(distribution, "verify_payload", verified_then_scanned)
+    monkeypatch.setattr(distribution, "time", SimpleNamespace(sleep=pause), raising=False)
+    return holds, pauses
+
+
+@windows_only
+def test_publication_waits_for_a_file_scanner_to_let_go_of_staging(bundle, tmp_path, monkeypatch):
+    # Windows refuses to rename staging while a scanner holds a file that extraction just wrote.
+    _, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    destination = bundles / "selected"
+    holds, pauses = _scanned_staging(monkeypatch, manifest, destination, at_first_pause=lambda close: close())
+    try:
+        assert _admit(archive, destination, manifest) == manifest
+    finally:
+        for close in holds:
+            close()
+    assert pauses == [distribution._PUBLISH_RETRY_PAUSES[0]]
+    assert [path.name for path in bundles.iterdir()] == ["selected"]
+    distribution.verify_payload(destination, manifest)
+
+
+@windows_only
+def test_publication_keeps_the_refusal_of_a_scan_that_outlasts_its_pauses(bundle, tmp_path, monkeypatch):
+    _, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    destination = bundles / "selected"
+    holds, pauses = _scanned_staging(monkeypatch, manifest, destination)
+    try:
+        with pytest.raises(PermissionError) as refused:
+            _admit(archive, destination, manifest)
+    finally:
+        for close in holds:
+            close()
+    assert refused.value.winerror == 5
+    assert pauses == list(distribution._PUBLISH_RETRY_PAUSES)
+    # Nothing is published, and the staging that the scanner held is removed.
+    assert list(bundles.iterdir()) == []
+
+
+@windows_only
+def test_a_bundle_another_writer_publishes_during_the_pauses_is_kept(bundle, tmp_path, monkeypatch):
+    root, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    destination = bundles / "selected"
+
+    def another_writer(close):
+        # Another writer publishes its complete bundle while the scanner still holds this one's staging.
+        shutil.copytree(root, destination)
+
+    holds, pauses = _scanned_staging(monkeypatch, manifest, destination, at_first_pause=another_writer)
+    original = os.rename
+
+    def guarded(source, target, *arguments, **keywords):
+        assert Path(source) != destination, "The published bundle was moved."
+        return original(source, target, *arguments, **keywords)
+
+    monkeypatch.setattr(distribution, "os", SimpleNamespace(**{**vars(os), "rename": guarded}))
+    try:
+        with zipfile.ZipFile(archive) as package:
+            assert distribution._publish_bundle(
+                package, distribution._zip_members(package), destination, manifest,
+            ) is False
+    finally:
+        for close in holds:
+            close()
+    monkeypatch.undo()
+    # Publication stops at the first refusal after the other bundle appears, rather than waiting out every pause.
+    assert pauses == [distribution._PUBLISH_RETRY_PAUSES[0]]
+    assert [path.name for path in bundles.iterdir()] == ["selected"]
+    distribution.verify_payload(destination, manifest)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [OSError(errno.EACCES, "Access is denied", None, 1224), PermissionError(errno.EACCES, "Permission denied")],
+    ids=["windows-mapped-file", "without-windows-code"],
+)
+def test_publication_raises_any_other_refusal_at_once(bundle, tmp_path, monkeypatch, refusal):
+    # Only an open file in staging, which Windows reports as access denied or a sharing violation, is retried.
+    _, manifest, archive = bundle
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    destination = bundles / "selected"
+    calls, pauses = [], []
+
+    def refused(source, target, *arguments, **keywords):
+        calls.append(source)
+        raise refusal
+
+    monkeypatch.setattr(distribution, "os", SimpleNamespace(**{**vars(os), "rename": refused}))
+    monkeypatch.setattr(distribution, "time", SimpleNamespace(sleep=pauses.append), raising=False)
+    with zipfile.ZipFile(archive) as package, pytest.raises(OSError) as raised:
+        distribution._publish_bundle(package, distribution._zip_members(package), destination, manifest)
+    monkeypatch.undo()
+    assert raised.value is refusal and len(calls) == 1 and pauses == []
+    assert list(bundles.iterdir()) == []
 
 
 def test_two_writers_publish_one_complete_bundle(bundle, tmp_path):

@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import zipfile
 from collections.abc import Mapping
@@ -71,6 +72,12 @@ _RESERVED_WINDOWS_NAMES = {
     *(f"COM{number}" for number in range(1, 10)),
     *(f"LPT{number}" for number in range(1, 10)),
 }
+# Windows refuses to rename a directory while a file inside it is open (ERROR_ACCESS_DENIED), as a file
+# scanner holds a file that was just written, or while the directory is open without delete sharing
+# (ERROR_SHARING_VIOLATION). Such a hold is usually brief, so publication tries the rename again after
+# each of these pauses, about three seconds in all.
+_PUBLISH_RETRY_WINERRORS = frozenset({5, 32})
+_PUBLISH_RETRY_PAUSES = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6)
 
 
 class DistributionError(ValueError):
@@ -446,7 +453,7 @@ def _publish_bundle(
             with contextlib.suppress(OSError):
                 os.rmdir(destination)
         try:
-            os.rename(staging, destination)
+            _rename_published(staging, destination)
         except OSError:
             # Another writer published first. Its bundle stays, and admission checks it.
             if not os.path.isdir(destination):
@@ -456,6 +463,22 @@ def _publish_bundle(
     finally:
         if os.path.lexists(staging):
             shutil.rmtree(staging, ignore_errors=True)
+
+
+def _rename_published(staging: Path, destination: Path) -> None:
+    """Rename staging to destination, again after each pause while Windows refuses it for an open file.
+
+    A destination that appears meanwhile, any other refusal, or the last one ends the attempts with its error.
+    """
+    for pause in (*_PUBLISH_RETRY_PAUSES, None):
+        try:
+            os.rename(staging, destination)
+            return
+        except OSError as error:
+            if (pause is None or os.path.lexists(destination)
+                    or getattr(error, "winerror", None) not in _PUBLISH_RETRY_WINERRORS):
+                raise
+        time.sleep(pause)
 
 
 def _uv_configuration(environment: Path) -> dict[str, str]:

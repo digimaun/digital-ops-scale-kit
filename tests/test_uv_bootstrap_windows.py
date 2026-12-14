@@ -15,6 +15,7 @@ from pathlib import Path, PureWindowsPath
 import pytest
 
 from siteops.process_supervision import _CREATE_SUSPENDED, WindowsJob
+from tests.file_holds import hold_for_scan
 from tests.native_bundle import SUPPORTED_PYTHONS, publish_assets
 from tests.native_bundle import bundle_factory as bundle_factory
 from tests.native_uv_consumers import (
@@ -76,9 +77,9 @@ def _functions(*names):
     bodies = []
     for name in dict.fromkeys(
         ("Read-NodeAcl", "Invoke-Tool", "Get-SystemTool", "Fail-Incomplete", "Remove-EmptyDirectory",
-         "Expose-MaintenanceUv", "Require-PrivateDescendants", "Invoke-Helper", "Get-RemovalCommand",
-         "Fail-IncompleteTool", "Fail-ToolReview", "Fail-UnrecognizedTool", "Get-HelperInterface",
-         "Fail-EarlierEngine", "Test-RetainedDirectory", *names),
+         "Move-StagedEntry", "Expose-MaintenanceUv", "Require-PrivateDescendants", "Invoke-Helper",
+         "Get-RemovalCommand", "Fail-IncompleteTool", "Fail-ToolReview", "Fail-UnrecognizedTool",
+         "Get-HelperInterface", "Fail-EarlierEngine", "Test-RetainedDirectory", *names),
     ):
         found = re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", source)
         assert found, f"The production {name} helper is missing."
@@ -124,20 +125,24 @@ def _shell(name):
 
 
 def _run(wrapper, tmp_path, *, program="powershell.exe", **values):
+    return subprocess.run(
+        [program, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper)],
+        cwd=tmp_path,
+        env=_environment(**values),
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+
+
+def _environment(**values):
     environment = {
         key: item
         for key, item in os.environ.items()
         if not key.upper().startswith(("UV_", "PYTHON"))
     }
     environment.update({key: str(value) for key, value in values.items()})
-    return subprocess.run(
-        [program, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper)],
-        cwd=tmp_path,
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=90,
-    )
+    return environment
 
 
 def _native_fixture():
@@ -940,9 +945,18 @@ def test_windows_retained_proof_and_archive_paths_are_admitted_before_verificati
         "Verify-ReleaseAsset $referencePath $SourceCommit"
     )
     # Retained files are assembled in staging and published with one rename.
-    assert "[IO.Directory]::Move($Assembly, $Target)" in source
+    assert "Move-StagedEntry $Assembly $Target -Directory" in source
     assert "Publish-Retained $cache $retention.Release $download" in source
     assert "[IO.File]::Copy($source, $target" not in source
+
+
+def test_windows_every_staged_move_waits_out_a_brief_hold():
+    # A scanner can hold any file that the run just wrote, so every move goes through the one that waits for it.
+    source = SCRIPT.read_text(encoding="utf-8")
+    helper = re.search(r"(?ms)^function Move-StagedEntry\([^\n]*\) \{.*?^\}", source)
+    assert helper, "The production Move-StagedEntry helper is missing."
+    remainder = source.replace(helper.group(), "")
+    assert "::Move(" not in remainder and "Move-Item" not in remainder and "Rename-Item" not in remainder
 
 
 @pytest.mark.parametrize(
@@ -1548,6 +1562,94 @@ Expose-MaintenanceUv $env:TEST_UV $env:TEST_DENIED
             "maintenance-move": "FAIL: The maintenance uv could not be added.",
         }[operation]
         assert result.stdout.splitlines()[-1] == expected
+
+
+def test_native_retained_files_wait_for_a_file_scanner_to_let_go(tmp_path):
+    # A scanner holds the release download that the run just verified, so Windows refuses to move the directory
+    # that holds it until the scanner lets go.
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "siteops-install.zip").write_bytes(b"archive")
+    moving = tmp_path / "moving"
+    wrapper = tmp_path / "retained.ps1"
+    wrapper.write_text(
+        _functions("Require-PrivateDataRoot", "Publish-Retained")
+        + """
+$download = Join-Path $env:TEST_HOME 'download'
+Require-PrivateDataRoot $download
+$assembly = Join-Path $download 'retain-release'
+Require-PrivateDataRoot $assembly
+$clock = [Diagnostics.Stopwatch]::StartNew()
+[IO.File]::WriteAllText($env:TEST_MOVING, 'moving')
+$retained = Publish-Retained (Join-Path $env:TEST_HOME 'release') $assembly $env:TEST_SOURCE @('siteops-install.zip')
+'RETAINED=' + $retained
+'ELAPSED=' + $clock.ElapsedMilliseconds
+""",
+        encoding="utf-8",
+    )
+    release = hold_for_scan(source / "siteops-install.zip")
+    try:
+        process = subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper)],
+            cwd=tmp_path, env=_environment(TEST_HOME=tmp_path, TEST_SOURCE=source, TEST_MOVING=moving),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for _ in range(1200):
+            if moving.exists() or process.poll() is not None:
+                break
+            time.sleep(0.05)
+        time.sleep(0.4)
+    finally:
+        release()
+    stdout, stderr = process.communicate(timeout=90)
+    lines = stdout.splitlines()
+    assert process.returncode == 0 and lines[-2] == "RETAINED=True", stdout + stderr
+    # The move started while the scanner held the file, so it waited until the scanner let go.
+    assert int(lines[-1].removeprefix("ELAPSED=")) >= 300
+    assert (tmp_path / "release" / "siteops-install.zip").read_bytes() == b"archive"
+
+
+@pytest.mark.parametrize(
+    ("kind", "refusal"),
+    [("directory", "IOException 0x80070005"), ("file", "IOException 0x80070020"), ("taken", "IOException 0x800700B7")],
+)
+def test_native_staged_move_waits_only_for_a_hold(tmp_path, kind, refusal):
+    # A scanner holds a file inside the directory, or a reader that shares no deletion holds the file itself, past
+    # every pause. A target that is already there refuses the move at once.
+    entry = tmp_path / ("staged" if kind == "directory" else "staged.exe")
+    held = entry / "uv.exe" if kind == "directory" else entry
+    held.parent.mkdir(exist_ok=True)
+    held.write_bytes(b"uv")
+    target = tmp_path / "published"
+    if kind == "taken":
+        target.write_bytes(b"other")
+    wrapper = tmp_path / "move.ps1"
+    wrapper.write_text(
+        _functions()
+        + """
+$clock = [Diagnostics.Stopwatch]::StartNew()
+try {
+    Move-StagedEntry $env:TEST_ENTRY $env:TEST_TARGET -Directory:($env:TEST_KIND -eq 'directory')
+    'MOVED'
+} catch [IO.IOException], [UnauthorizedAccessException] {
+    $refusal = $_.Exception
+    'REFUSED=' + $refusal.GetType().Name + ' ' + ('0x{0:X8}' -f $refusal.HResult)
+}
+'ELAPSED=' + $clock.ElapsedMilliseconds
+""",
+        encoding="utf-8",
+    )
+    release = hold_for_scan(held, share_delete=kind == "directory") if kind != "taken" else lambda: None
+    try:
+        result = _run(wrapper, tmp_path, TEST_ENTRY=entry, TEST_TARGET=target, TEST_KIND=kind)
+    finally:
+        release()
+    lines = result.stdout.splitlines()
+    assert result.returncode == 0 and lines[-2] == f"REFUSED={refusal}", result.stdout + result.stderr
+    elapsed = int(lines[-1].removeprefix("ELAPSED="))
+    # A hold is waited out through every pause, about three seconds in all, and the refusal kept.
+    assert (3000 <= elapsed < 10000) if kind != "taken" else (elapsed < 1000)
+    assert held.exists() and (target.read_bytes() == b"other" if kind == "taken" else not target.exists())
 
 
 @pytest.mark.parametrize("state", ["shared-empty", "unlisted"])

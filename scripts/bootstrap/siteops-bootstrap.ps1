@@ -861,6 +861,24 @@ function Test-RetainedDirectory([string]$Path) {
     Remove-EmptyDirectory $Path
     return (Test-Path -LiteralPath $Path)
 }
+# Windows refuses to move a directory while a file inside it is open (access denied), as a file scanner holds a
+# file that was just written, and a file that another process holds without delete sharing (a sharing violation).
+# Such a hold is usually brief, so the move is tried again after each of these pauses, about three seconds in
+# all. Any other refusal, or the last one, keeps its own error.
+function Move-StagedEntry([string]$Source, [string]$Target, [switch]$Directory) {
+    $pauses = @(50, 100, 200, 400, 800, 1600)
+    $retried = @(5, 32)
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            if ($Directory) { [IO.Directory]::Move($Source, $Target) } else { [IO.File]::Move($Source, $Target) }
+            return
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            $code = $_.Exception.HResult -band 0xFFFF
+            if ($attempt -ge $pauses.Count -or $code -notin $retried) { throw }
+        }
+        [Threading.Thread]::Sleep($pauses[$attempt])
+    }
+}
 # Retained files are assembled in their admitted staging directory and published with one rename, so an
 # interrupted run never leaves a partial cache. A directory that is already there is never replaced. Returns
 # whether the files were retained. The installation is complete by then, so storage that refuses a change only
@@ -870,9 +888,9 @@ function Publish-Retained([string]$Target, [string]$Assembly, [string]$Source, [
         Remove-EmptyDirectory $Target
         if (Test-Path -LiteralPath $Target) { return $false }
         foreach ($name in $Names) {
-            [IO.File]::Move((Join-Path $Source $name), (Join-Path $Assembly $name))
+            Move-StagedEntry (Join-Path $Source $name) (Join-Path $Assembly $name)
         }
-        [IO.Directory]::Move($Assembly, $Target)
+        Move-StagedEntry $Assembly $Target -Directory
     } catch [IO.IOException], [UnauthorizedAccessException] {
         return $false
     }
@@ -931,9 +949,9 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
         $assembly = Join-Path $Downloads 'uv-tooling'
         Require-PrivateDataRoot $assembly
         try {
-            [IO.File]::Move($incoming, (Join-Path $assembly 'uv-windows.zip'))
-            [IO.File]::Move((Join-Path $Downloads 'uv.exe'), (Join-Path $assembly 'uv.exe'))
-            [IO.Directory]::Move($assembly, $cache)
+            Move-StagedEntry $incoming (Join-Path $assembly 'uv-windows.zip')
+            Move-StagedEntry (Join-Path $Downloads 'uv.exe') (Join-Path $assembly 'uv.exe')
+            Move-StagedEntry $assembly $cache -Directory
         } catch [IO.IOException], [UnauthorizedAccessException] {
             Fail 'The pinned uv copy could not be retained.'
         }
@@ -973,7 +991,7 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
     $incoming = Join-Path $Directory ('.siteops-uv-' + [guid]::NewGuid().ToString('N') + '.tmp')
     try {
         [IO.File]::Copy($Uv, $incoming, $false)
-        [IO.File]::Move($incoming, $maintenance)
+        Move-StagedEntry $incoming $maintenance
     } catch [IO.IOException], [UnauthorizedAccessException] {
         Fail 'The maintenance uv could not be added.'
     } finally {

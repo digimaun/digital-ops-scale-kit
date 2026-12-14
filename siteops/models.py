@@ -1200,8 +1200,9 @@ class Site:
     # Python, which admission reads as one layer of its own values.
     _layers: tuple["SiteLayer", ...] = field(default=(), compare=False, repr=False)
     # Old and new segments of each setting admission renamed, so a reference
-    # to the old name still reads the value.
-    _renamed: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = field(default=(), compare=False, repr=False)
+    # to the old name still reads the value, then what the rename replaced,
+    # so admission can read the Site as its files wrote it.
+    _renamed: tuple[tuple[Any, ...], ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self) -> None:
         """Hold the optional mappings to the types this class declares."""
@@ -1218,7 +1219,7 @@ class Site:
         if not self._renamed:
             return self
         containers = copy.deepcopy(site_containers(self))
-        for old, new in self._renamed:
+        for old, new, *_ in self._renamed:
             value = read_site_value(containers, new)
             if value is SITE_VALUE_ABSENT or read_site_value(containers, old) is not SITE_VALUE_ABSENT:
                 continue

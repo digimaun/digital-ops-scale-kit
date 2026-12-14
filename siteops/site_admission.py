@@ -26,6 +26,7 @@ from siteops.models import (
     read_site_value,
     remove_site_value,
     site_containers,
+    write_site_value,
 )
 from siteops.workspace_compatibility import (
     FEATURE_NAME_GUIDANCE,
@@ -192,6 +193,55 @@ def _merged_templated(files: list[dict[str, Any]], mapping: tuple[str, ...]) -> 
     return names
 
 
+def written_site(site: Site, interface: ContentInterface) -> Site:
+    """Return a Site as its files wrote it, before admission renamed its settings.
+
+    Admission records what it changed for each setting it carries to a new
+    name, and reads an admitted Site through this, so admitting it again, or
+    after a change elsewhere, reads what admitting the Site it came from
+    reads. A rename stays recorded, and is not undone, when the content no
+    longer declares it, the Site no longer sets the new name or sets the old
+    name again, or a value now stands where the old name needs a mapping.
+    """
+    if not site._renamed:
+        return site
+    declared = {
+        (site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed
+    }
+    containers = copy.deepcopy(site_containers(site))
+    kept = []
+    for entry in site._renamed:
+        old, new, *undo = entry
+        if (
+            not undo or (old, new) not in declared
+            or read_site_value(containers, new) is SITE_VALUE_ABSENT
+            or read_site_value(containers, old) is not SITE_VALUE_ABSENT
+            or not _undo(containers, old, new, *undo)
+        ):
+            kept.append(entry)
+    if len(kept) == len(site._renamed):
+        return site
+    return replace(site, **containers, _renamed=tuple(kept))
+
+
+def _undo(containers: dict[str, Any], old: tuple[str, ...], new: tuple[str, ...], depth: int, held: Any) -> bool:
+    """Undo one rename that `_carry_renamed` recorded, and return False, changing nothing, when it cannot."""
+    if not depth:
+        # The new name kept the value its own file set, beside the old name's value.
+        return write_site_value(containers, old, copy.deepcopy(held))
+    if not write_site_value(containers, old, read_site_value(containers, new)):
+        return False
+    remove_site_value(containers, new)
+    # Carrying the value replaced what the Site held at new[:depth], with mappings down to the new name.
+    for above in range(len(new) - 1, depth - 1, -1):
+        if read_site_value(containers, new[:above]) != {}:
+            break
+        remove_site_value(containers, new[:above])
+    if held and read_site_value(containers, new[:depth]) is SITE_VALUE_ABSENT:
+        write_site_value(containers, new[:depth], copy.deepcopy(held[0]))
+    return True
+
+
 def _layers(
     site: Site, paths: list[tuple[str, ...]], named: list[tuple[str, ...]],
 ) -> tuple[tuple[SiteLayer, ...], list[dict[str, Any]]]:
@@ -286,7 +336,12 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
        feature would use needs that feature. Content without it reads the
        renamed setting as written and leaves the others at their neutral
        values, so a Site that means the same to both stays usable on both.
+
+    An admitted Site is read as `written_site` returns it, as its files
+    wrote it, so admitting it again gives the outcome, values and warnings
+    that admitting the Site it came from gives.
     """
+    site = written_site(site, interface)
     diagnostics = list(feature_diagnostics(site, provided))
     listed = interface.listed_paths
     if not listed and not interface.renamed:
@@ -366,17 +421,15 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
         return Admission(None, tuple(diagnostics))
 
     merged = site_containers(site)
-    admitted, used = _carry_renamed(merged, files, segments, interface)
+    admitted, used, applied = _carry_renamed(merged, files, segments, interface)
     writers = {path: _merged(files, path_segments)[1] for path, path_segments in segments.items()}
     warnings = []
-    applied = []
     for item in used:
-        old, new = segments[item.path], segments[item.replacement]
+        old = segments[item.path]
         old_files = [
             layer.origin for layer, containers in zip(layers, files)
             if read_site_value(containers, old) is not SITE_VALUE_ABSENT
         ]
-        applied.append((old, new))
         warnings.append(_renamed_warning(
             old_files, item, read_site_value(merged, old), listed.get(item.replacement), site.required_features,
         ))
@@ -409,7 +462,7 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
 
     admitted_site = site if not applied else replace(
         site, labels=admitted["labels"], parameters=admitted["parameters"], properties=admitted["properties"],
-        _renamed=tuple(applied),
+        _renamed=applied,
     )
     return Admission(None if diagnostics else admitted_site, tuple(diagnostics), tuple(warnings), tuple(needed))
 
@@ -441,10 +494,10 @@ def selection_labels(site: Site, interface: ContentInterface) -> dict[str, Any]:
         return site.labels
     segments = _segments(interface)
     _, files = _layers(site, list(segments.values()), _named(segments))
-    carried, used = _carry_renamed(site_containers(site), files, segments, interface)
+    carried, _, applied = _carry_renamed(site_containers(site), files, segments, interface)
     read = replace(
         site, labels=carried["labels"], parameters=carried["parameters"], properties=carried["properties"],
-        _renamed=tuple((segments[item.path], segments[item.replacement]) for item in used),
+        _renamed=applied,
     )
     return read.reference_view().labels
 
@@ -472,14 +525,20 @@ def _named(segments: dict[str, tuple[str, ...]]) -> list[tuple[str, ...]]:
 def _carry_renamed(
     merged: dict[str, Any], files: list[dict[str, Any]], segments: dict[str, tuple[str, ...]],
     interface: ContentInterface,
-) -> tuple[dict[str, Any], list[RenamedSitePath]]:
+) -> tuple[dict[str, Any], list[RenamedSitePath], tuple[tuple[Any, ...], ...]]:
     """Carry each renamed setting a Site uses to its new name, as rule 3 of `admit_site` says.
 
-    Returns the Site's containers with each renamed setting under its new name
-    only, and the renamed settings the Site uses.
+    Returns the Site's containers with each renamed setting under its new
+    name only, the renamed settings the Site uses, and the record of each
+    that an admitted Site keeps in `_renamed`. A record is the old and new
+    segments, then what `written_site` needs to undo the rename: depth 0
+    and the old name's value when the new name kept its own value, or else
+    the shallowest depth along the new name where the Site held no mapping,
+    and what it held there, if anything, as a tuple of one value.
     """
     carried = copy.deepcopy(merged)
     used = []
+    applied = []
     for item in interface.renamed:
         old, new = segments[item.path], segments[item.replacement]
         old_writer = _merged(files, old)[1]
@@ -487,10 +546,19 @@ def _carry_renamed(
             continue
         new_writer = _merged(files, new)[1]
         if new_writer is None or new_writer < old_writer:
+            depth = next(
+                depth for depth in range(2, len(new) + 1)
+                if depth == len(new) or not isinstance(read_site_value(merged, new[:depth]), dict)
+            )
+            held = read_site_value(merged, new[:depth])
+            undo = (depth, () if held is SITE_VALUE_ABSENT else (copy.deepcopy(held),))
             _put(carried, new, copy.deepcopy(read_site_value(merged, old)))
+        else:
+            undo = (0, copy.deepcopy(read_site_value(merged, old)))
         remove_site_value(carried, old)
         used.append(item)
-    return carried, used
+        applied.append((old, new, *undo))
+    return carried, used, tuple(applied)
 
 
 def _kind(value: Any) -> str:

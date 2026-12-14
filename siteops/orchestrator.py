@@ -187,6 +187,7 @@ from siteops.site_admission import (
     changed_settings,
     selection_labels,
     site_near_misses,
+    written_site,
 )
 from siteops.step_reports import publish_step_warnings
 from siteops.workspace_compatibility import (
@@ -3742,23 +3743,23 @@ class Orchestrator:
 
         The outcome is cached by the Site's values and files, so a Site that
         validation, planning and inputs each admit logs its renamed settings
-        once, even when callers on several threads admit it together. An
-        admitted Site admits to itself without a warning. The key and the
-        admitted values come from one private copy, taken before either is
-        read, and every return is a new copy. So a caller that changes the
-        Site it passed in, even while this runs, or the Site it received,
-        changes no later admission.
+        once, even when callers on several threads admit it together. The
+        key is the Site as admission reads it, so an admitted Site shares
+        the entry of the Site it came from, and a hit gives what admission
+        would. The key and the admitted values come from one private copy,
+        taken before either is read, and every return is a new copy. So a
+        caller that changes the Site it passed in, even while this runs, or
+        the Site it received, changes no later admission.
         """
         snapshot = copy.deepcopy(site)
-        key = _site_state_digest(snapshot)
         interface = self.content_interface()
+        written = written_site(snapshot, interface)
+        key = _site_state_digest(written)
         with self._admission_lock:
             cached = self._admissions.get(key)
             if cached is None:
-                admission = admit_site(snapshot, interface, interface.feature_names)
+                admission = admit_site(written, interface, interface.feature_names)
                 self._admissions[key] = admission
-                if admission.site is not None and admission.site is not snapshot:
-                    self._admissions[_site_state_digest(admission.site)] = Admission(admission.site)
         if cached is not None:
             return _own_admission(cached)
         for message in admission.renamed:

@@ -963,7 +963,7 @@ def test_a_caller_that_changes_an_admitted_site_changes_no_later_admission(root,
     for _ in range(2):
         _change(orchestrator.admitted_site(site))
     admitted = orchestrator.admitted_site(site)
-    # An admitted Site has a cache entry of its own.
+    # An admitted Site shares the cache entry of the Site it came from.
     _change(orchestrator.admitted_site(admitted))
     for later in (site, _cached_site(renamed), admitted):
         assert _state(orchestrator.admitted_site(later)) == _admitted_state(renamed)
@@ -1030,6 +1030,79 @@ def test_a_plan_uses_the_site_it_validated_when_the_caller_changes_it_meanwhile(
     result = orchestrator.build_plan(root / "manifests" / "widget.yaml", sites=[site], intent=PlanIntent.EXECUTABLE)
     assert result.status is PlanStatus.PLANNED, result.diagnostics
     assert ALL not in _parameters(result.plan)
+
+
+def _legacy(root, case):
+    """Write the files of a Site that uses a renamed setting, and return a function that loads it afresh."""
+    if case == "built in Python":
+        return lambda: Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                            labels={"environment": "dev"}, parameters={OLD: True})
+    fields = {"parameters": {OLD: True}}
+    if case == "any old value":
+        fields = {"parameters": {OLD: "yes"}, "requiredFeatures": [FEATURE]}
+    elif case in ("nested", "null above the new name"):
+        _interface(root, {BOX_NEW: "a"}, [(BOX_OLD, BOX_NEW)])
+        fields = {"properties": {"oldBox": {"val": "custom"}}}
+        if case == "null above the new name":
+            _fleet(root, **fields)
+            fields = {"inherits": "fleet.yaml", "properties": {"newBox": None}}
+    elif case == "label":
+        _interface(root, {"labels.widgetTier": "basic"}, [("labels.tier", "labels.widgetTier")])
+        fields = {"labels": {"environment": "dev", "tier": "gold"}}
+    elif case in ("new name over old", "old name over new"):
+        parent, child = (OLD, VAULT) if case == "new name over old" else (VAULT, OLD)
+        _fleet(root, parameters={parent: True})
+        fields = {"inherits": "fleet.yaml", "parameters": {child: case == "new name over old"}}
+    _write(root / "sites" / "plant-a.yaml", _site(**fields))
+    return lambda: Orchestrator(root).load_site("plant-a")
+
+
+_FIELD_CHANGES = {
+    "unchanged": lambda site: None,
+    "location": lambda site: setattr(site, "location", "westus"),
+    "label": lambda site: site.labels.update(environment="prod"),
+    "listed setting": lambda site: site.parameters.update({ALL: True}),
+}
+
+
+def _outcome(admission):
+    site = admission.site
+    return (
+        [(item.code, item.private_detail) for item in admission.diagnostics], admission.renamed, admission.needed,
+        None if site is None else (site.location, site.labels, site.parameters, site.properties, site._renamed),
+    )
+
+
+@pytest.mark.parametrize("change", _FIELD_CHANGES)
+@pytest.mark.parametrize("case", [
+    "built in Python", "one file", "any old value", "nested", "null above the new name", "label",
+    "new name over old", "old name over new",
+])
+def test_an_admitted_site_admits_as_the_site_it_came_from_on_a_hit_or_a_miss(root, caplog, case, change):
+    """Admission reads an admitted Site as its files wrote it, so the outcome, diagnostics, values and warnings are
+    the same for the Site and the Site admitted from it, with or without a change elsewhere, whichever is admitted
+    first, on a new Orchestrator or one that holds the other in its cache."""
+    load = _legacy(root, case)
+    admitted = Orchestrator(root).admitted_site(load())
+
+    def changed(site):
+        site = copy.deepcopy(site)
+        _FIELD_CHANGES[change](site)
+        return site
+
+    interface = Orchestrator(root).content_interface()
+    expected = _outcome(admit_site(changed(load()), interface, interface.feature_names))
+    assert _outcome(admit_site(changed(admitted), interface, interface.feature_names)) == expected
+    for first, second in ((load(), admitted), (admitted, load())):
+        orchestrator = Orchestrator(root)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="siteops"):
+            assert [_outcome(orchestrator._admit(changed(site))) for site in (first, second)] == [expected] * 2
+        # Both Sites share one cache entry, so its warnings are logged once.
+        assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == list(
+            expected[1])
+    validated = Orchestrator(root).validate(root / "manifests" / "widget.yaml", sites=[changed(admitted)])
+    assert _codes(validated) == [code for code, _ in expected[0]]
 
 
 def test_the_single_step_api_admits_its_site(root):

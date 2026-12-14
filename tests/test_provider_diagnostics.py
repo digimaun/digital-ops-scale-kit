@@ -677,7 +677,11 @@ def test_existing_fleet_consumer_accepts_real_additive_run_counts():
                                            PlanProjection.LOCAL_PRIVATE, engine_version="1.0.0b1"))
     module("deploy-release-fleet").check_run(document, "1.0.0b1")
     assert document["summary"]["operations"]["failureDiagnostics"] == []
-    assert sum(document["summary"]["operations"]["counts"].values()) == 18
+    # The counts follow the fixture's operations, so a step that aio-install adds changes them.
+    counts = document["summary"]["operations"]["counts"]
+    assert {key: value for key, value in counts.items() if value} == {
+        key: value for key, value in fixture["summary"]["operations"]["counts"].items() if value
+    }
 
 
 def test_existing_published_e2e_receipt_accepts_additive_run(tmp_path):

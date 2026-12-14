@@ -934,6 +934,37 @@ def test_linux_install_lock_is_a_plain_file(tmp_path, lock):
 
 
 @linux_only
+def test_linux_installer_helper_receives_the_installation_lock(tmp_path):
+    # The helper passes the lock on to the uv that changes the tool, so it receives the descriptor that holds it.
+    tmp_path.chmod(0o700)
+    data, staging = tmp_path / "data", tmp_path / "staging"
+    for directory in (data, staging):
+        directory.mkdir(mode=0o700)
+    helper = tmp_path / "helper"
+    helper.write_text('#!/bin/bash\nreadlink -- "/proc/self/fd/$SITEOPS_INSTALL_LOCK_FD"\n', encoding="utf-8")
+    helper.chmod(0o700)
+    text = SCRIPT.read_text(encoding="utf-8")
+    functions = []
+    for name in ("lock_installation", "check_payload"):
+        found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
+        assert found, f"The production {name} function is missing."
+        functions.append(found.group(0))
+    script = tmp_path / "payload.sh"
+    script.write_text(
+        "set -euo pipefail\nfail() { printf 'FAIL: %s\\n' \"$1\"; exit 1; }\n" + "\n".join(functions)
+        + '\ndata="$TEST_DATA"\nstaging="$TEST_STAGING"\npython="$TEST_HELPER"\ninstaller_helper=unused\n'
+        + "lock_installation\ncheck_payload install\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["bash", str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "TEST_DATA": str(data), "TEST_STAGING": str(staging), "TEST_HELPER": str(helper)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr + (staging / "helper-error").read_text()
+    assert result.stdout.splitlines() == [str(data / "install.lock")]
+
+
+@linux_only
 def test_linux_multicall_base_tool_is_admitted_by_its_target(tmp_path):
     # A multicall program, as uutils coreutils on Ubuntu 26.04, is linked under each tool's name.
     multicall = tmp_path / "multicall"

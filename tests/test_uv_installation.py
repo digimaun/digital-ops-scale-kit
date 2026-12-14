@@ -1168,6 +1168,33 @@ def test_helper_reports_an_incomplete_tool_with_the_uninstall_remedy(
         assert len(calls) == 1
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The Windows bootstrap holds its lock in its own process.")
+@pytest.mark.parametrize("value", ["held", "closed", "invalid"])
+def test_helper_passes_the_installation_lock_to_uv(bundle, synthetic_state, monkeypatch, tmp_path, value):
+    # The uv that changes the tool holds the lock too, so a uv that outlives the run keeps other runs out.
+    _synthetic_tool(synthetic_state.tools, home=synthetic_state.earlier, wheel=synthetic_state.wheel)
+    lock = os.open(tmp_path / "install.lock", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    closed = 4000
+    with pytest.raises(OSError):
+        os.fstat(closed)
+    calls = []
+    monkeypatch.setattr(distribution, "subprocess", _helper_subprocess(
+        lambda arguments, **kwargs: calls.append(kwargs) or subprocess.CompletedProcess(arguments, 2),
+    ))
+    monkeypatch.setenv("SITEOPS_INSTALL_LOCK_FD", {"held": str(lock), "closed": str(closed), "invalid": "1"}[value])
+    try:
+        if value == "held":
+            with pytest.raises(distribution.InstallationError, match="uv tool uninstall siteops after review"):
+                _install(bundle, synthetic_state.state, earlier_home=synthetic_state.earlier)
+            assert [call["pass_fds"] for call in calls] == [(lock,)]
+        else:
+            with pytest.raises(distribution.DistributionError, match="installation lock descriptor"):
+                _install(bundle, synthetic_state.state, earlier_home=synthetic_state.earlier)
+            assert calls == []
+    finally:
+        os.close(lock)
+
+
 # The helper that v1.0.0b7 published, unchanged.
 EARLIER_HELPER = SCRIPTS.parent / "tests" / "fixtures" / "compatibility" / "v1.0.0b7" / "siteops-install.py"
 EARLIER_HELPER_SHA256 = "e792f27f999acb074fd845c7f6849a527373e0d61ae5230c22a751b8016d5f73"
@@ -1221,9 +1248,11 @@ def test_packaged_native_install_and_replacement_use_the_verified_path(
             str(uv), str(home / "tools"), str(home / "bin"),
         ]
         if shell == "bash":
+            # The bootstrap holds its installation lock on descriptor 9 while the helper installs.
             return run_script(
                 f"python={shlex.quote(bash_path(Path(sys.executable)))}\n"
                 + f"archive={shlex.quote(str(archive))}\nstaging={shlex.quote(str(helper_dir))}\n"
+                + 'exec 9> "$staging/install.lock"\n'
                 + body + '\ninstaller_helper="$(extract_installer_helper)"\ncheck_payload '
                 + shlex.join(arguments) + ' || { status=$?; helper_failure >&2; exit "$status"; }',
                 tmp_path, environment,

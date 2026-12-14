@@ -559,6 +559,20 @@ def _uv_command(environment: Path) -> Path:
     return environment / ("Scripts/siteops.exe" if os.name == "nt" else "bin/siteops")
 
 
+def _lock_descriptors() -> tuple[int, ...]:
+    """The installation lock that the caller holds, which the uv that changes the tool also holds."""
+    value = os.environ.get("SITEOPS_INSTALL_LOCK_FD")
+    if value is None or os.name == "nt":
+        return ()
+    if re.fullmatch(r"[1-9][0-9]{0,3}", value) is None or int(value) < 3:
+        raise DistributionError("The installation lock descriptor is invalid.")
+    try:
+        os.fstat(int(value))
+    except OSError as error:
+        raise DistributionError("The installation lock descriptor is not open.") from error
+    return (int(value),)
+
+
 def _verify_uv_command(command: Path, environment: Path) -> None:
     if not os.path.lexists(command):
         # A uv change that did not finish can leave the tool without its exposed command.
@@ -730,6 +744,8 @@ def install_verified_bundle(
         and key.upper() not in {"VIRTUAL_ENV", "CONDA_PREFIX"}
     }
     child.update(UV_TOOL_DIR=str(tool_directory), UV_TOOL_BIN_DIR=str(command_directory))
+    # A uv that outlives this run keeps other runs from changing the same tool until it ends.
+    locks = _lock_descriptors()
     # Scratch goes in the run's own temporary directory, which the bootstrap removes.
     with tempfile.TemporaryDirectory(prefix="uv-install-") as scratch:
         child.update(TEMP=scratch, TMP=scratch, TMPDIR=scratch)
@@ -743,7 +759,7 @@ def install_verified_bundle(
                      "--no-python-downloads", "--link-mode", "copy", "--no-progress",
                      *(["--reinstall"] if existing else [])],
                     cwd=scratch, env=child, stdin=subprocess.DEVNULL, stdout=log,
-                    stderr=subprocess.STDOUT, timeout=300, check=False,
+                    stderr=subprocess.STDOUT, timeout=300, check=False, pass_fds=locks,
                 )
             except (OSError, subprocess.TimeoutExpired):
                 raise InstallationError(_INCOMPLETE_TOOL, exit_code=5) from None

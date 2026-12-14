@@ -538,6 +538,21 @@ def test_composition_origins_compare_the_admitted_site_with_the_admitted_site(ro
     }
 
 
+def test_composition_origins_log_no_second_warning_for_a_site_read_from_its_file(root, caplog):
+    _write(root / "parameters" / "sets" / "one.yaml", {"widgetSize": 2})
+    path = _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True}, properties={"sets": ["one"]}))
+    orchestrator = Orchestrator(root)
+    manifest = Manifest(name="widget", description="", sites=["plant-a"], steps=[], parameters=[
+        ParameterSource("parameters/sets/{{ item }}.yaml", "{{ site.properties.sets }}", ("sets",)),
+    ])
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        site = orchestrator.admitted_site(load_direct_site(path))
+        assert orchestrator._composition_source_origins(manifest, site) == {
+            Path("parameters/sets/one.yaml"): "sites/plant-a.yaml",
+        }
+    assert len([record for record in caplog.records if "renamed" in record.getMessage()]) == 1
+
+
 def _inputs(monkeypatch, *arguments):
     monkeypatch.setattr(sys, "argv", ["siteops", *arguments])
     with pytest.raises(SystemExit) as stopped:

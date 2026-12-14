@@ -4318,11 +4318,13 @@ class Orchestrator:
 
         The configured Site is admitted before the comparison, as the plan's
         Site was, so a renamed setting is not mistaken for a value supplied
-        at run time.
+        at run time. It is admitted only to compare, so it logs no warning of
+        its own.
         """
         try:
             loaded_site, provenance = self.load_site_with_provenance(site.name)
-            loaded_site = self._admit(loaded_site).site or loaded_site
+            interface = self.content_interface()
+            loaded_site = admit_site(loaded_site, interface, interface.feature_names).site or loaded_site
             runtime_override = (
                 loaded_site.properties != site.properties
                 or loaded_site.parameters != site.parameters

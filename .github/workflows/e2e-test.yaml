@@ -3269,6 +3269,8 @@ jobs:
 
       # The configured Site and the Site file are the two routes an operator
       # uses with a saved Site. Each result stays in a private runner file.
+      # Site Ops refuses project commands while output is redacted, so the pin
+      # alone runs unredacted, into its private log, as the published E2E pin does.
       - name: Refuse the Site on v1.0.0b7
         shell: bash
         run: |
@@ -3283,7 +3285,7 @@ jobs:
           mkdir "$project" "$GH_CONFIG_DIR"
           unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
           trust=(--trust-policy "$SITEOPS_E2E_POLICY" --trusted-root "$SITEOPS_E2E_TRUSTED_ROOT")
-          if ! siteops "${trust[@]}" project pin "$project" \
+          if ! SITEOPS_REDACT_OUTPUT=0 siteops "${trust[@]}" project pin "$project" \
             --source "github:$ROLLBACK_REPOSITORY" --release "$ROLLBACK_RELEASE" \
             --release-workspace workspaces/iot-operations \
             > "$RUNNER_TEMP/rollback-pin.log" 2>&1; then

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import uuid
@@ -734,6 +735,90 @@ def test_the_rollback_check_fails_unless_v1_0_0b7_refused_before_any_operation(t
     result = _check_refusals(tmp_path, results, statuses)
     assert result.returncode != 0
     assert route in result.stderr
+
+
+# A double for the published v1.0.0b7 engine. As that release does, it refuses a project command while
+# output is redacted, explicitly or by a CI marker, and on each route it reports a refusal of the Site.
+_V1_0_0B7 = r'''
+import json
+import os
+import sys
+from pathlib import Path
+
+explicit = os.environ.get("SITEOPS_REDACT_OUTPUT", "").strip().lower()
+redacted = explicit in {"1", "true", "yes", "on"} or (
+    explicit not in {"0", "false", "no", "off"} and any(os.environ.get(name) for name in ("GITHUB_ACTIONS", "TF_BUILD"))
+)
+arguments = sys.argv[1:]
+with open(os.environ["V1_0_0B7_CALLS"], "a", encoding="utf-8") as calls:
+    calls.write(json.dumps({"arguments": arguments, "redacted": redacted}) + "\n")
+if arguments == ["--version"]:
+    print("siteops " + os.environ["SITEOPS_E2E_ENGINE_VERSION"])
+    sys.exit(0)
+if "project" in arguments:
+    if redacted:
+        print("Error: Project source details are private. Use SITEOPS_REDACT_OUTPUT=0 for an authorized "
+              "destination.", file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get("V1_0_0B7_PIN_ERROR"):
+        print(os.environ["V1_0_0B7_PIN_ERROR"], file=sys.stderr)
+        sys.exit(1)
+    project = Path(arguments[arguments.index("pin") + 1])
+    (project / ".siteops").mkdir()
+    print(f"Project: {project}")
+    sys.exit(0)
+route = "plan" if "plan" in arguments else "site-file" if "--site-file" in arguments else "deploy"
+print(json.dumps(json.loads(os.environ["V1_0_0B7_RESULTS"])[route]))
+sys.exit(1)
+'''
+
+TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+
+
+def _executable(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8", newline="\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def _run_rollback_step(tmp_path: Path, name: str, **environment: str) -> tuple[subprocess.CompletedProcess, list]:
+    """Run one step of the rollback job in Bash, with the v1.0.0b7 double as `siteops`, as the job runs it."""
+    bin_dir = tmp_path / "bin"
+    if not bin_dir.is_dir():
+        bin_dir.mkdir()
+        (tmp_path / "v1_0_0b7.py").write_text(_V1_0_0B7, encoding="utf-8")
+        python = shlex.quote(Path(sys.executable).as_posix())
+        _executable(bin_dir / "python3", f"#!/usr/bin/env bash\nexec {python} \"$@\"\n")
+        _executable(bin_dir / "siteops", f"#!/usr/bin/env bash\nexec {python} "
+                                         f"{shlex.quote((tmp_path / 'v1_0_0b7.py').as_posix())} \"$@\"\n")
+        (tmp_path / "rollback").mkdir()
+        (tmp_path / "rollback" / "rollback-check.yaml").write_text("name: rollback-check\n", encoding="utf-8")
+    script = tmp_path / "step.sh"
+    script.write_text(_step("role-rollback", name)["run"], encoding="utf-8", newline="\n")
+    calls = tmp_path / "calls.jsonl"
+    env = {key: value for key, value in os.environ.items() if key not in TOKENS}
+    env.update({
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "RUNNER_TEMP": tmp_path.as_posix(),
+        "GITHUB_ACTIONS": "true", "SITEOPS_REDACT_OUTPUT": "1", "SITEOPS_E2E_ENGINE_VERSION": "1.0.0b1+build.7",
+        "SITEOPS_E2E_POLICY": "policy.json", "SITEOPS_E2E_TRUSTED_ROOT": "trusted-root.json",
+        "ROLLBACK_REPOSITORY": OFFICIAL, "ROLLBACK_RELEASE": RELEASE, "V1_0_0B7_CALLS": calls.as_posix(),
+        "V1_0_0B7_RESULTS": json.dumps({route: _refused(route, "1.0.0b1+build.7") for route in ROUTES}),
+        **environment,
+    })
+    # Git Bash starts the step's processes slowly on a busy host, so the limit only stops a hang.
+    result = subprocess.run([str(_bash_executable()), str(script)], env=env, cwd=ROOT, capture_output=True,
+                            text=True, timeout=120, check=False)
+    recorded = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
+    return result, recorded
+
+
+def test_the_rollback_step_pins_v1_0_0b7_unredacted_and_reads_each_route_redacted(tmp_path):
+    """v1.0.0b7 refuses `project pin` while output is redacted, as the published workflow's is."""
+    result, calls = _run_rollback_step(tmp_path, "Refuse the Site on v1.0.0b7")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "refused the Site on the configured and Site file routes" in result.stdout
+    assert [call["redacted"] for call in calls if "project" in call["arguments"]] == [False]
+    routes = [call for call in calls if "--output" in call["arguments"]]
+    assert len(routes) == 3 and all(call["redacted"] for call in routes)
 
 
 def test_the_rollback_and_guided_steps_never_name_a_private_value_in_their_messages():

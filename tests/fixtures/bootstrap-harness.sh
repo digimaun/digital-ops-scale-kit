@@ -67,7 +67,7 @@ mkdir -p "$logs" "$doubles" "$system" "$root/tmp" "$root/homes" "$root/inject/si
 : > "$logs/rejected"
 : > "$logs/siteops"
 for tool in bash cat chmod cmp cp cut env find flock getconf gzip head id ln mkdir mktemp mv readlink rm \
-    sha256sum stat tar tee timeout uname wc; do
+    sha256sum sleep stat tar tee timeout uname wc; do
   ln -s "$(command -v "$tool")" "$system/$tool"
 done
 # Account lookups pass through unless a scenario simulates a private or shared group.
@@ -95,8 +95,13 @@ done
 target="${!#}"
 printf '%s\n' "$target" >> "$TEST_LOGS/curl"
 if [[ -n "${TEST_PAUSE:-}" && "$target" == */siteops-install.zip ]]; then
+  # This download handles an interrupt itself and then finishes normally, so only the bootstrap's
+  # own handling can stop the run.
+  sleep 60 & pause=$!
+  trap 'kill "$pause" 2>/dev/null' INT
   printf '%s\n' "$PPID" > "$TEST_PAUSE.partial" && mv -- "$TEST_PAUSE.partial" "$TEST_PAUSE"
-  sleep 60
+  wait "$pause" || true
+  trap - INT
 fi
 [[ " $* " == *" --proto =https "* && " $* " == *" --tlsv1.2 "* &&
    " $* " == *" --max-filesize "* && -n "$output" ]] ||

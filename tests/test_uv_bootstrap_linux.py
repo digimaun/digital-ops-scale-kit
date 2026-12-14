@@ -868,7 +868,7 @@ def _main_lines(start: str, end: str) -> str:
 @pytest.mark.parametrize("status", [0, 3])
 def test_linux_cleanup_keeps_the_exit_status(tmp_path, status):
     # The staging removal fails, as for an entry the user cannot remove, and the maintenance copy still goes.
-    trap = _main_lines("trap ", "staging=\"$(mktemp")
+    trap = _main_lines("trap '[[ -z \"$staging\" ]]", "staging=\"$(mktemp")
     staging = tmp_path / "staging"
     (staging / "entry").mkdir(parents=True)
     temporary = tmp_path / "maintenance.tmp"

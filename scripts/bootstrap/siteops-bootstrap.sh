@@ -7,6 +7,9 @@ if (return 0 2>/dev/null); then
 fi
 set -euo pipefail
 umask 077
+# An interrupt ends the run once the running command returns, also when that command handles the
+# signal itself and exits normally. The EXIT trap then removes this run's staging.
+trap 'exit 130' INT
 
 fail() { printf 'Site Ops installation failed: %s\n' "$1" >&2; exit 1; }
 stage() { printf 'Site Ops installation: %s\n' "$1"; }

@@ -7,9 +7,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -868,7 +870,7 @@ def _main_lines(start: str, end: str) -> str:
 @pytest.mark.parametrize("status", [0, 3])
 def test_linux_cleanup_keeps_the_exit_status(tmp_path, status):
     # The staging removal fails, as for an entry the user cannot remove, and the maintenance copy still goes.
-    trap = _main_lines("trap '[[ -z \"$staging\" ]]", "staging=\"$(mktemp")
+    trap = _main_lines("trap '[[ -z \"$staging\" ]]", "allocate staging")
     staging = tmp_path / "staging"
     (staging / "entry").mkdir(parents=True)
     temporary = tmp_path / "maintenance.tmp"
@@ -888,6 +890,66 @@ def test_linux_cleanup_keeps_the_exit_status(tmp_path, status):
     assert result.returncode == status, result.stdout + result.stderr
     assert result.stderr == ""
     assert staging.is_dir() and not temporary.exists()
+
+
+@linux_only
+@pytest.mark.parametrize("site", ["staging", "maintenance"])
+def test_linux_interrupt_while_mktemp_runs_leaves_no_entry(tmp_path, site):
+    # mktemp has created the entry and not yet printed its name when an interrupt reaches the whole run.
+    tmp_path.chmod(0o700)
+    doubles, root = tmp_path / "doubles", tmp_path / "root"
+    for directory in (doubles, root):
+        directory.mkdir(mode=0o700)
+    ready = tmp_path / "ready"
+    mktemp = doubles / "mktemp"
+    mktemp.write_text(
+        f'#!/bin/bash\ncreated="$({shutil.which("mktemp")} "$@")" || exit\n: > "$TEST_READY"\nsleep 3\n'
+        'printf "%s\\n" "$created"\n',
+        encoding="utf-8",
+    )
+    mktemp.chmod(0o700)
+    text = SCRIPT.read_text(encoding="utf-8")
+    pieces = []
+    for pattern in (r"^trap 'exit 130' INT$", r"^allocate\(\) \{.*?^\}", r"^trap '\[\[ -z \"\$staging\" \]\].*?' EXIT$"):
+        found = re.search(pattern, text, re.MULTILINE | re.DOTALL)
+        assert found, f"The production lines for {pattern} are missing."
+        pieces.append(found.group(0))
+    if site == "staging":
+        found = re.search(r'(?ms)^[^\n]*"\$staging_root/run\.XXXXXXXXXX".*?\n(?=staging="\$admitted")', text)
+        run = found.group(0) if found else ""
+    else:
+        found = re.search(r"(?ms)^expose_uv\(\) \{.*?^\}", text)
+        run = found.group(0) + "\nexpose_uv\n" if found else ""
+    assert run, f"The production {site} allocation is missing."
+    script = tmp_path / "allocate.sh"
+    script.write_text(
+        "set -euo pipefail\n" + pieces[0] + "\n"
+        "fail() { printf 'FAIL: %s\\n' \"$1\"; exit 1; }\nstage() { :; }\n"
+        'admit_directory() { admitted="$1"; }\nkeeps_private() { :; }\nadmit_file() { :; }\npinned_uv() { :; }\n'
+        + pieces[1] + '\nstaging_root="$TEST_ROOT"\nbin="$TEST_ROOT"\nuv="$TEST_ROOT/uv"\npath_uv=""\n'
+        + 'staging=""\nmaintenance_temp=""\n' + pieces[2] + "\n" + run + "echo COMPLETED\n",
+        encoding="utf-8",
+    )
+    process = subprocess.Popen(
+        ["bash", str(script)], cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "PATH": f"{doubles}:{os.environ['PATH']}", "TEST_ROOT": str(root),
+             "TEST_READY": str(ready)},
+        start_new_session=True,
+    )
+    try:
+        for _ in range(100):
+            if ready.exists():
+                break
+            time.sleep(0.1)
+        assert ready.exists(), "mktemp did not create its entry."
+        os.killpg(process.pid, signal.SIGINT)
+        stdout, stderr = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    assert process.returncode == 130, stdout + stderr
+    assert list(root.iterdir()) == []
 
 
 @linux_only

@@ -13,6 +13,19 @@ trap 'exit 130' INT
 
 fail() { printf 'Site Ops installation failed: %s\n' "$1" >&2; exit 1; }
 stage() { printf 'Site Ops installation: %s\n' "$1"; }
+# Sets the variable that $1 names to a new temporary entry from mktemp with the other arguments.
+# mktemp creates the entry before it prints the name, so it runs with interrupts ignored, and an
+# interrupt meanwhile ends the run once the variable that cleanup reads holds the name.
+allocate() {
+  local target="$1" created status=0
+  shift
+  allocation_interrupted=false
+  trap 'allocation_interrupted=true' INT
+  created="$(trap '' INT; exec mktemp "$@")" && printf -v "$target" '%s' "$created" || status=$?
+  trap 'exit 130' INT
+  ! $allocation_interrupted || exit 130
+  return "$status"
+}
 command -v bash >/dev/null || fail "Bash is required."
 # Through sudo, the installation would belong to root and run with this user's settings.
 # A root shell without sudo, as in a container, installs for root as usual.
@@ -336,7 +349,7 @@ expose_uv() {
     return 0
   fi
   # A complete copy appears under its name with one link, which never replaces an existing file.
-  maintenance_temp="$(mktemp "$bin/.siteops-uv.XXXXXXXXXX")" && cat -- "$uv" > "$maintenance_temp" &&
+  allocate maintenance_temp "$bin/.siteops-uv.XXXXXXXXXX" && cat -- "$uv" > "$maintenance_temp" &&
     chmod 0755 -- "$maintenance_temp" && ln -- "$maintenance_temp" "$maintenance" &&
     rm -f -- "$maintenance_temp" && maintenance_temp="" &&
     admit_file "$maintenance" && pinned_uv "$maintenance" ||
@@ -872,7 +885,7 @@ staging=""
 maintenance_temp=""
 # A failed removal never replaces the run's own exit status. The next run removes what is left.
 trap '[[ -z "$staging" ]] || rm -rf -- "$staging" 2>/dev/null || true; [[ -z "$maintenance_temp" ]] || rm -f -- "$maintenance_temp" 2>/dev/null || true' EXIT
-staging="$(mktemp -d "$staging_root/run.XXXXXXXXXX")" && admit_directory "$staging" private existing &&
+allocate staging -d "$staging_root/run.XXXXXXXXXX" && admit_directory "$staging" private existing &&
   keeps_private "$admitted" ||
   fail "New files in the Site Ops data root do not stay private. Remove inherited access rules from it, then retry."
 staging="$admitted"

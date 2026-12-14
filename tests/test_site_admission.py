@@ -30,7 +30,7 @@ from siteops.guided_inputs import load_contract, load_direct_site
 from siteops.models import Manifest, ParameterSource, Site, SiteLayer
 from siteops.orchestrator import Orchestrator
 from siteops.planning import DeploymentOperation, LiteralValue, PlanIntent, PlanStatus
-from siteops.site_admission import admit_site
+from siteops.site_admission import admit_site, selection_labels
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "interface-workspace"
@@ -1173,6 +1173,17 @@ def test_an_admitted_site_keeps_a_new_name_that_the_content_no_longer_renames(ro
     ))
     _without_renames(root)
     assert Orchestrator(root).admitted_site(admitted).parameters == {VAULT: True}
+
+
+def test_reading_an_admitted_site_as_its_files_wrote_it_leaves_the_site_unchanged(root):
+    _tiered(root)
+    admitted = _admitted(root)
+    before = copy.deepcopy(admitted)
+    interface = Orchestrator(root).content_interface()
+    admit_site(admitted, interface, interface.feature_names)
+    selection_labels(admitted, interface)
+    assert admitted.labels == {"environment": "dev", "widgetTier": "gold"}
+    assert (admitted.labels, admitted._renamed) == (before.labels, before._renamed)
 
 
 def test_the_single_step_api_admits_its_site(root):

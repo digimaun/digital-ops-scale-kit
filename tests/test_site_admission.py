@@ -1222,7 +1222,9 @@ def _skip(parameters, **fields):
                 parameters=parameters, **fields)
 
 
-@pytest.mark.parametrize("value,code", [(True, "content.site-feature-undeclared"), ("yes", "content.invalid-type")])
+@pytest.mark.parametrize("value,code", [
+    (True, "content.site-feature-undeclared"), ("yes", "content.invalid-type"), ("False", "content.invalid-type"),
+])
 def test_a_value_a_caller_sets_at_the_new_name_of_an_admitted_site_is_checked_as_its_own(root, value, code):
     """Admission reads an admitted Site as its files wrote it only while the new name holds the value admission
     gave it. A value set there since is the Site's own, with the type and feature checks."""

@@ -3747,13 +3747,13 @@ class Orchestrator:
         key is the Site as admission reads it, so an admitted Site shares
         the entry of the Site it came from, and a hit gives what admission
         would. The key and the admitted values come from one private copy,
-        taken before either is read, and every return is a new copy. So a
-        caller that changes the Site it passed in, even while this runs, or
-        the Site it received, changes no later admission.
+        taken before either is read, in which each mapping sits at one
+        path, and every return is a new copy. So a caller that changes the
+        Site it passed in, even while this runs, or the Site it received,
+        changes no later admission.
         """
-        snapshot = copy.deepcopy(site)
         interface = self.content_interface()
-        written = written_site(snapshot, interface)
+        written = written_site(site, interface)
         key = _site_state_digest(written)
         with self._admission_lock:
             cached = self._admissions.get(key)
@@ -3767,7 +3767,7 @@ class Orchestrator:
                 logger, SITE_PATH_RENAMED,
                 "A Site uses a setting name that the selected content renamed. The old name still works."
                 if is_redaction_enabled() else message,
-                site=snapshot.name,
+                site=written.name,
             )
         return _own_admission(admission)
 

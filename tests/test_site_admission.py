@@ -1138,6 +1138,48 @@ def test_an_admitted_site_admits_as_the_site_it_came_from_on_a_hit_or_a_miss(roo
     assert _codes(validated) == [code for code, _ in expected[0]]
 
 
+def _plant_with_boxes(shared):
+    """A Site whose two mappings hold a renamed setting each, as one mapping in two places or as two."""
+    box = {"k": "v"}
+    return Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                labels={"environment": "dev"}, properties={"a": box, "b": box if shared else dict(box)})
+
+
+@pytest.mark.parametrize("shared_first", [True, False], ids=["shared first", "separate first"])
+def test_a_mapping_in_two_places_admits_as_two_mappings_in_either_cache_order(root, shared_first):
+    """YAML aliases and Python references can put one mapping at two paths. The cache key counts it at each path,
+    so admission does too, and carrying one setting never writes into the other path."""
+    _interface(root, {"properties.a.n1": "x", "properties.b.n2": "x"},
+               [("properties.a.k", "properties.a.n1"), ("properties.b.k", "properties.b.n2")])
+    carried = {"a": {"n1": "v"}, "b": {"n2": "v"}}
+    interface = Orchestrator(root).content_interface()
+    for shared in (True, False):
+        assert admit_site(_plant_with_boxes(shared), interface, interface.feature_names).site.properties == carried
+    orchestrator = Orchestrator(root)
+    for shared in (shared_first, not shared_first):
+        admitted = orchestrator.admitted_site(_plant_with_boxes(shared))
+        assert admitted.properties == carried
+        assert admitted.properties["a"] is not admitted.properties["b"]
+        for again in (orchestrator, Orchestrator(root)):
+            assert again.admitted_site(admitted).properties == carried
+
+
+@pytest.mark.parametrize("kind", ["itself", "repeated"])
+def test_admission_refuses_a_value_that_contains_itself_or_repeats_past_the_limit(root, kind):
+    if kind == "itself":
+        value = {"k": "v"}
+        value["self"] = value
+        message = "Site 'plant-a' holds a mapping or list that contains itself."
+    else:
+        value = {"k": "v"}
+        for _ in range(20):
+            value = {"left": value, "right": value}
+        message = "Site 'plant-a' holds more than 100,000 values once its YAML aliases are expanded."
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", properties={"box": value})
+    with pytest.raises(ValueError, match=message):
+        Orchestrator(root).admitted_site(site)
+
+
 def _without_renames(root):
     path = root / "contracts" / "content-interface.yaml"
     document = yaml.safe_load(path.read_text(encoding="utf-8"))

@@ -194,7 +194,7 @@ def _merged_templated(files: list[dict[str, Any]], mapping: tuple[str, ...]) -> 
 
 
 def written_site(site: Site, interface: ContentInterface) -> Site:
-    """Return a Site as its files wrote it, before admission renamed its settings.
+    """Return a private copy of a Site as its files wrote it, before admission renamed its settings.
 
     Admission records what it changed for each setting it carries to a new
     name, and reads an admitted Site through this, so admitting it again, or
@@ -202,26 +202,61 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
     reads. A rename stays recorded, and is not undone, when the content no
     longer declares it, the Site no longer sets the new name or sets the old
     name again, or a value now stands where the old name needs a mapping.
+
+    The copy holds each mapping and list once, as the cache key counts them,
+    so a write at one path never reaches another path that YAML aliases or
+    Python references made share it.
     """
-    if not site._renamed:
-        return site
-    declared = {
-        (site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed
-    }
-    containers = copy.deepcopy(site_containers(site))
+    containers = _tree(site)
     kept = []
-    for entry in site._renamed:
-        old, new, *undo = entry
-        if (
-            not undo or (old, new) not in declared
-            or read_site_value(containers, new) is SITE_VALUE_ABSENT
-            or read_site_value(containers, old) is not SITE_VALUE_ABSENT
-            or not _undo(containers, old, new, *undo)
-        ):
-            kept.append(entry)
-    if len(kept) == len(site._renamed):
-        return site
-    return replace(site, **containers, _renamed=tuple(kept))
+    if site._renamed:
+        declared = {
+            (site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed
+        }
+        for entry in site._renamed:
+            old, new, *undo = entry
+            if (
+                not undo or (old, new) not in declared
+                or read_site_value(containers, new) is SITE_VALUE_ABSENT
+                or read_site_value(containers, old) is not SITE_VALUE_ABSENT
+                or not _undo(containers, old, new, *undo)
+            ):
+                kept.append(entry)
+    return replace(
+        site, **containers, _layers=copy.deepcopy(site._layers), _renamed=copy.deepcopy(tuple(kept)),
+    )
+
+
+# Far above the values any Site holds, so a value that YAML aliases repeat
+# many times over is refused rather than copied without end.
+_MAX_SITE_VALUES = 100_000
+
+
+def _tree(site: Site) -> dict[str, Any]:
+    """Copy a Site's labels, parameters and properties so that each mapping and list sits at one path."""
+    count = 0
+
+    def copied(node: Any, above: frozenset[int]) -> Any:
+        nonlocal count
+        count += 1
+        if count > _MAX_SITE_VALUES:
+            raise ValueError(
+                f"Site '{site.name}' holds more than {_MAX_SITE_VALUES:,} values once its YAML aliases are "
+                "expanded. Write the repeated values with fewer aliases."
+            )
+        if not isinstance(node, (dict, list)):
+            return copy.deepcopy(node)
+        if id(node) in above:
+            raise ValueError(
+                f"Site '{site.name}' holds a mapping or list that contains itself. Remove the YAML alias that "
+                "refers back to it."
+            )
+        above = above | {id(node)}
+        if isinstance(node, dict):
+            return {key: copied(item, above) for key, item in node.items()}
+        return [copied(item, above) for item in node]
+
+    return {name: copied(value, frozenset()) for name, value in site_containers(site).items()}
 
 
 def _undo(containers: dict[str, Any], old: tuple[str, ...], new: tuple[str, ...], depth: int, held: Any) -> bool:

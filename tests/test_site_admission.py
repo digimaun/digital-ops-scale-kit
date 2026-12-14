@@ -405,6 +405,22 @@ def test_the_old_name_of_a_renamed_label_selects_the_sites_a_condition_reads_it_
         assert orchestrator._evaluate_condition("{{ site.labels.tier == 'gold' }}", admitted) is (site.name in selected)
 
 
+@pytest.mark.parametrize("built", [False, True], ids=["loaded", "built in Python"])
+def test_an_admitted_site_is_selected_as_the_site_it_came_from(root, built):
+    _tiered(root)
+    orchestrator = Orchestrator(root)
+    legacy = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                  labels={"environment": "dev", "tier": "gold"}) if built else orchestrator.load_site("plant-a")
+    expected = orchestrator.selection_labels(legacy)
+    assert expected == {"environment": "dev", "widgetTier": "gold", "tier": "gold"}
+    admitted = orchestrator.admitted_site(legacy)
+    moved = copy.deepcopy(admitted)
+    moved.location = "westus"
+    for site in (admitted, moved):
+        assert Orchestrator(root).selection_labels(site) == expected
+        assert orchestrator._selects(site, {"tier": ["gold"]})
+
+
 def test_a_refused_site_that_sets_the_old_label_is_still_selected_and_refused(root):
     manifest = _tiered(root, ("plant-d", {"labels": {"environment": "dev", "tier": "gold"}, "parameters": {ALL: True}}))
     orchestrator = Orchestrator(root)

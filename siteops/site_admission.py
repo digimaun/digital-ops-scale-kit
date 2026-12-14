@@ -488,10 +488,13 @@ def selection_labels(site: Site, interface: ContentInterface) -> dict[str, Any]:
     when the Site sets the old name, as a step condition reads it. The value
     comes from rule 3 of `admit_site`, whether or not the content refuses the
     Site, so a selector reaches a refused Site by the value admission gives
-    it, and validation reports why it is refused.
+    it, and validation reports why it is refused. An admitted Site is read
+    as its files wrote it, as admission reads it, so it is selected as the
+    Site it came from.
     """
     if not any(site_path_segments(item.path)[0] == "labels" for item in interface.renamed):
         return site.labels
+    site = written_site(site, interface)
     segments = _segments(interface)
     _, files = _layers(site, list(segments.values()), _named(segments))
     carried, _, applied = _carry_renamed(site_containers(site), files, segments, interface)

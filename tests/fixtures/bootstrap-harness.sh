@@ -88,6 +88,11 @@ for tool in apt apt-get dpkg gpg pip pip3 pipx python python3 sudo tdnf; do
 done
 cat > "$doubles/curl" <<'SH'
 #!/usr/bin/env bash
+# Only the installer helper and its uv inherit the installation lock.
+for descriptor in /proc/$$/fd/*; do
+  [[ "$(readlink -- "$descriptor" 2>/dev/null)" != */install.lock ]] ||
+    echo "curl holds the installation lock" >> "$TEST_LOGS/rejected"
+done
 output=""
 for ((index = 1; index <= $#; index++)); do
   if [[ "${!index}" == -o ]]; then next=$((index + 1)); output="${!next}"; fi
@@ -138,6 +143,10 @@ esac
 SH
 cat > "$doubles/gh" <<'SH'
 #!/usr/bin/env bash
+for descriptor in /proc/$$/fd/*; do
+  [[ "$(readlink -- "$descriptor" 2>/dev/null)" != */install.lock ]] ||
+    echo "gh holds the installation lock" >> "$TEST_LOGS/rejected"
+done
 printf '%s\n' "$*" >> "$TEST_LOGS/gh"
 [[ "${GH_TELEMETRY:-}" == false ]] || { echo "gh telemetry enabled" >> "$TEST_LOGS/rejected"; exit 96; }
 case "${1:-} ${2:-}" in
@@ -351,13 +360,14 @@ scenario_concurrent() {
   fresh_home concurrent
   succeeds concurrent-first "${first[@]}"
   mkdir -m 0700 -- "$data/install-staging/held-run"
-  # Another installation for this account holds the lock, as flock does for each run.
+  # Another installation for this account holds the lock, as flock does for each run. The refused run
+  # does not inherit it.
   exec 8>> "$data/install.lock"
   flock -n 8 || die "The harness could not take the install lock."
   downloads="$(count "$logs/curl")"
   refuses concurrent-held \
     "Another Site Ops installation, or a uv that a stopped installation started, is running for this account. Wait for it to finish, then run this command again." \
-    "${first[@]}"
+    "${first[@]}" 8>&-
   [[ "$(count "$logs/curl")" == "$downloads" && -d "$data/install-staging/held-run" ]] ||
     die "A run that found the lock held changed installation state."
   exec 8>&-

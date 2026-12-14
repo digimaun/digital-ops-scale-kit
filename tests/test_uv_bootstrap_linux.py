@@ -55,6 +55,17 @@ from siteops import __version__
 
 def main():
     arguments = sys.argv[1:]
+    logs = os.environ.get("TEST_LOGS")
+    if logs and os.path.isdir("/proc/self/fd"):
+        # Only the installer helper and its uv inherit the installation lock.
+        for descriptor in os.listdir("/proc/self/fd"):
+            try:
+                held = os.readlink("/proc/self/fd/" + descriptor).endswith("/install.lock")
+            except OSError:
+                continue
+            if held:
+                with open(os.path.join(logs, "rejected"), "a", encoding="utf-8") as stream:
+                    stream.write("siteops holds the installation lock\\n")
     record = os.environ.get("TEST_SITEOPS_LOG")
     if record:
         policy = None

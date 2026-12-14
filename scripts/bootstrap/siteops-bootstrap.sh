@@ -845,9 +845,8 @@ fi
 
 admit_directory "$data" private || refuse_data_root
 data="$admitted"
-# One installation runs at a time for this account. Every program this run starts inherits the lock,
-# so a uv that an interrupted run left running keeps it until that uv ends. The lock is a plain file,
-# never a link that would open a file elsewhere.
+# One installation runs at a time for this account. The lock is a plain file, never a link that would
+# open a file elsewhere.
 lock_installation() {
   [[ ! -L "$data/install.lock" && ( ! -e "$data/install.lock" || -f "$data/install.lock" ) ]] &&
     exec 9>>"$data/install.lock" ||
@@ -856,7 +855,11 @@ lock_installation() {
     fail "Another Site Ops installation, or a uv that a stopped installation started, is running for this account. Wait for it to finish, then run this command again."
 }
 lock_installation
-
+# Only the installer helper that changes the tool, and the uv that it starts, inherit the lock, so a
+# uv that a stopped run left running keeps it until that uv ends. The rest of the run is in two blocks
+# that close descriptor 9 for every other command. Bash keeps the lock in a copy that no command
+# inherits until each block ends.
+{
 # Staged files rely on umask 077. Inherited access rules can override it, so
 # check what new entries in private storage actually get.
 keeps_private() {
@@ -1035,8 +1038,10 @@ select_move
 mode=install
 if $replace; then mode=replace; fi
 helper_status=0
+} 9>&-
 check_payload "$mode" "$archive" "$bundle" "$repository" "$engine_commit" "$engine_ref" \
   "$uv" "$tools" "$bin" "$earlier" > "$staging/installed.json" || helper_status=$?
+{
 case "$helper_status" in
   0) ;;
   2) fail "Another Site Ops selection is installed. Use --replace after review." ;;
@@ -1098,3 +1103,4 @@ if [[ -n "$enroll_name" ]]; then
 else
   stage "Installed Site Ops $version. Next, authenticate to Azure and enroll a content source, for example siteops source enroll official."
 fi
+} 9>&-

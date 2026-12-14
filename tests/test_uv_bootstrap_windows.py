@@ -1116,7 +1116,9 @@ if ($env:TEST_OCCUPANT -ceq 'pinned') { 'MAINTENANCE_KEPT' }
     if before is not None:
         assert maintenance.read_bytes() == before
     if occupant in {"link", "dangling"}:
-        assert maintenance.is_symlink() and Path(os.readlink(maintenance)) == target
+        # Windows reads a link's target back in its \\?\ form, which names the same path.
+        link = os.readlink(maintenance)
+        assert maintenance.is_symlink() and Path(link.removeprefix("\\\\?\\")) == target
 
 
 @pytest.mark.parametrize("ambient", ["writable", "writable-qualified", "file-link"])

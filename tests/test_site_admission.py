@@ -1297,7 +1297,9 @@ def test_a_value_a_caller_sets_at_the_new_name_of_an_admitted_site_is_checked_as
         assert _codes(validating.validate(root / "manifests" / "widget.yaml", sites=[admitted])) == [code]
 
 
-@pytest.mark.parametrize("record", ["unsealed", "forged seal", "seal that is not text", "sealed for another value"])
+@pytest.mark.parametrize("record", [
+    "unsealed", "forged seal", "seal that is not text", "seal that is not ASCII", "sealed for another value",
+])
 def test_a_site_cannot_claim_that_admission_carried_its_new_name(root, record):
     """A Site built in Python with the new name is checked as written, whatever rename record it carries, and no
     record admission did not write reaches the admitted Site, where references to the old name would read it."""
@@ -1305,7 +1307,7 @@ def test_a_site_cannot_claim_that_admission_carried_its_new_name(root, record):
     genuine = orchestrator.admitted_site(_skip({OLD: False}))._renamed[0]
     claimed = {
         "unsealed": genuine[:4], "forged seal": (*genuine[:4], "0" * 64), "seal that is not text": (*genuine[:4], 0),
-        "sealed for another value": genuine,
+        "seal that is not ASCII": (*genuine[:4], "\u00e9" * 64), "sealed for another value": genuine,
     }[record]
     native = _skip({VAULT: True}, _renamed=(claimed,))
     interface = orchestrator.content_interface()

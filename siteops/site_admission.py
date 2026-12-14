@@ -232,7 +232,7 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
                 continue
             value = read_site_value(containers, new)
             if (
-                value is not SITE_VALUE_ABSENT and isinstance(seal, str)
+                value is not SITE_VALUE_ABSENT and isinstance(seal, str) and seal.isascii()
                 and hmac.compare_digest(seal, _seal(old, new, depth, held, value))
                 and read_site_value(containers, old) is SITE_VALUE_ABSENT
             ):

@@ -108,14 +108,17 @@ removal_command() {
 # shells. Shell profiles change only when the user runs that one.
 path_steps() {
   local entry entries prefix=""
-  # A directory that contains : cannot be one PATH entry, so siteops runs by its full path.
+  # A directory that contains : cannot be one PATH entry, so siteops runs by its full path. That advice is a line of
+  # its own, so it begins with fixed words, as on Windows, and no printed directory can make another line look like it.
   if [[ "$bin" == *:* ]]; then
-    stage "The command directory contains :, which separates PATH entries. To run siteops, use its full path, for example: $(quoted "$bin/siteops") --version"
+    stage "The command directory contains :, which separates PATH entries."
+    stage "To run siteops, use its full path, for example: $(quoted "$bin/siteops") --version"
     return 0
   fi
   # A maintenance uv that this run refused to run would become the uv that shells with the directory run.
   if [[ -n "${refused_uv:-}" ]]; then
-    stage "Adding the command directory to PATH would make $bin/uv, which this installation did not run, the uv in that shell. Inspect or remove that file before you add the directory. To run siteops, use its full path, for example: $(quoted "$bin/siteops") --version"
+    stage "Adding the command directory to PATH would make $bin/uv, which this installation did not run, the uv in that shell. Inspect or remove that file before you add the directory."
+    stage "To run siteops, use its full path, for example: $(quoted "$bin/siteops") --version"
     return 0
   fi
   IFS=: read -r -a entries <<< "$user_path"

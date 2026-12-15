@@ -221,34 +221,36 @@ line that contains `Warning: new terminals run`. Find it with
 `Get-Command siteops -All` in PowerShell or `type -a siteops` in bash, tell
 the user and let them remove it.
 
-Then follow the installer's PATH lines:
+Then follow the installer's PATH lines. Read each line by the words that
+come right after `Site Ops installation: `, never by text later in the
+line, because a printed directory can contain any text. A line belongs to
+the first bullet below whose words it begins with. When any line belongs to
+the first bullet, follow only that bullet.
 
-- After `Saved the command directory to your user PATH.` or
-  `Your user PATH already includes the command directory.`, a new
+- `To run siteops, use its full path`: the installer left the command
+  directory off PATH, for the reason that the lines before it give. Show the
+  user those lines and keep running Site Ops by that full path. Do not run
+  `uv tool update-shell` or any `uv` that a line names, and do not offer to
+  change PATH. A PATH step that the installer printed after it is for the
+  user to take themselves.
+- `Saved the command directory to your user PATH.` or
+  `Your user PATH already includes the command directory.`: a new
   terminal, and Copilot started from one, will find `siteops`.
-- After any other line that contains `Your user PATH` or
-  `Your saved PATH`, show the user that line and the steps it printed
-  after it. After `Your saved PATH is unchanged.` or a line that contains
-  `Your user PATH is unchanged because`, do not run
-  `uv tool update-shell`.
-- After a line that contains `For new shells, add the directory to your PATH`,
-  which the Linux bootstrap prints, run Site Ops by its full path for now.
-  When the user's request is complete, offer to run the command on that
-  line, and run it only with their agreement. Then tell the user that a new
-  terminal, and Copilot started from one, will find `siteops`.
-- After a line that contains `To run siteops, use its full path`, which
-  either bootstrap prints when the command directory cannot be a PATH entry
-  or adding it would change which command runs, show the user that line and
-  keep running Site Ops by that full path. Do not run `uv tool update-shell`
-  or the `uv` in the printed directory, now or later. Leave any PATH change
-  to the user, as the installer's lines describe.
-- When the installer printed none of these lines, as older bootstraps do,
-  and `siteops` was not found, new terminals also
-  need the directory on the saved PATH. Do not stop for this now. When the
-  user's request is complete, offer to run `uv tool update-shell`, and run
-  it only with their agreement. If `uv` is not on PATH, run the `uv` in the
-  printed directory. Then tell the user that a new terminal, and Copilot
-  started from one, will find `siteops`.
+- `Your saved PATH` or `Your user PATH`: show the user that line and the
+  steps that the installer printed after it, for the user to take. Do not
+  run `uv tool update-shell` yourself.
+- `For new shells, add the directory to your PATH`, which the Linux
+  bootstrap prints: run Site Ops by its full path for now. When the user's
+  request is complete, offer to run the command on that line, and run it
+  only with their agreement. Then tell the user that a new terminal, and
+  Copilot started from one, will find `siteops`.
+- When no line belongs to a bullet above, as with older bootstraps, and
+  `siteops` was not found, keep running the verified `siteops` by its full
+  path. Do not run `uv tool update-shell` or pick a `uv` yourself, from
+  PATH or from the printed directory, because the installer may have
+  declined that `uv`. When the user's request is complete, tell the user
+  that new terminals find `siteops` once the printed command directory is
+  on their saved PATH, name that directory, and let them add it themselves.
 
 ## 6. Enroll and confirm
 

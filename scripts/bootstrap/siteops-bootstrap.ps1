@@ -1849,12 +1849,18 @@ try {
         } else {
             Stage 'Your user PATH could not be updated.'
         }
+        # Every state checks the directory before it prints a PATH step, since -NoModifyPath and a failed read skip
+        # the checks that saving makes. A ; would split it into two entries, and uv would save a % to expand.
+        $separated = $commandDirectory.Contains(';')
+        if ($separated -and $pathState -cne 'separator') {
+            Stage 'The command directory contains ;, which separates PATH entries.'
+        }
         # The PATH steps would also put a refused maintenance uv on PATH, with -NoModifyPath or when the saved PATH
         # stays unchanged for another reason.
         if ($script:RefusedMaintenanceUv -and $pathState -cne 'refused-uv') {
             Stage "Adding the command directory to PATH would make $(Join-Path $commandDirectory 'uv.exe'), which this installation did not run, the uv in new terminals. Inspect or remove that file before you add the directory."
         }
-        if ($pathState -cin @('separator', 'shadowed', 'refused-uv') -or $script:RefusedMaintenanceUv) {
+        if ($pathState -cin @('separator', 'shadowed', 'refused-uv') -or $script:RefusedMaintenanceUv -or $separated) {
             # A directory that contains ; cannot be a PATH entry, and adding a shadowing one, or one with a refused
             # uv, to this session would change which command runs here, so siteops runs by its full path.
             $exact = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($expectedCommand)
@@ -1865,7 +1871,8 @@ try {
                 Stage "For new terminals, add the directory to the end of your user PATH (after $([IO.Path]::GetDirectoryName($script:ShadowedCommand.Path))) yourself, for example in Edit environment variables for your account."
             }
         } else {
-            Write-PathSteps $uv $commandDirectory -WithoutUv:($pathState -cin @('literal', 'directory', 'unchanged'))
+            Write-PathSteps $uv $commandDirectory -WithoutUv:(
+                $pathState -cin @('literal', 'directory', 'unchanged') -or $commandDirectory.Contains('%'))
         }
     }
     $earlier = $null

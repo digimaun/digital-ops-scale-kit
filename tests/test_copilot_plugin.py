@@ -14,6 +14,7 @@ import yaml
 
 from siteops import cli
 from siteops.guided_inputs import load_contract
+from tests.install_skill import FALLBACK, REFUSAL, path_advice, path_bullets
 from tests.test_consumer_compatibility import RELEASE, RELEASE_COMMIT, _tagged_commit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -180,53 +181,45 @@ def test_install_skill_follows_the_path_lines_of_current_and_older_bootstraps():
     skill = (PLUGIN / "skills" / "install-siteops" / "SKILL.md").read_text(encoding="utf-8")
     skill = " ".join(skill.split())
     current = (ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
-    lines = _PATH_LINES.findall(current)
+    bash = (ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.sh").read_text(encoding="utf-8")
+    # A printed directory can contain any text, so each line is read by the words that open it, and the refusal that
+    # keeps siteops on its full path comes before every offer to change PATH. The bootstrap tests read rendered output
+    # with the same rule.
+    assert "Read each line by the words that come right after `Site Ops installation: `, never by text later" in skill
+    assert "When any line belongs to the first bullet, follow only that bullet." in skill
+    bullets = path_bullets()
+    assert bullets[0] == (REFUSAL,) and all(bullets[1:-1]) and bullets[-1] == ()
+    # Both bootstraps print that refusal as a line of its own.
+    assert bash.count(f'stage "{REFUSAL}, for example: ') == 2
+    assert current.count(f'Stage "{REFUSAL}, for example: ') == 1
     for named in (
         "Saved the command directory to your user PATH.",
         "Your user PATH already includes the command directory.",
         "Your saved PATH is unchanged.",
         "Your user PATH is unchanged because",
+        "Your user PATH could not be",
     ):
-        assert f"`{named}`" in skill, named
-        assert any(line.startswith(named) for line in lines), named
+        assert any(line.startswith(named) for line in _PATH_LINES.findall(current)), named
+        assert path_advice([named]) != [FALLBACK], named
     assert "[switch]$NoModifyPath" in current
     assert "add `-NoModifyPath` to the PowerShell command" in skill
-    # The Linux bootstrap names the command that adds the directory for new shells.
-    bash = (ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.sh").read_text(encoding="utf-8")
     assert 'stage "For new shells, add the directory to your PATH, for example with: ' in bash
-    assert "`For new shells, add the directory to your PATH`" in skill
-    # When the command directory must stay off PATH, both bootstraps print a line that keeps siteops on its full path.
-    # The skill matches it before the older-bootstrap fallback, whose steps would put that directory, and the uv in it
-    # that the run may have refused, on PATH.
-    full_path = "To run siteops, use its full path"
-    steps = re.search(r"(?ms)^path_steps\(\) \{.*?^\}", bash).group()
-    staged = [line for line in steps.splitlines() if line.lstrip().startswith("stage ")]
-    assert sum(full_path in line for line in staged) == 2
-    for line in staged:
-        assert any(key in line for key in (
-            full_path, "For new shells, add the directory to your PATH", "To use siteops in this shell")), line
-    assert f'Stage "{full_path}, for example: ' in current
-    assert f"`{full_path}`" in skill
-    bullet = skill.split(f"`{full_path}`", 1)[1].split("When the installer printed none of these lines", 1)
-    assert len(bullet) == 2
-    assert "Do not run `uv tool update-shell` or the `uv` in the printed directory" in bullet[0]
-    _tagged_commit()
-    released = f"{RELEASE_COMMIT}:scripts/bootstrap/siteops-bootstrap.ps1"
-    older = subprocess.run(
-        ["git", "-C", str(ROOT), "show", released],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30,
-    ).stdout
-    # The released bootstrap prints none of these lines, never saves the PATH and ignores an
-    # option it does not declare.
-    assert "Command directory:" in older and not _PATH_LINES.findall(older)
-    for absent in ("update-shell", "NoModifyPath", "CmdletBinding"):
-        assert absent not in older, absent
-    fallback = skill.split("When the installer printed none of these lines", 1)[1]
-    fallback = fallback.split("## 6.", 1)[0]
-    assert "offer to run `uv tool update-shell`, and run it only with their agreement" in fallback
+    # The v1.0.0b7 bootstraps print none of these lines and never save the PATH, so their output reaches the last
+    # bullet, and the PowerShell one ignores an option it does not declare.
+    for name in ("siteops-bootstrap.sh", "siteops-bootstrap.ps1"):
+        older = (ROOT / "tests" / "fixtures" / "compatibility" / RELEASE / name).read_text(encoding="utf-8")
+        messages = [double or single for double, single in re.findall(r"""\b[Ss]tage (?:"([^"]*)"|'([^']*)')""", older)]
+        assert "Command directory: " in " ".join(messages) and path_advice(messages) == [FALLBACK], name
+        assert "update-shell" not in older and "NoModifyPath" not in older, name
+    assert "CmdletBinding" not in older
+    # Such a bootstrap may have declined the uv on PATH, so the last bullet keeps the verified siteops, runs no uv
+    # and leaves the PATH change to the user.
+    fallback = skill.split("When no line belongs to a bullet above", 1)[1].split("## 6.", 1)[0]
+    assert "keep running the verified `siteops` by its full path." in fallback
+    assert ("Do not run `uv tool update-shell` or pick a `uv` yourself, from PATH or from the printed directory"
+            in fallback)
+    assert "name that directory, and let them add it themselves." in fallback
+    assert "offer to run" not in fallback
 
 
 def test_install_skill_finds_bootstrap_lines_by_what_they_contain():

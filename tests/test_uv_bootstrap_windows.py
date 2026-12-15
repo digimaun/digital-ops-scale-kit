@@ -16,6 +16,7 @@ import pytest
 
 from siteops.process_supervision import _CREATE_SUSPENDED, WindowsJob
 from tests.file_holds import hold_for_scan
+from tests.install_skill import REFUSAL, path_advice
 from tests.native_bundle import SUPPORTED_PYTHONS, publish_assets
 from tests.native_bundle import bundle_factory as bundle_factory
 from tests.native_uv_consumers import (
@@ -3858,6 +3859,16 @@ foreach ($name in $entries.PSObject.Properties.Name) {
         # A refused maintenance uv also keeps the steps for adding the directory yourself from being printed.
         ("kept-refused", "Your saved PATH is unchanged.", False),
         ("failed-refused", "Your user PATH could not be updated.", False),
+        # -NoModifyPath and a failed or unchecked save skip the checks that saving makes, so the report checks the
+        # directory itself: a ; splits it, and uv would save a % to expand.
+        ("kept-semicolon", "Your saved PATH is unchanged.", False),
+        ("failed-semicolon", "Your user PATH could not be updated.", False),
+        ("unchecked-semicolon", "Your user PATH could not be checked.", False),
+        ("kept-percent", "Your saved PATH is unchanged.", False),
+        # A directory named for another line's opening words changes no advice, since the skill reads each line by
+        # its own opening words.
+        ("kept-collision", "Your saved PATH is unchanged.", True),
+        ("refused-uv-collision", "Your user PATH is unchanged because saving the command directory would make ", False),
     ],
 )
 def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, state, reason, uv_step):
@@ -3873,29 +3884,39 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
         + "function Save-CommandDirectory([string]$Uv, [string]$Directory) {\n"
         + "    $script:ShadowedCommand = [pscustomobject]@{\n"
         + "        Name = 'uv'; Path = 'C:\\Other\\uv.exe'; Unknown = $env:TEST_STATE -ceq 'shadowed-unknown' }\n"
-        + "    return $env:TEST_STATE -replace '-(unknown|refused)$', ''\n}\n"
-        + "$NoModifyPath = $env:TEST_STATE -cin @('kept', 'kept-refused')\n"
-        + "$script:RefusedMaintenanceUv = $env:TEST_STATE -cin @('refused-uv', 'kept-refused', 'failed-refused')\n"
+        + "    return $env:TEST_STATE -replace '-(unknown|refused|semicolon|percent|collision)$', ''\n}\n"
+        + "$NoModifyPath = $env:TEST_STATE -clike 'kept*'\n"
+        + "$script:RefusedMaintenanceUv = $env:TEST_STATE -cin @(\n"
+        + "    'refused-uv', 'kept-refused', 'failed-refused', 'refused-uv-collision')\n"
         + "$uv = $env:TEST_UV\n$commandDirectory = $env:TEST_DIRECTORY\n"
         + "$expectedCommand = Join-Path $commandDirectory 'siteops.exe'\n"
         + block.group(),
         encoding="utf-8",
     )
-    result = _run(
-        wrapper, tmp_path, TEST_STATE=state, TEST_UV="C:\\uv\\uv.exe", TEST_DIRECTORY=tmp_path / "bin",
-    )
+    directory = tmp_path / {
+        "kept-semicolon": "semi;bin", "failed-semicolon": "semi;bin", "unchecked-semicolon": "semi;bin",
+        "kept-percent": "a%TEMP%b", "kept-collision": REFUSAL,
+        "refused-uv-collision": "Saved the command directory to your user PATH",
+    }.get(state, "bin")
+    result = _run(wrapper, tmp_path, TEST_STATE=state, TEST_UV="C:\\uv\\uv.exe", TEST_DIRECTORY=directory)
     assert result.returncode == 0, result.stdout + result.stderr
     lines = [line.removeprefix("STAGE ") for line in result.stdout.splitlines()]
     assert lines[0].startswith(reason)
-    exact = f"To run siteops, use its full path, for example: & '{tmp_path / 'bin' / 'siteops.exe'}' --version"
+    exact = f"To run siteops, use its full path, for example: & '{directory / 'siteops.exe'}' --version"
+    # Every state that prints the full path keeps Copilot on it, and every other state shows its own steps.
+    refused = state in {"separator", "refused-uv", "refused-uv-collision"} or state.endswith(("-refused", "-semicolon"))
+    assert path_advice(lines) == ([REFUSAL] if refused or state.startswith("shadowed") else ["Your saved PATH"])
+    if state.endswith("-semicolon"):
+        assert lines[1:] == ["The command directory contains ;, which separates PATH entries.", exact]
+        return
     if state == "separator":
         # A directory that contains ; cannot be a PATH entry, so the only step runs siteops by its full path.
         assert lines[1:] == [exact]
         return
-    if state == "refused-uv":
+    if state.startswith("refused-uv"):
         # New terminals would run the uv that this run refused, so siteops runs by its full path.
         assert lines == [
-            f"Your user PATH is unchanged because saving the command directory would make {tmp_path / 'bin' / 'uv.exe'}, "
+            f"Your user PATH is unchanged because saving the command directory would make {directory / 'uv.exe'}, "
             "which this installation did not run, the uv in new terminals. Inspect or remove that file, then run the "
             "bootstrap again.",
             exact,
@@ -3903,7 +3924,7 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
         return
     if state.endswith("-refused"):
         assert lines[1:] == [
-            f"Adding the command directory to PATH would make {tmp_path / 'bin' / 'uv.exe'}, which this installation "
+            f"Adding the command directory to PATH would make {directory / 'uv.exe'}, which this installation "
             "did not run, the uv in new terminals. Inspect or remove that file before you add the directory.",
             exact,
         ]
@@ -3912,7 +3933,7 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
         # Saving the directory would, or could, change which uv runs, so the line says which.
         change = "could" if state == "shadowed-unknown" else "would"
         assert lines[0] == (
-            f"Your user PATH is unchanged because adding {tmp_path / 'bin'} {change} change which uv runs. "
+            f"Your user PATH is unchanged because adding {directory} {change} change which uv runs. "
             "Today C:\\Other\\uv.exe runs."
         )
         # Adding the directory to this session would change which uv runs here, so siteops runs by its full path,
@@ -3923,7 +3944,7 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
             "in Edit environment variables for your account.",
         ]
         return
-    assert lines[1].startswith("To use siteops in this terminal, run: ")
+    assert lines[1] == f"To use siteops in this terminal, run: $env:Path = '{directory};' + $env:Path"
     assert ("tool update-shell" in lines[2]) is uv_step
     assert len(lines) == 3
 

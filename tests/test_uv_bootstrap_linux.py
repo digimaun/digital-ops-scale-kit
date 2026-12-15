@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests import native_bundle
+from tests.install_skill import REFUSAL, path_advice
 from tests.native_bundle import SUPPORTED_PYTHONS, publish_assets
 from tests.native_bundle import bundle_factory as bundle_factory
 from tests.native_uv_consumers import (
@@ -815,13 +816,20 @@ def test_linux_earlier_bootstrap_after_removal_needs_the_maintenance_directory_o
 
 
 @linux_only
-@pytest.mark.parametrize("case", ["missing", "present", "explicit", "colon", "refused"])
+@pytest.mark.parametrize(
+    "case", ["missing", "present", "explicit", "colon", "refused", "collision-offer", "collision-refusal"],
+)
 def test_linux_command_directory_steps_name_the_admitted_uv(tmp_path, case):
     # Without the command directory on the caller's PATH, the bootstrap prints the commands that add it, as the
-    # Windows bootstrap does: one for this shell, and one with the uv it admitted for new shells.
+    # Windows bootstrap does: one for this shell, and one with the uv it admitted for new shells. The install skill
+    # reads each line by its opening words, so a directory named for another line's words changes no advice.
     source = SCRIPT.read_text(encoding="utf-8")
     functions = [re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source).group(0) for name in ("quoted", "path_steps")]
-    directory = tmp_path / ("it's:bin" if case == "colon" else "it's bin")
+    directory = tmp_path / {
+        "colon": "it's:bin",
+        "collision-offer": REFUSAL,
+        "collision-refusal": "For new shells, add the directory to your PATH",
+    }.get(case, "it's bin")
     script = tmp_path / "steps.sh"
     script.write_text(
         "set -euo pipefail\n" + "\n".join(functions) + r"""
@@ -838,7 +846,8 @@ path_steps
     if case == "explicit":
         environment["UV_TOOL_BIN_DIR"] = str(directory)
     environment.update(
-        TEST_ROOT=str(tmp_path), TEST_BIN=str(directory), TEST_REFUSED="1" if case == "refused" else "",
+        TEST_ROOT=str(tmp_path), TEST_BIN=str(directory),
+        TEST_REFUSED="1" if case in {"refused", "collision-refusal"} else "",
         TEST_USER_PATH=f"/usr/bin:{directory}" if case == "present" else "/usr/bin",
     )
     result = subprocess.run(["bash", str(script)], env=environment, capture_output=True, text=True, timeout=30)
@@ -847,22 +856,21 @@ path_steps
         assert result.stdout == ""
         return
     quoted = "'" + str(directory).replace("'", "'\\''") + "'"
-    if case == "refused":
+    messages = [line.removeprefix("STAGE: ") for line in result.stdout.splitlines()]
+    full_path = f"{REFUSAL}, for example: " + "'" + str(directory / "siteops").replace("'", "'\\''") + "' --version"
+    if case in {"refused", "collision-refusal"}:
         # A shell with the directory on PATH would run the uv that this run refused, so no PATH change is offered.
-        command = "'" + str(directory / "siteops").replace("'", "'\\''") + "'"
-        assert result.stdout.splitlines() == [
-            f"STAGE: Adding the command directory to PATH would make {directory}/uv, which this installation did not "
-            "run, the uv in that shell. Inspect or remove that file before you add the directory. To run siteops, use "
-            f"its full path, for example: {command} --version",
+        assert messages == [
+            f"Adding the command directory to PATH would make {directory}/uv, which this installation did not run, "
+            "the uv in that shell. Inspect or remove that file before you add the directory.",
+            full_path,
         ]
+        assert path_advice(messages) == [REFUSAL]
         return
     if case == "colon":
         # No PATH edit can name this directory, so the only step runs siteops by its full path.
-        command = "'" + str(directory / "siteops").replace("'", "'\\''") + "'"
-        assert result.stdout.splitlines() == [
-            "STAGE: The command directory contains :, which separates PATH entries. To run siteops, use its full "
-            f"path, for example: {command} --version",
-        ]
+        assert messages == ["The command directory contains :, which separates PATH entries.", full_path]
+        assert path_advice(messages) == [REFUSAL]
         return
     prefix = f"UV_TOOL_BIN_DIR={quoted} " if case == "explicit" else ""
     assert result.stdout.splitlines() == [
@@ -870,6 +878,7 @@ path_steps
         f"STAGE: For new shells, add the directory to your PATH, for example with: {prefix}'{tmp_path}/uv' "
         "tool update-shell",
     ]
+    assert path_advice(messages) == ["For new shells, add the directory to your PATH"]
     # The printed line runs as shown and puts the directory first.
     command = result.stdout.splitlines()[0].split("run: ", 1)[1]
     shown = subprocess.run(

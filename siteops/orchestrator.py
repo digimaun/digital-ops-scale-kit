@@ -3772,7 +3772,9 @@ class Orchestrator:
         for message in admission.renamed:
             warn(
                 logger, SITE_PATH_RENAMED,
-                "A Site uses a setting name that the selected content renamed. The old name still works."
+                "A Site uses a setting name that the selected content renamed. The old name still works. Use the "
+                "new name, and run `siteops validate` locally without redaction to see the file and any feature "
+                "to add."
                 if is_redaction_enabled() else message,
                 site=written.name,
             )
@@ -5261,7 +5263,9 @@ class Orchestrator:
             for message in site_near_misses(site, interface, accepted):
                 warn(
                     logger, SITE_PATH_NEAR_MISS,
-                    "A Site setting that no template accepts is close to a setting the selected content declares."
+                    "A Site setting that no template accepts is close to a setting the selected content declares. "
+                    "A misspelled setting is ignored. Run `siteops plan` locally without redaction to see the Site "
+                    "and the setting."
                     if is_redaction_enabled() else message,
                 )
 

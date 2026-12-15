@@ -232,6 +232,21 @@ def test_a_site_whose_target_preparation_failed_is_not_checked(root, caplog, mon
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_redacted_plain_warning_says_what_to_do_next(root, monkeypatch, capsys, caplog):
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+    _write(root / "sites" / "FactoryBlue.yaml", _site("FactoryBlue", parameters={"skipAllWidgetGrant": True}))
+    monkeypatch.setattr(sys, "argv", ["siteops", "-w", str(root), "plan", "manifests/widget.yaml"])
+    with caplog.at_level(logging.INFO, logger="siteops"), pytest.raises(SystemExit) as stopped:
+        cli.main()
+    captured = capsys.readouterr()
+    assert stopped.value.code == 0, captured.err
+    assert [record.getMessage() for record in caplog.records if record.getMessage().startswith("A Site setting")] == [
+        "A Site setting that no template accepts is close to a setting the selected content declares. A misspelled "
+        "setting is ignored. Run `siteops plan` locally without redaction to see the Site and the setting."]
+    assert "FactoryBlue" not in captured.out + captured.err + caplog.text
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
 @pytest.mark.parametrize("marker", ["TF_BUILD", "GITHUB_ACTIONS"])
 def test_the_published_warning_carries_registry_text_only(root, monkeypatch, capsys, caplog, marker):
     monkeypatch.delenv("SITEOPS_REDACT_OUTPUT", raising=False)

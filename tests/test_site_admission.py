@@ -647,6 +647,21 @@ def test_published_admission_output_carries_registry_text_only(root, monkeypatch
     assert (record["severity"] == "warning") is (case == "renamed")
 
 
+REDACTED_RENAMED = ("A Site uses a setting name that the selected content renamed. The old name still works. Use the "
+                    "new name, and run `siteops validate` locally without redaction to see the file and any feature "
+                    "to add.")
+
+
+def test_a_redacted_renamed_warning_says_what_to_do_next(root, monkeypatch, caplog):
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+    _write(root / "sites" / "FactoryBlue.yaml", _site("FactoryBlue", parameters={OLD: True}))
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        assert _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml") == 0
+    assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == [
+        REDACTED_RENAMED]
+    assert "FactoryBlue" not in caplog.text
+
+
 @pytest.mark.parametrize("code,command", [(SITE_PATH_RENAMED, "validate"), (SITE_PATH_NEAR_MISS, "plan")])
 def test_each_site_setting_warning_repeats_the_run_with_its_selection(code, command):
     """The AIO Manifests select environment=dev by default, so a command without the run's options would

@@ -1408,6 +1408,32 @@ def test_linux_prerequisites_name_the_base_tools_that_minimal_images_lack():
         assert "`flock` from util-linux" in prose, document.name
 
 
+def test_common_problems_cover_the_new_bootstrap_refusals_and_reach_the_upgrade_guide():
+    # The skill sends every refusal it does not handle to Common problems, so each one that this release adds has a
+    # row there, and the upgrade guide is one link away from the guide, the skill and the README.
+    root = GUIDE.parent.parent
+    scripts = root / "scripts" / "bootstrap"
+    bootstrap = (scripts / "siteops-bootstrap.sh").read_text(encoding="utf-8") + (
+        scripts / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
+    problems = " ".join(_section("## Common problems").split())
+    for message in (
+        "Retained files in", "Your user PATH is unchanged because adding", "Another Site Ops installation",
+        "The base system tool", "Site Ops needs Python 3.11 or newer",
+    ):
+        assert message in bootstrap, message
+        assert f"| {message}" in problems or f"| `{message}" in problems, message
+    assert "`InformationAction`" in problems and "`ErrorAction`" in problems
+    assert "[if you see this message](migrating.md#if-you-see-this-message)" in problems
+    assert "[upgrade guide](migrating.md)" in GUIDE.read_text(encoding="utf-8")
+    assert "[Upgrade guide](docs/migrating.md)" in (root / "README.md").read_text(encoding="utf-8")
+    skill = (root / "plugins" / "siteops" / "skills" / "install-siteops" / "SKILL.md").read_text(encoding="utf-8")
+    assert "/blob/main/docs/migrating.md)" in skill
+    assert "(../plugins/siteops/README.md)" in GUIDE.read_text(encoding="utf-8")
+    migration = " ".join((GUIDE.parent / "migrating.md").read_text(encoding="utf-8").split())
+    assert "With the bootstrap, add `--replace` or `-Replace` to replace the installed engine." in migration
+    assert "Remove `-InformationAction` and such an `-ErrorAction` value from the command" in migration
+
+
 def test_removal_steps_come_in_an_order_that_works():
     # Source and cache cleanup need siteops, and uv python uninstall needs the pinned uv in the retained tools, so
     # each comes before the step that removes what it needs.

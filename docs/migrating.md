@@ -19,8 +19,10 @@ To upgrade Azure IoT Operations (AIO) on your clusters, see
    ```
 
 3. [Install the Site Ops engine](install-siteops.md) of the Scale Kit
-   release you move to. Take its workspace content and Azure Pipelines
-   templates from the same release. For a project, pin the new release with
+   release you move to. With the bootstrap, add `--replace` or `-Replace`
+   to replace the installed engine. Take its workspace content and Azure
+   Pipelines templates from the same release. For a project, pin the new
+   release with
    `siteops --approved-source NAME project pin DIRECTORY --release RELEASE`.
    For a single Site, change the release in `--source NAME@RELEASE`.
 4. Do the sections that the next table names, oldest first. In each, do the
@@ -281,10 +283,11 @@ These need action only in uncommon cases.
   `A parameter cannot be found that matches parameter name`, and an
   `-ErrorAction` value that hides or ignores errors, such as
   `SilentlyContinue`, with `Cannot validate argument on parameter 'ErrorAction'`.
-  A name that several common parameters share, such as `-Info`, is
-  ambiguous. `-Verbose`, `-Debug` and the other common parameters work as
-  usual. Name each option as the installation commands do, and leave out
-  `-Yes` to be asked for consent.
+  Remove `-InformationAction` and such an `-ErrorAction` value from the
+  command, then run it again. A name that several common parameters share,
+  such as `-Info`, is ambiguous. `-Verbose`, `-Debug` and the other common
+  parameters work as usual. Name each option as the installation commands
+  do, and leave out `-Yes` to be asked for consent.
 - Each `curl` call in the bootstraps now starts with `-q`, so a personal curl
   configuration file such as `.curlrc` cannot change it. If your proxy or
   certificate settings are only in `.curlrc`, set them in the environment,

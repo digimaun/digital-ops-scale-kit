@@ -234,6 +234,7 @@ content or grant deployment permissions.
 | Configure and target a fleet | [Sites](docs/site-configuration.md) and [targeting](docs/targeting.md) |
 | Choose an AIO operation or sample | [IoT Operations workspace](workspaces/iot-operations/README.md) |
 | Run deployments in automation | [CI/CD setup](docs/ci-cd-setup.md) |
+| Move to a newer release | [Upgrade guide](docs/migrating.md) |
 | Build on the engine or contribute content | [Contributing](CONTRIBUTING.md) and [repository guide](docs/repository-guide.md) |
 
 ## License

@@ -22,6 +22,11 @@ A release without these assets uses the
 or the [contributor source installation](../CONTRIBUTING.md#development-setup)
 path.
 
+To move from an earlier release, also read the [upgrade guide](migrating.md),
+which lists what each release changes and what its new messages mean. To have
+GitHub Copilot install Site Ops for you, use the
+[Site Ops plugin](../plugins/siteops/README.md).
+
 ## Choose an installation route
 
 The bootstrap scripts support Windows x64 and x64 Linux distributions based
@@ -901,7 +906,8 @@ publishers and custom policies. Then continue with the
 ## Select another build, repair, or remove
 
 Select the intended release and its complete command before changing the
-installation. Neither route follows `latest` automatically.
+installation. Neither route follows `latest` automatically. Before you move
+to another release, check the [upgrade guide](migrating.md) for what changes.
 
 | Task | Command |
 |---|---|
@@ -1065,6 +1071,16 @@ describes.
 | The Site Ops tool in `<path>` has a runtime configuration that this installer cannot read safely | The tool's `pyvenv.cfg` is not a plain file that only you and administrators can change, or it exceeds 64 KiB. Review the tool, run the removal command that the message names, then rerun the bootstrap. |
 | The Site Ops tool in `<path>` uses a runtime that is not an available uv-managed Python, an unsafe runtime, or a runtime other than the selected one | The tool is bound to a runtime that the bootstrap does not admit. Review the tool, run the removal command that the message names, then rerun the bootstrap. |
 | A retained bundle fails validation | Preserve it for private inspection. Acquire the selected release again in an approved private location rather than editing the lock or wheels. |
+| Retained files in `<path>` are incomplete | An interrupted earlier installation left that directory. Remove the directory that the message names, then rerun the bootstrap. |
+| `Your user PATH is unchanged because adding <directory> would change which <name> runs` | Saving the command directory would replace a command that a user PATH entry provides today, or the bootstrap could not compare the two. Run `siteops` by the full path that the next line prints, or add the directory to the end of your user PATH, after the folder that the line names. |
+| Another Site Ops installation is running, or is changing the same uv tool storage | Another run uses this data root or this uv tool storage. Wait for it to finish, then rerun the bootstrap. On Linux, a uv that a stopped installation started holds the lock until it ends. |
+| The base system tool `<tool>` is required | Install that tool from your distribution in a directory that only you or administrators can change. Minimal images can lack `flock`, which util-linux provides. |
+| Site Ops needs Python 3.11 or newer | The existing installation runs on CPython 3.10 and stays unchanged until it can move to the runtime that the message names. Follow the remedy in the message, then rerun the bootstrap. See [Python 3.11 or newer](migrating.md#python-311-or-newer). |
+| A parameter cannot be found that matches parameter name `InformationAction`, or Cannot validate argument on parameter `ErrorAction` | The PowerShell bootstrap refuses options that could hide its consent preview or its errors. Leave out `-InformationAction`, and any `-ErrorAction` value that hides or ignores errors, then rerun the command. |
+
+For a message that names a change from an earlier release, see
+[if you see this message](migrating.md#if-you-see-this-message) in the
+upgrade guide.
 
 ## Supported platforms
 

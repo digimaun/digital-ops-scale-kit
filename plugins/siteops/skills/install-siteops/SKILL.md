@@ -272,4 +272,6 @@ and continue.
 ## References
 
 - [Install Site Ops](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/install-siteops.md)
+- [Upgrade guide](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/migrating.md), which explains
+  each message that names a change from an earlier release
 - [Approved sources](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/projects.md#use-an-approved-source)

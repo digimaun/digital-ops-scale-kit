@@ -213,8 +213,10 @@ To manage the role yourself, set
 `--input skipSchemaRegistryRoleAssignments=true`, which adds the feature.
 Without the feature, validation refuses the Site with
 [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
-Set it also when `aio-install` fails with `RoleAssignmentExists`, which
-means the extension already has this role under another assignment.
+When `aio-install` fails with `RoleAssignmentExists`, the principal already
+holds a role that a step writes, under another assignment.
+[RoleAssignmentExists](troubleshooting.md#roleassignmentexists) names the
+setting for each step.
 
 An existing instance keeps Contributor. To replace it with the narrower
 role, see the
@@ -1139,7 +1141,7 @@ Find text from the message in the first column, then follow the link.
 |---|---|---|
 | `This package requires unsupported Site Ops features.`, `has unknown top-level key(s)` or `has unknown spec key(s)` naming `requiredFeatures`, `type must be string, boolean or azureResourceId`, `which the selected content does not provide`, or `content.unknown-field` from a v1.0.0b7 pipeline | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
 | `has unknown step`, `has unsupported type` or `to text, one of:` | v1.0.0b8 | [Unknown step fields and types](#unknown-step-fields-and-types) |
-| `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [Schema registry role](#schema-registry-role) |
+| `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [RoleAssignmentExists](troubleshooting.md#roleassignmentexists) |
 | `renamed parameters.skipKeyVaultRoleAssignments`, `which needs aio.role-assignment-control/v1` or `Set skipKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Key Vault role skip](#key-vault-role-skip) |
 | `with a template, under` or `content.site-path-templated` | v1.0.0b8 | [Templated parameter names](#templated-parameter-names) |
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |

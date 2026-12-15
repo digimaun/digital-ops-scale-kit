@@ -298,6 +298,28 @@ administrator then grants the roles, as
 [deploy without role assignment rights](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
 shows.
 
+### "RoleAssignmentExists"
+
+Cause: The principal already holds the role at that scope under another
+assignment, such as one an administrator granted, so Azure refused the
+assignment that the content writes.
+
+Fix: Find the failing step, and with the user's agreement set its setting
+on the Site. A skip set to `true` also needs
+`aio.role-assignment-control/v1` in the Site's `requiredFeatures`, which the
+typed `--input` adds. Keep the existing assignment, and show a new plan
+before deploying again.
+
+| Failing step | Skip |
+|---|---|
+| `schema-registry` | `skipStorageRoleAssignments: true` |
+| `schema-registry-role` | `skipSchemaRegistryRoleAssignments: true` |
+| `secretsync` | `skipKeyVaultRoleAssignments: true` |
+| `opc-ua-solution` | `createRoleAssignment: false` |
+
+See
+[RoleAssignmentExists](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/troubleshooting.md#roleassignmentexists).
+
 ### A kubectl step fails with "is forbidden"
 
 Cause: The identity can reach the cluster through Azure Arc but lacks

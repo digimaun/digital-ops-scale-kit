@@ -592,6 +592,29 @@ With v1.0.0b7, `aio-install` assigns Contributor to the AIO extension on the
 schema registry instead of Azure Device Registry Administrator, so the
 condition allows Contributor's ID in its place.
 
+### "RoleAssignmentExists"
+
+**Cause**: Each role assignment that the content writes has a fixed name, so
+a later deployment updates its own assignment rather than adding another.
+Azure refuses it when the principal already holds that role at that scope
+under another assignment, such as one an administrator granted, or one left
+after a Site dropped a skip.
+
+**Solution**: Keep the existing assignment, and leave that grant to it: set
+the failing step's setting on the Site, then review a new plan and deploy
+again. A skip set to `true` also needs `aio.role-assignment-control/v1` in
+the Site's `requiredFeatures`, which the typed `--input` adds.
+
+| Failing step | Role it writes | Setting |
+|---|---|---|
+| `schema-registry` | Storage Blob Data Contributor, to the schema registry on its storage container | `skipStorageRoleAssignments: true` |
+| `schema-registry-role` | Azure Device Registry Administrator, to the AIO extension on the schema registry | `skipSchemaRegistryRoleAssignments: true` |
+| `secretsync` | Key Vault Secrets User and Key Vault Reader, to the Secret Sync managed identity on the Key Vault | `skipKeyVaultRoleAssignments: true` |
+| `opc-ua-solution` | Azure Event Hubs Data Sender, to the AIO extension on the sample's Event Hubs namespace | `createRoleAssignment: false` |
+
+`skipAllRoleAssignments: true` skips all of them.
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists the role IDs.
+
 ### A `kubectl` step fails with "is forbidden"
 
 **Cause**: The identity has Azure permissions on the cluster resource but no Kubernetes RBAC inside

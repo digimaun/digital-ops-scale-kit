@@ -439,9 +439,10 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
                     refused = True
                     diagnostics.append(ContentDiagnostic(
                         "content.site-path-templated",
-                        f"{layer.origin} names the parameter {key} with a template, under {'.'.join(mapping)}, "
-                        "where the content lists settings. Write the name without a template, so validation "
-                        "sees which setting the Site sets.",
+                        f"{layer.origin} names the parameter '{key}' with a template, under "
+                        f"{'.'.join(mapping)}, where the content declares settings that validation checks before "
+                        "deployment. Write the name without a template, so validation can see which setting the "
+                        "Site sets.",
                         "site", source_path=layer.path,
                     ))
         for item in interface.renamed:

@@ -168,7 +168,7 @@ parameter file, the deployment fails with the third message. Keep one name.
 ### Templated parameter names
 
 ```text
-sites/plant-a.yaml names the parameter {{ site.labels.roleSkip }} with a template, under parameters, where the content lists settings. Write the name without a template, so validation sees which setting the Site sets.
+sites/plant-a.yaml names the parameter '{{ site.labels.roleSkip }}' with a template, under parameters, where the content declares settings that validation checks before deployment. Write the name without a template, so validation can see which setting the Site sets.
 ```
 
 So that every role skip gets the checks that protect it, validation refuses

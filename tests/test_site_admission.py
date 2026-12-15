@@ -128,9 +128,13 @@ def test_a_templated_parameter_name_is_refused_where_the_content_lists_settings(
     (diagnostic,) = _validate(root).diagnostics
     assert (diagnostic.code, diagnostic.source_path) == ("content.site-path-templated", path)
     assert diagnostic.private_detail == (
-        f"{target} names the parameter {TEMPLATED} with a template, under parameters, where the content lists "
-        "settings. Write the name without a template, so validation sees which setting the Site sets."
+        f"{target} names the parameter '{TEMPLATED}' with a template, under parameters, where the content "
+        "declares settings that validation checks before deployment. Write the name without a template, so "
+        "validation can see which setting the Site sets."
     )
+    summary = public_entry(REGISTRY["content.site-path-templated"].member, "site").summary
+    assert summary == ("A Site uses a template in a parameter name, or in a value above a renamed setting, where "
+                       "the content declares settings that validation checks.")
 
 
 @pytest.mark.parametrize("parameters,codes", [
@@ -207,7 +211,7 @@ def test_a_templated_name_changed_after_loading_is_admitted_as_the_site_now_hold
     assert ("content.site-path-templated" in plan, plan == []) == (change == "added", change == "removed")
     if change == "added":
         (diagnostic,) = orchestrator.validate(manifest, sites=[site]).diagnostics
-        assert diagnostic.private_detail.startswith(f"Site 'plant-a' names the parameter {TEMPLATED} with a template")
+        assert diagnostic.private_detail.startswith(f"Site 'plant-a' names the parameter '{TEMPLATED}' with a template")
 
 
 @pytest.mark.parametrize("value,phrase", [

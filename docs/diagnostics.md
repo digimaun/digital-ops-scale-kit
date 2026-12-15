@@ -181,7 +181,7 @@ new name and remove the old one in that file. See
 
 A Site file names a parameter with a template, such as
 `"{{ site.labels.roleSkip }}": true`, in a mapping that holds, or leads to, a
-setting the selected content lists or renamed. For the shipped AIO content,
+setting the selected content declares or renamed. For the shipped AIO content,
 that is the top level of `parameters`. Deployment resolves the name later, so
 validation could not tell whether the Site sets a setting that needs a
 feature, or a renamed one. Local output names the file and the parameter.

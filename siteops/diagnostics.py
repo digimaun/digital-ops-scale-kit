@@ -152,7 +152,8 @@ _CONTENT = (
      "Site. `siteops inputs <manifest> --save-site FILE` writes it into a new Site file."),
     ("site-path-conflict", "A Site file sets one setting under both its old and new names.",
      "Keep the new name and remove the old one in that file."),
-    ("site-path-templated", "A Site uses a template where the content lists settings, so validation cannot read them.",
+    ("site-path-templated", "A Site uses a template in a parameter name, or in a value above a renamed setting, "
+     "where the content declares settings that validation checks.",
      "Write that parameter name, or the mapping above a renamed setting, without a template, so validation sees "
      "which setting the Site sets."),
     ("site-too-large", "A Site, or a file it merges, holds more values than validation reads, counting each use "

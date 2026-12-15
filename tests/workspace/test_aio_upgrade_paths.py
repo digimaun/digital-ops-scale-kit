@@ -1637,9 +1637,12 @@ class TestCustomLocationBinding:
             "checkedCustomLocationId": LOCATION,
         })
         assert result.returncode != 0
+        # The step's own parameter file chains customLocationId, so the remedy names only a custom override.
         assert (f"deploy-release-resources would write through the custom location {OTHER_LOCATION}, but "
                 f"check-upgrade-path checked {LOCATION}, so it stopped before it wrote any release resource. "
-                "Earlier steps may have updated the AIO extensions.") in result.stderr
+                "Earlier steps may have updated the AIO extensions. Remove any custom customLocationId override from "
+                "your own parameter files so the step uses the custom location that check-upgrade-path checked, then "
+                "run aio-upgrade again.") in " ".join(result.stderr.split())
         assert not (templates / f"{name}.snapshot.json").exists()
 
     @pytest.mark.parametrize(("template", "parameters", "message"), [
@@ -1942,8 +1945,8 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
          "aio-upgrade stopped before any change. Run aio-upgrade again."): "resolve-aio read",
         (f"deploy-release-resources would write through the custom location {OTHER_LOCATION}, but check-upgrade-path "
          f"checked {LOCATION}, so it stopped before it wrote any release resource. Earlier steps may have updated the "
-         "AIO extensions. Remove the customLocationId setting from this step's parameter files, then run aio-upgrade "
-         "again."): "deploy-release-resources",
+         "AIO extensions. Remove any custom customLocationId override from your own parameter files so the step uses "
+         "the custom location that check-upgrade-path checked, then run aio-upgrade again."): "deploy-release-resources",
         (f"deploy-release-resources has no custom location to write through, but check-upgrade-path checked "
          f"{LOCATION}, so it stopped before it wrote any release resource."): "deploy-release-resources",
     }

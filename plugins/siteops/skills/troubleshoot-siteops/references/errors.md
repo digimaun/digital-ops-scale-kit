@@ -335,9 +335,12 @@ Cause: A parameter file of the `deploy-release-resources` step sets a
 step stopped before it wrote any release resource, and the earlier steps may
 already have updated the AIO extensions.
 
-Fix: Show the message to the user. Remove the `customLocationId` setting
-from that step's parameter files, then prepare the `aio-upgrade` plan again.
-Do not run the upgrade again before that setting is removed.
+Fix: Show the message to the user. Remove any custom `customLocationId`
+override from the user's own parameter files, so the step uses the custom
+location that the check verified. Keep the official chaining in
+`parameters/inputs/aio-upgrade-deploy-release-resources.yaml`. Then prepare
+the `aio-upgrade` plan again. Do not run the upgrade again before that
+override is removed.
 
 ### "Arc cluster '...' reports"
 

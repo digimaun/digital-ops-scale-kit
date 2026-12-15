@@ -42,7 +42,7 @@ param features object = {}
 
 var checkedLocation = empty(checkedCustomLocationId) || toLower(customLocationId) == toLower(checkedCustomLocationId)
   ? customLocationId
-  : fail('${empty(customLocationId) ? 'deploy-release-resources has no custom location to write through' : 'deploy-release-resources would write through the custom location ${customLocationId}'}, but check-upgrade-path checked ${checkedCustomLocationId}, so it stopped before it wrote any release resource. Earlier steps may have updated the AIO extensions. Remove the customLocationId setting from this step\'s parameter files, then run aio-upgrade again.')
+  : fail('${empty(customLocationId) ? 'deploy-release-resources has no custom location to write through' : 'deploy-release-resources would write through the custom location ${customLocationId}'}, but check-upgrade-path checked ${checkedCustomLocationId}, so it stopped before it wrote any release resource. Earlier steps may have updated the AIO extensions. Remove any custom customLocationId override from your own parameter files so the step uses the custom location that check-upgrade-path checked, then run aio-upgrade again.')
 
 module releaseResources_2025 './modules/deploy-release-resources-2025-10-01.bicep' = if (aioApiVersion == '2025-10-01') {
   name: 'deploy-release-resources-2025-10-${uniqueString(aioInstanceName)}'

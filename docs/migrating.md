@@ -390,8 +390,10 @@ These need action only in uncommon cases.
   before any change when the instance names another custom location at the
   target AIO release's API version. Run `aio-upgrade` again.
   `deploy-release-resources` stops before it writes a release resource when
-  a parameter file of that step sets another `customLocationId`. Remove that
-  setting.
+  a parameter file of that step sets another `customLocationId`. Remove any
+  custom `customLocationId` override from your own parameter files so the
+  step uses the custom location that `check-upgrade-path` checked, then run
+  `aio-upgrade` again.
 - `update-extensions would apply AIO`: every AIO version change that
   `aio-upgrade` makes now passes its upgrade path check, so custom content
   that sets `aioVersion` or

@@ -839,8 +839,12 @@ scenario_tools() {
   mkdir -p "$bin"
   ln -s "$root/link-target/uv" "$bin/uv"
   succeeds occupied-link "${first[@]}"
-  grep -qF "Maintenance uv: $bin/uv stays unchanged and never runs, because it is not a plain file that only you or administrators can change. No action is needed." "$logs/occupied-link.out" ||
+  grep -qF "Maintenance uv: $bin/uv stays unchanged, and this installation never runs it, because it is not a plain file that only you or administrators can change." "$logs/occupied-link.out" ||
     die "A linked maintenance location was not reported."
+  # A shell with the command directory on PATH would run that uv, so no PATH change is offered.
+  grep -qF "Adding the command directory to PATH would make $bin/uv, which this installation did not run, the uv in that shell." "$logs/occupied-link.out" &&
+    ! grep -qF "export PATH=" "$logs/occupied-link.out" ||
+    die "A PATH change was offered for a directory with a refused maintenance uv."
   [[ ! -e "$root/link-ran" && "$(readlink "$bin/uv")" == "$root/link-target/uv" ]] &&
     cmp -s -- "$root/link-target/uv" "$root/link-occupant" ||
     die "A linked maintenance uv was executed or replaced."

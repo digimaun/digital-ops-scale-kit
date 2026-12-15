@@ -1006,7 +1006,9 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
         } catch { }
         # Either way the installation uses the pinned uv copy, so neither notice asks for anything.
         if (-not $read) {
-            Stage "Maintenance uv: $maintenance stays unchanged and never runs, because it is not a plain file that only you or administrators can change. No action is needed."
+            # New terminals would run it from a saved command directory, so the PATH step leaves the directory out.
+            $script:RefusedMaintenanceUv = $true
+            Stage "Maintenance uv: $maintenance stays unchanged, and this installation never runs it, because it is not a plain file that only you or administrators can change."
         } elseif (-not $identical) {
             Stage "Maintenance uv: $maintenance is not uv 0.13.14 and stays unchanged. No action is needed."
         }
@@ -1316,6 +1318,8 @@ function Save-CommandDirectory([string]$Uv, [string]$Directory) {
     $before = Read-RawUserPath
     if ($null -eq $before) { return 'failed' }
     if ($before.Kind -ceq 'String' -and $before.Value.Contains('%')) { return 'literal' }
+    # A maintenance uv that this run refused to run would become the uv in new terminals.
+    if ($script:RefusedMaintenanceUv) { return 'refused-uv' }
     # New terminals must keep running every command that a user entry provides today.
     $shadowed = Find-ShadowedCommand $Directory
     if ($shadowed) {
@@ -1836,6 +1840,8 @@ try {
         } elseif ($pathState -ceq 'shadowed') {
             $change = if ($script:ShadowedCommand.Unknown) { 'could change' } else { 'would change' }
             Stage "Your user PATH is unchanged because adding $commandDirectory $change which $($script:ShadowedCommand.Name) runs. Today $($script:ShadowedCommand.Path) runs."
+        } elseif ($pathState -ceq 'refused-uv') {
+            Stage "Your user PATH is unchanged because saving the command directory would make $(Join-Path $commandDirectory 'uv.exe'), which this installation did not run, the uv in new terminals. Inspect or remove that file, then run the bootstrap again."
         } elseif ($pathState -ceq 'unchanged') {
             Stage 'Your user PATH is unchanged because uv found the directory text inside another entry and saved nothing.'
         } elseif ($pathState -ceq 'unchecked') {
@@ -1843,9 +1849,9 @@ try {
         } else {
             Stage 'Your user PATH could not be updated.'
         }
-        if ($pathState -cin @('separator', 'shadowed')) {
-            # A directory that contains ; cannot be a PATH entry, and adding a shadowing one to this session would
-            # change which command runs here, so siteops runs by its full path.
+        if ($pathState -cin @('separator', 'shadowed', 'refused-uv')) {
+            # A directory that contains ; cannot be a PATH entry, and adding a shadowing one, or one with a refused
+            # uv, to this session would change which command runs here, so siteops runs by its full path.
             $exact = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($expectedCommand)
             Stage "To run siteops, use its full path, for example: & '$exact' --version"
             if ($pathState -ceq 'shadowed') {

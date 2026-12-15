@@ -750,7 +750,7 @@ def test_linux_move_refuses_another_exposed_command_before_any_download(tmp_path
 
 
 @linux_only
-@pytest.mark.parametrize("case", ["missing", "present", "explicit", "colon"])
+@pytest.mark.parametrize("case", ["missing", "present", "explicit", "colon", "refused"])
 def test_linux_command_directory_steps_name_the_admitted_uv(tmp_path, case):
     # Without the command directory on the caller's PATH, the bootstrap prints the commands that add it, as the
     # Windows bootstrap does: one for this shell, and one with the uv it admitted for new shells.
@@ -764,6 +764,7 @@ stage() { printf 'STAGE: %s\n' "$1"; }
 bin="$TEST_BIN"
 uv="$TEST_ROOT/uv"
 user_path="$TEST_USER_PATH"
+refused_uv="$TEST_REFUSED"
 path_steps
 """,
         encoding="utf-8",
@@ -772,7 +773,7 @@ path_steps
     if case == "explicit":
         environment["UV_TOOL_BIN_DIR"] = str(directory)
     environment.update(
-        TEST_ROOT=str(tmp_path), TEST_BIN=str(directory),
+        TEST_ROOT=str(tmp_path), TEST_BIN=str(directory), TEST_REFUSED="1" if case == "refused" else "",
         TEST_USER_PATH=f"/usr/bin:{directory}" if case == "present" else "/usr/bin",
     )
     result = subprocess.run(["bash", str(script)], env=environment, capture_output=True, text=True, timeout=30)
@@ -781,6 +782,15 @@ path_steps
         assert result.stdout == ""
         return
     quoted = "'" + str(directory).replace("'", "'\\''") + "'"
+    if case == "refused":
+        # A shell with the directory on PATH would run the uv that this run refused, so no PATH change is offered.
+        command = "'" + str(directory / "siteops").replace("'", "'\\''") + "'"
+        assert result.stdout.splitlines() == [
+            f"STAGE: Adding the command directory to PATH would make {directory}/uv, which this installation did not "
+            "run, the uv in that shell. Inspect or remove that file before you add the directory. To run siteops, use "
+            f"its full path, for example: {command} --version",
+        ]
+        return
     if case == "colon":
         # No PATH edit can name this directory, so the only step runs siteops by its full path.
         command = "'" + str(directory / "siteops").replace("'", "'\\''") + "'"

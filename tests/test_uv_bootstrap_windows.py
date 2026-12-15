@@ -1004,8 +1004,8 @@ _OTHER_UV = (
 # A plain private file of another uv release, as v1.0.0b7 placed, and a location that is no such file.
 _ANOTHER_UV = "is not uv 0.13.14 and stays unchanged. No action is needed."
 _OCCUPIED_UV = (
-    "stays unchanged and never runs, because it is not a plain file that only you or administrators can change. "
-    "No action is needed."
+    "stays unchanged, and this installation never runs it, because it is not a plain file that only you or "
+    "administrators can change."
 )
 
 
@@ -1066,6 +1066,7 @@ if ($selected -cne $expected) { throw 'Wrong uv selected.' }
 $commandDirectory = if ($env:UV_TOOL_BIN_DIR) { $env:UV_TOOL_BIN_DIR } else { Join-Path $env:USERPROFILE '.local\\bin' }
 Ensure-UvStorage $commandDirectory
 if (-not $script:UvOnPath) { Expose-MaintenanceUv $selected $commandDirectory }
+"REFUSED=$([bool]$script:RefusedMaintenanceUv)"
 $exposed = Join-Path $env:USERPROFILE '.local\\bin\\uv.exe'
 if ($env:TEST_EXISTING -and (Test-Path -LiteralPath $exposed)) {
     throw 'Another uv was replaced.'
@@ -1118,6 +1119,8 @@ if ($env:TEST_OCCUPANT -ceq 'pinned') { 'MAINTENANCE_KEPT' }
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert expected in result.stdout
+    # Only an occupant that the run refused keeps the command directory off the saved PATH.
+    assert ("REFUSED=True" in result.stdout) is (expected == _OCCUPIED_UV)
     if occupant == "pinned":
         assert _OTHER_UV not in result.stdout and "Maintenance uv:" not in result.stdout
     if occupant == "path":
@@ -3614,6 +3617,8 @@ def _shown(text):
         ("shadowed-lowercase", "ExpandString", "C:\\Tools;{other_uv}", "prepend", "shadowed", 0),
         # A machine entry comes before the saved directory, and this siteops is meant to replace another one.
         ("machine-entry", "ExpandString", "C:\\Tools", "prepend", "added", 1),
+        # No uv runs today, but the directory holds a uv that this run refused to run.
+        ("refused-uv", "ExpandString", "C:\\Tools", "prepend", "refused-uv", 0),
         ("other-siteops", "ExpandString", "C:\\Tools;{other_siteops}", "prepend", "added", 1),
     ],
 )
@@ -3638,6 +3643,7 @@ def test_native_command_directory_is_saved_once_through_uv(tmp_path, case, kind,
         )
         + _PATH_STUBS
         + _SHOW_TEXT
+        + "$script:RefusedMaintenanceUv = [bool]$env:TEST_REFUSED_UV\n"
         + "$state = Save-CommandDirectory $env:TEST_UV $env:TEST_DIRECTORY\n"
         + "\"SHADOWED=$($script:ShadowedCommand.Name)\"\n"
         + "\"STATE=$state CALLS=$script:uvCalls\"\n"
@@ -3656,7 +3662,7 @@ def test_native_command_directory_is_saved_once_through_uv(tmp_path, case, kind,
         wrapper, tmp_path, TEST_UV="C:\\uv\\uv.exe", TEST_DIRECTORY=directory, TEST_HOME=home,
         TEST_USER_PATH=user_path, TEST_USER_KIND=kind, TEST_UV_RESULT=uv_result,
         TEST_MACHINE_PATH=tmp_path / "other-uv" if case == "machine-entry" else "",
-        TEST_RACE="1" if case == "raced" else "",
+        TEST_RACE="1" if case == "raced" else "", TEST_REFUSED_UV="1" if case == "refused-uv" else "",
         **({"PATHEXT": ".com;.exe;.bat;.cmd"} if case == "shadowed-lowercase" else {}),
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -3772,6 +3778,7 @@ foreach ($name in $entries.PSObject.Properties.Name) {
         ("directory", "Your user PATH is unchanged because the command directory contains %", False),
         ("unchanged", "Your user PATH is unchanged because uv found the directory text inside another entry", False),
         ("separator", "Your user PATH is unchanged because the command directory contains ;", False),
+        ("refused-uv", "Your user PATH is unchanged because saving the command directory would make ", False),
         ("shadowed", "Your user PATH is unchanged because adding ", False),
         ("shadowed-unknown", "Your user PATH is unchanged because adding ", False),
         ("failed", "Your user PATH could not be updated.", True),
@@ -3808,6 +3815,15 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
     if state == "separator":
         # A directory that contains ; cannot be a PATH entry, so the only step runs siteops by its full path.
         assert lines[1:] == [exact]
+        return
+    if state == "refused-uv":
+        # New terminals would run the uv that this run refused, so siteops runs by its full path.
+        assert lines == [
+            f"Your user PATH is unchanged because saving the command directory would make {tmp_path / 'bin' / 'uv.exe'}, "
+            "which this installation did not run, the uv in new terminals. Inspect or remove that file, then run the "
+            "bootstrap again.",
+            exact,
+        ]
         return
     if state.startswith("shadowed"):
         # Saving the directory would, or could, change which uv runs, so the line says which.

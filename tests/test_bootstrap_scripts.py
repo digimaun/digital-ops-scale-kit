@@ -1888,8 +1888,9 @@ def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
         "Keep: the other uv installation unchanged. Site Ops installs with the pinned uv 0.13.14 copy, and no action "
         "is needed.",
         "Maintenance uv: ", " is not uv 0.13.14 and stays unchanged. No action is needed.",
-        " stays unchanged and never runs, because it is not a plain file that only you or administrators can "
-        "change. No action is needed.",
+        " stays unchanged, and this installation never runs it, because it is not a plain file that only you or "
+        "administrators can change.",
+        ", which this installation did not run, ",
         "The maintenance uv could not be added.", "The pinned uv copy could not be retained.",
         "Add: the pinned uv copy in private storage, and the maintenance uv in the command directory if nothing is "
         "there.",

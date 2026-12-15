@@ -113,6 +113,11 @@ path_steps() {
     stage "The command directory contains :, which separates PATH entries. To run siteops, use its full path, for example: $(quoted "$bin/siteops") --version"
     return 0
   fi
+  # A maintenance uv that this run refused to run would become the uv that shells with the directory run.
+  if [[ -n "${refused_uv:-}" ]]; then
+    stage "Adding the command directory to PATH would make $bin/uv, which this installation did not run, the uv in that shell. Inspect or remove that file before you add the directory. To run siteops, use its full path, for example: $(quoted "$bin/siteops") --version"
+    return 0
+  fi
   IFS=: read -r -a entries <<< "$user_path"
   for entry in "${entries[@]}"; do
     [[ "$entry" != "$bin" ]] || return 0
@@ -376,7 +381,9 @@ expose_uv() {
   if [[ -e "$maintenance" || -L "$maintenance" ]]; then
     # Either way the installation uses the pinned uv copy, so neither notice asks for anything.
     if ! admit_file "$maintenance"; then
-      stage "Maintenance uv: $maintenance stays unchanged and never runs, because it is not a plain file that only you or administrators can change. No action is needed."
+      # Shells would run it from the command directory on PATH, so path_steps offers no PATH change.
+      refused_uv=1
+      stage "Maintenance uv: $maintenance stays unchanged, and this installation never runs it, because it is not a plain file that only you or administrators can change."
     elif ! pinned_uv "$maintenance"; then
       stage "Maintenance uv: $maintenance is not uv 0.13.14 and stays unchanged. No action is needed."
     fi

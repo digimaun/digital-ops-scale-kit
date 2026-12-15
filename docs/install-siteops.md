@@ -438,9 +438,11 @@ installation. When no uv is on `PATH`, both scripts also place a copy of it,
 the maintenance uv, in uv's command directory beside `siteops`, for later
 `uv tool uninstall siteops`. When another file is already there, they leave
 it as it is without running it, print `Maintenance uv: <path> is not uv
-0.13.14 and stays unchanged.`, or `stays unchanged and never runs` when it is
-not a plain file that only you or administrators can change, and install
-with the pinned uv copy. Neither needs any action. Both
+0.13.14 and stays unchanged.`, or `this installation never runs it` when it
+is not a plain file that only you or administrators can change, and install
+with the pinned uv copy. In that second case they also leave the command
+directory off `PATH`, which would make that file the `uv` in new terminals,
+and print the full `siteops` path to use instead. Both
 scripts provision Python without command aliases, and the Windows
 bootstrap adds no Python registry entries. Explicit
 `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR` and `UV_PYTHON_INSTALL_DIR` are honored

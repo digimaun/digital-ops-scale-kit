@@ -288,8 +288,10 @@ Fix: Show the message to the user. For `existingKeyVaultResourceId` or
 `keyVaultResourceId`, the user sets the Key Vault's full resource ID, in the
 form the message gives. For a Secret Provider Class ID, the user follows the
 message: declare the Site's secrets, or set `preserveExistingSpcObjects` to
-`false`. A custom location or Arc cluster ID comes from Azure, so the user
-inspects the instance in Azure. Do not change the IDs yourself.
+`false`. The instance names its custom location, and the custom location
+names its Arc cluster, so the user inspects the instance in Azure for a
+malformed custom location ID, and its custom location for a malformed Arc
+cluster ID. Do not change the IDs yourself.
 
 ### "names the Key Vault ... and keyVaultName is"
 

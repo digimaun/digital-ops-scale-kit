@@ -714,13 +714,35 @@ extensions. See the
 ### "supports AIO 1.2 and later" or "Microsoft's supported upgrade list for AIO release"
 
 **Cause**: The installed AIO version cannot upgrade to the target: it is
-older than AIO 1.2, the target's supported upgrade list does not include it,
-or the change is a downgrade or a switch between preview and GA.
-`aio-upgrade` stopped before any change.
+older than AIO 1.2, or the target's supported upgrade list does not include
+it. `aio-upgrade` stopped before any change.
 
-**Solution**: Upgrade an instance on AIO 1.1 with the AIO CLI, as the
-message says, then run `aio-upgrade`. Otherwise upgrade to the AIO release
-that the message names first. See
+**Solution**: Follow the action that ends the message:
+
+- `Upgrade it to AIO release <release> (<version>) with AIO CLI <version>`:
+  upgrade the instance on AIO 1.1 with that AIO CLI version and
+  `az iot ops upgrade`, then run `aio-upgrade`.
+- `Upgrade to AIO release <release> first`: run `aio-upgrade` to that AIO
+  release first, then to the target that you chose.
+- `Choose a path at https://aka.ms/aio-versions`: no AIO release in this
+  content upgrades the installed version. Choose a supported path there,
+  then run `aio-upgrade` once the instance runs a version that the target
+  lists.
+
+See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "Switching between preview and GA" or "does not support a downgrade"
+
+**Cause**: The target is older than the installed AIO version, or one of
+them is a preview version and the other a GA version. Azure IoT Operations
+supports neither change as an upgrade, so `aio-upgrade` stopped before any
+change.
+
+**Solution**: Choose a target that the installed version can upgrade to. To
+move to that version anyway, uninstall Azure IoT Operations, then install
+the version with `aio-install`. A reinstall replaces the instance, so plan
+it with the instance's owner. See
 [choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
 
 ### "is outside the Site's subscription and resource group"
@@ -733,17 +755,28 @@ before reading it.
 `az iot ops`, or your own templates. See
 [instance resources in the Site's resource group](migrating.md#instance-resources-in-the-sites-resource-group).
 
-### "When aio-upgrade read the instance again" or "deploy-release-resources would write through"
+### "When aio-upgrade read the instance again"
 
 **Cause**: `aio-upgrade` writes only through the custom location that its
 check verified. Read again at the target AIO release's API version, the
-instance named another one, or a parameter file of `deploy-release-resources`
-sets another `customLocationId`.
+instance named another custom location, or none, so `aio-upgrade` stopped
+before any change.
 
-**Solution**: For the first message, run `aio-upgrade` again, and inspect
-the instance's custom location in Azure if it stops there again. For the
-second, remove any custom `customLocationId` override from your own
-parameter files, then run `aio-upgrade` again. See
+**Solution**: Run `aio-upgrade` again. If it stops here again, the two reads
+still name different custom locations, so inspect the instance's custom
+location in Azure. See
+[other changes in v1.0.0b8](migrating.md#other-changes-in-v100b8).
+
+### "deploy-release-resources would write through" or "has no custom location to write through"
+
+**Cause**: A parameter file of `deploy-release-resources` sets another
+`customLocationId` than the one that the check verified, or an empty one.
+The step stopped before it wrote any release resource, and earlier steps
+may have updated the AIO extensions.
+
+**Solution**: Remove any custom `customLocationId` override from your own
+parameter files, so the step uses the custom location that
+`check-upgrade-path` checked, then run `aio-upgrade` again. See
 [other changes in v1.0.0b8](migrating.md#other-changes-in-v100b8).
 
 ### "does not have the form" or "is not a Key Vault resource ID"
@@ -755,9 +788,32 @@ read or wrote through it.
 **Solution**: Set `existingKeyVaultResourceId` or `keyVaultResourceId` to the
 Key Vault's full resource ID, in the form that the message gives, and
 `keyVaultName` to the same vault. For a Secret Provider Class ID, follow the
-message. A custom location or Arc cluster ID comes from Azure, so inspect the
-instance there. See
+message. The instance names its custom location, and the custom location
+names its Arc cluster, so inspect the instance in Azure for a malformed
+custom location ID, and its custom location for a malformed Arc cluster ID.
+See
 [bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault).
+
+### "names the Key Vault ... and keyVaultName is"
+
+**Cause**: The `keyVaultResourceId` and `keyVaultName` of `sync-secrets`
+name different Key Vaults. Site Ops stopped before it wrote any secret to a
+Key Vault.
+
+**Solution**: Set both to the same Key Vault, normally the
+`keyVaultResourceId` and `keyVaultName` outputs of Secret Sync enablement,
+as the Secret Sync sample chains them. See
+[syncing secrets to the cluster](secret-sync.md#syncing-secrets-to-the-cluster).
+
+### "Secret Sync needs"
+
+**Cause**: The Arc cluster lacks a Secret Sync prerequisite: the OIDC
+issuer, workload identity, or an HTTPS issuer URL. Site Ops stopped before
+any Secret Sync write.
+
+**Solution**: Prepare the cluster as the message says, then run Secret Sync
+again. See
+[Secret Sync needs the OIDC issuer or workload identity](secret-sync.md#secret-sync-needs-the-oidc-issuer-or-workload-identity).
 
 ## Azure Pipelines templates
 

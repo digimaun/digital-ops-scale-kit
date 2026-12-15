@@ -138,9 +138,11 @@ def test_a_qualified_fragment_leaves_the_next_fragment_whole():
 # The searchable text of each refusal that the AIO content checks raise before they write.
 PREFLIGHT_REFUSALS = (
     "Arc cluster '...' reports", "The AIO extension '...' reports", "supports AIO 1.2 and later",
-    "Microsoft's supported upgrade list for AIO release", "is outside the Site's subscription and resource group",
+    "Microsoft's supported upgrade list for AIO release", "Switching between preview and GA",
+    "does not support a downgrade", "is outside the Site's subscription and resource group",
     "When aio-upgrade read the instance again", "deploy-release-resources would write through",
-    "does not have the form", "is not a Key Vault resource ID",
+    "has no custom location to write through", "does not have the form", "is not a Key Vault resource ID",
+    "and keyVaultName is", "Secret Sync needs",
 )
 
 
@@ -149,7 +151,7 @@ def test_the_troubleshooting_guide_explains_each_preflight_refusal():
     has an entry for each refusal, and each entry links to the guide that owns it."""
     guide = (DOCS / "troubleshooting.md").read_text(encoding="utf-8").replace("\r\n", "\n")
     section = guide.split("\n## Preflight check refusals\n", 1)[1].split("\n## ", 1)[0]
-    entries = re.findall(r"^### (.+)\n(.*?)(?=^### |\Z)", section, re.MULTILINE | re.DOTALL)
+    entries = re.findall(r"^### ([^\n]+)\n(.*?)(?=^### |\Z)", section, re.MULTILINE | re.DOTALL)
     for refusal in PREFLIGHT_REFUSALS:
         (body,) = [body for heading, body in entries if refusal in heading]
         assert re.search(r"\]\((?:migrating\.md|secret-sync\.md|\.\./workspaces/)[^)]*#", body), refusal
@@ -168,6 +170,26 @@ def test_a_missing_extension_state_is_unknown_in_the_troubleshooting_guide():
     assert ("With no provisioning state, the extension's state is unknown, so inspect it in Azure before you run "
             "`aio-upgrade` again.") in entry
     assert "runs no change" not in entry
+
+
+def test_each_upgrade_path_refusal_has_its_own_action():
+    """The path check names an intermediate release, finds no listed path, or refuses a change that needs a
+    reinstall. Each needs another action, so the guide does not send every reader to an intermediate release."""
+    path = _preflight_entry("\"supports AIO 1.2 and later\" or \"Microsoft's supported upgrade list for AIO release\"")
+    assert ("`Upgrade to AIO release <release> first`: run `aio-upgrade` to that AIO release first, then to the "
+            "target that you chose.") in path
+    assert ("`Choose a path at https://aka.ms/aio-versions`: no AIO release in this content upgrades the installed "
+            "version.") in path
+    assert "Otherwise upgrade to the AIO release that the message names first" not in path
+    reinstall = _preflight_entry('"Switching between preview and GA" or "does not support a downgrade"')
+    assert "uninstall Azure IoT Operations, then install the version with `aio-install`" in reinstall
+
+
+def test_a_malformed_cluster_id_leads_to_the_custom_location_that_names_it():
+    entry = _preflight_entry('"does not have the form" or "is not a Key Vault resource ID"')
+    assert ("inspect the instance in Azure for a malformed custom location ID, and its custom location for a "
+            "malformed Arc cluster ID") in entry
+    assert "comes from Azure" not in entry
 
 
 @pytest.mark.parametrize("code", ["provider.template-invalid", "provider.other", "provider.check-refused"])

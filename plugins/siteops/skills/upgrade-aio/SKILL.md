@@ -242,12 +242,20 @@ identity but changes nothing. The plan's Site name is the cluster's name in
 lowercase. When you found the instance from a cluster, check that this is
 the cluster the user named, and stop if it is not.
 
+The upgrade stops before any change unless the Arc cluster reports
+connectivity status `Connected` and provisioning state `Succeeded`, and
+while the AIO extension reports a change in progress. It reads the
+extension once, before any change, so it cannot see a change that another
+tool starts later.
+
 Continue only when the plan prints `Executable: yes`. Summarize the plan
 with one line for each Site (name, resource group, region, current and
-target AIO release), then the plan's Operations line. End your reply with
-this line, in plain text: "Reply deploy to run this plan." Do not ask
-through a question tool or form. Then end your turn. Do not upgrade in this
-turn.
+target AIO release), then the plan's Operations line. Tell the user that
+nobody should change the cluster's extensions, for example with
+`az iot ops upgrade` or the Azure portal, until the upgrade finishes. End
+your reply with this line, in plain text: "Reply deploy to run this plan."
+Do not ask through a question tool or form. Then end your turn. Do not
+upgrade in this turn.
 
 ## 5. Upgrade after confirmation
 

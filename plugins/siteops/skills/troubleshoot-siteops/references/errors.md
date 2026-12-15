@@ -345,22 +345,38 @@ Cause: The Arc cluster does not report connectivity status `Connected` and
 provisioning state `Succeeded`, so the AIO installation or `aio-upgrade`
 stopped before any AIO write. The message names the state.
 
-Fix: Show the message to the user and follow its remedy. Prepare the plan
-again once the cluster shows `Connected` and `Succeeded`. An `Expired`
-cluster needs its owner to connect it to Azure Arc again, which deletes the
-cluster's Arc extensions. Tell the user before anyone reconnects it. After
-an `aio-upgrade` refusal, AIO is one of those extensions, so the instance
-then needs a new installation with `aio-install`, not another upgrade. Never
-reconnect the cluster yourself.
+Fix: Show the message to the user and follow its remedy. This read only
+command shows both states:
+
+```text
+az connectedk8s show --name <cluster> --resource-group <resource-group> --subscription <subscription-ID> --query "[connectivityStatus, provisioningState]"
+```
+
+Prepare the plan again once the cluster shows `Connected` and `Succeeded`.
+An `Expired` cluster needs its owner to connect it to Azure Arc again,
+which deletes the cluster's Arc extensions. Tell the user before anyone
+reconnects it. After an `aio-upgrade` refusal, AIO is one of those
+extensions, so the instance then needs a new installation with
+`aio-install`, not another upgrade. Never reconnect the cluster yourself.
 
 ### "The AIO extension '...' reports"
 
 Cause: `aio-upgrade` found the AIO extension in the middle of a change, or
 without a provisioning state, and stopped before any change.
 
-Fix: Show the message to the user. Wait until the extension's change
-finishes, then prepare the upgrade plan again. Never retry while the change
-runs.
+Fix: Show the message to the user. This read only command shows the state
+of the extension that the message names:
+
+```text
+az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> --resource-group <resource-group> --subscription <subscription-ID> --name <extension> --query provisioningState
+```
+
+- When it reports a change in progress, such as `Updating`, wait until the
+  change finishes, then prepare the upgrade plan again. Never retry while
+  the change runs.
+- When it reports no provisioning state, no change is running, so waiting
+  does not help. Ask the user to inspect the extension in the Azure portal
+  with its owner, and prepare the plan again only once it reports a state.
 
 ### A kubectl step fails with "is forbidden"
 

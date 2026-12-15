@@ -1438,6 +1438,11 @@ class TestSettle:
             result = _snapshot(templates, "settle-unnamed-updating", CHECK, parameters)
             assert result.returncode != 0 and _unsettled(state) in result.stderr, result.stderr
 
+    def test_the_migration_entry_asks_for_one_writer_during_the_upgrade(self):
+        guide = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").split())
+        assert ("The check reads the extension once, before any change, so make no other change to the cluster's "
+                "extensions") in guide
+
     def test_the_guide_says_the_check_reads_the_extension_once(self, workspace):
         """The check and the extension update decide on one read of the extension. The operation guide says
         that a change starting after that read goes unseen, and asks for no other writer until the upgrade

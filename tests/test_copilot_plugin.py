@@ -352,6 +352,27 @@ def test_upgrade_skill_offers_its_saved_site_route_only_for_the_release_it_was_c
     assert not [name for name in names if name.endswith("inputs.yaml")]
 
 
+def test_upgrade_skill_states_the_cluster_readiness_and_one_writer_before_the_upgrade():
+    """The upgrade reads the Arc cluster and the AIO extension once, before any change, so the skill states
+    what it requires and asks the user for no other writer before the user agrees to the plan."""
+    skill = " ".join(UPGRADE_SKILL.read_text(encoding="utf-8").replace("`", "").split())
+    plan = skill.split("## 4. Prepare and show the plan", 1)[1].split("## 5.", 1)[0]
+    assert ("unless the Arc cluster reports connectivity status Connected and provisioning state Succeeded"
+            in plan)
+    assert "nobody should change the cluster's extensions" in plan.split("Executable: yes", 1)[1]
+
+
+def test_the_error_reference_reads_the_cluster_and_extension_states_without_changing_them():
+    errors = (PLUGIN / "skills" / "troubleshoot-siteops" / "references" / "errors.md").read_text(encoding="utf-8")
+    assert ('az connectedk8s show --name <cluster> --resource-group <resource-group> --subscription '
+            '<subscription-ID> --query "[connectivityStatus, provisioningState]"') in errors
+    assert ("az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> --resource-group "
+            "<resource-group> --subscription <subscription-ID> --name <extension> --query provisioningState") in errors
+    entry = " ".join(errors.split("### \"The AIO extension '...' reports\"", 1)[1].split("\n### ", 1)[0].split())
+    # With no provisioning state, no change runs, so waiting for one does not help.
+    assert "When it reports no provisioning state, no change is running, so waiting does not help." in entry
+
+
 def test_upgrade_skill_states_the_typed_route_scope_and_cluster_check():
     skill = " ".join(UPGRADE_SKILL.read_text(encoding="utf-8").split())
     readme = " ".join((ROOT / "workspaces" / "iot-operations" / "manifests" / "aio-upgrade" / "README.md")

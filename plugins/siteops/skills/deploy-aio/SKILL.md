@@ -100,8 +100,9 @@ roles, as
 shows. With v1.0.0b7, also say that its `aio-install` assigns Contributor
 to the AIO extension on the schema registry instead of Azure Device
 Registry Administrator, so the condition allows Contributor's ID in its
-place, and that it has no skip. Site Ops does not check these roles before
-the deployment starts.
+place, and that it can skip only the Key Vault grants, with
+`skipRoleAssignments`. Site Ops does not check these roles before the
+deployment starts.
 
 ## 3. Choose an approved source and release
 
@@ -283,24 +284,39 @@ operation counts from the plan output. For `aio-install`, the AIO release is
 the `aioRelease` input or its default from step 3, and Secret Sync is
 enabled when the plan marks the `secretsync` step with `+`. For
 `secretsync`, AIO keeps the release it already runs, so report it as
-unchanged. Role assignments are skipped when the Site's
-`Settings changed from their defaults:` lines set a skip, such as
-`parameters.skipAllRoleAssignments: true`. List those lines under
-`Settings changed`, and each `Warning:` line under the plan's
-`Diagnostics:` under `Warnings`. Leave out a line that would say `none`.
+unchanged. List the lines under the Site's
+`Settings changed from their defaults:` under `Settings changed`, and every
+warning under the plan's `Diagnostics:` under `Warnings`, including one that
+starts `Warning (N Sites):` and any lines that continue it. Leave out a line
+that would say `none`.
+
+Each role grant belongs to one step, and a skip leaves out only its own
+grants. Report each grant whose step the plan marks with `+` as written, or
+as skipped when one of its settings is `true` under
+`Settings changed from their defaults:`:
+
+| Step | Grant | Settings that skip it |
+|---|---|---|
+| `schema-registry` | Storage Blob Data Contributor, to the schema registry on its storage container | `skipStorageRoleAssignments`, `skipAllRoleAssignments` |
+| `schema-registry-role` | Azure Device Registry Administrator, to the AIO extension on the schema registry | `skipSchemaRegistryRoleAssignments`, `skipAllRoleAssignments` |
+| `secretsync` | Key Vault Secrets User and Key Vault Reader, to the Secret Sync managed identity on the Key Vault | `skipKeyVaultRoleAssignments`, `skipAllRoleAssignments` |
 
 ```text
 Source: <source> @ <release>
 Site: <Site name> in resource group <resource group>, region <region>
 AIO release: <the release to install, or unchanged>    Secret Sync: <enabled or disabled>
-Role assignments: <created by the deployment, or skipped (<setting>), an administrator grants them after deployment>
+Role assignments: <each grant above that runs, as written or skipped (<setting>)>
 Settings changed: <each line under Settings changed from their defaults>
-Warnings: <each Warning line under Diagnostics>
+Warnings: <each warning under Diagnostics>
 Operations: <the Operations line from the plan>
 ```
 
-With a skip, the plan still marks the `schema-registry-role` step with `+`.
-That step then writes no role assignment, so do not report it as one.
+The plan marks a step with `+` when it runs, not when it writes a role
+assignment. `schema-registry-role` still shows `+` when its grant is
+skipped, and then writes no role assignment. A storage or Key Vault skip
+does not skip it, so it still writes Azure Device Registry Administrator.
+When any grant is skipped, add that an administrator checks and supplies the
+skipped grants after the deployment.
 
 End your reply with this line, in plain text:
 "Reply deploy to run this plan."
@@ -337,17 +353,18 @@ confirmation.
 Summarize the result line and any failed operation. A successful result
 means the deployment operations completed, not that AIO is healthy.
 
-When the confirmed plan skipped role assignments, the roles are not granted
-yet, and AIO health, schema writes and Secret Sync need them. Before any
-health check, tell the user which roles an administrator must grant, by the
-skip: every role that the deployment would have written for
-`skipAllRoleAssignments`, or the grants that each other skip names. Point
-them to
+When the confirmed plan skipped a grant, Site Ops did not write it, and AIO
+health, schema writes and Secret Sync need it. A skip also leaves an
+existing grant in place, so the role may already be granted. Before any
+health check, tell the user which grants were skipped, from the plan
+summary, and that an administrator checks each one at its scope and grants
+whichever is missing. For the Key Vault, that means both Key Vault Secrets
+User and Key Vault Reader. Point them to
 [deploy without role assignment rights](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#deploy-without-role-assignment-rights),
-which lists each role with the commands that find its principal and scope.
-A new grant can take several minutes to take effect. Do not assign the roles
-yourself. Offer the health check after the user says the grants are in
-place.
+which lists each role with the commands that find its principal and scope
+and confirm the grants. A new grant can take several minutes to take effect.
+Do not assign the roles yourself. Offer the health check after the user says
+the grants are in place.
 
 Offer the AIO health check, which needs a kubeconfig context for the
 cluster:

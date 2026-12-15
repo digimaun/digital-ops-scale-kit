@@ -112,11 +112,19 @@ Site 'plant-a' has unknown top-level key(s): `requiredFeatures`.
 Use a supported field in the correct container. Put operator metadata in labels or properties.
 ```
 
-A Site that lists `requiredFeatures` needs the v1.0.0b8 engine. v1.0.0b7
-refuses it with the messages above, or with `has unknown spec key(s)` for a
-Site in the `metadata` and `spec` shape. The advice about operator metadata
-does not apply. Keep the field and use the v1.0.0b8 engine and content. To
-return to v1.0.0b7, remove the field and the settings that need it.
+A Site lists a feature in `requiredFeatures` so that content or an engine
+that cannot honor the Site's settings refuses the Site instead of ignoring
+them. v1.0.0b7 has no role skips, so its refusal is what keeps it from
+creating the role assignments that a v1.0.0b8 Site skips. The v1.0.0b7 engine
+refuses such a Site with the messages above, or with `has unknown spec key(s)`
+for a Site in the `metadata` and `spec` shape. With redacted output, as in a
+pipeline, it reports only
+[`content.unknown-field`](diagnostics.md#contentunknown-field). The v1.0.0b8
+engine with v1.0.0b7 content refuses it with
+`which the selected content does not provide`. The advice about operator
+metadata does not apply. Keep the field and use the v1.0.0b8 engine and
+content. To return to v1.0.0b7, remove a feature only together with the
+settings that need it.
 
 ### Unknown step fields and types
 
@@ -149,7 +157,9 @@ Site 'plant-a' sets parameters.skipKeyVaultRoleAssignments, which needs aio.role
 Set skipKeyVaultRoleAssignments or skipRoleAssignments, not both with different values.
 ```
 
-Deprecated, with the old name still working: `skipRoleAssignments` is now
+The new name says which grants the setting skips, the Key Vault's, apart
+from `skipAllRoleAssignments`, which skips every grant. Deprecated, with the
+old name still working: `skipRoleAssignments` is now
 `skipKeyVaultRoleAssignments`. A Site that sets the old name keeps its
 meaning, and each selected Site warns once on `validate`, `plan` and
 `deploy` with
@@ -160,7 +170,9 @@ Rename it in the file that the warning names. When the value is `true`, also
 add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`, or
 validation refuses the Site with
 [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared),
-the second message above. A file that sets both names is refused with
+the second message above. With the feature, v1.0.0b7 refuses the Site, so
+keep the old name while any pipeline still uses v1.0.0b7. A file that sets
+both names is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict). If
 both names reach the template with different values, such as one from a step
 parameter file, the deployment fails with the third message. Keep one name.
@@ -470,7 +482,7 @@ These need action only in uncommon cases.
   already did, followed by
   `Otherwise, put operator metadata in labels or properties.` The code stays
   `content.unknown-field`. Match the code rather than the text.
-- `Warning (3 Sites):`: a plain `plan`, and the plan that `deploy` asks you to
+- `Warning (<N> Sites):`: a plain `plan`, and the plan that `deploy` asks you to
   confirm, now list the warnings logged while the plan is prepared under
   `Diagnostics:`, rather than on stderr. A warning that several Sites share
   is shown once, with the number of Sites. With `--output json` or output
@@ -1125,7 +1137,7 @@ Find text from the message in the first column, then follow the link.
 
 | Message contains | Release | See |
 |---|---|---|
-| `This package requires unsupported Site Ops features.`, `has unknown top-level key(s)` or `has unknown spec key(s)` naming `requiredFeatures`, or `type must be string, boolean or azureResourceId` | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
+| `This package requires unsupported Site Ops features.`, `has unknown top-level key(s)` or `has unknown spec key(s)` naming `requiredFeatures`, `type must be string, boolean or azureResourceId`, `which the selected content does not provide`, or `content.unknown-field` from a v1.0.0b7 pipeline | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
 | `has unknown step`, `has unsupported type` or `to text, one of:` | v1.0.0b8 | [Unknown step fields and types](#unknown-step-fields-and-types) |
 | `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [Schema registry role](#schema-registry-role) |
 | `renamed parameters.skipKeyVaultRoleAssignments`, `which needs aio.role-assignment-control/v1` or `Set skipKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Key Vault role skip](#key-vault-role-skip) |
@@ -1135,7 +1147,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `contains itself`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.` or `Warning (3 Sites):` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `contains itself`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.` or `Warning (<N> Sites):` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |
 | `Azure CLI 2.70.0 or newer is required` or `A required local tool is unavailable` | v1.0.0b7 | [Azure CLI and local tools](#azure-cli-and-local-tools) |
 | `Noninteractive deployment requires --yes` | v1.0.0b7 | [Deployment confirmation](#deployment-confirmation) |

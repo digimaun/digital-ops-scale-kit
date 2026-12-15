@@ -268,8 +268,8 @@ role skip set to `true` needs `aio.role-assignment-control/v1`.
 
 Fix: Add the feature to the Site's `requiredFeatures`, in any file of the
 Site, such as the one that sets the setting. A Site saved with
-`siteops inputs` and `--save-site`, or deployed with the typed `--input`,
-lists it already.
+`siteops inputs <manifest> --save-site FILE`, or deployed with the typed
+`--input`, lists it already.
 
 ### "which the selected content does not provide", "which this Site Ops engine does not provide" or content.site-feature-unsupported
 

@@ -243,8 +243,8 @@ def _setup_section() -> str:
 
 
 def test_the_setup_guide_lists_exactly_the_roles_the_content_assigns(templates):
-    """The guide's table and both role lists of its condition name the roles that the core templates assign
-    with no skip set, and its sample paragraph names the role the OPC UA sample assigns."""
+    """The guide's table names the roles that the core templates and the OPC UA sample assign with no skip
+    set, the sample's row by the sample, and both role lists of its example condition name the core roles."""
     core = {
         *_roles(templates, "guide-storage", "templates/deps/schema-registry.bicep",
                 {"schemaRegistryName": "plant-registry"}),
@@ -256,13 +256,13 @@ def test_the_setup_guide_lists_exactly_the_roles_the_content_assigns(templates):
         "clusterName": "arc", "customLocationName": "cl", "aioInstanceName": "aio", "adrNamespaceName": "ns",
     }))
     section = _setup_section()
-    table = set(re.findall(r"^\| [^|]+ \| `([0-9a-f-]{36})` \|", section, re.MULTILINE))
-    assert table == core == {STORAGE, ADMINISTRATOR, SECRETS_USER, READER}
+    rows = re.findall(r"^\| [^|]+ \| `([0-9a-f-]{36})` \| ([^|]+) \|", section, re.MULTILINE)
+    assert {role for role, _ in rows} == core | sample
+    assert {role for role, writer in rows if writer.startswith("The OPC UA solution sample")} == sample
+    assert core == {STORAGE, ADMINISTRATOR, SECRETS_USER, READER} and sample == {DATA_SENDER}
     conditions = re.findall(r"GuidEquals \{([^}]*)\}", section)
     assert len(conditions) == 2
-    assert all({item.strip() for item in condition.split(",")} == table for condition in conditions)
-    paragraph = next(line for line in section.splitlines() if line.startswith("The OPC UA solution sample"))
-    assert set(GUID.findall(paragraph)) == sample == {DATA_SENDER}
+    assert all({item.strip() for item in condition.split(",")} == core for condition in conditions)
 
 
 def _project(tmp_path: Path, site: dict, fleet: dict | None = None) -> Path:

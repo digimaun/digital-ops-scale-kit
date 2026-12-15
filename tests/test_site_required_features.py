@@ -251,7 +251,11 @@ def test_the_migration_guide_records_the_new_site_guidance():
     first, second = ("A field that a newer Site Ops engine added needs that engine.",
                      "Otherwise, put operator metadata in labels or properties.")
     assert first in addendum and second in addendum
-    assert f"`{first}`" in changes and f"`{second}`" in changes and "`content-interface/v1`" in changes
+    assert f"`{first}`" in changes and f"`{second}`" in changes
+    assert "(workspace-packages.md#build-workspaces-declared-by-a-release)" in changes
+    packages = (Path(__file__).parents[1] / "docs" / "workspace-packages.md").read_text(encoding="utf-8")
+    release = packages.split("\n## Build workspaces declared by a release\n", 1)[1].split("\n## ", 1)[0]
+    assert "`content-interface/v1` when the workspace has a content interface" in " ".join(release.split())
 
 
 def _cli(monkeypatch, *arguments) -> int:

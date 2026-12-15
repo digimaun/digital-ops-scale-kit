@@ -21,7 +21,7 @@ The enablement template (`enable-secretsync.bicep`) creates:
 
 - Existing Azure IoT Operations instance
 - Connected cluster with **OIDC issuer** and **workload identity** enabled
-- Contributor on the deployment resource group, plus permission to create role assignments at the Key Vault scope, such as Role Based Access Control Administrator with the condition in [CI/CD setup](ci-cd-setup.md#3-assign-azure-roles). A vault in another resource group also needs Contributor on that resource group, because the role assignments deploy there. Set `skipRoleAssignments: true` only when the Secret Sync managed identity already has the required Key Vault roles.
+- Contributor on the deployment resource group, plus permission to create role assignments at the Key Vault scope, such as Role Based Access Control Administrator with the condition in [CI/CD setup](ci-cd-setup.md#3-assign-azure-roles). A vault in another resource group or subscription also needs Contributor on that resource group, because the role assignments deploy there, and `sync-secrets` deploys there too when a secret sets `createInKv: true`. Set `skipRoleAssignments: true` only when the Secret Sync managed identity already has the required Key Vault roles.
 
 ## How it works
 
@@ -180,12 +180,12 @@ The guided `existingVault` input reads a vault in the Site's subscription. For a
 
 Secret Sync enablement grants Key Vault roles only to its managed identity, which reads the secrets for the cluster. To add, view or select the vault's secrets yourself, for example in the [operations experience](https://iotoperations.azure.com) or the Azure portal, assign your own account a Key Vault data role at the vault scope. Adding secrets needs `Key Vault Secrets Officer`, as the [AIO secrets guidance](https://learn.microsoft.com/azure/iot-operations/secure-iot-ops/howto-manage-secrets#configure-azure-key-vault-permissions) describes. `Key Vault Secrets User` is enough to read secret values.
 
-Find the vault through the instance's default Secret Provider Class. Replace the instance resource ID and its subscription ID:
+Find the vault through the instance's default Secret Provider Class. Replace the instance resource ID, and the ID of the subscription that holds the vault. That is the instance's subscription, unless `existingKeyVaultResourceId` names a vault in another one:
 
 ```bash
 spc=$(az resource show --ids "<AIO-instance-resource-ID>" --query properties.defaultSecretProviderClassRef.resourceId --output tsv)
 vault=$(az resource show --ids "$spc" --query properties.keyvaultName --output tsv)
-vault_id=$(az keyvault show --name "$vault" --subscription "<subscription-ID>" --query id --output tsv)
+vault_id=$(az keyvault show --name "$vault" --subscription "<vault-subscription-ID>" --query id --output tsv)
 ```
 
 Then assign the role to the account signed in to Azure CLI:

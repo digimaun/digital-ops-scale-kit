@@ -184,9 +184,12 @@ siteops deploy aio-install --source "official@<release>" --input "cluster=<Arc-c
 
 You may supply an optional `existingVault` resource ID when
 enabled. It must be in the same subscription as the Site but may be in
-a different resource group. Omit it to create a new vault. A successful
-resource read establishes those reported settings at that moment, not
-cluster readiness, federation success or secret materialization.
+a different resource group. For a vault in another subscription, set
+`parameters.existingKeyVaultResourceId` on a configured Site instead, as
+[bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault)
+shows. Omit it to create a new vault. A successful resource read
+establishes those reported settings at that moment, not cluster
+readiness, federation success or secret materialization.
 
 Enablement grants vault roles only to the Secret Sync managed identity. To
 add or view the vault's secrets yourself, for example in the operations
@@ -303,9 +306,12 @@ The default Site name comes from the associated cluster, matching the
 basic AIO resource route. Supply `siteName` to retain an earlier explicit
 name. Optional `environment` and `country` values label enablement resources.
 Add `existingVault` to use your existing Key Vault, including one in another
-resource group of the same subscription. Otherwise enablement uses its
-default vault. Review that choice before updating an existing Secret Sync
-configuration.
+resource group of the same subscription. For a vault in another
+subscription, set `parameters.existingKeyVaultResourceId` on a configured
+Site, as
+[bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault)
+shows. Otherwise enablement uses its default vault. Review that choice
+before updating an existing Secret Sync configuration.
 
 The existing content forwards instance settings and preserves the bound
 Secret Provider Class object list when no secrets are declared. Enablement

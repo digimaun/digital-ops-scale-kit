@@ -313,6 +313,32 @@ class TestEnablementVault:
         assert len(roles) == 2 and all(f"'{vault['id']}'" in role["id"] for role in roles), roles
 
 
+# Each guide that states the permissions for an existing vault covers a vault in another subscription.
+VAULT_PERMISSION_GUIDES = (
+    "docs/secret-sync.md", "docs/ci-cd-setup.md", "workspaces/iot-operations/manifests/aio-install/README.md",
+    "workspaces/iot-operations/manifests/secretsync/README.md", "plugins/siteops/skills/deploy-aio/SKILL.md",
+)
+
+
+@pytest.mark.parametrize("guide", VAULT_PERMISSION_GUIDES)
+def test_every_vault_permission_note_covers_another_subscription(guide):
+    text = " ".join((WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").split())
+    assert "another resource group or subscription" in text, guide
+
+
+def test_the_guides_reach_a_vault_in_another_subscription():
+    """A vault in another subscription is reached through its own subscription, and the guided answer that
+    reads only the Site's subscription points to the configured Site's vault ID."""
+    root = WORKSPACE_PATH.parents[1] / "docs"
+    lookup = (root / "secret-sync.md").read_text(encoding="utf-8")
+    assert 'az keyvault show --name "$vault" --subscription "<vault-subscription-ID>"' in lookup
+    for guide in ("secret-sync.md", "ci-cd-setup.md"):
+        text = " ".join((root / guide).read_text(encoding="utf-8").replace("`", "").split())
+        assert "sync-secrets" in text and "createInKv: true" in text, guide
+    guided = " ".join((root / "guided-inputs.md").read_text(encoding="utf-8").split())
+    assert guided.count("set `parameters.existingKeyVaultResourceId` on a configured Site") == 2
+
+
 SPC_TYPE = "Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses"
 # sync-secrets refuses a vault before it writes a secret, and says so.
 SYNC_STOPPED = "before it wrote any secret to a Key Vault."

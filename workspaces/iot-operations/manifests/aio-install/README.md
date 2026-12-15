@@ -20,7 +20,8 @@ deployment scope, and Role Based Access Control Administrator with a
 condition that allows only the roles `aio-install` writes. With
 `enableSecretSync`, it also writes the two Key Vault roles on the vault.
 Delegate those at the vault for an existing vault, which also needs
-permission to deploy in its resource group when that is another one. See
+permission to deploy in its resource group when that is in another
+resource group or subscription. See
 [Assign Azure roles](../../../../docs/ci-cd-setup.md#3-assign-azure-roles)
 and [schema registry role](#schema-registry-role).
 

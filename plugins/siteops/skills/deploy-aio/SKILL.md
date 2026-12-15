@@ -88,7 +88,10 @@ roles the chosen operation writes:
   `secretsync`, writes Key Vault Secrets User and Key Vault Reader on the
   vault. Delegate those two at the cluster's resource group when Secret Sync
   creates the vault, or at the vault for `existingVault`. A vault in another
-  resource group also needs permission to deploy in that resource group.
+  resource group or subscription also needs permission to deploy in that
+  resource group. `existingVault` reads a vault in the Site's subscription,
+  so a vault in another subscription needs
+  `parameters.existingKeyVaultResourceId` on a configured Site.
 
 Mention this once, with a link to
 [Assign Azure roles](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#3-assign-azure-roles),

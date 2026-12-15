@@ -47,7 +47,7 @@ the bootstrap again.
 | Installed bundle | `<data>/bundles/<bundle SHA-256>/` | The extracted bundle, described by `bundle.json` (`siteops.install/v1` `SiteOpsBundle`), with its wheels and `pylock.toml` | An installation succeeds. uv installs Site Ops from it. |
 | Pinned uv copy | `<data>/tools/uv/0.13.14/` | The pinned uv executable. Windows also keeps its archive. | No qualified uv 0.13.14 is on `PATH` |
 | Installation staging | `<data>/install-staging/` | One private directory for each run | A run is interrupted. The next run removes it. |
-| Installation lock | `<data>/install.lock` | An empty file that a running installation holds open, so only one runs at a time for the account | Always. You can delete it when no installation runs. |
+| Installation lock | `<data>/install.lock` | An empty file that a running installation holds open, so only one runs at a time with this data root | Always. You can delete it when no installation runs. |
 
 A `<selection>` is the SHA-256 of the repository, release, source commit,
 source ref and calling workflow, each followed by a NUL byte.

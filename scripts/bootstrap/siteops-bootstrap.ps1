@@ -1513,7 +1513,7 @@ if (-not $Yes) {
 }
 
 Require-PrivateDataRoot $data
-# One installation runs at a time for this account. Windows releases the lock when this process ends,
+# One installation runs at a time for each data root. Windows releases the lock when this process ends,
 # however it ends.
 try {
     $lockPath = Join-Path $data 'install.lock'

@@ -411,7 +411,7 @@ reparse points, before asking for consent and again before using retained
 tools or downloads. It stages
 downloads in `%LOCALAPPDATA%\siteops\install-staging`, never `%TEMP%`, and
 removes each run's directory when it exits. Both scripts run one installation
-at a time for each account, and remove the staging that a stopped run left.
+at a time for each data root, and remove the staging that a stopped run left.
 The Linux script keeps only the `PATH` directories that other users cannot
 change, and runs base tools such as `stat` and `flock` only when their files
 are owned by you or the system and protected from other users. Both scripts use the first

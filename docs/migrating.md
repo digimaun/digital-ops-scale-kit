@@ -365,10 +365,14 @@ These need action only in uncommon cases.
   on `PATH` other than uv 0.13.14, such as the uv 0.12.20 that v1.0.0b7
   used, as it is, and installs with its pinned uv copy. No action is
   needed.
-- `Another Site Ops installation`: so that two runs never change the same
-  installation, one installation runs at a time for each account. Wait for
-  the one that runs to finish, then run the command again. On Linux, a uv
-  that a stopped installation started holds the lock until it ends.
+- `Another Site Ops installation`: so that two runs that share a data root
+  never change the same files, one installation runs at a time for each
+  data root. Wait for the one that runs to finish, then run the command
+  again. On Linux, a uv that a stopped installation started holds the lock
+  until it ends. The lock belongs to the data root, so start installations
+  one at a time when they use different data roots, such as different
+  `XDG_DATA_HOME` values, with the same uv tool storage, such as one
+  `UV_TOOL_DIR`.
 - `which an interrupted earlier installation can leave`: an interrupted run
   no longer leaves half written retained files, and the bootstrap stops at
   retained files that an earlier release left incomplete. Remove the

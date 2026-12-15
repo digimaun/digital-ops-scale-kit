@@ -1696,7 +1696,7 @@ $null = Select-Uv (Join-Path $env:TEST_HOME 'siteops') $download 'ControlledCurl
 def test_native_bundle_store_is_admitted_before_its_leftovers_are_removed(tmp_path):
     # A bundle store that other users can read is refused with its category before the scan reads or removes anything.
     source = SCRIPT.read_text(encoding="utf-8")
-    prefix = "# One installation runs at a time for this account."
+    prefix = "# One installation runs at a time for each data root."
     setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
     cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
     wrapper = tmp_path / "bundles.ps1"
@@ -2477,7 +2477,7 @@ def test_native_installation_makes_its_changes_whatever_the_callers_whatif(tmp_p
     source = SCRIPT.read_text(encoding="utf-8")
     start = "# The caller's preference variables"
     preferences = start + source.split(start, 1)[1].split("# The caller's session changes only", 1)[0]
-    prefix = "# One installation runs at a time for this account."
+    prefix = "# One installation runs at a time for each data root."
     setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
     cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
     wrapper = tmp_path / "changes.ps1"
@@ -3184,7 +3184,7 @@ def _hold_install_lock(data: Path):
 def test_native_staging_is_private_per_run_and_replaces_temporary_storage(tmp_path, shell):
     program = _shell(shell)
     source = SCRIPT.read_text(encoding="utf-8")
-    prefix = "# One installation runs at a time for this account."
+    prefix = "# One installation runs at a time for each data root."
     # The lock and staging setup end where source discovery begins.
     setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
     # The cleanup ends where the installation function does.
@@ -3316,7 +3316,7 @@ def test_native_staging_is_private_per_run_and_replaces_temporary_storage(tmp_pa
 def test_native_a_stopped_installation_releases_the_lock_for_the_next_run(tmp_path, shell):
     program = _shell(shell)
     source = SCRIPT.read_text(encoding="utf-8")
-    prefix = "# One installation runs at a time for this account."
+    prefix = "# One installation runs at a time for each data root."
     setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
     cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
     wrapper = tmp_path / "held.ps1"
@@ -3373,7 +3373,7 @@ def test_native_a_stopped_installation_releases_the_lock_for_the_next_run(tmp_pa
 @pytest.mark.parametrize("kind", ["file-link", "junction"])
 def test_native_install_lock_is_never_a_link(tmp_path, kind):
     source = SCRIPT.read_text(encoding="utf-8")
-    prefix = "# One installation runs at a time for this account."
+    prefix = "# One installation runs at a time for each data root."
     setup = prefix + source.split(prefix, 1)[1].split("    if (-not $commitSupplied) {\n", 1)[0]
     cleanup = "finally {\n" + source.split("\nfinally {\n", 1)[1].split("\n}\n}\n", 1)[0] + "\n}\n"
     wrapper = tmp_path / "linked-lock.ps1"

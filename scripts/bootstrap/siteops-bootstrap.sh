@@ -848,7 +848,7 @@ fi
 
 admit_directory "$data" private || refuse_data_root
 data="$admitted"
-# One installation runs at a time for this account. The lock is a plain file, never a link that would
+# One installation runs at a time for each data root. The lock is a plain file, never a link that would
 # open a file elsewhere.
 lock_installation() {
   [[ ! -L "$data/install.lock" && ( ! -e "$data/install.lock" || -f "$data/install.lock" ) ]] &&

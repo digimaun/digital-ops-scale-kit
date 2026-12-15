@@ -111,6 +111,16 @@ def test_the_migration_guide_quotes_the_refusals_as_the_check_words_them():
     assert quoted == [_readiness(*state) for state in states]
 
 
+def test_the_readiness_entry_names_what_the_check_reads_and_the_extra_operation():
+    """Custom content that passes its own identity reaches the readiness refusal, so the readiness entry
+    names the fields it must carry. The check is also one more operation for each Site."""
+    guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    section = " ".join(guide.split("### Arc cluster readiness\n", 1)[1].split("\n### ", 1)[0].replace("`", "").split())
+    assert ("passes its own identity to check-upgrade-path must include clusterConnectivityStatus and "
+            "clusterProvisioningState") in section
+    assert "runs it as one more operation for each Site" in " ".join(guide.split())
+
+
 @pytest.mark.parametrize("guide", [
     "docs/migrating.md", "plugins/siteops/skills/troubleshoot-siteops/references/errors.md",
     "workspaces/iot-operations/manifests/aio-upgrade/README.md",

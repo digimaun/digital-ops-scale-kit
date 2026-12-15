@@ -135,6 +135,17 @@ def test_a_qualified_fragment_leaves_the_next_fragment_whole():
     ]
 
 
+def test_an_identity_refusal_does_not_lead_to_the_layout_section():
+    """The identity refusals end with the layout that aio-upgrade supports, which names the Site's subscription
+    and resource group. Only an ID outside them leads to the layout section."""
+    guide = (DOCS / "migrating.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    message = ("The custom location /cl does not list the AIO extension /aio among its cluster extensions. aio-upgrade "
+               "supports an instance whose custom location, Arc cluster and AIO extension are in the Site's subscription "
+               "and resource group, with the extension listed by the custom location.")
+    sections = {section for fragments, section in _index_rows(guide, "v1.0.0b8") if any(f in message for f in fragments)}
+    assert "instance-resources-in-the-sites-resource-group" not in sections
+
+
 def test_every_message_the_b8_migration_quotes_leads_from_the_index_to_its_section():
     guide = (DOCS / "migrating.md").read_text(encoding="utf-8").replace("\r\n", "\n")
     rows = _index_rows(guide, "v1.0.0b8")

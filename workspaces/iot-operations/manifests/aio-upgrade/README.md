@@ -127,8 +127,9 @@ az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> 
 ```
 
 A `Failed` or `Canceled` change is settled, so the check decides on it, and
-a target selected explicitly repairs it. The extension update applies the
-same rule to the same extension before it writes.
+running `aio-upgrade` again with the Site's AIO release repairs it. The
+extension update applies the same rule to the same extension before it
+writes.
 
 The check stops for a change that is in progress when it reads the
 extension, not for one that starts later, so until `aio-upgrade` finishes,

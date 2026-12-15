@@ -201,13 +201,11 @@ updated it anyway. Wait for the change to finish, then run
 `aio-upgrade` again. The check reads the extension once, before any change,
 so make no other change to the cluster's extensions, such as with
 `az iot ops upgrade` or the Azure portal, until `aio-upgrade` finishes.
-After a `Failed` or `Canceled` change, select the
-target AIO release explicitly to repair it. When the extension reports no
-provisioning state, inspect it in Azure. Custom content that passes its own
-AIO extension snapshot to `check-upgrade-path` or `update-extensions` must
-include its `provisioningState`. Custom content that passes its own
-`identity` to `check-upgrade-path` must include `clusterConnectivityStatus`
-and `clusterProvisioningState`, as `resolve-aio-extension` outputs them.
+After a `Failed` or `Canceled` change, run `aio-upgrade` again with the
+Site's AIO release to repair it. When the extension reports no provisioning
+state, inspect it in Azure. Custom content that passes its own AIO extension
+snapshot to `check-upgrade-path` or `update-extensions` must include its
+`provisioningState`.
 
 ### Instance resources in the Site's resource group
 
@@ -254,7 +252,10 @@ upgrade. Plan it with the cluster's owner.
 
 The deployment identity reads the cluster, so a custom Azure role needs
 `Microsoft.Kubernetes/connectedClusters/read`, which Reader and Contributor
-include.
+include. Custom content that passes its own `identity` to
+`check-upgrade-path` must include `clusterConnectivityStatus` and
+`clusterProvisioningState`, as `resolve-aio-extension` outputs them.
+Without them, the check reports that the cluster has no connectivity status.
 
 ### Secret Sync prerequisites
 
@@ -469,10 +470,11 @@ These need action only in uncommon cases.
   Set `existingKeyVaultResourceId` or `keyVaultResourceId` to the Key Vault's
   full resource ID, in the form the message gives, and `keyVaultName` to the
   same Key Vault.
-- `Duplicate step name 'check-aio-prerequisites' after include flattening`: the AIO
-  installation partial now checks the Arc cluster at a `check-aio-prerequisites` step
-  before any AIO write. Rename a step of that name in a custom Manifest that
-  includes `_aio-fundamentals.yaml`.
+- `Duplicate step name 'check-aio-prerequisites' after include flattening`:
+  the AIO installation partial now checks the Arc cluster at a
+  `check-aio-prerequisites` step before any AIO write, and runs it as one
+  more operation for each Site. Rename a step of that name in a custom
+  Manifest that includes `_aio-fundamentals.yaml`.
 - `because it wrote more than 64 MiB to`: Site Ops now keeps at most 64 MiB
   from each output stream of an Azure CLI call that submits or follows a
   deployment, polls a wait condition or compiles a template, and stops a
@@ -1152,7 +1154,7 @@ Find text from the message in the first column, then follow the link.
 | `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [Schema registry role](#schema-registry-role) |
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |
 | `Microsoft's supported upgrade list for AIO release`, `The instance runs AIO` or `The AIO extension '` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
-| `in the Site's subscription and resource group` | v1.0.0b8 | [Instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group) |
+| `is outside the Site's subscription and resource group` | v1.0.0b8 | [Instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group) |
 | `Arc cluster '` | v1.0.0b8 | [Arc cluster readiness](#arc-cluster-readiness) |
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |

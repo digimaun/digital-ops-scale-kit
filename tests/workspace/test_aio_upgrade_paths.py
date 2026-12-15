@@ -1438,6 +1438,16 @@ class TestSettle:
             result = _snapshot(templates, "settle-unnamed-updating", CHECK, parameters)
             assert result.returncode != 0 and _unsettled(state) in result.stderr, result.stderr
 
+    @pytest.mark.parametrize("guide", [
+        "docs/migrating.md", "docs/aio-releases.md", "workspaces/iot-operations/manifests/aio-upgrade/README.md",
+    ])
+    def test_every_guide_repairs_a_failed_change_with_the_sites_release(self, guide):
+        """aio-upgrade always has a target, the Site's AIO release, so a repair needs no other setting."""
+        text = " ".join((WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").replace("`", "").split())
+        assert "aio-upgrade again with the Site's AIO release" in text, guide
+        for old in ("release explicitly to repair", "explicit target repairs", "target selected explicitly repairs"):
+            assert old not in text, (guide, old)
+
     def test_the_migration_entry_asks_for_one_writer_during_the_upgrade(self):
         guide = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").split())
         assert ("The check reads the extension once, before any change, so make no other change to the cluster's "

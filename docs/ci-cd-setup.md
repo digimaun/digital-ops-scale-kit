@@ -85,6 +85,8 @@ parameters:
 
 With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs --save-site` then writes the Site with the feature. Content without the skips, such as v1.0.0b7, refuses a Site that lists the feature instead of creating the grants. Validation refuses a Site that sets a skip to `true` without the feature, with [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
 
+The plan confirms the skip under the Site's `Settings changed from their defaults:`, such as `parameters.skipAllRoleAssignments: true`. It still marks the `schema-registry-role` step with `+`, since that step runs, but with `skipAllRoleAssignments` or `skipSchemaRegistryRoleAssignments` its deployment writes no role assignment.
+
 To skip one grant, such as one that already exists under another name, set its own skip instead: `skipStorageRoleAssignments`, `skipSchemaRegistryRoleAssignments` or `skipKeyVaultRoleAssignments`. Each needs the same feature. `skipRoleAssignments`, the earlier name of `skipKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
 
 Installation does not wait for the grants. They are used only when AIO writes schemas and Secret Sync reads secrets, so an administrator grants each role after the deployment and before you add a workload:

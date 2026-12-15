@@ -242,7 +242,8 @@ output names. For a label, rename it in your selectors first, since a selector
 that names the old label stops matching a Site once its file uses the new
 name. When the local output also names a feature, add it to the
 Site's `requiredFeatures`, since the new name with that value needs it. Run
-`validate` locally to see the Site file in the command log on stderr. A file
+`validate` locally, with the options that chose the content and Sites, to see
+the Site file in the command log on stderr. A file
 that sets both names is refused with
 [`content.site-path-conflict`](#contentsite-path-conflict).
 
@@ -262,8 +263,8 @@ once for each Site and key. A top level parameter warns only when a
 deployment step runs for the Site and none of its templates accepts the key.
 A Site whose preparation or template compilation failed is not checked.
 `validate` and `plan --describe` compile no templates and do not check. Run
-`plan` locally to see the Site, the key and the suggested name under the
-plan's `Diagnostics:`.
+`plan` locally, with the options that chose the content and Sites, to see the
+Site, the key and the suggested name under the plan's `Diagnostics:`.
 
 ## warning.cleanup-incomplete
 

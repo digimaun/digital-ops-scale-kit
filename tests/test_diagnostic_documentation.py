@@ -148,5 +148,5 @@ def test_every_message_the_b8_migration_quotes_leads_from_the_index_to_its_secti
                 sections = {section for fragments, section in rows if any(f in message for f in fragments)}
                 assert sections == {anchor}, (message, sections)
     assert quoted >= 10
-    (other,) = [fragments for fragments, section in rows if section == "other-changes-in-v100b8"]
+    other = [fragment for fragments, section in rows if section == "other-changes-in-v100b8" for fragment in fragments]
     assert "Duplicate step name 'check-aio'" in other

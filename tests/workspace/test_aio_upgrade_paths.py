@@ -1296,7 +1296,7 @@ class TestWriter:
 def test_the_target_override_entry_leads_with_what_the_check_protects():
     guide = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").split())
     entry = guide.split("- `update-extensions would apply AIO`: ", 1)[1]
-    assert entry.startswith("`aio-upgrade` now applies only the AIO target that its check verified."), entry[:120]
+    assert entry.startswith("every AIO version change that `aio-upgrade` makes now passes its upgrade path check"), entry[:120]
 
 
 def test_the_snapshot_after_the_update_mirrors_the_snapshot_before_it(workspace):

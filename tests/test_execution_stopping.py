@@ -120,7 +120,8 @@ def test_submit_rejection_is_distinct_from_unclassified_failure(
     assert not result.success
 
 
-_RESET = ToolCallResult(False, "", "Connection reset by peer")
+# What Azure CLI 2.94.1 writes when its HTTP client loses the connection, as on Linux.
+_RESET = ToolCallResult(False, "", "ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))\n")
 _MISSING = ToolCallResult(False, "", "ERROR: (DeploymentNotFound) Deployment 'deployment' could not be found.")
 _RUNNING = ToolCallResult(True, json.dumps({"properties": {"provisioningState": "Running"}}))
 
@@ -182,11 +183,22 @@ def test_a_throttled_submission_is_observed_by_name_before_it_is_sent_again(exec
     assert verbs == ["create", "show", "create"]
 
 
-def test_the_word_throttled_in_another_codes_message_does_not_send_a_submission_again(executor, monkeypatch):
-    """Only a code marks a submission as safe to observe and repeat. A message's words do not."""
-    verbs = _scripted(monkeypatch, executor, {
-        "create": [_THROTTLED_IN_PROSE, ToolCallResult(True)], "show": [_MISSING],
-    })
+def _provider_message(message):
+    return ToolCallResult(
+        False, "", f"ERROR: (InvalidParameter) {message}\r\nCode: InvalidParameter\r\nMessage: {message}\r\n",
+    )
+
+
+@pytest.mark.parametrize("failure", [
+    pytest.param(_THROTTLED_IN_PROSE, id="word-in-prose"),
+    pytest.param(_provider_message("The value '{\"code\": \"Throttled\"}' is not allowed."), id="quoted-json-code"),
+    pytest.param(_provider_message("Upstream reported ERROR: (Throttled) while validating."), id="quoted-error-line"),
+    pytest.param(_provider_message("The value 'HTTP status code: 429' is not allowed."), id="quoted-status"),
+    pytest.param(_provider_message("The value 'connection reset' is not allowed."), id="quoted-connection-reset"),
+])
+def test_a_providers_message_does_not_send_a_submission_again(executor, monkeypatch, failure):
+    """Only the first error record's code or Azure CLI's own report marks a submission as safe to repeat."""
+    verbs = _scripted(monkeypatch, executor, {"create": [failure, ToolCallResult(True)], "show": [_MISSING]})
     monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", 0)
 
     proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
@@ -195,8 +207,14 @@ def test_the_word_throttled_in_another_codes_message_does_not_send_a_submission_
     assert verbs == ["create"]
 
 
-def test_an_ambiguous_submission_is_sent_again_only_after_azure_confirms_it_absent(executor, monkeypatch):
-    verbs = _scripted(monkeypatch, executor, {"create": [_RESET, ToolCallResult(True)], "show": [_MISSING]})
+_READ_TIMED_OUT = ToolCallResult(
+    False, "", "ERROR: HTTPSConnectionPool(host='management.azure.com', port=443): Read timed out. (read timeout=300)\n",
+)
+
+
+@pytest.mark.parametrize("failure", [_RESET, _READ_TIMED_OUT], ids=["connection-reset", "read-timed-out"])
+def test_an_ambiguous_submission_is_sent_again_only_after_azure_confirms_it_absent(executor, monkeypatch, failure):
+    verbs = _scripted(monkeypatch, executor, {"create": [failure, ToolCallResult(True)], "show": [_MISSING]})
     monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", 0)
 
     result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])

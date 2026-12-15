@@ -117,9 +117,22 @@ def _index_rows(guide: str, release: str) -> list[tuple[list[str], str]]:
     for row in index.splitlines():
         cells = row.split(" | ")
         if len(cells) == 3 and cells[1] == release:
-            fragments = re.findall(r"(?<!naming )(?<!from )(?<!with )`([^`]+)`", cells[0])
+            # Each backtick span is read whole, then skipped when it qualifies the fragment before it.
+            fragments = [span[1] for span in re.finditer(r"`([^`]+)`", cells[0])
+                         if not re.search(r"(?:naming|from|with) $", cells[0][:span.start()])]
             rows.append((fragments, re.search(r"\(#([^)]+)\)", cells[2]).group(1)))
     return rows
+
+
+def test_a_qualified_fragment_leaves_the_next_fragment_whole():
+    """A fragment that qualifies the one before it is skipped as one span, so the text between it and the
+    next fragment never becomes a fragment of its own."""
+    guide = ("\n## If you see this message\n"
+             "| `has unknown top-level key(s)` naming `requiredFeatures`, or `type must be string` | v1.0.0b8 "
+             "| [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |\n")
+    assert _index_rows(guide, "v1.0.0b8") == [
+        (["has unknown top-level key(s)", "type must be string"], "install-the-v100b8-engine"),
+    ]
 
 
 def test_every_message_the_b8_migration_quotes_leads_from_the_index_to_its_section():

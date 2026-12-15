@@ -24,6 +24,7 @@ from tests.native_uv_consumers import (
     MANAGED_PYTHON_MINOR,
     MOVED_PYTHON,
     PREVIOUS_PYTHON,
+    _unavailable,
     native_uv,
 )
 
@@ -1131,6 +1132,80 @@ if ($env:TEST_OCCUPANT -ceq 'pinned') { 'MAINTENANCE_KEPT' }
         # Windows reads a link's target back in its \\?\ form, which names the same path.
         link = os.readlink(maintenance)
         assert maintenance.is_symlink() and Path(link.removeprefix("\\\\?\\")) == target
+
+
+# The bootstrap that v1.0.0b7 published, unchanged.
+EARLIER_BOOTSTRAP = ROOT / "tests" / "fixtures" / "compatibility" / "v1.0.0b7" / "siteops-bootstrap.ps1"
+
+
+@pytest.mark.parametrize("on_path", [False, True], ids=["off-path", "on-path"])
+def test_native_earlier_bootstrap_after_removal_needs_the_maintenance_directory_on_path(tmp_path, on_path):
+    # The removal command leaves the maintenance uv 0.13.14 in uv's command directory. The v1.0.0b7 bootstrap stops
+    # at it when no uv.exe is on PATH, and leaves it as it is, without running it, when PATH finds it there, which
+    # the guide's rollback row arranges.
+    executable, _ = _native_fixture()
+    previous = native_uv(previous=True)
+    previous_archive = os.environ.get("SITEOPS_TEST_UV_PREVIOUS_ARCHIVE")
+    if not previous_archive or not Path(previous_archive).is_file():
+        _unavailable("SITEOPS_TEST_UV_PREVIOUS_ARCHIVE must name the uv 0.12.20 Windows archive.")
+    source = EARLIER_BOOTSTRAP.read_text(encoding="utf-8")
+    functions = [
+        re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", source).group()
+        for name in ("Read-NodeAcl", "Native", "Require-PrivateDataRoot", "Ensure-UvStorage",
+                     "Require-PrivateExecutablePath", "Assert-UvArchive", "Assert-PinnedUv", "Select-Uv")
+    ]
+    wrapper = tmp_path / "earlier.ps1"
+    wrapper.write_text(
+        "$ErrorActionPreference = 'Stop'\n"
+        "Import-Module \"$PSHOME\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1\"\n"
+        "Import-Module \"$PSHOME\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1\"\n"
+        "function Fail([string]$Message) { Write-Host ('FAIL: ' + $Message); exit 1 }\n"
+        "function Stage([string]$Message) { Write-Host ('STAGE: ' + $Message) }\n"
+        + "\n".join(functions)
+        + """
+$env:USERPROFILE = $env:TEST_PROFILE
+$data = Join-Path $env:TEST_HOME 'siteops'
+Require-PrivateDataRoot $data
+Ensure-UvStorage (Join-Path $data 'tools\\uv')
+$cache = Join-Path $data 'tools\\uv\\0.12.20'
+Require-PrivateDataRoot $cache
+Copy-Item -LiteralPath $env:TEST_ARCHIVE -Destination (Join-Path $cache 'uv-windows.zip')
+Copy-Item -LiteralPath $env:TEST_PREVIOUS -Destination (Join-Path $cache 'uv.exe')
+$env:Path = $env:TEST_PATH
+$selected = Select-Uv $data $env:TEST_HOME 'curl.exe'
+Write-Host ('SELECTED ' + $selected)
+""",
+        encoding="utf-8",
+    )
+    profile = tmp_path / "profile"
+    commands = profile / ".local" / "bin"
+    commands.mkdir(parents=True)
+    shutil.copy2(executable, commands / "uv.exe")
+    maintenance = (commands / "uv.exe").read_bytes()
+    system = str(Path(os.environ["SystemRoot"]) / "System32")
+    result = _run(
+        wrapper,
+        tmp_path,
+        TEST_HOME=tmp_path,
+        TEST_PROFILE=profile,
+        TEST_ARCHIVE=previous_archive,
+        TEST_PREVIOUS=previous,
+        TEST_PATH=f"{commands};{system}" if on_path else system,
+    )
+    lines = result.stdout.splitlines()
+    if on_path:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert lines == [
+            "STAGE: Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy.",
+            f"SELECTED {tmp_path / 'siteops' / 'tools' / 'uv' / '0.12.20' / 'uv.exe'}",
+        ]
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert lines[-1] == "FAIL: The retained native uv executable differs from the selected release."
+    assert (commands / "uv.exe").read_bytes() == maintenance
+    rollback = next(line for line in (ROOT / "docs" / "install-siteops.md").read_text(encoding="utf-8").splitlines()
+                    if line.startswith("| Return to a release before v1.0.0b8 |"))
+    assert "`$env:Path = '<command directory>;' + $env:Path` in PowerShell" in rollback
 
 
 @pytest.mark.parametrize("ambient", ["writable", "writable-qualified", "file-link"])

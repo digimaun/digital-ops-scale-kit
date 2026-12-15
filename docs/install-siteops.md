@@ -243,7 +243,10 @@ archive and refuses, and the installation stays unchanged. Run the bootstrap
 script from that release instead, or select a release with Site Ops v1.0.0b8
 or newer. A bootstrap script from before v1.0.0b8 cannot replace a Site Ops
 installation from v1.0.0b8 or newer, so to return to an earlier release, first
-run the command that the installation printed after `To remove Site Ops, run:`.
+run the command that the installation printed after `To remove Site Ops, run:`,
+then follow the rollback row in
+[Select another build](#select-another-build-repair-or-remove), which also
+covers the maintenance uv that the removal leaves.
 
 With an explicit commit, repeat installation
 rechecks both retained proofs without downloading the same assets again.
@@ -917,7 +920,7 @@ to another release, check the [upgrade guide](migrating.md) for what changes.
 |---|---|
 | Confirm a verified installation | Rerun the same release's bootstrap command. |
 | Upgrade, downgrade or repair a verified installation | Add `--replace` to the final Bash script invocation or `-Replace` to the PowerShell invocation. |
-| Return to a release before v1.0.0b8 | Run the command that the bootstrap printed after `To remove Site Ops, run:`, then that release's bootstrap command. Its bootstrap cannot replace a v1.0.0b8 or newer installation, even with `--replace` or `-Replace`. |
+| Return to a release before v1.0.0b8 | Run the command that the bootstrap printed after `To remove Site Ops, run:`, then that release's bootstrap command. Its bootstrap cannot replace a v1.0.0b8 or newer installation, even with `--replace` or `-Replace`. The removal command leaves the maintenance uv 0.13.14 in uv's command directory, and the earlier bootstrap stops at it when no `uv` is on `PATH`. So when `uv` is not found in that terminal, put the command directory first on `PATH` for that terminal only, with `export PATH='<command directory>':"$PATH"` in Bash or `$env:Path = '<command directory>;' + $env:Path` in PowerShell, before you run the earlier bootstrap. It then leaves that uv as it is, never runs it, and installs with its own pinned uv. |
 | Upgrade, downgrade or repair an online installation | Rerun the exact wheel command with `--reinstall`. |
 | Move an online uv installation to a verified one | Use the selected bootstrap with `--replace` or `-Replace`. When a uv release other than 0.12.20 or 0.13.14 built the installed tool, the bootstrap stops before it changes that tool. Run the removal command that its message names first. |
 | Move a verified installation to an online one | Review the different dependency and provenance guarantees, then use the exact wheel command with `--reinstall`. |

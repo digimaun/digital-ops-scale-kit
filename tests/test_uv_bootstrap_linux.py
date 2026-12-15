@@ -30,6 +30,7 @@ from tests.native_uv_consumers import (
     MOVED_PYTHON,
     PREVIOUS_PYTHON,
     _unavailable,
+    native_uv,
 )
 from tests.shell_helpers import bash_path, required_bash
 
@@ -41,6 +42,8 @@ HELPER = ROOT / "scripts" / "siteops_distribution.py"
 # 0.12.20 built, and the CPython releases that its bundles carried wheels for.
 EARLIER_HELPER = ROOT / "tests" / "fixtures" / "compatibility" / "v1.0.0b7" / "siteops-install.py"
 EARLIER_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
+# The bootstrap that v1.0.0b7 published, unchanged.
+EARLIER_BOOTSTRAP = ROOT / "tests" / "fixtures" / "compatibility" / "v1.0.0b7" / "siteops-bootstrap.sh"
 linux_only = pytest.mark.skipif(
     sys.platform != "linux",
     reason="Requires native Linux ownership and executables.",
@@ -747,6 +750,68 @@ def test_linux_move_refuses_another_exposed_command_before_any_download(tmp_path
         "FAIL: The exposed command belongs to another installation. Remove it with its original manager."
     )
     assert not (tmp_path / "uv.log").exists()
+
+
+@linux_only
+@pytest.mark.parametrize("on_path", [False, True], ids=["off-path", "on-path"])
+def test_linux_earlier_bootstrap_after_removal_needs_the_maintenance_directory_on_path(tmp_path, on_path):
+    # The removal command leaves the maintenance uv 0.13.14 in uv's command directory. The v1.0.0b7 bootstrap stops
+    # at it when no uv is on PATH, and leaves it as it is, without running it, when PATH finds it there, which the
+    # guide's rollback row arranges.
+    current, previous = native_uv(), native_uv(previous=True)
+    tmp_path.chmod(0o700)
+    data, commands = tmp_path / "data", tmp_path / "bin"
+    cache = data / "tools" / "uv" / "0.12.20"
+    cache.mkdir(parents=True, mode=0o700)
+    for directory in (data, data / "tools", data / "tools" / "uv"):
+        directory.chmod(0o700)
+    shutil.copy2(previous, cache / "uv")
+    (cache / "uv").chmod(0o700)
+    commands.mkdir(mode=0o755)
+    shutil.copy2(current, commands / "uv")
+    (commands / "uv").chmod(0o755)
+    maintenance = (commands / "uv").read_bytes()
+    source = EARLIER_BOOTSTRAP.read_text(encoding="utf-8")
+    functions = [
+        re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source).group(0)
+        for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "pinned_uv", "select_uv",
+                     "expose_uv")
+    ]
+    script = tmp_path / "earlier.sh"
+    script.write_text(
+        'set -euo pipefail\nuid="$(id -u)"\nprivate_gid=""\n'
+        "fail() { printf 'FAIL: %s\\n' \"$1\"; exit 1; }\nstage() { printf 'STAGE: %s\\n' \"$1\"; }\n"
+        + "\n".join(functions)
+        + '\ndata="$TEST_DATA"\nbin="$TEST_BIN"\nstaging="$TEST_DATA"\nselect_uv\nexpose_uv\n'
+        'printf "SELECTED %s\\n" "$uv"\n',
+        encoding="utf-8",
+    )
+    # Only the commands those functions use, so no other uv on this host is found.
+    utilities = tmp_path / "utilities"
+    utilities.mkdir()
+    for name in ("id", "stat", "sha256sum", "cut", "find", "wc", "readlink", "mkdir", "cat", "chmod"):
+        (utilities / name).symlink_to(shutil.which(name))
+    path = f"{commands}:{utilities}" if on_path else str(utilities)
+    result = subprocess.run(
+        [shutil.which("bash"), str(script)], env={"PATH": path, "TEST_DATA": str(data), "TEST_BIN": str(commands)},
+        capture_output=True, text=True, timeout=60,
+    )
+    lines = result.stdout.splitlines()
+    if on_path:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert lines == [
+            "STAGE: Keep: the other uv installation unchanged. Use a pinned Site Ops tooling copy.",
+            f"SELECTED {cache / 'uv'}",
+        ]
+    else:
+        assert result.returncode == 1
+        assert lines[-1] == (
+            "FAIL: An unrelated uv command occupies the native maintenance location. Inspect it before installation."
+        )
+    assert (commands / "uv").read_bytes() == maintenance
+    rollback = next(line for line in (ROOT / "docs" / "install-siteops.md").read_text(encoding="utf-8").splitlines()
+                    if line.startswith("| Return to a release before v1.0.0b8 |"))
+    assert "with `export PATH='<command directory>':\"$PATH\"` in Bash" in rollback
 
 
 @linux_only

@@ -360,6 +360,11 @@ These need action only in uncommon cases.
   release with Site Ops v1.0.0b8 or newer. A bootstrap script from before
   v1.0.0b8 cannot replace a v1.0.0b8 or newer installation, so to return to
   such a release, first run the command after `To remove Site Ops, run:`.
+  That bootstrap also stops at the maintenance uv 0.13.14 that the removal
+  leaves in uv's command directory when no `uv` is on `PATH`, so run it in a
+  terminal whose `PATH` starts with that directory, as the rollback row in
+  [install Site Ops](install-siteops.md#select-another-build-repair-or-remove)
+  shows. It then leaves that uv as it is and never runs it.
 - `is installed, but source`: the installation completes and stays when
   only enrollment fails. Run the command after `To retry, run:`.
 - `was not retained, so the next run downloads it again`: the installation

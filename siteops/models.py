@@ -29,9 +29,8 @@ from siteops.sanitize import is_redaction_enabled
 from siteops.workspace_compatibility import (
     FEATURE_NAME_GUIDANCE,
     STEP_REPORTS_FEATURE,
-    SUPPORTED_FEATURES,
+    engine_feature_advice,
     feature_inventory_problem,
-    feature_suggestion,
     is_feature_name,
     site_feature_problem,
     unsupported_engine_features,
@@ -382,8 +381,7 @@ def read_site_features(
     if unsupported:
         raise ContentError(
             f"{label} needs {', '.join(unsupported)}, which this Site Ops engine does not provide."
-            f"{feature_suggestion(unsupported[0], SUPPORTED_FEATURES) if len(unsupported) == 1 else ''} "
-            "Install the Site Ops engine that the content release names.",
+            f"{engine_feature_advice(unsupported)}",
             code="content.site-feature-unsupported", subject="site", source=source,
         )
     return tuple(features)

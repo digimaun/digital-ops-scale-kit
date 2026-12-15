@@ -1451,8 +1451,38 @@ def test_a_misspelled_content_feature_suggests_the_provided_one(root, feature, s
     assert (diagnostic.code, diagnostic.private_detail) == (
         "content.site-feature-unsupported",
         f"Site 'plant-a' needs {feature}, which the selected content does not provide.{suggestion} "
-        "Select a content release that provides it with `siteops project pin` or `--source`.",
+        "The refusal keeps content that cannot honor the Site's settings from ignoring them. Select a content "
+        "release that provides it with `siteops project pin` or `--source`, or update the local workspace. Remove "
+        "the feature only together with the settings that need it.",
     )
+
+
+ENGINE_ONLY = ("which this Site Ops engine does not provide. A content feature's name has a namespace and a dot, "
+               "such as example.widget-control/v1. Otherwise, install the Site Ops engine that the content release "
+               "names.")
+
+
+def test_a_feature_without_a_near_engine_name_says_a_content_feature_has_a_dot(root):
+    """A content feature written without its namespace reads as an engine feature, which v1.0.0b8 lacks."""
+    _write(root / "sites" / "plant-a.yaml", _site(requiredFeatures=["widget-control/v1"]))
+    with pytest.raises(ContentError) as caught:
+        Orchestrator(root).load_site("plant-a")
+    assert f"sites/plant-a.yaml needs widget-control/v1, {ENGINE_ONLY}" in str(caught.value)
+    site = Site("python-site", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                required_features=("widget-control/v1",))
+    (diagnostic,) = admit_site(site, INTERFACE, INTERFACE.feature_names).diagnostics
+    assert diagnostic.private_detail == f"Site 'python-site' needs widget-control/v1, {ENGINE_ONLY}"
+
+
+def test_the_published_feature_refusals_say_what_they_protect_and_name_the_aio_feature():
+    unsupported = public_entry(REGISTRY["content.site-feature-unsupported"].member, "site").guidance
+    assert unsupported.startswith("The refusal keeps content or an engine that cannot honor the Site's settings "
+                                  "from ignoring them.")
+    assert "or update a local workspace" in unsupported
+    assert "Remove a feature only together with the settings that need it." in unsupported
+    undeclared = public_entry(REGISTRY["content.site-feature-undeclared"].member, "site").guidance
+    assert "With the shipped AIO content, a role skip set to `true` needs `aio.role-assignment-control/v1`." in (
+        undeclared)
 
 
 def test_a_misspelled_engine_feature_suggests_the_supported_one(root):

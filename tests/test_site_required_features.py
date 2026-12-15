@@ -208,7 +208,9 @@ def test_validation_refuses_a_content_feature_that_the_content_does_not_provide(
     assert [(item.code, item.private_detail) for item in result.diagnostics] == [(
         "content.site-feature-unsupported",
         f"Site 'plant-a' needs {CONTENT_FEATURE}, which the selected content does not provide. "
-        "Select a content release that provides it with `siteops project pin` or `--source`.",
+        "The refusal keeps content that cannot honor the Site's settings from ignoring them. Select a content "
+        "release that provides it with `siteops project pin` or `--source`, or update the local workspace. Remove "
+        "the feature only together with the settings that need it.",
     )]
 
 

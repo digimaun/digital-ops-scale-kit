@@ -36,6 +36,7 @@ from siteops.workspace_compatibility import (
     FEATURE_NAME_GUIDANCE,
     MAX_REQUIRED_FEATURES,
     SUPPORTED_FEATURES,
+    engine_feature_advice,
     feature_suggestion,
     is_content_feature,
     is_feature_name,
@@ -92,16 +93,17 @@ def feature_diagnostics(site: Site, provided: frozenset[str]) -> tuple[ContentDi
                 diagnostics.append(ContentDiagnostic(
                     "content.site-feature-unsupported",
                     f"Site '{site.name}' needs {feature}, which the selected content does not provide."
-                    f"{feature_suggestion(feature, provided)} "
-                    "Select a content release that provides it with `siteops project pin` or `--source`.",
+                    f"{feature_suggestion(feature, provided)} The refusal keeps content that cannot honor the "
+                    "Site's settings from ignoring them. Select a content release that provides it with "
+                    "`siteops project pin` or `--source`, or update the local workspace. Remove the feature only "
+                    "together with the settings that need it.",
                     "site",
                 ))
         elif feature not in SUPPORTED_FEATURES:
             diagnostics.append(ContentDiagnostic(
                 "content.site-feature-unsupported",
                 f"Site '{site.name}' needs {feature}, which this Site Ops engine does not provide."
-                f"{feature_suggestion(feature, SUPPORTED_FEATURES)} "
-                "Install the Site Ops engine that the content release names.",
+                f"{engine_feature_advice([feature])}",
                 "site",
             ))
     return tuple(diagnostics)

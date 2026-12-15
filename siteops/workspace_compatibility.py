@@ -5,7 +5,7 @@
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
@@ -99,6 +99,19 @@ def feature_suggestion(feature: str, known: Iterable[str]) -> str:
         (distance, name) for name in known if (distance := _within_two_edits(feature, name)) is not None
     )
     return f" Did you mean {close[0][1]}?" if close else ""
+
+
+def engine_feature_advice(features: Sequence[str]) -> str:
+    """The advice after naming engine features this engine lacks, starting with a space.
+
+    A content feature written without its namespace reads as an engine feature, so without a near
+    engine name the advice says a content feature has a dot before it suggests another engine.
+    """
+    suggestion = feature_suggestion(features[0], SUPPORTED_FEATURES) if len(features) == 1 else ""
+    if suggestion:
+        return f"{suggestion} Install the Site Ops engine that the content release names."
+    return (" A content feature's name has a namespace and a dot, such as example.widget-control/v1. Otherwise, "
+            "install the Site Ops engine that the content release names.")
 
 
 def feature_inventory_problem(features: object) -> str | None:

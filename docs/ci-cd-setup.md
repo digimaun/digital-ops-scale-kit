@@ -284,7 +284,18 @@ The pipeline warns about any key that matches no Site file in `sites/` or
 `SITEOPS_EXTRA_SITES_DIRS`, and reports only the number of such keys when
 output redaction is enabled.
 
-Override subscription, resource group, and parameters for each Site. Supports nested paths using dot notation (e.g., `parameters.clusterName`):
+Override subscription, resource group, and parameters for each Site. Supports nested paths using dot notation (e.g., `parameters.clusterName`). A key can also set a top-level list such as `requiredFeatures`, whose features add to those the Site's other files list. A role skip and its feature are not secret, so prefer them in the committed Site file. When a pipeline sets a skip through `SITE_OVERRIDES`, list the feature there too. Like every override string, the feature name is then masked in the pipeline's log:
+
+```json
+{
+  "munich-dev": {
+    "requiredFeatures": ["aio.role-assignment-control/v1"],
+    "parameters.skipAllRoleAssignments": true
+  }
+}
+```
+
+A fuller example:
 
 ```json
 {

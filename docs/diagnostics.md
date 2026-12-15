@@ -144,18 +144,24 @@ so nothing is deployed.
 ## content.site-feature-unsupported
 
 A Site's `requiredFeatures` lists a feature that the selected content or the
-installed Site Ops engine does not provide. Nothing is deployed. Local output
-names the Site and the feature.
+installed Site Ops engine does not provide. The refusal is the protection:
+content or an engine without the feature would ignore the settings that need
+it, such as creating the role assignments that a skip leaves to an
+administrator. Nothing is deployed. Local output names the Site and the
+feature.
 
 - A content feature has a dot in its name, such as
   `aio.role-assignment-control/v1`. Select a content release that provides it
-  with `siteops project pin` or `--source`.
+  with `siteops project pin` or `--source`, or update a local `-w` workspace.
 - An engine feature has no dot. Install the Site Ops engine that the content
   release names. A Site that needs a newer engine fails to load, so a command
   that loads every Site, such as one that selects Sites with `-l`, also
-  reports it when the Site is not selected.
+  reports it when the Site is not selected. A content feature written
+  without its namespace reads as an engine feature, so local output then
+  reminds you of the dot.
 
-See [required features](site-configuration.md#required-features).
+Remove a feature only together with the settings that need it. See
+[required features](site-configuration.md#required-features).
 
 ## content.site-feature-undeclared
 
@@ -163,8 +169,9 @@ A Site sets a setting that needs a content feature, and its `requiredFeatures`
 does not list that feature. Content without the feature ignores the setting,
 so a Site that relies on it lists the feature, and older content then refuses
 the Site rather than deploying without the setting. Local output names the
-Site, the setting and the feature. Add the feature to the Site's
-`requiredFeatures`. A Site saved with
+Site, the setting and the feature. With the shipped AIO content, a role skip
+set to `true` needs `aio.role-assignment-control/v1`. Add the feature to the
+Site's `requiredFeatures`. A Site saved with
 `siteops inputs <manifest> --save-site FILE` lists the features its answers
 need. A Site that sets a setting to the value it has when left out, such as
 `false` for a skip, needs no feature. See

@@ -255,6 +255,32 @@ not satisfy a `-l` term.
 
 Fix: Remove the conflicting `-l` term, or use a Site that matches it.
 
+### "which needs"
+
+Cause: A Site sets a setting, such as a role skip set to `true`, and its
+`requiredFeatures` does not list the feature that the setting needs. The
+feature makes content that cannot honor the setting refuse the Site instead
+of ignoring it.
+
+Fix: Add the feature that the message names, such as
+`aio.role-assignment-control/v1`, to the Site's `requiredFeatures`, in the
+file that sets the setting. A Site saved with `siteops inputs` and
+`--save-site`, or deployed with the typed `--input`, lists it already.
+
+### "which the selected content does not provide" or "which this Site Ops engine does not provide"
+
+Cause: The Site lists a feature in `requiredFeatures` that the selected
+content release or the installed Site Ops engine lacks, such as a Site
+saved for v1.0.0b8 on v1.0.0b7 content. The refusal is the protection: that
+content would ignore the settings that need the feature, such as creating
+the role assignments that a skip leaves to an administrator.
+
+Fix: Select a content release that provides the feature, or install the
+engine that the content release names. A name without a dot is read as an
+engine feature, so a content feature needs its namespace, such as `aio.`.
+Do not remove the feature to get past the refusal. Remove it only together
+with the settings that need it, and only when the user agrees.
+
 ## Deployment
 
 ### "AuthorizationFailed"

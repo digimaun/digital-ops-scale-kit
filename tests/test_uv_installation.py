@@ -1439,6 +1439,67 @@ def test_helper_refuses_a_tool_storage_lock_that_is_no_regular_file(bundle, synt
     assert synthetic_state.calls == []
 
 
+def _run_as_siteops(scripts: Path, exposed: Path, marker: Path) -> subprocess.Popen:
+    """Start a CPython copy as the tool's own siteops.exe, as a running siteops command is, and wait until it runs."""
+    base = Path(sys._base_executable).parent
+    shutil.copy2(base / "python.exe", scripts / "siteops.exe")
+    shutil.copy2(base / "python.exe", exposed)
+    for library in base.glob("*.dll"):
+        shutil.copy2(library, scripts / library.name)
+    running = subprocess.Popen(
+        [str(scripts / "siteops.exe"), "-I", "-c",
+         "import pathlib, sys, time; pathlib.Path(sys.argv[1]).touch(); time.sleep(120)", str(marker)],
+        env={**os.environ, "PYTHONHOME": str(base)}, stdin=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 60
+    while not marker.exists():
+        assert running.poll() is None and time.monotonic() < deadline, "The stand-in siteops did not start."
+        time.sleep(0.1)
+    return running
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows keeps the files of a running program.")
+@pytest.mark.parametrize("hold", ["running", "library", "exposed", "scanner"])
+def test_helper_refuses_a_windows_rebuild_while_siteops_runs(bundle, synthetic_state, monkeypatch, tmp_path, hold):
+    # uv removes the tool before it rebuilds it, and fails on a file that a running siteops command holds, which
+    # would leave the tool incomplete. The helper finds such a file first and changes nothing.
+    tool = _synthetic_tool(synthetic_state.tools, home=synthetic_state.selected, wheel=synthetic_state.wheel)
+    scripts, exposed = tool / "Scripts", synthetic_state.tools.parent / "bin" / "siteops.exe"
+    library = _packages(tool) / "_speedups.cp311-win_amd64.pyd"
+    library.write_bytes(b"library")
+    running, release = None, None
+    try:
+        if hold == "running":
+            running = _run_as_siteops(scripts, exposed, tmp_path / "started")
+        else:
+            held = {"library": library, "exposed": exposed, "scanner": scripts / "siteops.exe"}[hold]
+            # A file scanner shares writes, so it holds nothing that uv must change.
+            release = hold_for_scan(held, share_write=hold == "scanner")
+        before = {path: path.read_bytes() for path in sorted(tool.rglob("*")) if path.is_file()}
+        calls = []
+        monkeypatch.setattr(distribution, "subprocess", _helper_subprocess(
+            lambda arguments, **kwargs: calls.append(arguments) or subprocess.CompletedProcess(arguments, 2),
+        ))
+        with pytest.raises(distribution.InstallationError) as refused:
+            _install(bundle, synthetic_state.state, replace=True)
+        if hold == "scanner":
+            assert refused.value.exit_code == 5 and len(calls) == 1
+            return
+        assert (refused.value.exit_code, str(refused.value)) == (10, distribution._TOOL_IN_USE)
+        assert calls == []
+        assert {path: path.read_bytes() for path in sorted(tool.rglob("*")) if path.is_file()} == before
+    finally:
+        if running is not None:
+            running.kill()
+            running.wait(timeout=30)
+        if release is not None:
+            release()
+    # Once nothing holds the tool, the same rebuild reaches uv.
+    with pytest.raises(distribution.InstallationError) as refused:
+        _install(bundle, synthetic_state.state, replace=True)
+    assert refused.value.exit_code == 5 and len(calls) == 1
+
+
 @pytest.mark.parametrize(("code", "busy"), [
     (errno.EAGAIN, True), (errno.EACCES, True), (errno.EDEADLK, True), (errno.ENOLCK, False), (errno.EIO, False),
 ])

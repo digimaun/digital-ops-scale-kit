@@ -105,6 +105,14 @@ _UNRECOGNIZED_CREATOR = (
 
 # Runs that share uv tool storage, such as through one UV_TOOL_DIR with different data roots, take turns.
 _TOOL_STORAGE_LOCK = ".siteops-install.lock"
+# uv removes the tool before it rebuilds it, and on Windows a running siteops command keeps its files.
+_TOOL_IN_USE = (
+    "A running siteops command holds the Site Ops tool. Close every running siteops command, then run "
+    "this command again."
+)
+# The files that a running siteops command maps into its processes, as Windows keeps them from changing.
+_MAPPED_SUFFIXES = (".exe", ".dll", ".pyd")
+_MAX_TOOL_ENTRIES = 65536
 _TOOL_STORAGE_BUSY = (
     "Another Site Ops installation is changing the same uv tool storage. "
     "Wait for it to finish, then run this command again."
@@ -652,6 +660,39 @@ def _holding_tool_storage(tool_directory: Path):
         os.close(descriptor)
 
 
+def _held_tool_file(environment: Path, command: Path) -> Path | None:
+    """Return a program file of the tool that a running process holds on Windows, or None.
+
+    Windows refuses to write a program or library that a process runs, so opening each one for writing, without
+    writing, finds one that uv could not remove. A reader that shares writes, such as a file scanner, holds none.
+    """
+    if os.name != "nt":
+        return None
+    import _winapi
+
+    def held(path: Path) -> bool:
+        try:
+            handle = _winapi.CreateFile(str(path), _winapi.GENERIC_WRITE, 7, 0, _winapi.OPEN_EXISTING, 0, 0)
+        except OSError as error:
+            # 32 is a sharing violation. Any other refusal is left for uv to report.
+            return getattr(error, "winerror", None) == 32
+        _winapi.CloseHandle(handle)
+        return False
+
+    if os.path.isfile(command) and held(command):
+        return command
+    seen = 0
+    for directory, directories, files in os.walk(environment):
+        seen += len(directories) + len(files)
+        if seen > _MAX_TOOL_ENTRIES:
+            return None
+        for name in files:
+            path = Path(directory) / name
+            if name.lower().endswith(_MAPPED_SUFFIXES) and held(path):
+                return path
+    return None
+
+
 def _verify_uv_command(command: Path, environment: Path) -> None:
     if not os.path.lexists(command):
         # A uv change that did not finish can leave the tool without its exposed command.
@@ -819,6 +860,9 @@ def install_verified_bundle(
                     verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
                     _verify_uv_command(command, tool)
                 return manifest
+        # A rebuild that uv cannot finish would leave the tool incomplete, so a held file stops it first.
+        if existing and _held_tool_file(tool, command) is not None:
+            raise InstallationError(_TOOL_IN_USE, exit_code=10)
         child = {
             key: value for key, value in (os.environ if environment is None else environment).items()
             if not key.upper().startswith(("UV_", "PIP_", "PYTHON"))
@@ -1104,7 +1148,8 @@ def main() -> None:
     unrecognized uv built, without running uv. install and replace also exit 5 when uv does not
     finish, and 8 for a tool bound to another runtime. Every mode exits 6 when a retained bundle that
     it did not publish is missing some of its files. selection, install and replace exit 9 while another
-    run holds the same uv tool storage.
+    run holds the same uv tool storage, and install and replace exit 10 on Windows while a running siteops
+    command holds a file that rebuilding the tool would remove.
     """
     try:
         mode, archive, bundle, repository, commit, ref, *remaining = sys.argv[1:]

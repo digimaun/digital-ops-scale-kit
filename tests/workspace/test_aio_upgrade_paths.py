@@ -1590,18 +1590,21 @@ class TestCustomLocationBinding:
             "checkedCustomLocationId": LOCATION, "resolvedCustomLocationId": OTHER_LOCATION,
         })
         assert result.returncode != 0
-        assert (f"resolve-aio read the custom location {OTHER_LOCATION}, but check-upgrade-path checked {LOCATION}, "
-                "so aio-upgrade stopped before any change. Run aio-upgrade again.") in result.stderr
+        # The refusal says what happened in the operator's terms, and what to do if it repeats.
+        assert (f"When aio-upgrade read the instance again at the target AIO release's API version, it named the "
+                f"custom location {OTHER_LOCATION}, not the custom location {LOCATION} that the upgrade checked, so "
+                "aio-upgrade stopped before any change. Run aio-upgrade again, and if it stops here again, inspect "
+                "the instance's custom location in Azure.") in " ".join(result.stderr.split())
         assert not (templates / f"{name}.snapshot.json").exists()
 
     def test_the_guide_quotes_the_refusal_when_the_custom_location_id_changes(self, templates, workspace):
         """The operation guide names the trigger, a custom location ID that differs from the checked one,
         and quotes the refusal as this step words it."""
         guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
-        quoted = re.search(r"```text\n(resolve-aio read the custom location .*?)\n```", guide.replace("\r\n", "\n"))
+        quoted = re.search(r"```text\n(When aio-upgrade read the instance again .*?)\n```", guide.replace("\r\n", "\n"))
         assert quoted, "The guide does not quote the custom location binding refusal."
-        read, checked = re.match(r"resolve-aio read the custom location (\S+), but check-upgrade-path checked (\S+),",
-                                 quoted[1]).groups()
+        read, checked = re.search(r"it named the custom location (\S+), not the custom location (\S+) that the "
+                                  r"upgrade checked", quoted[1]).groups()
         result = _snapshot(templates, "binding-guide", RESOLVE_EXTENSIONS, {
             "connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER, "enableCertManager": True,
             "checkedCustomLocationId": checked, "resolvedCustomLocationId": read,
@@ -1648,7 +1651,8 @@ class TestCustomLocationBinding:
     @pytest.mark.parametrize(("template", "parameters", "message"), [
         pytest.param(RESOLVE_EXTENSIONS, {"connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER,
                                           "enableCertManager": True, "resolvedCustomLocationId": ""},
-                     f"resolve-aio read no custom location, but check-upgrade-path checked {LOCATION}, so aio-upgrade "
+                     "When aio-upgrade read the instance again at the target AIO release's API version, it named no "
+                     f"custom location, not the custom location {LOCATION} that the upgrade checked, so aio-upgrade "
                      "stopped before any change.", id="dependency-read"),
         pytest.param(RELEASE_RESOURCES, {"aioInstanceName": "plant-aio", "aioApiVersion": "2026-07-01",
                                          "customLocationId": ""},
@@ -1953,8 +1957,10 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
         (f"The custom location's Arc cluster is {other_cluster}, which is not {CLUSTER} in the Site's subscription and "
          f"resource group. {SUPPORTED_IDENTITY}"): "which is not",
         # The early binding, before any change, and the late one, after the extension update.
-        (f"resolve-aio read the custom location {OTHER_LOCATION}, but check-upgrade-path checked {LOCATION}, so "
-         "aio-upgrade stopped before any change. Run aio-upgrade again."): "resolve-aio read",
+        (f"When aio-upgrade read the instance again at the target AIO release's API version, it named the custom "
+         f"location {OTHER_LOCATION}, not the custom location {LOCATION} that the upgrade checked, so aio-upgrade "
+         "stopped before any change. Run aio-upgrade again, and if it stops here again, inspect the instance's "
+         "custom location in Azure."): "When aio-upgrade read the instance again",
         (f"deploy-release-resources would write through the custom location {OTHER_LOCATION}, but check-upgrade-path "
          f"checked {LOCATION}, so it stopped before it wrote any release resource. Earlier steps may have updated the "
          "AIO extensions. Remove any custom customLocationId override from your own parameter files so the step uses "

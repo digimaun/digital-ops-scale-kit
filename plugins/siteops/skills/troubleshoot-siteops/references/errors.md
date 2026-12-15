@@ -342,7 +342,7 @@ When the message names no release and says to choose a path, no release that
 from Microsoft's IoT Operations versions page, https://aka.ms/aio-versions.
 Either way, prepare the `aio-upgrade` plan again after that upgrade.
 
-### "resolve-aio read"
+### "When aio-upgrade read the instance again"
 
 Cause: When `aio-upgrade` read the instance again at the target AIO
 release's API version, it named another custom location than the one that

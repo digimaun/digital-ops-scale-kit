@@ -63,7 +63,7 @@ param checkedCustomLocationId string = ''
 // resolve-aio-extension, and the checked custom location names its host.
 var resolvedLocation = empty(resolvedCustomLocationId) ? 'no custom location' : 'the custom location ${resolvedCustomLocationId}'
 var bindingRefusal = !empty(checkedCustomLocationId) && toLower(resolvedCustomLocationId) != toLower(checkedCustomLocationId)
-  ? 'resolve-aio read ${resolvedLocation}, but check-upgrade-path checked ${checkedCustomLocationId}, so aio-upgrade stopped before any change. Run aio-upgrade again.'
+  ? 'When aio-upgrade read the instance again at the target AIO release\'s API version, it named ${resolvedLocation}, not the custom location ${checkedCustomLocationId} that the upgrade checked, so aio-upgrade stopped before any change. Run aio-upgrade again, and if it stops here again, inspect the instance\'s custom location in Azure.'
   : ''
 
 // =====================================================================================

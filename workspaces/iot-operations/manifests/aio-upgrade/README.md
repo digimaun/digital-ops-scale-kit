@@ -140,10 +140,12 @@ again at the target AIO release's API version, the upgrade stops before it
 updates any extension:
 
 ```text
-resolve-aio read the custom location /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl-2, but check-upgrade-path checked /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl, so aio-upgrade stopped before any change. Run aio-upgrade again.
+When aio-upgrade read the instance again at the target AIO release's API version, it named the custom location /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl-2, not the custom location /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl that the upgrade checked, so aio-upgrade stopped before any change. Run aio-upgrade again, and if it stops here again, inspect the instance's custom location in Azure.
 ```
 
-Run `aio-upgrade` again, and it checks the instance as it is then.
+Run `aio-upgrade` again, and it checks the instance as it is then. If it stops
+here again, the instance's custom location is changing, so inspect it in
+Azure.
 
 The check compares full resource IDs as ARM does, so IDs that differ only in
 letter case name the same resource. A resource URL, or an ID with a query

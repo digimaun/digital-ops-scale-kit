@@ -3253,7 +3253,7 @@ jobs:
             --input resourceGroup=rg-rollback-check --input location=eastus2 \
             --input clusterName=arc-rollback-check --input aioRelease=2609 \
             --input "$skip=true" \
-            --save-site "$RUNNER_TEMP/rollback/rollback-check.yaml" > /dev/null; then
+            --save-site "$RUNNER_TEMP/rollback/rollback-check.yaml" > "$RUNNER_TEMP/rollback-save.log" 2>&1; then
             echo "::error::The Site with the role skip could not be saved."
             exit 1
           fi
@@ -3276,7 +3276,8 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          if [[ "$(siteops --version)" != "siteops $SITEOPS_E2E_ENGINE_VERSION" ]]; then
+          siteops --version > "$RUNNER_TEMP/rollback-version.log" 2> "$RUNNER_TEMP/rollback-version.err" || true
+          if [[ "$(< "$RUNNER_TEMP/rollback-version.log")" != "siteops $SITEOPS_E2E_ENGINE_VERSION" ]]; then
             echo "::error::The published v1.0.0b7 engine is not the one on PATH."
             exit 1
           fi
@@ -3331,6 +3332,25 @@ jobs:
                   raise SystemExit(f"v1.0.0b7 did not refuse the Site on the {route} route before any operation.")
           print("v1.0.0b7 refused the Site on the configured and Site file routes before any operation.")
           PY
+
+      # Engine output and setup logs stay in private runner files. When the
+      # job fails, this prints the last lines of each, masked as published test
+      # output is, so the run log shows the cause.
+      - name: Show the private output of a failed rollback check
+        if: failure()
+        shell: bash
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          for file in "$RUNNER_TEMP"/rollback-save.log "$RUNNER_TEMP"/rollback-siteops/*.log \
+            "$RUNNER_TEMP"/rollback-version.{log,err} "$RUNNER_TEMP"/rollback-pin.log \
+            "$RUNNER_TEMP"/rollback-{plan,deploy,site-file}.{exit,err,json}; do
+            [[ -f "$file" ]] || continue
+            echo "::group::${file#"$RUNNER_TEMP"/}"
+            tail -n 200 "$file" | python3 -I -S -B scripts/mask-test-output.py stream ||
+              echo "The rest of this file could not be masked, so it is not shown."
+            echo "::endgroup::"
+          done
 
   acceptance:
     name: Release acceptance result

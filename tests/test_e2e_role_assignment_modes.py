@@ -753,7 +753,7 @@ arguments = sys.argv[1:]
 with open(os.environ["V1_0_0B7_CALLS"], "a", encoding="utf-8") as calls:
     calls.write(json.dumps({"arguments": arguments, "redacted": redacted}) + "\n")
 if arguments == ["--version"]:
-    print("siteops " + os.environ["SITEOPS_E2E_ENGINE_VERSION"])
+    print("siteops " + os.environ.get("V1_0_0B7_VERSION", os.environ["SITEOPS_E2E_ENGINE_VERSION"]))
     sys.exit(0)
 if "project" in arguments:
     if redacted:
@@ -821,6 +821,62 @@ def test_the_rollback_step_pins_v1_0_0b7_unredacted_and_reads_each_route_redacte
     assert len(routes) == 3 and all(call["redacted"] for call in routes)
 
 
+SHOW = "Show the private output of a failed rollback check"
+
+
+def _shown_groups(output: str) -> dict[str, list[str]]:
+    """The lines the failure step printed in each group, by the file the group names."""
+    groups, current = {}, None
+    for line in output.splitlines():
+        if line.startswith("::group::"):
+            current = groups.setdefault(line.removeprefix("::group::"), [])
+        elif line == "::endgroup::":
+            current = None
+        elif current is not None:
+            current.append(line)
+    return groups
+
+
+def test_a_failed_pin_shows_its_log_masked_in_the_run_log(tmp_path):
+    guid = str(uuid.uuid4())
+    result, _ = _run_rollback_step(tmp_path, "Refuse the Site on v1.0.0b7",
+                                   V1_0_0B7_PIN_ERROR=f"Error: release {guid} could not be read.\n::error::injected")
+    assert result.returncode == 1 and "::error::The v1.0.0b7 workspace could not be pinned." in result.stdout
+    assert guid not in result.stdout + result.stderr
+    shown, _ = _run_rollback_step(tmp_path, SHOW)
+    assert shown.returncode == 0, shown.stderr
+    assert _shown_groups(shown.stdout)["rollback-pin.log"] == [
+        "Error: release <guid-1> could not be read.", ":: error::injected",
+    ]
+    assert guid not in shown.stdout and "::error::injected" not in shown.stdout
+
+
+def test_a_failed_version_check_shows_the_engine_that_ran(tmp_path):
+    result, _ = _run_rollback_step(tmp_path, "Refuse the Site on v1.0.0b7", V1_0_0B7_VERSION="1.0.0b8")
+    assert result.returncode == 1 and "The published v1.0.0b7 engine is not the one on PATH." in result.stdout
+    shown, _ = _run_rollback_step(tmp_path, SHOW)
+    assert _shown_groups(shown.stdout)["rollback-version.log"] == ["siteops 1.0.0b8"]
+
+
+def test_the_failure_step_shows_every_private_file_the_rollback_job_writes(tmp_path):
+    """Each log, error and result file of the job and its published setup, so any failure is diagnosable."""
+    steps = _workflow()["jobs"]["role-rollback"]["steps"]
+    assert (steps[-1]["name"], steps[-1]["if"]) == (SHOW, "failure()")
+    scripts = "\n".join(step.get("run", "") for step in steps[:-1])
+    written = set()
+    for name in re.findall(r'"\$RUNNER_TEMP/(rollback-[^"/]+\.(?:log|err|json|exit))"', scripts):
+        written.update(name.replace("$route", route) for route in ROUTES)
+    setup = cached_safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"][-1]["run"]
+    written.update(f"rollback-siteops/{name}" for name in re.findall(r'"\$STATE/([^"/]+\.log)"', setup))
+    assert {"rollback-save.log", "rollback-pin.log", "rollback-plan.json", "rollback-siteops/install.log"} <= written
+    for index, name in enumerate(sorted(written)):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(f"line {index}\n", encoding="utf-8")
+    shown, _ = _run_rollback_step(tmp_path, SHOW)
+    assert shown.returncode == 0, shown.stderr
+    assert _shown_groups(shown.stdout) == {name: [f"line {index}"] for index, name in enumerate(sorted(written))}
+
+
 def test_the_rollback_and_guided_steps_never_name_a_private_value_in_their_messages():
     for job, name in (("e2e", "Save the guided Site without role assignments"),
                       ("role-rollback", "Save a Site with the run's role skip"),
@@ -834,6 +890,7 @@ def test_the_rollback_and_guided_steps_never_name_a_private_value_in_their_messa
     ("e2e", "Save the guided Site without role assignments"),
     ("role-rollback", "Save a Site with the run's role skip"),
     ("role-rollback", "Refuse the Site on v1.0.0b7"),
+    ("role-rollback", "Show the private output of a failed rollback check"),
 ])
 def test_each_new_bash_step_parses(job, name):
     parsed = subprocess.run([str(_bash_executable()), "-n"], input=_step(job, name)["run"],

@@ -1444,6 +1444,11 @@ def test_removal_steps_come_in_an_order_that_works():
         "`Retained files:` line names", "The maintenance uv in uv's command directory",
     ]
     assert [section.index(text) for text in order] == sorted(section.index(text) for text in order)
+    # The removal command sets only the tool settings, so runtime removal names the runtime storage itself.
+    runtime = next(line for line in _section("### What removal leaves").splitlines() if "`uv python uninstall" in line)
+    assert "the same `UV_PYTHON_INSTALL_DIR` as the installation" in runtime
+    earlier = next(line for line in GUIDE.read_text(encoding="utf-8").splitlines() if "| Remove a runtime that" in line)
+    assert "`UV_PYTHON_INSTALL_DIR`" in earlier
 
 
 def test_guide_sends_tool_refusals_to_the_printed_removal_command():

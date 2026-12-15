@@ -920,7 +920,7 @@ to another release, check the [upgrade guide](migrating.md) for what changes.
 | Move an online uv installation to a verified one | Use the selected bootstrap with `--replace` or `-Replace`. When a uv release other than 0.12.20 or 0.13.14 built the installed tool, the bootstrap stops before it changes that tool. Run the removal command that its message names first. |
 | Move a verified installation to an online one | Review the different dependency and provenance guarantees, then use the exact wheel command with `--reinstall`. |
 | Remove Site Ops | The command that the bootstrap printed after `To remove Site Ops, run:`, or `uv tool uninstall siteops` |
-| Remove a runtime that an earlier installation used | `uv python uninstall 3.11.16`, with the version that the `Moving` line names, after you confirm that no other tool uses it |
+| Remove a runtime that an earlier installation used | `uv python uninstall 3.11.16`, with the version that the `Moving` line names, after you confirm that no other tool uses it. When the installation set `UV_PYTHON_INSTALL_DIR`, set it to the same directory for this command, so it removes the runtime from that storage. |
 | Renew the content source enrollment | `siteops source enroll official`, using the name you enrolled. Rerunning the bootstrap with `--enroll-source` or `-EnrollSource` also renews it. |
 
 The bootstrap leaves a matching, validated installation unchanged, unless a
@@ -1004,7 +1004,7 @@ command runs, so delete them after the step that needs that uv.
 
 | What stays | How to remove it |
 |---|---|
-| uv-managed Python, including a runtime that a `Moving` line left behind | `uv python uninstall <version>`, with the uv that the removal command names in place of `uv` |
+| uv-managed Python, including a runtime that a `Moving` line left behind | `uv python uninstall <version>`, with the uv that the removal command names in place of `uv`, and with the same `UV_PYTHON_INSTALL_DIR` as the installation when it set one, such as `UV_PYTHON_INSTALL_DIR='<directory>' '<pinned uv>' python uninstall 3.11.16` in Bash or `$env:UV_PYTHON_INSTALL_DIR = '<directory>'` before `& '<pinned uv>' python uninstall 3.11.16` in PowerShell. The removal command sets only the tool settings. |
 | Retained files, installation staging and the installation lock, including `tools/uv/0.12.20` from earlier releases | In the data root that the `Retained files:` line names, delete `install-downloads`, `engine-references`, `bundles`, `tools`, `install-staging` and `install.lock`, and keep everything else. On Windows that folder also holds approved sources in `sources` and the package cache in `cache`. |
 | The maintenance uv in uv's command directory | Delete that `uv` or `uv.exe` when no other tool uses it |
 | The tool storage lock in uv's tool directory | Delete `.siteops-install.lock` there when no installation runs |

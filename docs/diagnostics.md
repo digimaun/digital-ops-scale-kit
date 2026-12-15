@@ -475,8 +475,8 @@ The admitted structured Azure code is `InvalidTemplate`.
 
 A content check that stops a Site before it writes, such as the Arc cluster
 readiness check, can report this category when Azure rejects the deployment
-as it validates it. The message names the reason. Read it in a local run or
-the Azure activity log, and see
+as it validates it. The message names the reason. With output redaction on,
+read it in the Azure activity log, and see
 [preflight check refusals](troubleshooting.md#preflight-check-refusals).
 
 ## provider.tool-unavailable
@@ -495,8 +495,10 @@ not establish whether cloud work completed.
 Reserved for a template that stops a Site through its own check, such as a
 Bicep `fail()`. Site Ops does not report this category in this release. Such a
 failure currently reports `provider.other` or `provider.template-invalid`, and
-its message names the reason. With output redaction on, as in pipelines, read
-the message in a local run or the Azure activity log, and see
+its message names the reason. The category does not say whether the
+deployment failed or its result is unknown. The operation's status does.
+With output redaction on, as in pipelines, read the message in the failed
+deployment's error in Azure, and see
 [preflight check refusals](troubleshooting.md#preflight-check-refusals).
 
 ## provider.other
@@ -507,7 +509,8 @@ unknown work before another deployment. Unrecognized or conflicting causes
 use this category without an Azure code, including `QuotaExceeded`. A content
 check that stops a Site before it writes, such as the Arc cluster readiness
 check, currently reports this category too, and its message names the
-reason. See
+reason. With output redaction on, read it in the failed deployment's error in
+Azure. See
 [preflight check refusals](troubleshooting.md#preflight-check-refusals).
 
 An Azure CLI call of a deployment step that writes more than 64 MiB to

@@ -669,12 +669,22 @@ target. See [run-output.md](run-output.md).
 
 AIO content checks the Arc cluster, the instance and the IDs it reads before
 it writes. A refusal names what it found, where the Site stopped and what to
-do next. In a local run, Site Ops prints the message. With output redaction
-on, as in pipelines and JSON results, the run reports the failure as
+do next. Site Ops reports it in category
 [`provider.other`](diagnostics.md#providerother) or
-[`provider.template-invalid`](diagnostics.md#providertemplate-invalid) and
-withholds the message, so read it in a local run of the same command or in
-the Azure activity log.
+[`provider.template-invalid`](diagnostics.md#providertemplate-invalid). The
+category records how Azure reported the error. The operation's status
+records whether the deployment failed or its result is unknown, so confirm
+an `unknown` operation in Azure, as
+[an operation reports "unknown"](#an-operation-reports-unknown) shows,
+before another deployment.
+
+Local plain output prints the refusal. Redacted output, as in pipelines,
+and both JSON projections withhold it, so read it in Azure: in the failed
+deployment's error, with `az deployment group show` or in the Azure portal,
+or in the Azure activity log when Azure rejected the deployment as it
+validated it. A local run with `SITEOPS_REDACT_OUTPUT=0` also prints the
+refusal, but it repeats the steps before the check, so run it only where
+repeating those writes is safe.
 
 ### "Arc cluster '...' reports"
 

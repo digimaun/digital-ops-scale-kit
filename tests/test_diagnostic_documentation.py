@@ -177,6 +177,31 @@ def test_the_categories_of_a_check_refusal_lead_to_the_troubleshooting_entries(c
     assert "(troubleshooting.md#preflight-check-refusals)" in section, code
 
 
+@pytest.mark.parametrize(("code", "source"), [
+    ("provider.template-invalid", "read it in the Azure activity log"),
+    ("provider.other", "read it in the failed deployment's error in Azure"),
+    ("provider.check-refused", "read the message in the failed deployment's error in Azure"),
+])
+def test_a_check_refusal_note_leads_to_the_error_in_azure(code, source):
+    """Both JSON projections withhold the refusal, and a retry repeats earlier writes, so each note leads to the
+    error that Azure already holds rather than to another run."""
+    index = (DOCS / "diagnostics.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    section = " ".join(index.split(f"\n## {code}\n", 1)[1].split("\n## ", 1)[0].split())
+    assert source in section, code
+    assert "in a local run" not in section, code
+
+
+def test_the_preflight_section_reads_the_refusal_in_azure_and_retries_only_where_safe():
+    guide = (DOCS / "troubleshooting.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    intro = " ".join(guide.split("\n## Preflight check refusals\n", 1)[1].split("\n### ", 1)[0].split())
+    # The category and the operation's status are separate facts.
+    assert "The category records how Azure reported the error. The operation's status records whether" in intro
+    assert "read it in Azure: in the failed deployment's error" in intro
+    assert ("A local run with `SITEOPS_REDACT_OUTPUT=0` also prints the refusal, but it repeats the steps before "
+            "the check, so run it only where repeating those writes is safe.") in intro
+    assert "local run of the same command" not in intro
+
+
 def test_an_identity_refusal_does_not_lead_to_the_layout_section():
     """The identity refusals end with the layout that aio-upgrade supports, which names the Site's subscription
     and resource group. Only an ID outside them leads to the layout section."""

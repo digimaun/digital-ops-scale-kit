@@ -1173,9 +1173,10 @@ jobs:
                   foreach ($code in @('ROOT_PATH', 'ROOT_ANCESTOR_TYPE', 'ROOT_ANCESTOR_OWNER',
                                       'ROOT_ANCESTOR_ACL', 'ROOT_DATA_CREATE', 'ROOT_DATA_TYPE',
                                       'ROOT_DATA_OWNER', 'ROOT_DATA_ACL')) {
-                      if ($privateLog -and $privateLog.Contains(
+                      # uv storage refusals name their directory, then the same category.
+                      if ($privateLog -and ($privateLog.Contains(
                           "Configure a private Site Ops data root. $code"
-                      )) {
+                      ) -or $privateLog.Contains("must be private. $code "))) {
                           throw "The signed PowerShell bootstrap rejected the isolated data root ($code)."
                       }
                   }
@@ -1221,7 +1222,8 @@ jobs:
           function Get-BootstrapFailure([string]$Log) {
               foreach ($code in @('ROOT_PATH', 'ROOT_ANCESTOR_TYPE', 'ROOT_ANCESTOR_OWNER', 'ROOT_ANCESTOR_ACL',
                                   'ROOT_DATA_CREATE', 'ROOT_DATA_TYPE', 'ROOT_DATA_OWNER', 'ROOT_DATA_ACL')) {
-                  if ($Log.Contains("Configure a private Site Ops data root. $code")) { return $code }
+                  if ($Log.Contains("Configure a private Site Ops data root. $code") -or
+                      $Log.Contains("must be private. $code ")) { return $code }
               }
               foreach ($code in @('TOOL_PATH', 'TOOL_TYPE', 'TOOL_OWNER', 'TOOL_ACL')) {
                   if ($Log.Contains("Choose a private Windows tool location. $code")) { return $code }

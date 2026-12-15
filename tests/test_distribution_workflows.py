@@ -1532,6 +1532,9 @@ def test_windows_qualification_standard_user_installs_from_read_only_staging(tmp
         for code in ("ROOT_PATH", "ROOT_ANCESTOR_TYPE", "ROOT_ANCESTOR_OWNER", "ROOT_ANCESTOR_ACL",
                      "ROOT_DATA_CREATE", "ROOT_DATA_TYPE", "ROOT_DATA_OWNER", "ROOT_DATA_ACL")
     ],
+    # A refusal of uv storage names its directory before the same category.
+    ("bootstrap-failure", "ROOT_ANCESTOR_ACL",
+     "The uv storage directory C:\\uv\\tools must be private. ROOT_ANCESTOR_ACL Use trusted directories."),
     *[
         ("bootstrap-failure", code, f"Choose a private Windows tool location. {code} Use trusted directories.")
         for code in ("TOOL_PATH", "TOOL_TYPE", "TOOL_OWNER", "TOOL_ACL")
@@ -1703,7 +1706,8 @@ def test_standard_user_classification_matches_the_bootstrap_messages():
     step = _script(REUSABLE["jobs"]["qualify"], STANDARD_USER_STEP)
     bootstrap = (REPO_ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
     for fragment in (
-        'Configure a private Site Ops data root. $Code', 'Choose a private Windows tool location. $Code',
+        'Configure a private Site Ops data root. $Code', 'must be private. $Code',
+        'Choose a private Windows tool location. $Code',
         'The GitHub CLI executable must be owned by an administrator',
         'GitHub CLI 2.95 or newer is required', 'Rechecking the retained release without downloading',
         "Provisioning uv-managed CPython $version without command aliases",

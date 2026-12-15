@@ -2110,7 +2110,13 @@ $env:UV_TOOL_DIR = $env:TEST_UNSAFE
             TEST_MARKER=marker,
         )
         assert result.returncode != 0
-        assert "ROOT_ANCESTOR_ACL" in result.stderr
+        # The refusal names uv storage and the directory, not the Site Ops data root.
+        expected = (
+            f"The uv storage directory {shared / 'tools'} must be private. ROOT_ANCESTOR_ACL Use trusted, "
+            "non-symlinked directories."
+        )
+        # Windows PowerShell wraps a long error at the console width, inside a word too.
+        assert "".join(expected.split()) in "".join(result.stderr.split()), result.stderr
         assert not marker.exists()
     finally:
         subprocess.run(
@@ -2904,7 +2910,8 @@ $engineRef = 'refs/heads/main'
             expected = {
                 "external": "not an available uv-managed Python",
                 "writable-interpreter": "TOOL_ACL",
-                "writable-library": "RUNTIME_ACL",
+                # The tool's own files are named as the tool's, not as a Python runtime.
+                "writable-library": f"TOOL_ACL: The Site Ops tool in {tool} is writable by another user.",
                 "other-command": "The exposed command belongs to another installation.",
                 # Before the move downloads a runtime for it.
                 "missing-command": " is incomplete. Close every running siteops command",

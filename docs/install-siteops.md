@@ -445,10 +445,13 @@ uses only bundled wheels and no package index.
 An otherwise private data root does not make an existing writable
 child directory or executable safe. On Windows, the fixed
 `ROOT_PATH`, `ROOT_ANCESTOR_*` and `ROOT_DATA_*` error categories
-distinguish a path, ancestor or data directory rejection. `TOOL_*`
-identifies a selected executable or its parent, and `RUNTIME_*` a selected
-Python runtime. None of them prints the
-directory or account identity. Inspect the affected directory and
+distinguish a path, ancestor or data directory rejection, for the data
+root and for uv's tool, command and Python storage. `TOOL_*`
+identifies a selected executable or its parent, or a file in the Site Ops
+tool, `RUNTIME_*` a file in a selected Python runtime, and `BUNDLE_*` a
+file in a retained bundle. A refusal of uv storage or of the Site Ops tool
+names its directory. The others print no directory or account identity.
+Inspect the affected directory and
 its ACL locally. Select private user storage beneath trusted
 ancestors rather than relaxing permissions on shared storage.
 The Windows bootstrap requires a regular copied `siteops.exe` whose bytes

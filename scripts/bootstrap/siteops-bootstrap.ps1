@@ -414,8 +414,13 @@ function Native([string]$Name) {
 function Get-SystemTool([string]$Name) {
     return Join-Path ([Environment]::SystemDirectory) $Name
 }
-function Require-PrivateDataRoot([string]$Path, [switch]$Managed, [switch]$NoCreate) {
+# -Managed admits a directory of uv storage, which the refusal names with -Subject, or as uv storage.
+function Require-PrivateDataRoot([string]$Path, [switch]$Managed, [switch]$NoCreate, [string]$Subject) {
     function Reject([string]$Code) {
+        if ($Managed) {
+            $kind = if ($Subject) { $Subject } else { 'The uv storage directory' }
+            Fail "$kind $Path must be private. $Code Use trusted, non-symlinked directories."
+        }
         Fail "Configure a private Site Ops data root. $Code Use trusted, non-symlinked directories."
     }
     function Read-DirectoryAcl([string]$Directory, [string]$Code) {
@@ -752,9 +757,15 @@ function Require-PrivateExecutablePath([string]$Path, [string]$PrivateRoot, [swi
         }
     }
 }
-function Require-PrivateRuntimeTree([string]$Root, [string]$Storage, [string]$Interpreter) {
+# -Tool admits the Site Ops tool environment, and its refusals name the tool rather than a runtime.
+function Require-PrivateRuntimeTree([string]$Root, [string]$Storage, [string]$Interpreter, [switch]$Tool) {
     $null = Require-PrivateExecutablePath $Interpreter $Storage
-    Require-PrivateDataRoot $Root -Managed
+    if ($Tool) {
+        Require-PrivateDataRoot $Root -Managed -Subject 'The Site Ops tool directory'
+        Require-PrivateDescendants $Root 'TOOL' "The Site Ops tool in $Root"
+        return
+    }
+    Require-PrivateDataRoot $Root -Managed -Subject 'The uv-managed Python directory'
     Require-PrivateDescendants $Root 'RUNTIME' 'A selected Python runtime'
 }
 # Every entry below $Root is a plain file or directory that only trusted accounts own and change.
@@ -1010,7 +1021,7 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
     Stage "Maintenance uv: $maintenance."
 }
 function Get-ManagedPythonCandidates([string]$Directory) {
-    Require-PrivateDataRoot $Directory -Managed
+    Require-PrivateDataRoot $Directory -Managed -Subject 'The uv-managed Python directory'
     $count = 0
     try {
         foreach ($path in [IO.Directory]::EnumerateFileSystemEntries($Directory)) {
@@ -1063,7 +1074,7 @@ function Get-RuntimePatch([string]$Minor) {
 }
 # Admits a concrete managed runtime, then runs its interpreter once to check its identity.
 function Require-ManagedRuntime([string]$Directory, [string]$Version, [string]$Python) {
-    Require-PrivateDataRoot (Split-Path -Parent $Python) -Managed
+    Require-PrivateDataRoot (Split-Path -Parent $Python) -Managed -Subject 'The uv-managed Python directory'
     if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
         Fail 'The uv-managed Python installation is incomplete. Inspect it before repair.'
     }
@@ -1077,7 +1088,7 @@ function Require-ManagedRuntime([string]$Directory, [string]$Version, [string]$P
 function Select-BoundRuntime([string]$Directory, [string]$Tools) {
     $siteopsHome = Join-Path $Tools 'siteops'
     if (-not (Get-Item -LiteralPath $siteopsHome -Force -ErrorAction SilentlyContinue)) { return $null }
-    Require-PrivateDataRoot $siteopsHome -Managed
+    Require-PrivateDataRoot $siteopsHome -Managed -Subject 'The Site Ops tool directory'
     $configuration = Join-Path $siteopsHome 'pyvenv.cfg'
     # A rebuild that did not finish can leave the tool without its configuration.
     if (-not (Get-Item -LiteralPath $configuration -Force -ErrorAction SilentlyContinue)) { Fail-IncompleteTool $siteopsHome }
@@ -1746,7 +1757,7 @@ try {
         if (-not (Get-Item -LiteralPath (Join-Path $toolHome 'Scripts\python.exe') -Force -ErrorAction SilentlyContinue)) {
             Fail-IncompleteTool
         }
-        Require-PrivateRuntimeTree $toolHome $toolDirectory (Join-Path $toolHome 'Scripts\python.exe')
+        Require-PrivateRuntimeTree $toolHome $toolDirectory (Join-Path $toolHome 'Scripts\python.exe') -Tool
         $exposedTarget = Join-Path $toolHome 'Scripts\siteops.exe'
         if ((Test-Path -LiteralPath $expectedCommand) -and (Test-Path -LiteralPath $exposedTarget -PathType Leaf) -and
             (Get-FileHash -LiteralPath $expectedCommand -Algorithm SHA256).Hash -cne
@@ -1774,7 +1785,7 @@ try {
     $expectedTarget = Join-Path $toolHome 'Scripts\siteops.exe'
     Require-PrivateExecutablePath $expectedTarget $toolDirectory
     Require-PrivateExecutablePath $expectedCommand $commandDirectory
-    Require-PrivateRuntimeTree $toolHome $toolDirectory (Join-Path $toolHome 'Scripts\python.exe')
+    Require-PrivateRuntimeTree $toolHome $toolDirectory (Join-Path $toolHome 'Scripts\python.exe') -Tool
     # Site Ops reads no bytecode beside its verified sources and writes none.
     $bytecode = @{ PYTHONPYCACHEPREFIX = (Join-Path $download 'pycache'); PYTHONDONTWRITEBYTECODE = '1' }
     # The admitted command runs by its exact path, so this session's PATH stays unchanged.

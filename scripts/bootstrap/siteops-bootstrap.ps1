@@ -327,7 +327,7 @@ function Get-HelperInterface([string]$Helper) {
 # The installer helper of an engine published before v1.0.0b8 takes other calls and checks only tools that uv 0.12.20
 # built, so this bootstrap refuses such an engine before the installation changes.
 function Fail-EarlierEngine([string]$Release = $engineRelease) {
-    Fail "Site Ops release $Release was published before v1.0.0b8, and this bootstrap cannot install it. Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer."
+    Fail "Site Ops release $Release was published before v1.0.0b8, and this bootstrap cannot install it. Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer. If Site Ops v1.0.0b8 or newer is installed, that script cannot replace it, so first run the removal command that its installation printed."
 }
 # Runs the installer helper, which reads no bytecode beside its sources. Returns its exit code, its
 # output, and its own refusal on one line, at most 1 KiB of it without control characters.

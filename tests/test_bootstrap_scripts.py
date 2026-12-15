@@ -1870,7 +1870,9 @@ def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
         "uses a runtime that is not an available uv-managed Python", "uses a runtime other than the selected one",
         " was built by a uv release that this installer does not recognize. Run ",
         "Site Ops release ", " was published before v1.0.0b8, and this bootstrap cannot install it. Use the "
-        "bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer.",
+        "bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer. If Site Ops "
+        "v1.0.0b8 or newer is installed, that script cannot replace it, so first run the removal command that its "
+        "installation printed.",
         "Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python.",
         # --replace and -Replace rebuild a complete tool, and an incomplete one needs its removal first.
         "The selected build will explicitly replace an existing Site Ops installation or repair its package files. "

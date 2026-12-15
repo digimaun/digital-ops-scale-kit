@@ -1064,7 +1064,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 if re.search(r"(?m)^INSTALLER_INTERFACE = ", helper) or '"install": 3, "replace": 3' not in helper:
     raise SystemExit(1)
 PY
-  message="Site Ops release siteops/v0.9.0 was published before v1.0.0b8, and this bootstrap cannot install it. Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer."
+  message="Site Ops release siteops/v0.9.0 was published before v1.0.0b8, and this bootstrap cannot install it. Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer. If Site Ops v1.0.0b8 or newer is installed, that script cannot replace it, so first run the removal command that its installation printed."
 
   # Reading the archive needs the pinned uv copy and the runtime. Nothing else is written.
   fresh_home earlier

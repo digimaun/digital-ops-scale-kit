@@ -116,7 +116,7 @@ unrecognized_tool() {
 # The installer helper of an engine published before v1.0.0b8 takes other calls and checks only tools that
 # uv 0.12.20 built, so this bootstrap refuses such an engine before the installation changes.
 earlier_engine() {
-  fail "Site Ops release $engine_release was published before v1.0.0b8, and this bootstrap cannot install it. Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer."
+  fail "Site Ops release $engine_release was published before v1.0.0b8, and this bootstrap cannot install it. Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer. If Site Ops v1.0.0b8 or newer is installed, that script cannot replace it, so first run the removal command that its installation printed."
 }
 # A helper declares the newest call interface that it takes, and takes every earlier one. A helper
 # without the declaration is from an engine published before v1.0.0b8.

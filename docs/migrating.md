@@ -343,7 +343,9 @@ These need action only in uncommon cases.
   Linux it first downloads the pinned uv and runtime when they are missing,
   reads the release archive with them, then refuses, and the installation
   stays unchanged. Run the bootstrap script from that release, or select a
-  release with Site Ops v1.0.0b8 or newer.
+  release with Site Ops v1.0.0b8 or newer. A bootstrap script from before
+  v1.0.0b8 cannot replace a v1.0.0b8 or newer installation, so to return to
+  such a release, first run the command after `To remove Site Ops, run:`.
 - `is installed, but source`: the installation completes and stays when
   only enrollment fails. Run the command after `To retry, run:`.
 - `was not retained, so the next run downloads it again`: the installation

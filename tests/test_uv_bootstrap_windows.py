@@ -2539,7 +2539,9 @@ def test_native_earlier_engine_is_refused_before_the_installation_changes(bundle
     assert refused.returncode != 0
     assert refused.stdout.splitlines()[-1] == (
         "FAIL: Site Ops release siteops/v1.0.0b7 was published before v1.0.0b8, and this bootstrap cannot install it. "
-        "Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer."
+        "Use the bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer. "
+        "If Site Ops v1.0.0b8 or newer is installed, that script cannot replace it, so first run the removal "
+        "command that its installation printed."
     ), refused.stdout + refused.stderr
     # The refusal comes once the verified helper is read, before the bundle store, uv or the tool changes.
     if existing:

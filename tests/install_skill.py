@@ -6,6 +6,8 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1] / "plugins" / "siteops" / "skills" / "install-siteops" / "SKILL.md"
 REFUSAL = "To run siteops, use its full path"
 FALLBACK = "none"
+PROGRESS = "Site Ops installation: "
+FAILURE = "Site Ops installation failed: "
 
 
 def path_bullets() -> list[tuple[str, ...]]:
@@ -29,3 +31,13 @@ def path_advice(messages: list[str]) -> list[str]:
     if bullets[0][0] in matched:
         return [bullets[0][0]]
     return matched or [FALLBACK]
+
+
+def skill_openings() -> list[str]:
+    """Return the opening text of each installer line that the skill reads outside its PATH bullets, in order."""
+    return re.findall(r"\ba line that begins `([^`]+)`", " ".join(SKILL.read_text(encoding="utf-8").split()))
+
+
+def begins(line: str, opening: str) -> bool:
+    """Whether the skill reads this installer line as one that begins with that opening text."""
+    return re.match(re.escape(opening).replace(re.escape("<version>"), r"\S+"), line) is not None

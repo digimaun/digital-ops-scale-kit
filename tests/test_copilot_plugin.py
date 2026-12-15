@@ -14,7 +14,16 @@ import yaml
 
 from siteops import cli
 from siteops.guided_inputs import load_contract
-from tests.install_skill import FALLBACK, REFUSAL, path_advice, path_bullets
+from tests.install_skill import (
+    FAILURE,
+    FALLBACK,
+    PROGRESS,
+    REFUSAL,
+    begins,
+    path_advice,
+    path_bullets,
+    skill_openings,
+)
 from tests.test_consumer_compatibility import RELEASE, RELEASE_COMMIT, _tagged_commit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -222,8 +231,74 @@ def test_install_skill_follows_the_path_lines_of_current_and_older_bootstraps():
     assert "offer to run" not in fallback
 
 
+# A stage or fail call in either bootstrap, the values a line prints, and the plain value that fills a value at its
+# start or a version, which the bootstrap sets itself.
+_INSTALLER_CALL = re.compile(r"""\b(stage|Stage|fail|Fail)\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)')""")
+_INTERPOLATION = re.compile(r"\$\((?:[^()]|\([^()]*\))*\)|\$\{[^}]*\}|\$[A-Za-z_][\w:.]*")
+_PLAIN = "1.0.0b8"
+
+
+def _installer_lines(name: str) -> list[str]:
+    text = (ROOT / "scripts" / "bootstrap" / name).read_text(encoding="utf-8")
+    lines = [(PROGRESS if call.lower() == "stage" else FAILURE) + (double or single)
+             for call, double, single in _INSTALLER_CALL.findall(text)]
+    # The outcome of an installation whose source enrollment failed carries no prefix.
+    return lines + re.findall(r'"(Site Ops \$version is installed, but source [^"]*)"', text)
+
+
+def _rendered(template: str, value: str) -> str:
+    start = len(next((prefix for prefix in (PROGRESS, FAILURE) if template.startswith(prefix)), ""))
+    return _INTERPOLATION.sub(
+        lambda found: _PLAIN if found.start() == start or "version" in found.group().lower() else value, template,
+    )
+
+
+def test_install_skill_reads_installer_lines_by_their_opening_text():
+    skill = " ".join((PLUGIN / "skills" / "install-siteops" / "SKILL.md").read_text(encoding="utf-8").split())
+    openings = skill_openings()
+    assert openings == [
+        f"{PROGRESS}Installed Site Ops <version>",
+        f"{FAILURE}Another Site Ops selection is installed.",
+        f"{PROGRESS}Keep: CPython",
+        f"{FAILURE}The Site Ops tool in",
+        "Site Ops <version> is installed, but source",
+        f"{PROGRESS}Warning: new terminals run",
+    ]
+    assert "Read each line by the words at its start, never by text later in the line" in skill
+    # No sentence reads installer output by text anywhere in a line.
+    assert not re.search(r"(?:line|message|warning) that contains `", skill)
+    found = {opening: set() for opening in openings}
+    for name in ("siteops-bootstrap.sh", "siteops-bootstrap.ps1"):
+        for template in _installer_lines(name):
+            plain = [opening for opening in openings if begins(_rendered(template, _PLAIN), opening)]
+            for opening in plain:
+                found[opening].add(name)
+            # A printed path can hold the text of any reading, and the line still reads as its own opening says.
+            for value in {*openings, *(opening.split(": ", 1)[-1] for opening in openings),
+                          *(key for keys in path_bullets() for key in keys)}:
+                assert [opening for opening in openings if begins(_rendered(template, value), opening)] == plain, (
+                    template, value)
+    both = {"siteops-bootstrap.sh", "siteops-bootstrap.ps1"}
+    assert found == {opening: {"siteops-bootstrap.ps1"} if "Warning" in opening else both for opening in openings}
+    # Each refusal of the tool that a bootstrap prints itself names the removal command with the uv that the run
+    # admitted. A refusal of the tool's own files prints none, so the skill then runs nothing.
+    powershell = (ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
+    for name in ("siteops-bootstrap.sh", "siteops-bootstrap.ps1"):
+        for template in _installer_lines(name):
+            if template.startswith(f"{FAILURE}The Site Ops tool in "):
+                assert "removal_command" in template or "Get-RemovalCommand" in template, template
+    assert "Require-PrivateDescendants $Root 'TOOL' \"The Site Ops tool in $Root\"" in powershell
+    assert 'Fail "$Subject exceeds its safe traversal limits."' in powershell
+    tool = skill.split(f"`{FAILURE}The Site Ops tool in`", 1)[1].split("If the installer stops with", 1)[0]
+    assert "Run the removal command that the line prints" in tool
+    assert "Never run a `uv` that you find by its name or its folder." in tool
+    assert "If the line prints no removal command, run nothing" in tool
+    assert "uv tool uninstall siteops" not in skill
+
+
 def test_install_skill_finds_bootstrap_lines_by_what_they_contain():
-    # Every bootstrap line begins with its own prefix, so the skill and the guide match a line by what it contains.
+    # Every bootstrap line begins with its own prefix, so the guide matches a line by what it contains, and the skill
+    # by its whole opening text, prefix included.
     scripts = ROOT / "scripts" / "bootstrap"
     assert "stage() { printf 'Site Ops installation: %s\\n' \"$1\"; }" in (scripts / "siteops-bootstrap.sh").read_text(
         encoding="utf-8")
@@ -232,7 +307,8 @@ def test_install_skill_finds_bootstrap_lines_by_what_they_contain():
     for document in (PLUGIN / "skills" / "install-siteops" / "SKILL.md", ROOT / "docs" / "install-siteops.md"):
         prose = " ".join(document.read_text(encoding="utf-8").split())
         assert not re.search(r"(?:line|warning) that starts with `", prose), document.name
-        assert "contains `Warning: new terminals run`" in prose, document.name
+        assert ("contains `Warning: new terminals run`" if document.name.endswith("install-siteops.md") else
+                f"a line that begins `{PROGRESS}Warning: new terminals run`") in prose, document.name
 
 
 def test_upgrade_skill_maps_each_aio_release_to_its_minor_version():

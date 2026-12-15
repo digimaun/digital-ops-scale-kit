@@ -171,29 +171,40 @@ If the user does not want their saved PATH changed, add `-NoModifyPath` to
 the PowerShell command. Older bootstraps ignore it and never change the
 saved PATH.
 
-The installer ends with `Installed Site Ops <version>`. Remember that
-version for step 5. If it reports "Another Site Ops selection is
-installed.", tell the user, end your reply with "Reply replace to reinstall
+The installer starts its progress lines with `Site Ops installation: `
+and a failure with `Site Ops installation failed: `. Read each line by the
+words at its start, never by text later in the line, because a printed
+path can contain any text.
+
+The installer ends with a line that begins
+`Site Ops installation: Installed Site Ops <version>`. Remember that
+version for step 5. If it stops with a line that begins
+`Site Ops installation failed: Another Site Ops selection is installed.`,
+tell the user, end your reply with "Reply replace to reinstall
 Site Ops <release>." in plain text and end your turn.
 When the user's next message agrees, run the same command again with
 `--replace` or `-Replace`. With that option, the installer reinstalls Site
 Ops even when the release matches, which also repairs changed files. It does
 not repair an incomplete tool, which needs the removal command below.
 
-If the installer printed a line that contains `Keep: CPython`, the
-installation succeeded on its existing runtime because a newer patch release
-could not be installed. Show the user that line and the next one, which names
-the cause and its remedy.
+If the installer printed a line that begins
+`Site Ops installation: Keep: CPython`, the installation succeeded on its
+existing runtime because a newer patch release could not be installed. Show
+the user that line and the next one, which names the cause and its remedy.
 
-If the installer stops with a message that contains `The Site Ops tool in`,
-show it to the user. When it says that the tool `is incomplete`, ask the
-user to close every running `siteops` command. Run the removal command that
-the message names, or `uv tool uninstall siteops` when it names none, and the
-install command again only with their agreement.
+If the installer stops with a line that begins
+`Site Ops installation failed: The Site Ops tool in`, show it to the user,
+with any step that it asks of them first, such as closing every running
+`siteops` command. Run the removal command that the line prints, and then
+the install command again, only with their agreement. Never run a `uv` that
+you find by its name or its folder. If the line prints no removal command,
+run nothing, and tell the user to remove the tool with the uv that
+installed it before they install again.
 
-If the installer stops with `is installed, but source`, Site Ops is
-installed. Show the user that line, and run the command after
-`To retry, run:` only with their agreement.
+If the installer stops with a line that begins
+`Site Ops <version> is installed, but source`, Site Ops is installed. Show
+the user that line, and run the command after `To retry, run:` only with
+their agreement.
 
 If the installer stops with any other error, show it and use the
 [installation problems guide](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/install-siteops.md#common-problems).
@@ -217,9 +228,9 @@ Site Ops by its full path wherever a skill shows `siteops`, for example
 If the version differs from the `Installed Site Ops` line, another
 `siteops` comes first on PATH, such as a pip installation. On Windows, the
 installer also names a command that new terminals would run first, in a
-line that contains `Warning: new terminals run`. Find it with
-`Get-Command siteops -All` in PowerShell or `type -a siteops` in bash, tell
-the user and let them remove it.
+line that begins `Site Ops installation: Warning: new terminals run`. Find
+it with `Get-Command siteops -All` in PowerShell or `type -a siteops` in
+bash, tell the user and let them remove it.
 
 Then follow the installer's PATH lines. Read each line by the words that
 come right after `Site Ops installation: `, never by text later in the

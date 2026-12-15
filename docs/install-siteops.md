@@ -546,8 +546,8 @@ such as another `uv.exe`, the bootstrap leaves your user PATH unchanged. It
 does the same when it cannot compare that file with the one that runs
 today. It names that command and the file that runs today, prints the full
 `siteops.exe` path to run in this terminal, and asks you to add the directory
-to your user PATH after the folder of that file, so new terminals keep
-running it.
+to the end of your user PATH, after the folder of that file, so new terminals
+keep running it and every other command that a user entry provides.
 
 On Linux, when the printed command directory is not on the shell's current
 `PATH`, the bootstrap prints the commands that add it, as the Windows

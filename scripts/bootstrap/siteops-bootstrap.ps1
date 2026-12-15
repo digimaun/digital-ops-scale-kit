@@ -1841,8 +1841,9 @@ try {
             $exact = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($expectedCommand)
             Stage "To run siteops, use its full path, for example: & '$exact' --version"
             if ($pathState -ceq 'shadowed') {
-                # Placed after the entry that provides that command, the directory leaves it running.
-                Stage "For new terminals, add the directory to your user PATH after $([IO.Path]::GetDirectoryName($script:ShadowedCommand.Path)) yourself, for example in Edit environment variables for your account."
+                # At the end of the user PATH, the directory follows every entry that provides a command it could
+                # replace, so each keeps running.
+                Stage "For new terminals, add the directory to the end of your user PATH (after $([IO.Path]::GetDirectoryName($script:ShadowedCommand.Path))) yourself, for example in Edit environment variables for your account."
             }
         } else {
             Write-PathSteps $uv $commandDirectory -WithoutUv:($pathState -cin @('literal', 'directory', 'unchanged'))

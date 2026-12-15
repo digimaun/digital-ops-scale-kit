@@ -3791,8 +3791,8 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
         # and new terminals keep today's uv when the directory follows its entry.
         assert lines[1:] == [
             exact,
-            "For new terminals, add the directory to your user PATH after C:\\Other yourself, for example in Edit "
-            "environment variables for your account.",
+            "For new terminals, add the directory to the end of your user PATH (after C:\\Other) yourself, for example "
+            "in Edit environment variables for your account.",
         ]
         return
     assert lines[1].startswith("To use siteops in this terminal, run: ")

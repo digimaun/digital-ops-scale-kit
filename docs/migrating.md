@@ -300,7 +300,7 @@ These need action only in uncommon cases.
   When it cannot compare the two files, it also leaves the PATH unchanged and
   says `could change` instead.
   Then run `siteops` by the full path that follows, or add the directory to
-  your user PATH after the folder that the next line names. Add
+  the end of your user PATH, after the folder that the next line names. Add
   `-NoModifyPath` to keep your saved PATH. See
   [install Site Ops](install-siteops.md#common-problems).
 - `Cache paths need trusted ownership and access controls.`: on Windows,

@@ -859,13 +859,13 @@ def _base_tools(tmp_path: Path, entries: list[Path], *, skip: tuple[str, ...] = 
     text = SCRIPT.read_text(encoding="utf-8")
     functions = []
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "trust_path",
-                 "admit_base_tools"):
+                 "admit_base_tools", "user_command"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
         assert found, f"The production {name} function is missing."
         functions.append(found.group(0))
     script = tmp_path / "tools.sh"
     script.write_text(
-        'set -euo pipefail\nuid="$(id -u)"\nprivate_gid=""\n'
+        'set -euo pipefail\nuid="$(id -u)"\nprivate_gid=""\nuser_path="$TEST_PATH"\n'
         "fail() { printf 'FAIL: %s\\n' \"$1\"; exit 1; }\n"
         + "\n".join(functions)
         + '\ntrust_path "$TEST_PATH"\nprintf \'TRUSTED %s\\n\' "${trusted_path[@]}"\nadmit_base_tools\necho ADMITTED\n',
@@ -906,7 +906,27 @@ def test_linux_path_keeps_only_directories_with_trusted_writers(tmp_path):
 def test_linux_base_tools_are_required(tmp_path, tool):
     result = _base_tools(tmp_path, [], skip=(tool,))
     assert result.returncode == 1
-    assert result.stdout.splitlines()[-1] == f"FAIL: The base system tool {tool} is required."
+    assert result.stdout.splitlines()[-1] == (
+        f"FAIL: The base system tool {tool} is required. Install {tool} from your distribution, then run this "
+        "command again."
+    )
+
+
+@linux_only
+def test_linux_base_tool_in_a_shared_directory_names_why_it_does_not_run(tmp_path):
+    # A copy in a directory that other users can change, such as a shared prefix, is never run, and the refusal
+    # says so rather than that the tool is missing.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    copy = shared / "flock"
+    shutil.copy2(shutil.which("flock") or pytest.skip("This host has no flock."), copy)
+    result = _base_tools(tmp_path, [shared], skip=("flock",))
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[-1] == (
+        f"FAIL: The base system tool flock is required. The one at {copy} does not run, because other users can "
+        "change its PATH directory. Install flock from your distribution, then run this command again."
+    )
 
 
 @linux_only

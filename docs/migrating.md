@@ -386,10 +386,11 @@ These need action only in uncommon cases.
   directory that the message names, then run the bootstrap again.
 - `The base system tool`: so that no file that another user can change runs
   during the installation, the Linux bootstrap runs a base tool only when
-  only you or the system can change it. Install the named tool from your
-  distribution, or make its file one that only you or administrators can
-  change. The Linux bootstrap now also needs `flock`, and checks `gzip`,
-  which `tar` runs.
+  only you or the system can change it. When it finds the tool only in a
+  `PATH` directory that other users can change, the message names that
+  file. Install the named tool from your distribution, or make its file one
+  that only you or administrators can change. The Linux bootstrap now also
+  needs `flock`, from util-linux, and checks `gzip`, which `tar` runs.
 - `The uv storage directory`, `The uv-managed Python directory`,
   `The Site Ops tool directory`, `TOOL_ACL:`, `TOOL_OWNER:` or `TOOL_TYPE:`:
   so that you inspect the right directory, the Windows bootstrap now names

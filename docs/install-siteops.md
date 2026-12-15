@@ -584,6 +584,7 @@ centrally managed.
 | Python | CPython managed by uv, without a system Python installation. A new installation uses 3.14.10, and uv downloads it when it is absent. When you rerun the bootstrap or replace the installation, an existing Site Ops installation moves to the newest supported patch release of its CPython minor version, and keeps its runtime when that release cannot be installed. An installation on CPython 3.10 moves to 3.14.10 instead, and stays unchanged when that runtime cannot be installed. | Both routes, with no separate installation |
 | Package feed | An approved index that serves the required runtime wheels. Configure it in uv. | Online release wheel |
 | GitHub CLI | 2.95 or a later 2.x release | Bootstrap, and Site Ops verification of published workspace content. No login. |
+| Linux base tools | `flock` from util-linux, with `tar`, `gzip`, coreutils, findutils and `getent`, each in a directory that only you or administrators can change | Linux bootstrap. Minimal container images can lack `flock`. |
 
 Obtain these tools through your organization's managed software channel or their
 official instructions:

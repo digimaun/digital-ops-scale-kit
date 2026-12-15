@@ -245,7 +245,7 @@ trust_path() {
 # resolves to is admitted. A multicall program runs by the name it is called with, so the link runs.
 # tar starts gzip by name for the uv archive, so gzip is admitted as well.
 admit_base_tools() {
-  local tool directory link target
+  local tool directory link target found
   local -a selected=("$@")
   ((${#selected[@]})) || selected=(cat chmod curl cut env find flock getconf getent gzip head id ln mkdir mktemp
     mv readlink rm sha256sum stat tar timeout uname wc)
@@ -254,7 +254,12 @@ admit_base_tools() {
     for directory in "${trusted_path[@]}"; do
       if [[ -f "$directory/$tool" && -x "$directory/$tool" ]]; then link="$directory/$tool"; break; fi
     done
-    [[ -n "$link" ]] || fail "The base system tool $tool is required."
+    if [[ -z "$link" ]]; then
+      # A copy that only the caller's own PATH finds is in a directory that other users can change.
+      found="$(user_command "$tool")" &&
+        fail "The base system tool $tool is required. The one at $found does not run, because other users can change its PATH directory. Install $tool from your distribution, then run this command again."
+      fail "The base system tool $tool is required. Install $tool from your distribution, then run this command again."
+    fi
     target="$(readlink -e -- "$link")" && admit_file "$target" ||
       fail "The base system tool $tool at ${target:-$link} must be owned by an administrator or the current user and protected from other users."
   done

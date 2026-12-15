@@ -1398,6 +1398,16 @@ def test_removal_deletes_only_the_bootstrap_entries_in_the_data_root(tmp_path, m
         ]
 
 
+def test_linux_prerequisites_name_the_base_tools_that_minimal_images_lack():
+    # The Linux bootstrap needs flock for its installation lock, and a minimal image or agent can lack it.
+    bootstrap = (GUIDE.parent.parent / "scripts" / "bootstrap" / "siteops-bootstrap.sh").read_text(encoding="utf-8")
+    tools = re.search(r"selected=\((cat [^)]*)\)", bootstrap)[1].split()
+    assert "flock" in tools
+    for document in (GUIDE, GUIDE.parent / "ci-cd-setup.md"):
+        prose = " ".join(document.read_text(encoding="utf-8").split())
+        assert "`flock` from util-linux" in prose, document.name
+
+
 def test_removal_steps_come_in_an_order_that_works():
     # Source and cache cleanup need siteops, and uv python uninstall needs the pinned uv in the retained tools, so
     # each comes before the step that removes what it needs.

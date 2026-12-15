@@ -108,6 +108,11 @@ removal_command() {
 # shells. Shell profiles change only when the user runs that one.
 path_steps() {
   local entry entries prefix=""
+  # A directory that contains : cannot be one PATH entry, so siteops runs by its full path.
+  if [[ "$bin" == *:* ]]; then
+    stage "The command directory contains :, which separates PATH entries. To run siteops, use its full path, for example: $(quoted "$bin/siteops") --version"
+    return 0
+  fi
   IFS=: read -r -a entries <<< "$user_path"
   for entry in "${entries[@]}"; do
     [[ "$entry" != "$bin" ]] || return 0

@@ -750,13 +750,13 @@ def test_linux_move_refuses_another_exposed_command_before_any_download(tmp_path
 
 
 @linux_only
-@pytest.mark.parametrize("case", ["missing", "present", "explicit"])
+@pytest.mark.parametrize("case", ["missing", "present", "explicit", "colon"])
 def test_linux_command_directory_steps_name_the_admitted_uv(tmp_path, case):
     # Without the command directory on the caller's PATH, the bootstrap prints the commands that add it, as the
     # Windows bootstrap does: one for this shell, and one with the uv it admitted for new shells.
     source = SCRIPT.read_text(encoding="utf-8")
     functions = [re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source).group(0) for name in ("quoted", "path_steps")]
-    directory = tmp_path / "it's bin"
+    directory = tmp_path / ("it's:bin" if case == "colon" else "it's bin")
     script = tmp_path / "steps.sh"
     script.write_text(
         "set -euo pipefail\n" + "\n".join(functions) + r"""
@@ -781,6 +781,14 @@ path_steps
         assert result.stdout == ""
         return
     quoted = "'" + str(directory).replace("'", "'\\''") + "'"
+    if case == "colon":
+        # No PATH edit can name this directory, so the only step runs siteops by its full path.
+        command = "'" + str(directory / "siteops").replace("'", "'\\''") + "'"
+        assert result.stdout.splitlines() == [
+            "STAGE: The command directory contains :, which separates PATH entries. To run siteops, use its full "
+            f"path, for example: {command} --version",
+        ]
+        return
     prefix = f"UV_TOOL_BIN_DIR={quoted} " if case == "explicit" else ""
     assert result.stdout.splitlines() == [
         f'STAGE: To use siteops in this shell, run: export PATH={quoted}:"$PATH"',

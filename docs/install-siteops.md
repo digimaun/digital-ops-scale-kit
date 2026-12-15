@@ -566,7 +566,9 @@ export PATH='<printed command directory>':"$PATH"
 
 For new shells, run the second, which runs the uv that the bootstrap used, by
 its full path, as `uv tool update-shell`, then open a new terminal. The
-bootstrap never edits shell profiles itself.
+bootstrap never edits shell profiles itself. A command directory that
+contains `:` cannot be a PATH entry, so the bootstrap then prints the full
+`siteops` path to run instead.
 
 The printed directory can differ when a native manager location was
 explicitly selected. Do not assume a fixed command directory.

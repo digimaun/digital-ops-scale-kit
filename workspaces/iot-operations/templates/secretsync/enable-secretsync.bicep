@@ -140,7 +140,7 @@ var resolvedMiName = !empty(managedIdentityName)
 // resource group and 8 its name.
 var useExistingKv = !empty(existingKeyVaultResourceId)
 var existingKvRefusal = useExistingKv && !isResourceIdOf(existingKeyVaultResourceId, 'Microsoft.KeyVault/vaults')
-  ? '\'${existingKeyVaultResourceId}\' is not a Key Vault resource ID, so Secret Sync enablement stopped before it changed anything. Set existingKeyVaultResourceId to ${resourceIdForm('Microsoft.KeyVault/vaults')}.'
+  ? '\'${existingKeyVaultResourceId}\' is not a Key Vault resource ID, so Secret Sync enablement stopped before it assigned any Key Vault role or wrote the Secret Provider Class. Set existingKeyVaultResourceId to ${resourceIdForm('Microsoft.KeyVault/vaults')}.'
   : ''
 var kvSubscriptionId = !useExistingKv
   ? subscription().subscriptionId
@@ -257,7 +257,7 @@ var preserveExistingObjects = preserveExistingSpcObjects && empty(declaredObject
 // so the class is read from where it lives.
 var existingSpcType = 'Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses'
 var existingSpcRefusal = preserveExistingObjects && !isResourceIdOf(existingSpcResourceId, existingSpcType)
-  ? 'The instance\'s Secret Provider Class ID \'${existingSpcResourceId}\' does not have the form ${resourceIdForm(existingSpcType)}, so Secret Sync cannot read its objects, and enablement stopped before it changed anything. Declare the Site\'s secrets, or set preserveExistingSpcObjects to false in the Site\'s parameters to skip the read and write the class with no objects.'
+  ? 'The instance\'s Secret Provider Class ID \'${existingSpcResourceId}\' does not have the form ${resourceIdForm(existingSpcType)}, so Secret Sync cannot read its objects, and enablement stopped before it wrote the class or updated the instance. Declare the Site\'s secrets, or set preserveExistingSpcObjects to false in the Site\'s parameters to skip the read and write the class with no objects.'
   : ''
 var existingSpcSubscriptionId = !preserveExistingObjects
   ? subscription().subscriptionId

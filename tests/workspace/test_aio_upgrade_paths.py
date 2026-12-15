@@ -1961,7 +1961,8 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
          "Site before reading it, and no later step ran. Inspect the resource that names this ID in Azure."):
             "does not have the form",
         (f"'{SITE_SCOPE}/Microsoft.KeyVault/vaults/plant-kv/' is not a Key Vault resource ID, so Secret Sync "
-         "enablement stopped before it changed anything. Set existingKeyVaultResourceId to /subscriptions/"
+         "enablement stopped before it assigned any Key Vault role or wrote the Secret Provider Class. Set "
+         "existingKeyVaultResourceId to /subscriptions/"
          "<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>."): "does not have the form",
         ("keyVaultResourceId names the Key Vault other-kv, and keyVaultName is plant-kv, so Site Ops stopped before it "
          "wrote any secret to a Key Vault. Set both to the same Key Vault."): "names the Key Vault",

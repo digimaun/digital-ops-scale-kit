@@ -301,9 +301,12 @@ class TestEnablementVault:
     def test_a_value_that_is_not_a_vault_id_is_refused(self, site, value):
         message = _refused(site, f"enable-form-{zlib.crc32(value.encode())}", SECRETSYNC,
                            {**ENABLEMENT, "existingKeyVaultResourceId": value})
-        assert (f"'{value}' is not a Key Vault resource ID, so Secret Sync enablement stopped before it changed "
-                "anything. Set existingKeyVaultResourceId to "
+        # The refusal names only the writes that take the vault from the checked ID. The managed identity and
+        # its federated credential do not, so it claims nothing about them.
+        assert (f"'{value}' is not a Key Vault resource ID, so Secret Sync enablement stopped before it assigned any "
+                "Key Vault role or wrote the Secret Provider Class. Set existingKeyVaultResourceId to "
                 f"{_form(VAULT_TYPE)}.") in message
+        assert "changed anything" not in message
 
     def test_without_a_vault_id_a_new_vault_is_created_in_the_sites_group(self, site):
         document = _document(site, "enable-new", SECRETSYNC, ENABLEMENT)
@@ -339,6 +342,16 @@ def test_the_guides_reach_a_vault_in_another_subscription():
     assert guided.count("set `parameters.existingKeyVaultResourceId` on a configured Site") == 2
 
 
+def test_the_vault_form_note_names_only_the_writes_it_guards():
+    """A malformed existing vault ID stops the writes that take the vault from it, not the managed identity or its
+    federated credential, so the guide claims no more than the refusal does."""
+    text = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "secret-sync.md").read_text(encoding="utf-8").split())
+    note = text.split("The value must be a Key Vault resource ID", 1)[1].split("The guided `existingVault`", 1)[0]
+    assert ("When it is not, enablement stops before it assigns any Key Vault role or writes the Secret Provider "
+            "Class") in note
+    assert "before any change" not in note
+
+
 SPC_TYPE = "Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses"
 # sync-secrets refuses a vault before it writes a secret, and says so.
 SYNC_STOPPED = "before it wrote any secret to a Key Vault."
@@ -356,8 +369,10 @@ class TestEnablementBoundClass:
         message = _refused(site, f"enable-spc-{zlib.crc32(value.encode())}", SECRETSYNC,
                            {**ENABLEMENT, "existingSpcResourceId": value})
         assert (f"The instance's Secret Provider Class ID '{value}' does not have the form {_form(SPC_TYPE)}, so "
-                "Secret Sync cannot read its objects, and enablement stopped before it changed anything. Declare the Site's "
-                "secrets, or set preserveExistingSpcObjects to false in the Site's parameters to skip the read and write the class with no objects.") in message
+                "Secret Sync cannot read its objects, and enablement stopped before it wrote the class or updated the "
+                "instance. Declare the Site's secrets, or set preserveExistingSpcObjects to false in the Site's "
+                "parameters to skip the read and write the class with no objects.") in message
+        assert "changed anything" not in message
 
     @pytest.mark.parametrize("parameters", [
         pytest.param({"preserveExistingSpcObjects": False}, id="read-skipped"),

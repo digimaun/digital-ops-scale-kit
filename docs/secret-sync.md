@@ -170,7 +170,7 @@ When an existing Key Vault is provided:
 - No new Key Vault is created
 - Role assignments are deployed from the Key Vault's resource group, in the Key Vault's subscription, and scoped to the Key Vault itself
 - The Key Vault must have RBAC authorization enabled (`enableRbacAuthorization: true`)
-- The value must be a Key Vault resource ID, `/subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>`. Enablement stops before any change when it is not
+- The value must be a Key Vault resource ID, `/subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>`. When it is not, enablement stops before it assigns any Key Vault role or writes the Secret Provider Class
 
 The guided `existingVault` input reads a vault in the Site's subscription. For a vault in another subscription, set `existingKeyVaultResourceId` on a configured Site.
 

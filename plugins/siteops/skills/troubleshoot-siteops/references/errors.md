@@ -349,8 +349,9 @@ release's API version, it named another custom location than the one that
 the check verified. `aio-upgrade` stopped before any change.
 
 Fix: Show the message to the user. Prepare the `aio-upgrade` plan again and
-deploy it once the user confirms. If the message repeats, the instance's
-custom location is changing, and the user inspects the instance in Azure.
+deploy it once the user confirms. If the message repeats, the two reads
+still name different custom locations, and the user inspects the instance's
+custom location in Azure.
 
 ### "deploy-release-resources would write through" or "deploy-release-resources has no custom location"
 

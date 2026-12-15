@@ -145,8 +145,8 @@ When aio-upgrade read the instance again at the target AIO release's API version
 ```
 
 Run `aio-upgrade` again, and it checks the instance as it is then. If it stops
-here again, the instance's custom location is changing, so inspect it in
-Azure.
+here again, the two reads still name different custom locations, so inspect
+the instance's custom location in Azure.
 
 The check compares full resource IDs as ARM does, so IDs that differ only in
 letter case name the same resource. A resource URL, or an ID with a query

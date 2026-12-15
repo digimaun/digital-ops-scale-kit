@@ -1608,7 +1608,7 @@ class TestCustomLocationBinding:
                 "the instance's custom location in Azure.") in " ".join(result.stderr.split())
         assert not (templates / f"{name}.snapshot.json").exists()
 
-    def test_the_guide_quotes_the_refusal_when_the_custom_location_id_changes(self, templates, workspace):
+    def test_the_guide_quotes_the_refusal_when_the_custom_location_ids_differ(self, templates, workspace):
         """The operation guide names the trigger, a custom location ID that differs from the checked one,
         and quotes the refusal as this step words it."""
         guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
@@ -1625,6 +1625,21 @@ class TestCustomLocationBinding:
         assert ("If the instance names another custom location when the upgrade reads it again at the target AIO "
                 "release's API version, the upgrade stops before it updates any extension") in prose
         assert "changes after the check" not in prose
+
+    def test_a_repeated_binding_refusal_is_described_as_two_reads_that_disagree(self, workspace):
+        """The check compares the IDs of two reads at different API versions, not one location over time, so the
+        guides say that the reads still disagree rather than that the custom location is changing."""
+        guide = " ".join((workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8").split())
+        assert ("If it stops here again, the two reads still name different custom locations, so inspect the "
+                "instance's custom location in Azure.") in guide
+        errors = (WORKSPACE_PATH.parents[1] / "plugins" / "siteops" / "skills" / "troubleshoot-siteops" / "references"
+                  / "errors.md").read_text(encoding="utf-8")
+        entry = " ".join(errors.split('### "When aio-upgrade read the instance again"', 1)[1].split("\n### ", 1)[0]
+                         .split())
+        assert ("If the message repeats, the two reads still name different custom locations, and the user inspects "
+                "the instance's custom location in Azure.") in entry
+        for text in (guide, entry):
+            assert "custom location is changing" not in text
 
     def test_the_dependency_read_takes_no_second_cluster(self, workspace):
         """The writers take the cluster from resolve-aio-extension. resolve-aio's cluster hosts the custom

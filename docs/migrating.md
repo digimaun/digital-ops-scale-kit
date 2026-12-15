@@ -297,6 +297,8 @@ These need action only in uncommon cases.
   change which command a user entry provides, by its name or by its whole
   file name, such as `uv.exe`, and says
   `Your user PATH is unchanged because adding <directory> would change which <name> runs.`
+  When it cannot compare the two files, it also leaves the PATH unchanged and
+  says `could change` instead.
   Then run `siteops` by the full path that follows, or add the directory to
   your user PATH after the folder that the next line names. Add
   `-NoModifyPath` to keep your saved PATH. See

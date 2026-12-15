@@ -536,7 +536,8 @@ before every user entry. New terminals then run this `siteops`. When a user
 entry provides another command today, by its name or by its whole file name,
 that a file in the command directory would then replace in new terminals,
 such as another `uv.exe`, the bootstrap leaves your user PATH unchanged. It
-names that command and the file that runs today, prints the full
+does the same when it cannot compare that file with the one that runs
+today. It names that command and the file that runs today, prints the full
 `siteops.exe` path to run in this terminal, and asks you to add the directory
 to your user PATH after the folder of that file, so new terminals keep
 running it.

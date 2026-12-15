@@ -3724,6 +3724,7 @@ foreach ($name in $entries.PSObject.Properties.Name) {
         ("unchanged", "Your user PATH is unchanged because uv found the directory text inside another entry", False),
         ("separator", "Your user PATH is unchanged because the command directory contains ;", False),
         ("shadowed", "Your user PATH is unchanged because adding ", False),
+        ("shadowed-unknown", "Your user PATH is unchanged because adding ", False),
         ("failed", "Your user PATH could not be updated.", True),
         ("kept", "Your saved PATH is unchanged.", True),
     ],
@@ -3739,8 +3740,9 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
         _functions("Write-PathSteps")
         + _PATH_STUBS
         + "function Save-CommandDirectory([string]$Uv, [string]$Directory) {\n"
-        + "    $script:ShadowedCommand = [pscustomobject]@{ Name = 'uv'; Path = 'C:\\Other\\uv.exe' }\n"
-        + "    return $env:TEST_STATE\n}\n"
+        + "    $script:ShadowedCommand = [pscustomobject]@{\n"
+        + "        Name = 'uv'; Path = 'C:\\Other\\uv.exe'; Unknown = $env:TEST_STATE -ceq 'shadowed-unknown' }\n"
+        + "    return $env:TEST_STATE -replace '-unknown$', ''\n}\n"
         + "$NoModifyPath = $env:TEST_STATE -ceq 'kept'\n"
         + "$uv = $env:TEST_UV\n$commandDirectory = $env:TEST_DIRECTORY\n"
         + "$expectedCommand = Join-Path $commandDirectory 'siteops.exe'\n"
@@ -3758,7 +3760,13 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
         # A directory that contains ; cannot be a PATH entry, so the only step runs siteops by its full path.
         assert lines[1:] == [exact]
         return
-    if state == "shadowed":
+    if state.startswith("shadowed"):
+        # Saving the directory would, or could, change which uv runs, so the line says which.
+        change = "could" if state == "shadowed-unknown" else "would"
+        assert lines[0] == (
+            f"Your user PATH is unchanged because adding {tmp_path / 'bin'} {change} change which uv runs. "
+            "Today C:\\Other\\uv.exe runs."
+        )
         # Adding the directory to this session would change which uv runs here, so siteops runs by its full path,
         # and new terminals keep today's uv when the directory follows its entry.
         assert lines[1:] == [
@@ -4077,6 +4085,51 @@ foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
     $script:userPath = $case.user
     $found = Find-ShadowedCommand $case.directory
     $case.name + '=' + $(if ($found) { $found.Name + '|' + $found.Path })
+}
+""",
+        encoding="utf-8",
+    )
+    result = _run(
+        wrapper, tmp_path, program=program, TEST_CASES=json.dumps(cases), TEST_UV="unused",
+        PATHEXT=".COM;.EXE;.BAT;.CMD",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert dict(line.split("=", 1) for line in result.stdout.splitlines()) == expected
+
+
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_native_shadowed_command_counts_an_unknown_identity(tmp_path, shell):
+    # Windows does not report the identity of one of the two uv.exe files, so saving the directory could replace the
+    # one that runs today, and the PATH stays unchanged.
+    program = _shell(shell)
+    cases, expected = [], {}
+    for case in ("ours", "found", "both", "none"):
+        folders = {name: tmp_path / case / name for name in ("ours", "user")}
+        for name, folder in folders.items():
+            folder.mkdir(parents=True)
+            (folder / "uv.exe").write_bytes(name.encode("ascii"))
+        values = {name: str(folder) for name, folder in folders.items()}
+        cases.append({"name": case, "directory": values["ours"], "user": values["user"], "unknown": case})
+        expected[case] = f"uv|{folders['user'] / 'uv.exe'}|{case != 'none'}"
+    wrapper = tmp_path / "unknown-shadowed.ps1"
+    wrapper.write_text(
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
+                   "Find-ShadowedCommand")
+        + _PATH_STUBS
+        + r"""
+${function:Get-KnownFileIdentity} = ${function:Get-FileIdentity}
+function Get-FileIdentity([string]$Path) {
+    $ours = $Path.StartsWith($case.directory + '\', [StringComparison]::OrdinalIgnoreCase)
+    if ($case.unknown -ceq 'both' -or ($case.unknown -ceq 'ours' -and $ours) -or ($case.unknown -ceq 'found' -and -not $ours)) {
+        return ''
+    }
+    return Get-KnownFileIdentity $Path
+}
+$env:TEST_MACHINE_PATH = ''
+foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
+    $script:userPath = $case.user
+    $found = Find-ShadowedCommand $case.directory
+    $case.name + '=' + $(if ($found) { $found.Name + '|' + $found.Path + '|' + $found.Unknown })
 }
 """,
         encoding="utf-8",

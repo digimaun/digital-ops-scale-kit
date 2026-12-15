@@ -1367,7 +1367,8 @@ function Find-EarlierSiteOps([string]$Directory) {
 }
 # Saving the command directory puts it after the machine entries and before every user entry. Returns the first
 # command in it, other than siteops, that would then replace the one a user entry provides today, by its name or by
-# its whole file name, as that command and the file that runs today, or $null when saving it only adds commands. New
+# its whole file name, as that command and the file that runs today, or $null when saving it only adds commands. A
+# command whose file identity is unknown on either side could be replaced, so it counts too, marked Unknown. New
 # terminals are meant to run this siteops.
 function Find-ShadowedCommand([string]$Directory) {
     $extensions = Get-CommandExtensions
@@ -1399,10 +1400,9 @@ function Find-ShadowedCommand([string]$Directory) {
         $ours = Get-FileIdentity $command.File
         foreach ($first in @(Find-SavedCommand $command.Name -Exact:$command.Exact)) {
             if ($first.Scope -cne 'User') { continue }
-            # A file without a known identity cannot be told apart from this directory's own.
             $today = Get-FileIdentity $first.Path
-            if ($ours -and $today -and $today -cne $ours) {
-                return [pscustomobject]@{ Name = $command.Name; Path = $first.Path }
+            if (-not $ours -or -not $today -or $today -cne $ours) {
+                return [pscustomobject]@{ Name = $command.Name; Path = $first.Path; Unknown = -not ($ours -and $today) }
             }
         }
     }
@@ -1805,7 +1805,8 @@ try {
         } elseif ($pathState -ceq 'separator') {
             Stage 'Your user PATH is unchanged because the command directory contains ;, which separates PATH entries.'
         } elseif ($pathState -ceq 'shadowed') {
-            Stage "Your user PATH is unchanged because adding $commandDirectory would change which $($script:ShadowedCommand.Name) runs. Today $($script:ShadowedCommand.Path) runs."
+            $change = if ($script:ShadowedCommand.Unknown) { 'could change' } else { 'would change' }
+            Stage "Your user PATH is unchanged because adding $commandDirectory $change which $($script:ShadowedCommand.Name) runs. Today $($script:ShadowedCommand.Path) runs."
         } elseif ($pathState -ceq 'unchanged') {
             Stage 'Your user PATH is unchanged because uv found the directory text inside another entry and saved nothing.'
         } elseif ($pathState -ceq 'unchecked') {

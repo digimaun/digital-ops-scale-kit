@@ -459,6 +459,14 @@ These need action only in uncommon cases.
   resource group. Those that templates create inside a step end with a
   suffix unique to the Site, such as `aio-resources-2026-07-01-<suffix>` in
   the `aio-instance` step. Match a nested deployment by its prefix.
+- `does not have the form`, `is not a Key Vault resource ID` or
+  `and keyVaultName is`: Site Ops now checks the form of each custom
+  location, Arc cluster, Key Vault and Secret Provider Class ID before it
+  reads or writes through one, so a malformed ID never reaches a resource
+  with the same name. It stops that Site before any change through the ID.
+  Set `existingKeyVaultResourceId` or `keyVaultResourceId` to the Key Vault's
+  full resource ID, in the form the message gives, and `keyVaultName` to the
+  same Key Vault.
 - `Duplicate step name 'check-aio-prerequisites' after include flattening`: the AIO
   installation partial now checks the Arc cluster at a `check-aio-prerequisites` step
   before any AIO write. Rename a step of that name in a custom Manifest that
@@ -1147,7 +1155,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `must be a whole number`, `update-extensions would apply AIO`, `but check-upgrade-path checked`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found` or `Duplicate step name 'check-aio-prerequisites'` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `must be a whole number`, `update-extensions would apply AIO`, `but check-upgrade-path checked`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID` or `and keyVaultName is` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |
 | `Azure CLI 2.70.0 or newer is required` or `A required local tool is unavailable` | v1.0.0b7 | [Azure CLI and local tools](#azure-cli-and-local-tools) |
 | `Noninteractive deployment requires --yes` | v1.0.0b7 | [Deployment confirmation](#deployment-confirmation) |

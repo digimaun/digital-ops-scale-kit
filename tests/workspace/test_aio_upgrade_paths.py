@@ -1925,6 +1925,16 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
         f"The custom location's Arc cluster {other_cluster} {outside} {layout} {manage}": "is outside the Site's",
         f"The instance's custom location {OTHER_LOCATION} {outside} {SUPPORTED_IDENTITY} {manage}": "is outside the Site's",
         f"The custom location's Arc cluster {other_cluster} {outside} {SUPPORTED_IDENTITY} {manage}": "is outside the Site's",
+        # The form checks of the IDs that the instance routes and Secret Sync read or write through.
+        ("The instance's custom location ID 'plant-location' does not have the form /subscriptions/<subscription>/"
+         "resourceGroups/<group>/providers/Microsoft.ExtendedLocation/customLocations/<name>, so Site Ops stopped this "
+         "Site before reading it, and no later step ran. Inspect the resource that names this ID in Azure."):
+            "does not have the form",
+        (f"'{SITE_SCOPE}/Microsoft.KeyVault/vaults/plant-kv/' is not a Key Vault resource ID, so Secret Sync "
+         "enablement stopped before it changed anything. Set existingKeyVaultResourceId to /subscriptions/"
+         "<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>."): "does not have the form",
+        ("keyVaultResourceId names the Key Vault other-kv, and keyVaultName is plant-kv, so Site Ops stopped before it "
+         "wrote any secret to a Key Vault. Set both to the same Key Vault."): "names the Key Vault",
         # The identity refusals after the reads, as TestIdentity checks them.
         (f"The AIO extension {SITE_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc-2/providers/"
          f"Microsoft.KubernetesConfiguration/extensions/azure-iot-operations-abcde is not an extension of the cluster "

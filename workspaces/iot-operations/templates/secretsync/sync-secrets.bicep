@@ -88,9 +88,9 @@ param tags object = {}
 var vaultRefusal = empty(keyVaultResourceId)
   ? ''
   : !isResourceIdOf(keyVaultResourceId, 'Microsoft.KeyVault/vaults')
-    ? '\'${keyVaultResourceId}\' is not a Key Vault resource ID. Set keyVaultResourceId to ${resourceIdForm('Microsoft.KeyVault/vaults')}.'
+    ? '\'${keyVaultResourceId}\' is not a Key Vault resource ID, so Site Ops stopped before it wrote any secret to a Key Vault. Set keyVaultResourceId to ${resourceIdForm('Microsoft.KeyVault/vaults')}.'
     : toLower(last(split(keyVaultResourceId, '/'))) != toLower(keyVaultName)
-      ? 'keyVaultResourceId names the Key Vault ${last(split(keyVaultResourceId, '/'))}, and keyVaultName is ${keyVaultName}. Set both to the same Key Vault.'
+      ? 'keyVaultResourceId names the Key Vault ${last(split(keyVaultResourceId, '/'))}, and keyVaultName is ${keyVaultName}, so Site Ops stopped before it wrote any secret to a Key Vault. Set both to the same Key Vault.'
       : ''
 var vaultName = empty(vaultRefusal) ? keyVaultName : fail(vaultRefusal)
 var vaultSubscriptionId = empty(keyVaultResourceId) ? subscription().subscriptionId : empty(vaultRefusal) ? split(keyVaultResourceId, '/')[2] : fail(vaultRefusal)

@@ -301,7 +301,8 @@ class TestEnablementVault:
     def test_a_value_that_is_not_a_vault_id_is_refused(self, site, value):
         message = _refused(site, f"enable-form-{zlib.crc32(value.encode())}", SECRETSYNC,
                            {**ENABLEMENT, "existingKeyVaultResourceId": value})
-        assert (f"'{value}' is not a Key Vault resource ID. Set existingKeyVaultResourceId to "
+        assert (f"'{value}' is not a Key Vault resource ID, so Secret Sync enablement stopped before it changed "
+                "anything. Set existingKeyVaultResourceId to "
                 f"{_form(VAULT_TYPE)}.") in message
 
     def test_without_a_vault_id_a_new_vault_is_created_in_the_sites_group(self, site):
@@ -313,6 +314,8 @@ class TestEnablementVault:
 
 
 SPC_TYPE = "Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses"
+# sync-secrets refuses a vault before it writes a secret, and says so.
+SYNC_STOPPED = "before it wrote any secret to a Key Vault."
 
 
 class TestEnablementBoundClass:
@@ -327,8 +330,8 @@ class TestEnablementBoundClass:
         message = _refused(site, f"enable-spc-{zlib.crc32(value.encode())}", SECRETSYNC,
                            {**ENABLEMENT, "existingSpcResourceId": value})
         assert (f"The instance's Secret Provider Class ID '{value}' does not have the form {_form(SPC_TYPE)}, so "
-                "Secret Sync cannot read its objects. Declare the Site's secrets, or set preserveExistingSpcObjects "
-                "to false in the Site's parameters to skip the read and write the class with no objects.") in message
+                "Secret Sync cannot read its objects, and enablement stopped before it changed anything. Declare the Site's "
+                "secrets, or set preserveExistingSpcObjects to false in the Site's parameters to skip the read and write the class with no objects.") in message
 
     @pytest.mark.parametrize("parameters", [
         pytest.param({"preserveExistingSpcObjects": False}, id="read-skipped"),
@@ -377,16 +380,17 @@ class TestSyncSecretsVault:
 
     @pytest.mark.parametrize(("value", "message"), [
         pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault", "other-kv"),
-                     "keyVaultResourceId names the Key Vault other-kv, and keyVaultName is shared-kv. "
-                     "Set both to the same Key Vault.", id="another-vault"),
+                     "keyVaultResourceId names the Key Vault other-kv, and keyVaultName is shared-kv, so Site Ops stopped "
+                     f"{SYNC_STOPPED} Set both to the same Key Vault.", id="another-vault"),
         pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault") + "/",
-                     f"'{_vault(VAULT_SUBSCRIPTION, 'rg-vault')}/' is not a Key Vault resource ID. Set "
+                     f"'{_vault(VAULT_SUBSCRIPTION, 'rg-vault')}/' is not a Key Vault resource ID, so Site Ops stopped {SYNC_STOPPED} Set "
                      f"keyVaultResourceId to {_form(VAULT_TYPE)}.", id="trailing-slash"),
         pytest.param(BACKSLASH_VAULT,
-                     f"'{BACKSLASH_VAULT}' is not a Key Vault resource ID. Set keyVaultResourceId to "
+                     f"'{BACKSLASH_VAULT}' is not a Key Vault resource ID, so Site Ops stopped {SYNC_STOPPED} Set keyVaultResourceId to "
                      f"{_form(VAULT_TYPE)}.", id="backslash"),
         pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault", "shared-kv%20"),
-                     f"'{_vault(VAULT_SUBSCRIPTION, 'rg-vault', 'shared-kv%20')}' is not a Key Vault resource ID. Set "
+                     f"'{_vault(VAULT_SUBSCRIPTION, 'rg-vault', 'shared-kv%20')}' is not a Key Vault resource ID, so Site Ops "
+                     f"stopped {SYNC_STOPPED} Set "
                      f"keyVaultResourceId to {_form(VAULT_TYPE)}.", id="percent-encoding"),
     ])
     def test_a_vault_id_that_is_not_the_named_vault_is_refused(self, site, value, message):

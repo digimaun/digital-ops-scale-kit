@@ -277,6 +277,29 @@ this layout for the route. The user can manage that instance with the Azure
 CLI, such as `az iot ops`, or their own templates. Do not propose moving the
 instance's resources.
 
+### "does not have the form" or "is not a Key Vault resource ID"
+
+Cause: A custom location, Arc cluster, Key Vault or Secret Provider Class ID
+is not the full resource ID of its type, such as a name alone, an ID with a
+trailing slash or a query string, or an ID of another type. Site Ops stopped
+before it read or wrote through the ID.
+
+Fix: Show the message to the user. For `existingKeyVaultResourceId` or
+`keyVaultResourceId`, the user sets the Key Vault's full resource ID, in the
+form the message gives. For a Secret Provider Class ID, the user follows the
+message: declare the Site's secrets, or set `preserveExistingSpcObjects` to
+`false`. A custom location or Arc cluster ID comes from Azure, so the user
+inspects the instance in Azure. Do not change the IDs yourself.
+
+### "names the Key Vault ... and keyVaultName is"
+
+Cause: `keyVaultResourceId` and `keyVaultName` name different Key Vaults, so
+Site Ops stopped before it wrote any secret to a Key Vault.
+
+Fix: Show the message to the user. The user sets both to the same Key Vault,
+normally the `keyVaultResourceId` and `keyVaultName` outputs of Secret Sync
+enablement.
+
 ### "among its cluster extensions"
 
 Cause: The instance's custom location does not list the AIO extension that

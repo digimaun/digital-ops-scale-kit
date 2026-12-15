@@ -1885,8 +1885,11 @@ def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
         "An existing Site Ops installation moves to the newest supported patch release of its CPython minor "
         "version, and keeps its runtime if that release cannot be installed. An installation on CPython 3.10 "
         "moves to CPython 3.14.10 instead, and stays unchanged if that cannot be installed.",
-        "Keep: the other uv installation unchanged. Use the pinned uv copy.",
-        "Maintenance uv: ", " stays unchanged because it is not uv 0.13.14 protected from other users.",
+        "Keep: the other uv installation unchanged. Site Ops installs with the pinned uv 0.13.14 copy, and no action "
+        "is needed.",
+        "Maintenance uv: ", " is not uv 0.13.14 and stays unchanged. No action is needed.",
+        " stays unchanged and never runs, because it is not a plain file that only you or administrators can "
+        "change. No action is needed.",
         "The maintenance uv could not be added.", "The pinned uv copy could not be retained.",
         "Add: the pinned uv copy in private storage, and the maintenance uv in the command directory if nothing is "
         "there.",

@@ -997,8 +997,16 @@ Assert-PinnedUv $target $env:TEST_HOME
     assert expected in (result.stdout if not tamper else result.stderr)
 
 
-_OTHER_UV = "Keep: the other uv installation unchanged. Use the pinned uv copy."
-_OCCUPIED_UV = "stays unchanged because it is not uv 0.13.14 protected from other users."
+_OTHER_UV = (
+    "Keep: the other uv installation unchanged. Site Ops installs with the pinned uv 0.13.14 copy, and no action is "
+    "needed."
+)
+# A plain private file of another uv release, as v1.0.0b7 placed, and a location that is no such file.
+_ANOTHER_UV = "is not uv 0.13.14 and stays unchanged. No action is needed."
+_OCCUPIED_UV = (
+    "stays unchanged and never runs, because it is not a plain file that only you or administrators can change. "
+    "No action is needed."
+)
 
 
 # Anything already at the maintenance location stays as it is, never runs and is never selected.
@@ -1006,7 +1014,7 @@ _OCCUPIED_UV = "stays unchanged because it is not uv 0.13.14 protected from othe
     ("occupant", "expected"),
     [
         pytest.param(occupant, expected, id=occupant) for occupant, expected in (
-            ("path", _OTHER_UV), ("empty", "MAINTENANCE_EXPOSED"), ("other", _OCCUPIED_UV),
+            ("path", _OTHER_UV), ("empty", "MAINTENANCE_EXPOSED"), ("other", _ANOTHER_UV),
             ("pinned", "MAINTENANCE_KEPT"), ("link", _OCCUPIED_UV), ("dangling", _OCCUPIED_UV),
             # The pinned bytes in a file that other users can change are never read as the maintenance uv.
             ("writable-pinned", _OCCUPIED_UV),
@@ -1111,7 +1119,7 @@ if ($env:TEST_OCCUPANT -ceq 'pinned') { 'MAINTENANCE_KEPT' }
     assert result.returncode == 0, result.stdout + result.stderr
     assert expected in result.stdout
     if occupant == "pinned":
-        assert _OTHER_UV not in result.stdout and _OCCUPIED_UV not in result.stdout
+        assert _OTHER_UV not in result.stdout and "Maintenance uv:" not in result.stdout
     if occupant == "path":
         assert existing.read_bytes() == Path(shutil.which("where.exe")).read_bytes()
     if before is not None:
@@ -2985,7 +2993,8 @@ if (-not $script:UvOnPath) { Expose-MaintenanceUv $selected $commandDirectory }
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PINNED_CACHE_SELECTED" in result.stdout
-    assert (_OCCUPIED_UV in result.stdout) is tamper
+    assert (_ANOTHER_UV in result.stdout) is tamper
+    assert _OCCUPIED_UV not in result.stdout
     assert maintenance.read_bytes() == before
 
 

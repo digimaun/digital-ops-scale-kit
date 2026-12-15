@@ -930,7 +930,7 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
             Require-PrivateExecutablePath $available (Split-Path -Parent $available) -Optional
             $admitted = $true
         } catch [Security.SecurityException] {
-            Stage 'Keep: the other uv installation unchanged. Use the pinned uv copy.'
+            Stage 'Keep: the other uv installation unchanged. Site Ops installs with the pinned uv 0.13.14 copy, and no action is needed.'
         }
         if ($admitted) {
             if ((Get-Item -LiteralPath $available -Force).Length -eq 33782064 -and
@@ -939,7 +939,7 @@ function Select-Uv([string]$Data, [string]$Downloads, [string]$Curl) {
                 Stage 'Keep: the selected qualified uv installation.'
                 return $available
             }
-            Stage 'Keep: the other uv installation unchanged. Use the pinned uv copy.'
+            Stage 'Keep: the other uv installation unchanged. Site Ops installs with the pinned uv 0.13.14 copy, and no action is needed.'
         }
     }
     $parent = Join-Path $Data 'tools\uv'
@@ -992,15 +992,20 @@ function Expose-MaintenanceUv([string]$Uv, [string]$Directory) {
     } catch [UnauthorizedAccessException] { }
     if ($occupied) {
         $identical = $false
+        $read = $false
         try {
             # Only a plain file that other users cannot change is read, never a link or a directory.
             Require-PrivateExecutablePath $maintenance $Directory -Optional
             $identical = (Get-Item -LiteralPath $maintenance -Force).Length -eq 33782064 -and
                 (Get-FileHash -LiteralPath $maintenance -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
                     '36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e'
+            $read = $true
         } catch { }
-        if (-not $identical) {
-            Stage "Maintenance uv: $maintenance stays unchanged because it is not uv 0.13.14 protected from other users."
+        # Either way the installation uses the pinned uv copy, so neither notice asks for anything.
+        if (-not $read) {
+            Stage "Maintenance uv: $maintenance stays unchanged and never runs, because it is not a plain file that only you or administrators can change. No action is needed."
+        } elseif (-not $identical) {
+            Stage "Maintenance uv: $maintenance is not uv 0.13.14 and stays unchanged. No action is needed."
         }
         return
     }

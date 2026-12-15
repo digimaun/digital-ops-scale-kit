@@ -328,7 +328,7 @@ select_uv() {
       stage "Keep: the selected qualified uv installation."
       return
     fi
-    stage "Keep: the other uv installation unchanged. Use the pinned uv copy."
+    stage "Keep: the other uv installation unchanged. Site Ops installs with the pinned uv 0.13.14 copy, and no action is needed."
   fi
   admit_directory "$data/tools/uv" private ||
     fail "The pinned uv copy must use private storage. Inspect it before repair."
@@ -365,8 +365,12 @@ expose_uv() {
   local maintenance="$bin/uv"
   [[ -z "$path_uv" ]] || return 0
   if [[ -e "$maintenance" || -L "$maintenance" ]]; then
-    { admit_file "$maintenance" && pinned_uv "$maintenance"; } ||
-      stage "Maintenance uv: $maintenance stays unchanged because it is not uv 0.13.14 protected from other users."
+    # Either way the installation uses the pinned uv copy, so neither notice asks for anything.
+    if ! admit_file "$maintenance"; then
+      stage "Maintenance uv: $maintenance stays unchanged and never runs, because it is not a plain file that only you or administrators can change. No action is needed."
+    elif ! pinned_uv "$maintenance"; then
+      stage "Maintenance uv: $maintenance is not uv 0.13.14 and stays unchanged. No action is needed."
+    fi
     return 0
   fi
   # A complete copy appears under its name with one link, which never replaces an existing file.

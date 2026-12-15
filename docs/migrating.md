@@ -359,11 +359,12 @@ These need action only in uncommon cases.
   command that removes it, with the uv and the storage settings that it
   used. Use that command to remove Site Ops. See
   [what removal leaves](install-siteops.md#what-removal-leaves).
-- `stays unchanged because it is not uv 0.13.14`: the bootstrap never runs
-  or replaces a file in the maintenance location that it cannot admit, such
-  as the uv 0.12.20 that an earlier bootstrap placed in uv's command
-  directory, and installs with its pinned uv copy instead. No action is
-  needed to install. To have the bootstrap place uv 0.13.14 there, first
+- `is not uv 0.13.14 and stays unchanged` or `stays unchanged and never runs`:
+  the bootstrap never runs or replaces a file in the maintenance location
+  that is not its pinned uv, such as the uv 0.12.20 that an earlier bootstrap
+  placed in uv's command directory, or anything there that is not a plain
+  file that only you or administrators can change. It installs with its
+  pinned uv copy instead. No action is needed to install. To have the bootstrap place uv 0.13.14 there, first
   confirm that nothing else uses that file, as
   [what removal leaves](install-siteops.md#what-removal-leaves) describes,
   then delete it and rerun the bootstrap.
@@ -1174,7 +1175,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `requires a different Python`, `Ignored the following versions that require a different python version` or `Site Ops needs Python 3.11 or newer` | v1.0.0b8 | [Python 3.11 or newer](#python-311-or-newer) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
-| `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `A parameter cannot be found that matches parameter name`, `Cannot validate argument on parameter 'ErrorAction'`, `Warning: new terminals run`, `Your user PATH is unchanged because adding`, `Cache paths need trusted ownership and access controls.`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `is incomplete`, `was built by a uv release that this installer does not recognize`, `was published before v1.0.0b8, and this bootstrap cannot install it`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `stays unchanged because it is not uv 0.13.14`, `Keep: the other uv installation unchanged.`, `Another Site Ops installation`, `which an interrupted earlier installation can leave`, `The base system tool`, `The uv storage directory`, `The uv-managed Python directory`, `The Site Ops tool directory`, `TOOL_ACL:`, `TOOL_OWNER:` or `TOOL_TYPE:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `A parameter cannot be found that matches parameter name`, `Cannot validate argument on parameter 'ErrorAction'`, `Warning: new terminals run`, `Your user PATH is unchanged because adding`, `Cache paths need trusted ownership and access controls.`, `Moving the existing Site Ops installation from CPython`, `Keep: CPython`, `CPython 3.14.10 could not be downloaded.`, `is incomplete`, `was built by a uv release that this installer does not recognize`, `was published before v1.0.0b8, and this bootstrap cannot install it`, `is installed, but source`, `was not retained, so the next run downloads it again`, `To remove Site Ops, run:`, `is not uv 0.13.14 and stays unchanged`, `stays unchanged and never runs`, `Keep: the other uv installation unchanged.`, `Another Site Ops installation`, `which an interrupted earlier installation can leave`, `The base system tool`, `The uv storage directory`, `The uv-managed Python directory`, `The Site Ops tool directory`, `TOOL_ACL:`, `TOOL_OWNER:` or `TOOL_TYPE:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to` or `Workspace pin not found` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `ModuleNotFoundError: No module named 'packaging'` or `Site Ops engine and template releases do not match.` | v1.0.0b7 | [Install the v1.0.0b7 engine](#install-the-v100b7-engine) |
 | `Azure CLI 2.70.0 or newer is required` or `A required local tool is unavailable` | v1.0.0b7 | [Azure CLI and local tools](#azure-cli-and-local-tools) |

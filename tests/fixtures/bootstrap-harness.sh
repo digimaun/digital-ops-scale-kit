@@ -827,7 +827,7 @@ scenario_tools() {
   planted "$bin/uv" "$root/occupied-ran"
   cp -- "$bin/uv" "$root/occupant"
   succeeds occupied "${first[@]}"
-  grep -qF "Maintenance uv: $bin/uv stays unchanged because it is not uv 0.13.14 protected from other users." "$logs/occupied.out" ||
+  grep -qF "Maintenance uv: $bin/uv is not uv 0.13.14 and stays unchanged. No action is needed." "$logs/occupied.out" ||
     die "An occupied maintenance location was not reported."
   [[ ! -e "$root/occupied-ran" ]] && cmp -s -- "$bin/uv" "$root/occupant" ||
     die "An unrelated maintenance uv was executed or replaced."
@@ -839,7 +839,7 @@ scenario_tools() {
   mkdir -p "$bin"
   ln -s "$root/link-target/uv" "$bin/uv"
   succeeds occupied-link "${first[@]}"
-  grep -qF "Maintenance uv: $bin/uv stays unchanged because it is not uv 0.13.14 protected from other users." "$logs/occupied-link.out" ||
+  grep -qF "Maintenance uv: $bin/uv stays unchanged and never runs, because it is not a plain file that only you or administrators can change. No action is needed." "$logs/occupied-link.out" ||
     die "A linked maintenance location was not reported."
   [[ ! -e "$root/link-ran" && "$(readlink "$bin/uv")" == "$root/link-target/uv" ]] &&
     cmp -s -- "$root/link-target/uv" "$root/link-occupant" ||
@@ -849,7 +849,7 @@ scenario_tools() {
   cp -- "$root/seed/uv" "$bin/uv"
   chmod 0755 "$bin/uv"
   succeeds occupied-pinned "${first[@]}"
-  ! grep -qF "stays unchanged because it is not uv 0.13.14" "$logs/occupied-pinned.out" ||
+  ! grep -qF "Maintenance uv: $bin/uv " "$logs/occupied-pinned.out" ||
     die "The pinned maintenance uv was reported as another installation."
   [[ "$(sha256sum < "$bin/uv" | cut -d ' ' -f 1)" == "$uv_sha" ]] || die "The pinned maintenance uv changed."
 }

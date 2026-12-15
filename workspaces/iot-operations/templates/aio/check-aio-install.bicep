@@ -27,7 +27,8 @@ var readinessRefusal = arcReadinessProblem(
   cluster.properties.?connectivityStatus ?? '',
   cluster.properties.?provisioningState ?? '',
   'so Site Ops stopped this Site before any AIO write in resource group \'${resourceGroup().name}\'',
-  'deploy again'
+  'deploy again',
+  'Check which extensions the cluster runs, connect it to Azure Arc again, then deploy again.'
 )
 
 @description('Full resource ID of the Arc cluster, which reports connectivity status Connected and provisioning state Succeeded. A cluster that does not fails the deployment with the reason.')

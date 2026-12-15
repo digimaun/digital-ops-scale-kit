@@ -235,14 +235,19 @@ Arc cluster 'munich-dev-arc' reports provisioning state Updating, not Succeeded,
 
 AIO writes no longer start on an Arc cluster that cannot complete them.
 `aio-install` and the samples that install AIO now read the Arc cluster at
-the new `check-aio-prerequisites` step, and `aio-upgrade` reads it before any change. Both
-stop when the cluster does not report connectivity status `Connected` and
-provisioning state `Succeeded`, and the message names the state and what to
-do. Steps at subscription scope and a host bootstrap run before the check.
-Wait until the cluster shows both, for
-example with
+the new `check-aio-prerequisites` step, and `aio-upgrade` reads it before
+any change. Both stop when the cluster does not report connectivity status
+`Connected` and provisioning state `Succeeded`, and the message names the
+state and what to do. Steps at subscription scope and a host bootstrap run
+before the check. Wait until the cluster shows both, for example with
 `az connectedk8s show --name <cluster> --resource-group <resource-group> --query "[connectivityStatus, provisioningState]"`,
-then deploy again. For `Expired`, connect the cluster to Azure Arc again.
+then deploy again.
+
+An `Expired` cluster must connect to Azure Arc again, and reconnecting
+deletes the cluster's Arc extensions. Before an installation, check which
+extensions the cluster runs. For `aio-upgrade`, AIO is one of them, so the
+instance then needs a new installation with `aio-install` rather than an
+upgrade. Plan it with the cluster's owner.
 
 The deployment identity reads the cluster, so a custom Azure role needs
 `Microsoft.Kubernetes/connectedClusters/read`, which Reader and Contributor

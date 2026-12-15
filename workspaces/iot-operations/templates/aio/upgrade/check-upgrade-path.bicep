@@ -61,7 +61,8 @@ var readinessRefusal = arcReadinessProblem(
   identity.?clusterConnectivityStatus ?? '',
   identity.?clusterProvisioningState ?? '',
   'so aio-upgrade stopped before any change',
-  'run aio-upgrade again'
+  'run aio-upgrade again',
+  'AIO is one of them, so the instance then needs a new installation rather than an upgrade. Plan it with the cluster\'s owner, connect the cluster to Azure Arc again, then run aio-install.'
 )
 var settleRefusal = settleProblem(aio.?name ?? last(split(identity.extensionId, '/')), aio.?provisioningState ?? '')
 var decision = checkDecision(installedVersion, installedTrain, aio.?version ?? '', aioVersion, aioTrain, broker, upgradePaths)

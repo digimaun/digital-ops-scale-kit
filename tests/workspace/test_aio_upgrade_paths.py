@@ -1515,6 +1515,14 @@ class TestReadiness:
         pytest.param(None, None,
                      "Arc cluster 'plant-arc' reports no connectivity status, so aio-upgrade stopped before any change. "
                      "Inspect the cluster in Azure, then run aio-upgrade again.", id="not-read"),
+        # Reconnecting an expired cluster deletes its extensions, AIO included, so an upgrade cannot resume.
+        pytest.param("Expired", "Succeeded",
+                     "Arc cluster 'plant-arc' reports connectivity status Expired, so aio-upgrade stopped before any "
+                     "change. Its Arc certificate expired. Connecting the cluster to Azure Arc again, as "
+                     "https://learn.microsoft.com/azure/azure-arc/kubernetes/faq#how-do-i-address-expired-azure-arc-"
+                     "enabled-kubernetes-resources describes, deletes the cluster's Arc extensions. AIO is one of them, "
+                     "so the instance then needs a new installation rather than an upgrade. Plan it with the cluster's "
+                     "owner, connect the cluster to Azure Arc again, then run aio-install.", id="expired"),
     ])
     def test_a_cluster_that_is_not_ready_stops_the_upgrade_before_any_change(self, templates, status, state, message):
         identity = dict(IDENTITY)
@@ -1530,6 +1538,8 @@ class TestReadiness:
         assert result.returncode != 0
         assert message in result.stderr
         assert "provisioning state Updating, so" not in result.stderr and SINGLE_REPLICA not in result.stderr
+        if status == "Expired":
+            assert "run aio-upgrade again" not in result.stderr
         assert not (templates / f"{name}.snapshot.json").exists()
 
     def test_the_identity_refusal_comes_first(self, templates):

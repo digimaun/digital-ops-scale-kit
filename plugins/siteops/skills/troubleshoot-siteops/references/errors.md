@@ -345,9 +345,13 @@ Cause: The Arc cluster does not report connectivity status `Connected` and
 provisioning state `Succeeded`, so the AIO installation or `aio-upgrade`
 stopped before any AIO write. The message names the state.
 
-Fix: Show the message to the user and follow its remedy. An `Expired`
-cluster needs its owner to connect it to Azure Arc again. Prepare the plan
-again once the cluster shows `Connected` and `Succeeded`.
+Fix: Show the message to the user and follow its remedy. Prepare the plan
+again once the cluster shows `Connected` and `Succeeded`. An `Expired`
+cluster needs its owner to connect it to Azure Arc again, which deletes the
+cluster's Arc extensions. Tell the user before anyone reconnects it. After
+an `aio-upgrade` refusal, AIO is one of those extensions, so the instance
+then needs a new installation with `aio-install`, not another upgrade. Never
+reconnect the cluster yourself.
 
 ### "The AIO extension '...' reports"
 

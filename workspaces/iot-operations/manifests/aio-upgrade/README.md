@@ -106,6 +106,10 @@ Then run `aio-upgrade` to your target.
 The check also stops before any change when the Arc cluster does not report
 connectivity status `Connected` and provisioning state `Succeeded`, with the
 state and what to do. Run `aio-upgrade` again when the cluster shows both.
+An `Expired` cluster must connect to Azure Arc again, which deletes the
+cluster's Arc extensions, AIO included. The instance then needs a new
+installation with [`aio-install`](../aio-install/README.md), not an upgrade,
+so plan it with the cluster's owner.
 
 The check also stops before any change while the AIO extension reports a
 change in progress, such as `Creating`, `Updating` or `Deleting`, or no

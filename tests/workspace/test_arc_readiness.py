@@ -22,10 +22,12 @@ INSTALL_COMPOSITIONS = (
     "samples/aio-with-aksee-bootstrap/manifest.yaml",
 )
 STOPPED = "so Site Ops stopped this Site before any AIO write in resource group 'rg-plant'"
+# Reconnecting deletes the cluster's Arc extensions, so the installation's remedy checks them first.
+INSTALL_EXPIRED = "Check which extensions the cluster runs, connect it to Azure Arc again, then deploy again."
 EXPIRED = (
-    "Its Arc certificate expired, so connect the cluster to Azure Arc again as "
+    "Its Arc certificate expired. Connecting the cluster to Azure Arc again, as "
     "https://learn.microsoft.com/azure/azure-arc/kubernetes/faq#how-do-i-address-expired-azure-arc-enabled-kubernetes-resources "
-    "describes, then deploy again."
+    f"describes, deletes the cluster's Arc extensions. {INSTALL_EXPIRED}"
 )
 
 
@@ -57,8 +59,9 @@ def readiness(tmp_path_factory) -> Path:
         f"import {{ arcReadinessProblem }} from '{LIBRARY}'\n"
         "param cases array\n"
         "param stopped string\n"
+        "param expired string\n"
         "output problems array = map(cases, case => arcReadinessProblem('plant-arc', case[0], case[1], stopped, "
-        "'deploy again'))\n",
+        "'deploy again', expired))\n",
         encoding="utf-8",
     )
     return root
@@ -72,7 +75,7 @@ def test_each_connectivity_status_and_provisioning_state(readiness):
         (" \t", "Succeeded"), ("Connected", "  "), (" Connected ", "Succeeded\n"), ("Offline ", "Succeeded"),
     ]
     document = _snapshot_document(readiness, "states", "probe.bicep", {
-        "cases": [list(case) for case in cases], "stopped": STOPPED,
+        "cases": [list(case) for case in cases], "stopped": STOPPED, "expired": INSTALL_EXPIRED,
     })
     assert dict(zip(cases, document["outputs"]["problems"], strict=True)) == {
         case: _readiness(*case) for case in cases
@@ -95,7 +98,7 @@ def test_the_install_check_reads_only_the_cluster_and_refuses_with_the_site_and_
     source = " ".join((workspace / CHECK).read_text(encoding="utf-8").split())
     assert ("arcReadinessProblem( clusterName, cluster.properties.?connectivityStatus ?? '', "
             "cluster.properties.?provisioningState ?? '', 'so Site Ops stopped this Site before any AIO write in "
-            "resource group \\'${resourceGroup().name}\\'', 'deploy again' )") in source
+            f"resource group \\'${{resourceGroup().name}}\\'', 'deploy again', '{INSTALL_EXPIRED}' )") in source
     assert "output clusterId string = empty(readinessRefusal) ? cluster.id : fail(readinessRefusal)" in source
 
 
@@ -106,6 +109,19 @@ def test_the_migration_guide_quotes_the_refusals_as_the_check_words_them():
     states = [("Offline", "Succeeded"), ("Connected", "Updating")]
     quoted = block.replace("munich-dev-arc", "plant-arc").replace("rg-iot-munich-dev", "rg-plant").splitlines()
     assert quoted == [_readiness(*state) for state in states]
+
+
+@pytest.mark.parametrize("guide", [
+    "docs/migrating.md", "plugins/siteops/skills/troubleshoot-siteops/references/errors.md",
+    "workspaces/iot-operations/manifests/aio-upgrade/README.md",
+])
+def test_every_guide_for_an_expired_cluster_warns_that_reconnecting_deletes_its_extensions(guide):
+    """Reconnecting an expired cluster removes AIO with the other extensions, so an upgrade cannot resume
+    and the instance needs a new installation."""
+    text = (WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").replace("`", "")
+    text = " ".join(re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text).split())
+    assert "deletes the cluster's Arc extensions" in text, guide
+    assert "new installation with aio-install" in text, guide
 
 
 @pytest.mark.parametrize("guide", [

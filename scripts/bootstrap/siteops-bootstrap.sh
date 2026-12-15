@@ -516,8 +516,9 @@ select_move() {
   minor="${minor%%.*}" bound_minor="${bound_minor%%.*}"
   (( 10#$minor > 10#$bound_minor ||
      10#$minor == 10#$bound_minor && 10#${target##*.} > 10#${bound_version##*.} )) || return 0
-  # A tool without its own command is incomplete, so no runtime is downloaded for it.
-  [[ -f "$tools/siteops/bin/siteops" ]] || incomplete_tool
+  # A tool without its own command, or without the command that uv exposes for it, is incomplete, so no
+  # runtime is downloaded for it.
+  [[ -f "$tools/siteops/bin/siteops" && ( -e "$bin/siteops" || -L "$bin/siteops" ) ]] || incomplete_tool
   check_payload selection "$archive" "$bundle" "$repository" "$engine_commit" "$engine_ref" "$tools" \
     > /dev/null || status=$?
   case "$status" in

@@ -2802,7 +2802,10 @@ Select-ManagedPython 'unused' $env:TEST_MANAGED $null $null
 
 @pytest.mark.parametrize("bound", [MANAGED_PYTHON, PREVIOUS_PYTHON], ids=["current", "moving"])
 @pytest.mark.parametrize(
-    "previous", ["external", "writable-interpreter", "writable-library", "other-command", "missing-command", "safe"],
+    "previous", [
+        "external", "writable-interpreter", "writable-library", "other-command", "missing-command",
+        "missing-exposed", "safe",
+    ],
 )
 def test_native_replacement_admits_previous_tool_before_uv(tmp_path, previous, bound):
     bound_key = f"cpython-{bound}-windows-x86_64-none"
@@ -2821,9 +2824,11 @@ def test_native_replacement_admits_previous_tool_before_uv(tmp_path, previous, b
         shutil.copy2(shutil.which("where.exe"), scripts / "siteops.exe")
     # The exposed command must be the tool's own copy before anything reads or changes the tool.
     command = tmp_path / "bin" / "siteops.exe"
+    command.parent.mkdir()
     if previous == "other-command":
-        command.parent.mkdir()
         command.write_bytes(b"another installation's command")
+    elif previous != "missing-exposed":
+        shutil.copy2(shutil.which("where.exe"), command)
     home = concrete if previous != "external" else tmp_path / "external"
     (tool / "pyvenv.cfg").write_text(
         f"version_info = {bound}\nhome = {home}\n", encoding="utf-8"
@@ -2889,7 +2894,7 @@ $engineRef = 'refs/heads/main'
             TEST_GATE=gate,
             TEST_COMMAND=command,
         )
-        if previous == "safe" or (previous == "missing-command" and bound == MANAGED_PYTHON):
+        if previous == "safe" or (previous in {"missing-command", "missing-exposed"} and bound == MANAGED_PYTHON):
             assert result.returncode == 0, result.stdout + result.stderr
             arguments = marker.read_text(encoding="utf-8").split("|")
             # The helper takes the earlier runtime, then the bundle staging the bootstrap created.
@@ -2915,6 +2920,7 @@ $engineRef = 'refs/heads/main'
                 "other-command": "The exposed command belongs to another installation.",
                 # Before the move downloads a runtime for it.
                 "missing-command": " is incomplete. Close every running siteops command",
+                "missing-exposed": " is incomplete. Close every running siteops command",
             }[previous]
             # Windows PowerShell wraps a long error at the console width, inside a word too.
             assert "".join(expected.split()) in "".join(result.stderr.split()), result.stderr

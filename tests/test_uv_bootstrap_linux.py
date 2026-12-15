@@ -689,9 +689,14 @@ def test_linux_move_waits_for_the_selection_before_any_download(tmp_path, status
 
 
 @linux_only
-def test_linux_move_refuses_a_tool_without_its_command_before_any_download(tmp_path):
-    # A rebuild that did not finish can leave the tool without its own command, which the move would not restore.
-    result = _select_move(tmp_path, PREVIOUS_PYTHON, command=False)
+@pytest.mark.parametrize("missing", ["own", "exposed"])
+def test_linux_move_refuses_a_tool_without_its_command_before_any_download(tmp_path, missing):
+    # A rebuild that did not finish can leave the tool without its own command, or without the command that uv
+    # exposes for it, which the move would not restore.
+    if missing == "own":
+        result = _select_move(tmp_path, PREVIOUS_PYTHON, command=False)
+    else:
+        result = _select_move(tmp_path, PREVIOUS_PYTHON, exposed="missing")
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[-1] == (
         f"FAIL: The Site Ops tool in {tmp_path}/tools/siteops is incomplete. Close every running siteops command, "

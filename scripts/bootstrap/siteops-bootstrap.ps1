@@ -1767,8 +1767,10 @@ try {
     }
     $target = if ($bound) { Get-RuntimePatch $bound.Minor } else { $null }
     $moving = $bound -and $target -and [version]$target -gt [version]$bound.Version
-    # A tool without its own command is incomplete, so no runtime is downloaded for it.
-    if ($moving -and -not (Test-Path -LiteralPath (Join-Path $toolHome 'Scripts\siteops.exe') -PathType Leaf)) {
+    # A tool without its own command, or without the command that uv exposes for it, is incomplete, so no runtime
+    # is downloaded for it.
+    if ($moving -and (-not (Test-Path -LiteralPath (Join-Path $toolHome 'Scripts\siteops.exe') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $expectedCommand))) {
         Fail-IncompleteTool
     }
     if ($moving) { Confirm-Selection $bound.Python $toolDirectory -Replace:$Replace }

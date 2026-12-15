@@ -329,7 +329,9 @@ These need action only in uncommon cases.
   runs the pinned uv copy by its full path, since another uv on `PATH`, such
   as the uv 0.12.20 that v1.0.0b7 placed, cannot provision that release.
 - `is incomplete`: so that it never rebuilds over the files that a stopped
-  change left, the bootstrap stops at an incomplete tool. Close every
+  change left, the bootstrap stops at an incomplete tool. A tool without its
+  own command, or without the command that uv exposes for it, stops before
+  a move downloads a runtime for it. Close every
   `siteops` command, run the removal command that the message names, then
   rerun the bootstrap.
 - `was built by a uv release that this installer does not recognize`: so

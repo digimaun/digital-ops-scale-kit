@@ -255,31 +255,37 @@ not satisfy a `-l` term.
 
 Fix: Remove the conflicting `-l` term, or use a Site that matches it.
 
-### "which needs"
+### "which needs", "which overrides" or content.site-feature-undeclared
 
 Cause: A Site sets a setting, such as a role skip set to `true`, and its
 `requiredFeatures` does not list the feature that the setting needs. The
 feature makes content that cannot honor the setting refuse the Site instead
-of ignoring it.
+of ignoring it. Local output says `which needs`, or, when the setting
+overrides an earlier name that another file sets, `which overrides ... and
+needs`, and names the feature. With redacted output, as in CI, only the code
+`content.site-feature-undeclared` shows. With the shipped AIO content, a
+role skip set to `true` needs `aio.role-assignment-control/v1`.
 
-Fix: Add the feature that the message names, such as
-`aio.role-assignment-control/v1`, to the Site's `requiredFeatures`, in the
-file that sets the setting. A Site saved with `siteops inputs` and
-`--save-site`, or deployed with the typed `--input`, lists it already.
+Fix: Add the feature to the Site's `requiredFeatures`, in any file of the
+Site, such as the one that sets the setting. A Site saved with
+`siteops inputs` and `--save-site`, or deployed with the typed `--input`,
+lists it already.
 
-### "which the selected content does not provide" or "which this Site Ops engine does not provide"
+### "which the selected content does not provide", "which this Site Ops engine does not provide" or content.site-feature-unsupported
 
 Cause: The Site lists a feature in `requiredFeatures` that the selected
 content release or the installed Site Ops engine lacks, such as a Site
 saved for v1.0.0b8 on v1.0.0b7 content. The refusal is the protection: that
 content would ignore the settings that need the feature, such as creating
-the role assignments that a skip leaves to an administrator.
+the role assignments that a skip leaves to an administrator. With redacted
+output, only the code `content.site-feature-unsupported` shows.
 
-Fix: Select a content release that provides the feature, or install the
-engine that the content release names. A name without a dot is read as an
-engine feature, so a content feature needs its namespace, such as `aio.`.
-Do not remove the feature to get past the refusal. Remove it only together
-with the settings that need it, and only when the user agrees.
+Fix: Select a content release that provides the feature, update the local
+workspace for a `-w` checkout, or install the engine that the content
+release names. A name without a dot is read as an engine feature, so a
+content feature needs its namespace, such as `aio.`. Do not remove the
+feature to get past the refusal. Remove it only together with the settings
+that need it, and only when the user agrees.
 
 ## Deployment
 
@@ -317,7 +323,13 @@ before deploying again.
 | `secretsync` | `skipKeyVaultRoleAssignments: true` |
 | `opc-ua-solution` | `createRoleAssignment: false` |
 
-See
+The Key Vault skip leaves out both Key Vault grants, and a refused
+assignment proves only that one of them exists. Before the user relies on
+it, an administrator checks that the Secret Sync managed identity holds both
+Key Vault Secrets User and Key Vault Reader on the vault, and grants
+whichever is missing, as
+[deploy without role assignment rights](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows. Do not assign the roles yourself. See
 [RoleAssignmentExists](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/troubleshooting.md#roleassignmentexists).
 
 ### A kubectl step fails with "is forbidden"

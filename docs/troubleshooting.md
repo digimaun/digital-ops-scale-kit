@@ -620,6 +620,14 @@ the Site's `requiredFeatures`, which the typed `--input` adds.
 `skipAllRoleAssignments: true` skips all of them.
 [Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists the role IDs.
 
+`skipKeyVaultRoleAssignments` skips both Key Vault grants, and a refused
+assignment proves only that one of them exists. Before you rely on it, check
+that the Secret Sync managed identity holds both Key Vault Secrets User and
+Key Vault Reader on the vault, and have an administrator grant whichever is
+missing.
+[Deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows how to find the principal and scope and confirm the grants.
+
 ### A `kubectl` step fails with "is forbidden"
 
 **Cause**: The identity has Azure permissions on the cluster resource but no Kubernetes RBAC inside

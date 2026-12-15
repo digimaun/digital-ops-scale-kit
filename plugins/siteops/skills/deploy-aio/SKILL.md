@@ -283,14 +283,24 @@ operation counts from the plan output. For `aio-install`, the AIO release is
 the `aioRelease` input or its default from step 3, and Secret Sync is
 enabled when the plan marks the `secretsync` step with `+`. For
 `secretsync`, AIO keeps the release it already runs, so report it as
-unchanged.
+unchanged. Role assignments are skipped when the Site's
+`Settings changed from their defaults:` lines set a skip, such as
+`parameters.skipAllRoleAssignments: true`. List those lines under
+`Settings changed`, and each `Warning:` line under the plan's
+`Diagnostics:` under `Warnings`. Leave out a line that would say `none`.
 
 ```text
 Source: <source> @ <release>
 Site: <Site name> in resource group <resource group>, region <region>
 AIO release: <the release to install, or unchanged>    Secret Sync: <enabled or disabled>
+Role assignments: <created by the deployment, or skipped (<setting>), an administrator grants them after deployment>
+Settings changed: <each line under Settings changed from their defaults>
+Warnings: <each Warning line under Diagnostics>
 Operations: <the Operations line from the plan>
 ```
+
+With a skip, the plan still marks the `schema-registry-role` step with `+`.
+That step then writes no role assignment, so do not report it as one.
 
 End your reply with this line, in plain text:
 "Reply deploy to run this plan."
@@ -325,8 +335,22 @@ confirmation.
 ## 8. Report the outcome
 
 Summarize the result line and any failed operation. A successful result
-means the deployment operations completed, not that AIO is healthy. Offer
-the AIO health check, which needs a kubeconfig context for the cluster:
+means the deployment operations completed, not that AIO is healthy.
+
+When the confirmed plan skipped role assignments, the roles are not granted
+yet, and AIO health, schema writes and Secret Sync need them. Before any
+health check, tell the user which roles an administrator must grant, by the
+skip: every role that the deployment would have written for
+`skipAllRoleAssignments`, or the grants that each other skip names. Point
+them to
+[deploy without role assignment rights](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#deploy-without-role-assignment-rights),
+which lists each role with the commands that find its principal and scope.
+A new grant can take several minutes to take effect. Do not assign the roles
+yourself. Offer the health check after the user says the grants are in
+place.
+
+Offer the AIO health check, which needs a kubeconfig context for the
+cluster:
 
 ```text
 az iot ops check --context "<kubeconfig-context>"
@@ -335,10 +359,10 @@ az iot ops check --context "<kubeconfig-context>"
 For Secret Sync, a successful deployment does not prove that a secret
 reached the cluster. See the
 [Secret Sync reference](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/secret-sync.md)
-for functional checks. Site Ops grants vault roles only to the Secret Sync
-managed identity. Tell the user that adding or viewing the vault's secrets
-in the operations experience or the Azure portal needs a Key Vault data role
-for their own account, and point them to
+for functional checks. Unless the Site skipped them, Site Ops grants vault
+roles only to the Secret Sync managed identity. Tell the user that adding or
+viewing the vault's secrets in the operations experience or the Azure portal
+needs a Key Vault data role for their own account, and point them to
 [vault access](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/secret-sync.md#give-your-account-access-to-the-vault).
 Do not assign the role yourself. If a step failed, use the
 troubleshoot-siteops skill.

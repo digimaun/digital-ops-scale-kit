@@ -260,9 +260,13 @@ admit_base_tools() {
       if [[ -f "$directory/$tool" && -x "$directory/$tool" ]]; then link="$directory/$tool"; break; fi
     done
     if [[ -z "$link" ]]; then
-      # A copy that only the caller's own PATH finds is in a directory that other users can change.
-      found="$(user_command "$tool")" &&
+      # A copy that only the caller's own PATH finds comes from a relative entry, which names another directory
+      # in each working directory, or from a directory that other users can change.
+      if found="$(user_command "$tool")"; then
+        [[ "$found" == /* ]] ||
+          fail "The base system tool $tool is required. The one at $found does not run, because its PATH entry is not an absolute directory. Add the absolute directory that holds it to PATH, or install $tool from your distribution, then run this command again."
         fail "The base system tool $tool is required. The one at $found does not run, because other users can change its PATH directory. Install $tool from your distribution, then run this command again."
+      fi
       fail "The base system tool $tool is required. Install $tool from your distribution, then run this command again."
     fi
     target="$(readlink -e -- "$link")" && admit_file "$target" ||

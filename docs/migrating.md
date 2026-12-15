@@ -398,8 +398,8 @@ These need action only in uncommon cases.
 - `The base system tool`: so that no file that another user can change runs
   during the installation, the Linux bootstrap runs a base tool only when
   only you or the system can change it. When it finds the tool only in a
-  `PATH` directory that other users can change, the message names that
-  file. Install the named tool from your distribution, or make its file one
+  `PATH` directory that other users can change, or through a relative
+  `PATH` entry, the message names that file and the reason. Install the named tool from your distribution, or make its file one
   that only you or administrators can change. The Linux bootstrap now also
   needs `flock`, from util-linux, and checks `gzip`, which `tar` runs.
 - `The uv storage directory`, `The uv-managed Python directory`,

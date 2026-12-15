@@ -934,6 +934,22 @@ def test_linux_base_tools_are_required(tmp_path, tool):
 
 
 @linux_only
+def test_linux_base_tool_in_a_relative_entry_names_why_it_does_not_run(tmp_path):
+    # A private directory that PATH names relatively is a different directory in each working directory, so
+    # its copy never runs, and the refusal says why rather than that other users can change it.
+    relative = tmp_path / "local"
+    relative.mkdir(mode=0o700)
+    shutil.copy2(shutil.which("flock") or pytest.skip("This host has no flock."), relative / "flock")
+    result = _base_tools(tmp_path, [Path("local")], skip=("flock",))
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[-1] == (
+        "FAIL: The base system tool flock is required. The one at local/flock does not run, because its PATH entry "
+        "is not an absolute directory. Add the absolute directory that holds it to PATH, or install flock from "
+        "your distribution, then run this command again."
+    )
+
+
+@linux_only
 def test_linux_base_tool_in_a_shared_directory_names_why_it_does_not_run(tmp_path):
     # A copy in a directory that other users can change, such as a shared prefix, is never run, and the refusal
     # says so rather than that the tool is missing.

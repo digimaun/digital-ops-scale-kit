@@ -1535,6 +1535,14 @@ def test_windows_qualification_standard_user_installs_from_read_only_staging(tmp
     # A refusal of uv storage names its directory before the same category.
     ("bootstrap-failure", "ROOT_ANCESTOR_ACL",
      "The uv storage directory C:\\uv\\tools must be private. ROOT_ANCESTOR_ACL Use trusted directories."),
+    # A refusal of the Site Ops tool's own files puts the category first.
+    *[
+        ("bootstrap-failure", code, f"{code}: The Site Ops tool in C:\\uv\\tools\\siteops {detail}")
+        for code, detail in (
+            ("TOOL_ACL", "is writable by another user."), ("TOOL_OWNER", "has an untrusted owner."),
+            ("TOOL_TYPE", "contains a redirected entry."),
+        )
+    ],
     *[
         ("bootstrap-failure", code, f"Choose a private Windows tool location. {code} Use trusted directories.")
         for code in ("TOOL_PATH", "TOOL_TYPE", "TOOL_OWNER", "TOOL_ACL")
@@ -1722,6 +1730,11 @@ def test_standard_user_classification_matches_the_bootstrap_messages():
     assert not re.search(runtime[1], "Provisioning uv-managed CPython 3.11.16 without command aliases")
     for code in re.findall(r"Reject '((?:ROOT|TOOL)_[A-Z_]+)'", bootstrap):
         assert f"'{code}'" in step, code
+    # The tool's own files are refused in the words of Require-PrivateDescendants, with the category first.
+    assert "Require-PrivateDescendants $Root 'TOOL' \"The Site Ops tool in $Root\"" in bootstrap
+    for suffix in set(re.findall(r'"\$\{Code\}_([A-Z]+): \$Subject ', bootstrap)):
+        assert f"'TOOL_{suffix}'" in step, suffix
+    assert '"$($code): The Site Ops tool in "' in step
     # The staged names are the workflow's own asset names.
     assert "'siteops-install.zip', 'siteops-install.zip.attestation.jsonl'" in step
     assert REUSABLE["env"]["ARCHIVE_NAME"] + REUSABLE["env"]["ATTESTATION_SUFFIX"] == (

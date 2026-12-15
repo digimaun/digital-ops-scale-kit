@@ -89,8 +89,9 @@ roles the chosen operation writes:
   vault. Delegate those two at the cluster's resource group when Secret Sync
   creates the vault, or at the vault for `existingVault`. A vault in another
   resource group or subscription also needs permission to deploy in that
-  resource group. `existingVault` reads a vault in the Site's subscription,
-  so a vault in another subscription needs
+  resource group, unless `skipRoleAssignments` is `true`, because the
+  assignments deploy there. `existingVault` reads a vault in the Site's
+  subscription, so a vault in another subscription needs
   `parameters.existingKeyVaultResourceId` on a configured Site.
 
 Mention this once, with a link to

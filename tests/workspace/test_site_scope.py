@@ -329,6 +329,14 @@ def test_every_vault_permission_note_covers_another_subscription(guide):
     assert "another resource group or subscription" in text, guide
 
 
+@pytest.mark.parametrize("guide", VAULT_PERMISSION_GUIDES)
+def test_every_vault_permission_note_says_when_enablement_deploys_in_the_vaults_group(guide):
+    """Enablement deploys in another vault group only for the role assignments, so skipping them needs no
+    permission there."""
+    text = " ".join((WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").replace("`", "").split())
+    assert "unless skipRoleAssignments is true" in text, guide
+
+
 def test_the_guides_reach_a_vault_in_another_subscription():
     """A vault in another subscription is reached through its own subscription, and the guided answer that
     reads only the Site's subscription points to the configured Site's vault ID."""
@@ -337,7 +345,9 @@ def test_the_guides_reach_a_vault_in_another_subscription():
     assert 'az keyvault show --name "$vault" --subscription "<vault-subscription-ID>"' in lookup
     for guide in ("secret-sync.md", "ci-cd-setup.md"):
         text = " ".join((root / guide).read_text(encoding="utf-8").replace("`", "").split())
-        assert "sync-secrets" in text and "createInKv: true" in text, guide
+        # sync-secrets writes each secret whose createInKv is true or absent, and a write needs both permissions.
+        assert "sync-secrets deploys there to write each secret whose createInKv is true or omitted" in text, guide
+        assert "permission to write the vault's secrets" in text, guide
     guided = " ".join((root / "guided-inputs.md").read_text(encoding="utf-8").split())
     assert guided.count("set `parameters.existingKeyVaultResourceId` on a configured Site") == 2
 

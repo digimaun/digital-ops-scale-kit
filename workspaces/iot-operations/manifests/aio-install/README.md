@@ -19,9 +19,10 @@ its storage container, so the deployment identity needs Contributor at the
 deployment scope, and Role Based Access Control Administrator with a
 condition that allows only the roles `aio-install` writes. With
 `enableSecretSync`, it also writes the two Key Vault roles on the vault.
-Delegate those at the vault for an existing vault, which also needs
-permission to deploy in its resource group when that is in another
-resource group or subscription. See
+Delegate those at the vault for an existing vault. When that vault is in
+another resource group or subscription, the assignments deploy there, so
+the identity also needs permission to deploy in that resource group, unless
+`skipRoleAssignments` is `true`. See
 [Assign Azure roles](../../../../docs/ci-cd-setup.md#3-assign-azure-roles)
 and [schema registry role](#schema-registry-role).
 

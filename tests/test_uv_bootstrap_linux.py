@@ -418,8 +418,8 @@ def test_linux_other_runtime_provisioning_failures_keep_the_runtime_remedies(tmp
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[-1] == (
         f"FAIL: CPython {MANAGED_PYTHON} could not be provisioned through uv. Allow uv's runtime source, "
-        "set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime with "
-        f"'{tmp_path}/uv' python install {MANAGED_PYTHON} --no-bin --no-registry, then retry."
+        "set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime yourself, then retry. To prepare "
+        f"it, run: '{tmp_path}/uv' python install {MANAGED_PYTHON} --no-bin --no-registry --no-config --system-certs"
     )
     assert "private-source-detail" not in result.stdout + result.stderr
     assert "SELECTED" not in result.stdout
@@ -807,10 +807,23 @@ def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path, mo
         f"STAGE: Keep: CPython {PREVIOUS_PYTHON} for the existing Site Ops installation.",
         f"STAGE: CPython {MOVED_PYTHON} could not be downloaded. Its runtime source, mirror or proxy could not be "
         "reached or refused the request. Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, "
-        f"or prepare the runtime with UV_PYTHON_INSTALL_DIR='{tmp_path}/python dir' '{tmp_path}/uv' python install "
-        f"{MOVED_PYTHON} --no-bin --no-registry, then retry.",
+        "or prepare the runtime yourself, then retry. To prepare it, run: "
+        f"UV_PYTHON_INSTALL_DIR='{tmp_path}/python dir' '{tmp_path}/uv' python install {MOVED_PYTHON} "
+        "--no-bin --no-registry --no-config --system-certs",
         "EARLIER -",
         f"PYTHON {tmp_path}/selection",
+    ]
+    # The printed command runs as shown in a shell without the setting, with this run's directory and policy.
+    command = result.stdout.splitlines()[2].split("To prepare it, run: ", 1)[1]
+    uv = tmp_path / "uv"
+    uv.write_text('#!/bin/sh\nprintf "ARGS=%s\\nDIR=%s\\n" "$*" "$UV_PYTHON_INSTALL_DIR" > "$0.record"\n',
+                  encoding="utf-8")
+    uv.chmod(0o755)
+    replayed = subprocess.run(["bash", "-c", command], env={"PATH": "/usr/bin:/bin"}, capture_output=True,
+                              text=True, timeout=30)
+    assert replayed.returncode == 0, replayed.stdout + replayed.stderr
+    assert (tmp_path / "uv.record").read_text(encoding="utf-8").splitlines() == [
+        f"ARGS=python install {MOVED_PYTHON} --no-bin --no-registry --no-config --system-certs", f"DIR={tmp_path}/python dir",
     ]
     assert "private-source-detail" not in result.stdout + result.stderr
     assert not list(tmp_path.glob("ran-*"))

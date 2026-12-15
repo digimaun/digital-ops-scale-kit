@@ -329,8 +329,10 @@ These need action only in uncommon cases.
 - `CPython 3.14.10 could not be downloaded.`: new installations start on
   CPython 3.14.10, the patch release that Site Ops qualifies, and stop when
   it cannot be downloaded. Follow the remedy in the message. Its command
-  runs the pinned uv copy by its full path, since another uv on `PATH`, such
-  as the uv 0.12.20 that v1.0.0b7 placed, cannot provision that release.
+  runs the pinned uv copy by its full path, with the runtime directory, the
+  system certificates and no uv configuration, as the bootstrap did, since
+  another uv on `PATH`, such as the uv 0.12.20 that v1.0.0b7 placed, cannot
+  provision that release.
 - `is incomplete`: so that it never rebuilds over the files that a stopped
   change left, the bootstrap stops at an incomplete tool. A tool without its
   own command, or without the command that uv exposes for it, stops before

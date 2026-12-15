@@ -569,8 +569,11 @@ function Ensure-UvStorage([string]$Path) {
 # uv's report can name the runtime source, so it only selects one of these messages. The remedy runs the uv that
 # this run admitted, since another uv on PATH, such as the uv 0.12.20 that v1.0.0b7 placed, may not know the runtime.
 function Get-RuntimeFailure([string[]]$Report, [string]$Version, [string]$Uv) {
-    $prepare = Get-UvCommand $Uv "python install $Version --no-bin --no-registry" @('UV_PYTHON_INSTALL_DIR')
-    $remedy = "Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime with $prepare, then retry."
+    # As Invoke-Uv runs it: no uv configuration and the system certificates. A mirror stays in the caller's own
+    # environment.
+    $prepare = Get-UvCommand $Uv "python install $Version --no-bin --no-registry --no-config --system-certs" @(
+        'UV_PYTHON_INSTALL_DIR')
+    $remedy = "Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime yourself, then retry. To prepare it, run: $prepare"
     $mismatch = "Hash mismatch for ``cpython-$Version-windows-x86_64-none``"
     foreach ($line in $Report) {
         if ($line -and $line.Contains($mismatch)) {

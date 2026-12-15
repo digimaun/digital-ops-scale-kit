@@ -430,17 +430,18 @@ install_runtime() {
   run_uv python install "$1" --no-bin --no-registry 2>&1 > /dev/null |
     { head -c 65536 > "$staging/python-install"; cat > /dev/null; }
 }
-# The command that provisions a runtime, with the uv this run admitted and the runtime directory it
-# honored. Another uv on PATH, such as the uv 0.12.20 that v1.0.0b7 placed, may not know the runtime.
+# The command that provisions a runtime as run_uv does, with the uv this run admitted, the runtime directory it
+# honored, no uv configuration and the system certificates. Another uv on PATH, such as the uv 0.12.20 that
+# v1.0.0b7 placed, may not know the runtime. A mirror stays in the caller's own environment.
 runtime_command() {
   local prefix=""
   [[ -z "${UV_PYTHON_INSTALL_DIR:-}" ]] || prefix="UV_PYTHON_INSTALL_DIR=$(quoted "$UV_PYTHON_INSTALL_DIR") "
-  printf '%s%s python install %s --no-bin --no-registry\n' "$prefix" "$(quoted "$uv")" "$1"
+  printf '%s%s python install %s --no-bin --no-registry --no-config --system-certs\n' "$prefix" "$(quoted "$uv")" "$1"
 }
 # uv's report can name the runtime source, so it only selects one of these messages.
 runtime_failure() {
   local version="$1" line download=false
-  local remedy="Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime with $(runtime_command "$version"), then retry."
+  local remedy="Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime yourself, then retry. To prepare it, run: $(runtime_command "$version")"
   if [[ -f "$staging/python-install" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
       case "$line" in

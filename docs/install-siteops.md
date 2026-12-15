@@ -549,15 +549,18 @@ today. It names that command and the file that runs today, prints the full
 to your user PATH after the folder of that file, so new terminals keep
 running it.
 
-On Linux, if `siteops` is not on the parent shell's current PATH, add the
-printed directory for this session:
+On Linux, when the printed command directory is not on the shell's current
+`PATH`, the bootstrap prints the commands that add it, as the Windows
+bootstrap does when it leaves the user PATH unchanged. Run the first for this
+shell:
 
 ```bash
-export PATH="<printed command directory>:$PATH"
+export PATH='<printed command directory>':"$PATH"
 ```
 
-For new Linux terminals, run `uv tool update-shell`, then open a new
-terminal. If `uv` is not on `PATH`, run the `uv` in the printed directory.
+For new shells, run the second, which runs the uv that the bootstrap used, by
+its full path, as `uv tool update-shell`, then open a new terminal. The
+bootstrap never edits shell profiles itself.
 
 The printed directory can differ when a native manager location was
 explicitly selected. Do not assume a fixed command directory.
@@ -870,9 +873,11 @@ If the command is not found, the next step depends on how you installed:
 - After the Windows bootstrap, open a new terminal. If the bootstrap printed
   manual steps instead, because you passed `-NoModifyPath` or it could not
   update your user PATH, follow those steps.
-- After the Linux bootstrap, or a release wheel installation on Windows or
-  Linux, run `uv tool update-shell` to add uv's command directory to `PATH`,
-  then open a new terminal.
+- After the Linux bootstrap, run the commands that it printed after
+  `Command directory:`, then open a new terminal.
+- After a release wheel installation on Windows or Linux, run
+  `uv tool update-shell` to add uv's command directory to `PATH`, then open
+  a new terminal.
 
 A successful installation message is not proof that `PATH` resolves to that
 command: check `siteops --version` after any installation change.

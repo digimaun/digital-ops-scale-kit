@@ -745,6 +745,53 @@ def test_linux_move_refuses_another_exposed_command_before_any_download(tmp_path
 
 
 @linux_only
+@pytest.mark.parametrize("case", ["missing", "present", "explicit"])
+def test_linux_command_directory_steps_name_the_admitted_uv(tmp_path, case):
+    # Without the command directory on the caller's PATH, the bootstrap prints the commands that add it, as the
+    # Windows bootstrap does: one for this shell, and one with the uv it admitted for new shells.
+    source = SCRIPT.read_text(encoding="utf-8")
+    functions = [re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source).group(0) for name in ("quoted", "path_steps")]
+    directory = tmp_path / "it's bin"
+    script = tmp_path / "steps.sh"
+    script.write_text(
+        "set -euo pipefail\n" + "\n".join(functions) + r"""
+stage() { printf 'STAGE: %s\n' "$1"; }
+bin="$TEST_BIN"
+uv="$TEST_ROOT/uv"
+user_path="$TEST_USER_PATH"
+path_steps
+""",
+        encoding="utf-8",
+    )
+    environment = {key: value for key, value in os.environ.items() if key != "UV_TOOL_BIN_DIR"}
+    if case == "explicit":
+        environment["UV_TOOL_BIN_DIR"] = str(directory)
+    environment.update(
+        TEST_ROOT=str(tmp_path), TEST_BIN=str(directory),
+        TEST_USER_PATH=f"/usr/bin:{directory}" if case == "present" else "/usr/bin",
+    )
+    result = subprocess.run(["bash", str(script)], env=environment, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    if case == "present":
+        assert result.stdout == ""
+        return
+    quoted = "'" + str(directory).replace("'", "'\\''") + "'"
+    prefix = f"UV_TOOL_BIN_DIR={quoted} " if case == "explicit" else ""
+    assert result.stdout.splitlines() == [
+        f'STAGE: To use siteops in this shell, run: export PATH={quoted}:"$PATH"',
+        f"STAGE: For new shells, add the directory to your PATH, for example with: {prefix}'{tmp_path}/uv' "
+        "tool update-shell",
+    ]
+    # The printed line runs as shown and puts the directory first.
+    command = result.stdout.splitlines()[0].split("run: ", 1)[1]
+    shown = subprocess.run(
+        ["bash", "-c", command + '; printf "%s" "${PATH%%:*}"'], env={"PATH": "/usr/bin"},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert shown.stdout == str(directory)
+
+
+@linux_only
 def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path, monkeypatch):
     # The remedy runs the admitted uv with the runtime directory that this run honored.
     monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", str(tmp_path / "python dir"))

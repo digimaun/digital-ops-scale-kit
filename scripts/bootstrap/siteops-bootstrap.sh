@@ -103,6 +103,19 @@ removal_command() {
   done
   printf '%s%s tool uninstall siteops\n' "$prefix" "$(quoted "$uv")"
 }
+# When the caller's PATH lacks the command directory, the commands that add it, as the Windows bootstrap
+# prints them: one for this shell, and the admitted uv's, with the command directory it honored, for new
+# shells. Shell profiles change only when the user runs that one.
+path_steps() {
+  local entry entries prefix=""
+  IFS=: read -r -a entries <<< "$user_path"
+  for entry in "${entries[@]}"; do
+    [[ "$entry" != "$bin" ]] || return 0
+  done
+  [[ -z "${UV_TOOL_BIN_DIR:-}" ]] || prefix="UV_TOOL_BIN_DIR=$(quoted "$UV_TOOL_BIN_DIR") "
+  stage "To use siteops in this shell, run: export PATH=$(quoted "$bin"):\"\$PATH\""
+  stage "For new shells, add the directory to your PATH, for example with: $prefix$(quoted "$uv") tool update-shell"
+}
 incomplete_tool() {
   fail "The Site Ops tool in $tools/siteops is incomplete. Close every running siteops command, run $(removal_command), then run this command again."
 }
@@ -1093,7 +1106,8 @@ if [[ -n "$reference_download" ]]; then
     "$reference_download/siteops-engine.json.attestation.jsonl" ||
     stage "The engine reference download was not retained, so the next run downloads it again."
 fi
-stage "Command directory: $bin. Add it to your current PATH or open a new shell."
+stage "Command directory: $bin."
+path_steps
 stage "Retained files: install-downloads, engine-references, bundles and tools in $data, reused by the next run."
 stage "To remove Site Ops, run: $(removal_command)"
 if [[ -n "$enroll_name" ]]; then

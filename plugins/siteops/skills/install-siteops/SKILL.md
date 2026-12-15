@@ -231,8 +231,13 @@ Then follow the installer's PATH lines:
   after it. After `Your saved PATH is unchanged.` or a line that starts
   with `Your user PATH is unchanged because`, do not run
   `uv tool update-shell`.
-- When the installer printed none of these lines, as older bootstraps and
-  the Linux bootstrap do, and `siteops` was not found, new terminals also
+- After a line that contains `For new shells, add the directory to your PATH`,
+  which the Linux bootstrap prints, run Site Ops by its full path for now.
+  When the user's request is complete, offer to run the command on that
+  line, and run it only with their agreement. Then tell the user that a new
+  terminal, and Copilot started from one, will find `siteops`.
+- When the installer printed none of these lines, as older bootstraps do,
+  and `siteops` was not found, new terminals also
   need the directory on the saved PATH. Do not stop for this now. When the
   user's request is complete, offer to run `uv tool update-shell`, and run
   it only with their agreement. If `uv` is not on PATH, run the `uv` in the

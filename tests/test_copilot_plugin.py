@@ -191,6 +191,10 @@ def test_install_skill_follows_the_path_lines_of_current_and_older_bootstraps():
         assert any(line.startswith(named) for line in lines), named
     assert "[switch]$NoModifyPath" in current
     assert "add `-NoModifyPath` to the PowerShell command" in skill
+    # The Linux bootstrap names the command that adds the directory for new shells.
+    bash = (ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.sh").read_text(encoding="utf-8")
+    assert 'stage "For new shells, add the directory to your PATH, for example with: ' in bash
+    assert "`For new shells, add the directory to your PATH`" in skill
     _tagged_commit()
     released = f"{RELEASE_COMMIT}:scripts/bootstrap/siteops-bootstrap.ps1"
     older = subprocess.run(

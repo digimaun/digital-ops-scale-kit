@@ -766,15 +766,31 @@ gh workflow run e2e-test.yaml \
   -f role-assignment-modes=storage-existing
 ```
 
-The harness grants each role to a service principal with the identity that
-runs the tests. These are the roles that the content assigns in the `managed`
-mode, so a condition that lets that identity deploy the OPC UA solution sample,
-as in [Assign Azure roles](ci-cd-setup.md#assign-azure-roles), allows them.
-A `skip-all` run also runs the `sync-secrets` and `opc-ua-solution` phases,
-whose checks assign Key Vault Secrets Officer and Azure Event Hubs Data
-Receiver to that identity, as [Modes](#modes) describes. The harness's grants
-are on resources the run creates, and teardown removes them with those
-resources.
+The harness grants each role to a service principal, with the identity that
+runs the tests, at the scope where the content would assign it, on resources
+the run creates in its resource group:
+
+| Mode | Role | ID | Scope |
+|---|---|---|---|
+| `skip-all` | Storage Blob Data Contributor | `ba92f5b4-2d11-453d-a403-e96b0029c9fe` | The schema registry's storage container |
+| `skip-all` | Azure Device Registry Administrator | `12675fd7-7f59-493f-9201-f7944860a2f1` | The schema registry |
+| `skip-all` | Key Vault Secrets User | `4633458b-17de-408a-b874-0445c86b69e6` | The Key Vault |
+| `skip-all` | Key Vault Reader | `21090545-7ca7-4776-b22c-e363652d74d2` | The Key Vault |
+| `skip-all` | Azure Event Hubs Data Sender | `2b629674-e913-4c01-ae53-ef4638d8f975` | The OPC UA solution sample's Event Hubs namespace |
+| `storage-existing` | Storage Blob Data Contributor | `ba92f5b4-2d11-453d-a403-e96b0029c9fe` | The schema registry's storage container |
+
+These are the roles and scopes in the table in
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles). A condition on that
+identity's Role Based Access Control Administrator must allow, in both of its
+role lists, each ID that the mode grants: all five for `skip-all`, as for
+`aio-install` with Secret Sync and the OPC UA solution sample together, and
+Storage Blob Data Contributor for `storage-existing`. A condition that allows
+only one operation's roles, such as the sample's Data Sender alone, refuses
+the other grants. The `sync-secrets` and `opc-ua-solution` phases of a
+`skip-all` run also assign Key Vault Secrets Officer and Azure Event Hubs Data
+Receiver to that identity, as [Modes](#modes) describes, so the condition
+allows those two IDs too. Owner without a condition needs no change.
+Teardown removes the harness's grants with the resources the run creates.
 
 ### Check a Windows runner before installer qualification
 

@@ -458,6 +458,27 @@ def test_the_guide_names_each_role_the_harness_assigns_to_the_test_identity():
     assert f"`{DATA_RECEIVER_ROLE_ID}`" in guide
 
 
+def test_the_guide_lists_the_roles_each_mode_grants_as_the_setup_guide_does():
+    """A condition written for one operation, such as the OPC UA sample's Data Sender alone, refuses the
+    harness's other grants, so the guide lists each mode's roles with the scope the content would use."""
+    guide = (ROOT / "docs" / "e2e-testing.md").read_text(encoding="utf-8")
+    section = guide.split("\n### Check the role assignment modes\n", 1)[1].split("\n### ", 1)[0]
+    rows = re.findall(r"^\| `([a-z-]+)` \| ([^|]+) \| `([0-9a-f-]{36})` \| ([^|]+) \|$", section, re.MULTILINE)
+    granted = {}
+    for mode, name, role, scope in rows:
+        granted.setdefault(mode, {})[role] = (name.strip(), scope.strip())
+    assert {mode: set(table) for mode, table in granted.items()} == {
+        "skip-all": {roles.STORAGE_BLOB_DATA_CONTRIBUTOR, roles.DEVICE_REGISTRY_ADMINISTRATOR,
+                     roles.KEY_VAULT_SECRETS_USER, roles.KEY_VAULT_READER, roles.EVENT_HUBS_DATA_SENDER},
+        "storage-existing": {roles.STORAGE_BLOB_DATA_CONTRIBUTOR},
+    }
+    setup = (ROOT / "docs" / "ci-cd-setup.md").read_text(encoding="utf-8")
+    setup_rows = dict(re.findall(r"^\| ([^|]+?) \| `([0-9a-f-]{36})` \|", setup, re.MULTILINE))
+    assert all(setup_rows.get(name) == role for table in granted.values() for role, (name, _) in table.items())
+    assert granted["storage-existing"] == {
+        roles.STORAGE_BLOB_DATA_CONTRIBUTOR: granted["skip-all"][roles.STORAGE_BLOB_DATA_CONTRIBUTOR]}
+
+
 def test_the_input_is_documented_and_defaults_to_managed():
     workflow = _workflow()
     assert dispatch_inputs(workflow)["role-assignment-modes"] == "managed"

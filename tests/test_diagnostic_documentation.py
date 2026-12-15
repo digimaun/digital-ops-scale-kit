@@ -155,6 +155,21 @@ def test_the_troubleshooting_guide_explains_each_preflight_refusal():
         assert re.search(r"\]\((?:migrating\.md|secret-sync\.md|\.\./workspaces/)[^)]*#", body), refusal
 
 
+def _preflight_entry(heading: str) -> str:
+    guide = (DOCS / "troubleshooting.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    section = guide.split("\n## Preflight check refusals\n", 1)[1].split("\n## ", 1)[0]
+    return " ".join(section.split(f"\n### {heading}\n", 1)[1].split("\n### ", 1)[0].split())
+
+
+def test_a_missing_extension_state_is_unknown_in_the_troubleshooting_guide():
+    """A snapshot without a provisioning state shows only that the extension reported none, so the guide asks
+    for an inspection before a retry and does not claim that no change runs."""
+    entry = _preflight_entry("\"The AIO extension '...' reports\"")
+    assert ("With no provisioning state, the extension's state is unknown, so inspect it in Azure before you run "
+            "`aio-upgrade` again.") in entry
+    assert "runs no change" not in entry
+
+
 @pytest.mark.parametrize("code", ["provider.template-invalid", "provider.other", "provider.check-refused"])
 def test_the_categories_of_a_check_refusal_lead_to_the_troubleshooting_entries(code):
     index = (DOCS / "diagnostics.md").read_text(encoding="utf-8").replace("\r\n", "\n")

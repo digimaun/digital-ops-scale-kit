@@ -244,9 +244,10 @@ the cluster the user named, and stop if it is not.
 
 The upgrade stops before any change unless the Arc cluster reports
 connectivity status `Connected` and provisioning state `Succeeded`, and
-while the AIO extension reports a change in progress. It reads the
-extension once, before any change, so it cannot see a change that another
-tool starts later.
+while the AIO extension reports a change in progress. The check and the
+extension update decide on the same snapshot of the extension, taken before
+any change, so the upgrade cannot see a change that another tool starts
+later.
 
 Continue only when the plan prints `Executable: yes`. Summarize the plan
 with one line for each Site (name, resource group, region, current and

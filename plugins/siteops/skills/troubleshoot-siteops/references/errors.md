@@ -401,9 +401,10 @@ az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> 
 - When it reports a change in progress, such as `Updating`, wait until the
   change finishes, then prepare the upgrade plan again. Never retry while
   the change runs.
-- When it reports no provisioning state, no change is running, so waiting
-  does not help. Ask the user to inspect the extension in the Azure portal
-  with its owner, and prepare the plan again only once it reports a state.
+- When it reports no provisioning state, its state is unknown, so do not
+  assume that no change is running. Ask the user to inspect the extension in
+  the Azure portal with its owner, and prepare the plan again only once it
+  reports a state.
 
 ### A kubectl step fails with "is forbidden"
 

@@ -198,9 +198,10 @@ The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updati
 extension. It stops while the extension reports `Creating`, `Updating`,
 `Deleting` or another state of a change in progress, where earlier releases
 updated it anyway. Wait for the change to finish, then run
-`aio-upgrade` again. The check reads the extension once, before any change,
-so make no other change to the cluster's extensions, such as with
-`az iot ops upgrade` or the Azure portal, until `aio-upgrade` finishes.
+`aio-upgrade` again. The check and the extension update decide on the same
+snapshot of the extension, taken before any change, so make no other change
+to the cluster's extensions, such as with `az iot ops upgrade` or the Azure
+portal, until `aio-upgrade` finishes.
 After a `Failed` or `Canceled` change, run `aio-upgrade` again with the
 Site's AIO release to repair it. When the extension reports no provisioning
 state, inspect it in Azure. Custom content that passes its own AIO extension

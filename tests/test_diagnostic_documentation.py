@@ -135,6 +135,33 @@ def test_a_qualified_fragment_leaves_the_next_fragment_whole():
     ]
 
 
+# The searchable text of each refusal that the AIO content checks raise before they write.
+PREFLIGHT_REFUSALS = (
+    "Arc cluster '...' reports", "The AIO extension '...' reports", "supports AIO 1.2 and later",
+    "Microsoft's supported upgrade list for AIO release", "is outside the Site's subscription and resource group",
+    "When aio-upgrade read the instance again", "deploy-release-resources would write through",
+    "does not have the form", "is not a Key Vault resource ID",
+)
+
+
+def test_the_troubleshooting_guide_explains_each_preflight_refusal():
+    """The plugin's error reference promises that the troubleshooting guide explains each message, so the guide
+    has an entry for each refusal, and each entry links to the guide that owns it."""
+    guide = (DOCS / "troubleshooting.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    section = guide.split("\n## Preflight check refusals\n", 1)[1].split("\n## ", 1)[0]
+    entries = re.findall(r"^### (.+)\n(.*?)(?=^### |\Z)", section, re.MULTILINE | re.DOTALL)
+    for refusal in PREFLIGHT_REFUSALS:
+        (body,) = [body for heading, body in entries if refusal in heading]
+        assert re.search(r"\]\((?:migrating\.md|secret-sync\.md|\.\./workspaces/)[^)]*#", body), refusal
+
+
+@pytest.mark.parametrize("code", ["provider.template-invalid", "provider.other", "provider.check-refused"])
+def test_the_categories_of_a_check_refusal_lead_to_the_troubleshooting_entries(code):
+    index = (DOCS / "diagnostics.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    section = index.split(f"\n## {code}\n", 1)[1].split("\n## ", 1)[0]
+    assert "(troubleshooting.md#preflight-check-refusals)" in section, code
+
+
 def test_an_identity_refusal_does_not_lead_to_the_layout_section():
     """The identity refusals end with the layout that aio-upgrade supports, which names the Site's subscription
     and resource group. Only an ID outside them leads to the layout section."""

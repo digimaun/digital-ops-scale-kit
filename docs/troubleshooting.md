@@ -665,6 +665,90 @@ az deployment sub show --name <deployment> --subscription <subscription>
 For a kubectl or wait operation, inspect its resources or condition at the
 target. See [run-output.md](run-output.md).
 
+## Preflight check refusals
+
+AIO content checks the Arc cluster, the instance and the IDs it reads before
+it writes. A refusal names what it found, where the Site stopped and what to
+do next. In a local run, Site Ops prints the message. With output redaction
+on, as in pipelines and JSON results, the run reports the failure as
+[`provider.other`](diagnostics.md#providerother) or
+[`provider.template-invalid`](diagnostics.md#providertemplate-invalid) and
+withholds the message, so read it in a local run of the same command or in
+the Azure activity log.
+
+### "Arc cluster '...' reports"
+
+**Cause**: The Arc cluster does not report connectivity status `Connected`
+and provisioning state `Succeeded`. The installation stopped before any AIO
+write, and `aio-upgrade` before any change.
+
+**Solution**: Check both states with
+`az connectedk8s show --name <cluster> --resource-group <resource-group> --query "[connectivityStatus, provisioningState]"`,
+then deploy again once the cluster shows both. Connecting an `Expired`
+cluster to Azure Arc again deletes its Arc extensions, AIO included, so
+after an `aio-upgrade` refusal the instance needs a new installation. See
+[Arc cluster readiness](migrating.md#arc-cluster-readiness).
+
+### "The AIO extension '...' reports"
+
+**Cause**: `aio-upgrade` found the AIO extension in the middle of a change,
+such as `Updating`, or with no provisioning state, and stopped before any
+change.
+
+**Solution**: Wait for the change to finish, then run `aio-upgrade` again.
+An extension with no provisioning state runs no change, so inspect it in
+Azure. Until `aio-upgrade` finishes, make no other change to the cluster's
+extensions. See the
+[aio-upgrade guide](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "supports AIO 1.2 and later" or "Microsoft's supported upgrade list for AIO release"
+
+**Cause**: The installed AIO version cannot upgrade to the target: it is
+older than AIO 1.2, the target's supported upgrade list does not include it,
+or the change is a downgrade or a switch between preview and GA.
+`aio-upgrade` stopped before any change.
+
+**Solution**: Upgrade an instance on AIO 1.1 with the AIO CLI, as the
+message says, then run `aio-upgrade`. Otherwise upgrade to the AIO release
+that the message names first. See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "is outside the Site's subscription and resource group"
+
+**Cause**: The instance's custom location or Arc cluster is in another
+subscription or resource group than the Site. Site Ops stopped the Site
+before reading it.
+
+**Solution**: Manage that instance with the Azure CLI, such as
+`az iot ops`, or your own templates. See
+[instance resources in the Site's resource group](migrating.md#instance-resources-in-the-sites-resource-group).
+
+### "When aio-upgrade read the instance again" or "deploy-release-resources would write through"
+
+**Cause**: `aio-upgrade` writes only through the custom location that its
+check verified. Read again at the target AIO release's API version, the
+instance named another one, or a parameter file of `deploy-release-resources`
+sets another `customLocationId`.
+
+**Solution**: For the first message, run `aio-upgrade` again, and inspect
+the instance's custom location in Azure if it stops there again. For the
+second, remove any custom `customLocationId` override from your own
+parameter files, then run `aio-upgrade` again. See
+[other changes in v1.0.0b8](migrating.md#other-changes-in-v100b8).
+
+### "does not have the form" or "is not a Key Vault resource ID"
+
+**Cause**: A custom location, Arc cluster, Key Vault or Secret Provider
+Class ID is not the full resource ID of its type. Site Ops stopped before it
+read or wrote through it.
+
+**Solution**: Set `existingKeyVaultResourceId` or `keyVaultResourceId` to the
+Key Vault's full resource ID, in the form that the message gives, and
+`keyVaultName` to the same vault. For a Secret Provider Class ID, follow the
+message. A custom location or Arc cluster ID comes from Azure, so inspect the
+instance there. See
+[bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault).
+
 ## Azure Pipelines templates
 
 ### "The templates need their matching automation scripts"

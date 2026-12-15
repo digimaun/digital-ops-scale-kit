@@ -473,6 +473,12 @@ Correct the template or required parameter inputs, then review a new plan.
 Inspect the full provider detail locally or in the Azure activity log.
 The admitted structured Azure code is `InvalidTemplate`.
 
+A content check that stops a Site before it writes, such as the Arc cluster
+readiness check, can report this category when Azure rejects the deployment
+as it validates it. The message names the reason. Read it in a local run or
+the Azure activity log, and see
+[preflight check refusals](troubleshooting.md#preflight-check-refusals).
+
 ## provider.tool-unavailable
 
 A required local tool is unavailable. Install or repair the tools required by
@@ -488,15 +494,21 @@ not establish whether cloud work completed.
 
 Reserved for a template that stops a Site through its own check, such as a
 Bicep `fail()`. Site Ops does not report this category in this release. Such a
-failure currently reports its own category, usually `provider.other`, and its
-message names the reason.
+failure currently reports `provider.other` or `provider.template-invalid`, and
+its message names the reason. With output redaction on, as in pipelines, read
+the message in a local run or the Azure activity log, and see
+[preflight check refusals](troubleshooting.md#preflight-check-refusals).
 
 ## provider.other
 
 The operation failed or its completion could not be established.
 Inspect the detailed error locally or in the Azure activity log. Confirm
 unknown work before another deployment. Unrecognized or conflicting causes
-use this category without an Azure code, including `QuotaExceeded`.
+use this category without an Azure code, including `QuotaExceeded`. A content
+check that stops a Site before it writes, such as the Arc cluster readiness
+check, currently reports this category too, and its message names the
+reason. See
+[preflight check refusals](troubleshooting.md#preflight-check-refusals).
 
 An Azure CLI call of a deployment step that writes more than 64 MiB to
 standard output or standard error also reports this category. Site Ops stops

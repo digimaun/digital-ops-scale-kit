@@ -663,8 +663,9 @@ def _holding_tool_storage(tool_directory: Path):
 def _held_tool_file(environment: Path, command: Path) -> Path | None:
     """Return a program file of the tool that a running process holds on Windows, or None.
 
-    Windows refuses to write a program or library that a process runs, so opening each one for writing, without
-    writing, finds one that uv could not remove. A reader that shares writes, such as a file scanner, holds none.
+    Windows refuses to write a program or library that a process runs, and to delete a file that a process opened
+    without sharing deletion, so opening each one for writing and deletion, without changing it, finds one that uv
+    could not remove. A reader that shares both, such as a file scanner, holds none.
     """
     if os.name != "nt":
         return None
@@ -672,7 +673,8 @@ def _held_tool_file(environment: Path, command: Path) -> Path | None:
 
     def held(path: Path) -> bool:
         try:
-            handle = _winapi.CreateFile(str(path), _winapi.GENERIC_WRITE, 7, 0, _winapi.OPEN_EXISTING, 0, 0)
+            # 0x10000 is DELETE, and 7 shares reading, writing and deletion.
+            handle = _winapi.CreateFile(str(path), _winapi.GENERIC_WRITE | 0x10000, 7, 0, _winapi.OPEN_EXISTING, 0, 0)
         except OSError as error:
             # 32 is a sharing violation. Any other refusal is left for uv to report.
             return getattr(error, "winerror", None) == 32

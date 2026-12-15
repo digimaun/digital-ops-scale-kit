@@ -1459,7 +1459,7 @@ def _run_as_siteops(scripts: Path, exposed: Path, marker: Path) -> subprocess.Po
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows keeps the files of a running program.")
-@pytest.mark.parametrize("hold", ["running", "library", "exposed", "scanner"])
+@pytest.mark.parametrize("hold", ["running", "library", "exposed", "no-delete", "scanner"])
 def test_helper_refuses_a_windows_rebuild_while_siteops_runs(bundle, synthetic_state, monkeypatch, tmp_path, hold):
     # uv removes the tool before it rebuilds it, and fails on a file that a running siteops command holds, which
     # would leave the tool incomplete. The helper finds such a file first and changes nothing.
@@ -1472,9 +1472,10 @@ def test_helper_refuses_a_windows_rebuild_while_siteops_runs(bundle, synthetic_s
         if hold == "running":
             running = _run_as_siteops(scripts, exposed, tmp_path / "started")
         else:
-            held = {"library": library, "exposed": exposed, "scanner": scripts / "siteops.exe"}[hold]
-            # A file scanner shares writes, so it holds nothing that uv must change.
-            release = hold_for_scan(held, share_write=hold == "scanner")
+            held = {"library": library, "exposed": exposed, "no-delete": library, "scanner": scripts / "siteops.exe"}[hold]
+            # A file scanner shares writes and deletion, so it holds nothing that uv must change. A reader that
+            # shares writes but not deletion still keeps uv from removing the file.
+            release = hold_for_scan(held, share_write=hold in {"scanner", "no-delete"}, share_delete=hold != "no-delete")
         before = {path: path.read_bytes() for path in sorted(tool.rglob("*")) if path.is_file()}
         calls = []
         monkeypatch.setattr(distribution, "subprocess", _helper_subprocess(

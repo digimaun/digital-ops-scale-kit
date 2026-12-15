@@ -2694,7 +2694,7 @@ def test_native_move_keeps_the_runtime_when_its_patch_release_cannot_be_download
     assert not (managed / MOVED_KEY).exists()
 
 
-def test_native_move_while_the_tool_runs_fails_closed_with_the_uninstall_remedy(bundle_factory, tmp_path):
+def test_native_move_while_the_tool_runs_leaves_it_intact_for_a_retry(bundle_factory, tmp_path):
     executable, _ = _native_fixture()
     managed = _managed_fixture(PREVIOUS_KEY, MOVED_KEY)
     root, manifest = bundle_factory(1)
@@ -2707,10 +2707,12 @@ def test_native_move_while_the_tool_runs_fails_closed_with_the_uninstall_remedy(
         TEST_UV=executable, TEST_DATA=data, UV_PYTHON_INSTALL_DIR=managed, TEST_ARCHIVE=archive,
         UV_TOOL_DIR=storage / "tools", UV_TOOL_BIN_DIR=storage / "bin", TEST_REPLACE="",
     )
-    # A running interpreter from the tool holds its files open, as a running siteops command does.
+    before = {path: path.read_bytes() for path in sorted(tool.rglob("*")) if path.is_file()}
+    # A running interpreter from the tool holds its files open, as a running siteops command does. It writes no
+    # bytecode, so the tool's files stay as they were.
     job = WindowsJob()
     running = subprocess.Popen(
-        [str(tool / "Scripts" / "python.exe"), "-c", "import time; time.sleep(300)"],
+        [str(tool / "Scripts" / "python.exe"), "-B", "-c", "import time; time.sleep(300)"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=_CREATE_SUSPENDED,
     )
@@ -2721,25 +2723,20 @@ def test_native_move_while_the_tool_runs_fails_closed_with_the_uninstall_remedy(
     finally:
         job.stop(running)
         job.close()
+    # The helper finds the held files before uv changes the tool, so the tool stays as it was.
     assert locked.returncode != 0
-    removal = {"UV_TOOL_DIR": storage / "tools", "UV_TOOL_BIN_DIR": storage / "bin"}
-    assert f"FAIL: {_incomplete_tool(tool, executable, **removal)}" in locked.stdout
+    assert (
+        "FAIL: A running siteops command holds the Site Ops tool. Close every running siteops command, then run "
+        "this command again." in locked.stdout
+    ), locked.stdout + locked.stderr
     assert "PRODUCTION_INSTALL_ACCEPTED" not in locked.stdout and "Keep: CPython" not in locked.stdout
-    # The next run reports the tool that the stopped change left, before any uv change, with the same remedy
-    # whichever of its files the change removed.
-    leftover = _run(current, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-leftover")
-    assert leftover.returncode != 0
-    assert f"FAIL: {_incomplete_tool(tool, executable, **removal)}" in leftover.stdout, leftover.stdout
-    # The remedy works: native removal, then a fresh installation.
-    environment = {key: value for key, value in os.environ.items() if not key.upper().startswith(("UV_", "PYTHON"))}
-    environment.update(UV_TOOL_DIR=str(storage / "tools"), UV_TOOL_BIN_DIR=str(storage / "bin"))
-    subprocess.run(
-        [str(executable), "tool", "uninstall", "siteops", "--no-config"],
-        env=environment, capture_output=True, text=True, timeout=60, check=True,
-    )
-    fresh = _run(current, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-fresh")
-    assert fresh.returncode == 0, fresh.stdout + fresh.stderr
-    assert _runtime_binding(tool) == (MANAGED_PYTHON, managed / MANAGED_KEY)
+    assert {path: path.read_bytes() for path in sorted(tool.rglob("*")) if path.is_file()} == before
+    assert _runtime_binding(tool) == (PREVIOUS_PYTHON, managed / PREVIOUS_KEY)
+    # Once the command ends, the same command moves the tool, with no removal first.
+    retry = _run(current, tmp_path, **settings, TEST_DOWNLOAD=tmp_path / "download-retry")
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert "PRODUCTION_INSTALL_ACCEPTED" in retry.stdout
+    assert _runtime_binding(tool) == (MOVED_PYTHON, managed / MOVED_KEY)
 
 
 @pytest.mark.parametrize(

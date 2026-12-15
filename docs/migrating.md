@@ -114,8 +114,9 @@ Use a supported field in the correct container. Put operator metadata in labels 
 
 A Site lists a feature in `requiredFeatures` so that content or an engine
 that cannot honor the Site's settings refuses the Site instead of ignoring
-them. v1.0.0b7 has no role skips, so its refusal is what keeps it from
-creating the role assignments that a v1.0.0b8 Site skips. The v1.0.0b7 engine
+them. v1.0.0b7 has only the earlier Key Vault skip, `skipRoleAssignments`,
+and none of the new ones, so its refusal is what keeps it from creating the
+role assignments that a v1.0.0b8 Site skips. The v1.0.0b7 engine
 refuses such a Site with the messages above, or with `has unknown spec key(s)`
 for a Site in the `metadata` and `spec` shape. With redacted output, as in a
 pipeline, it reports only

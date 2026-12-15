@@ -1468,13 +1468,13 @@ def test_a_misspelled_content_feature_suggests_the_provided_one(root, feature, s
         f"Site 'plant-a' needs {feature}, which the selected content does not provide.{suggestion} "
         "The refusal keeps content that cannot honor the Site's settings from ignoring them. Select a content "
         "release that provides it with `siteops project pin` or `--source`, or update the local workspace. Remove "
-        "the feature only together with the settings that need it.",
+        "a feature only together with the settings that need it.",
     )
 
 
 ENGINE_ONLY = ("which this Site Ops engine does not provide. A content feature's name has a namespace and a dot, "
                "such as example.widget-control/v1. Otherwise, install the Site Ops engine that the content release "
-               "names.")
+               "names. Remove a feature only together with the settings that need it.")
 
 
 def test_a_feature_without_a_near_engine_name_says_a_content_feature_has_a_dot(root):
@@ -1501,16 +1501,18 @@ def test_the_published_feature_refusals_say_what_they_protect_and_name_the_aio_f
 
 
 def test_a_misspelled_engine_feature_suggests_the_supported_one(root):
+    """The local refusal carries the same safe remedy as the published guidance: remove a feature only with
+    the settings that need it."""
+    near = ("which this Site Ops engine does not provide. Did you mean step-reports/v1? Install the Site Ops engine "
+            "that the content release names. Remove a feature only together with the settings that need it.")
     _write(root / "sites" / "plant-a.yaml", _site(requiredFeatures=["step-report/v1"]))
-    with pytest.raises(ContentError, match=r"needs step-report/v1, which this Site Ops engine does not provide\. "
-                                           r"Did you mean step-reports/v1\? Install"):
+    with pytest.raises(ContentError) as caught:
         Orchestrator(root).load_site("plant-a")
+    assert f"needs step-report/v1, {near}" in str(caught.value)
     site = Site("python-site", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
                 required_features=("step-report/v1",))
     (diagnostic,) = admit_site(site, INTERFACE, INTERFACE.feature_names).diagnostics
-    assert "which this Site Ops engine does not provide. Did you mean step-reports/v1? Install" in (
-        diagnostic.private_detail
-    )
+    assert diagnostic.private_detail == f"Site 'python-site' needs step-report/v1, {near}"
 
 
 def _fleet_of_three(root):

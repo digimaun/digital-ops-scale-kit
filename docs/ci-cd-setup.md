@@ -83,7 +83,7 @@ parameters:
   skipAllRoleAssignments: true
 ```
 
-With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs --save-site` then writes the Site with the feature. Content without the skips, such as v1.0.0b7, refuses a Site that lists the feature instead of creating the grants. Validation refuses a Site that sets a skip to `true` without the feature, with [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
+With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs --save-site` then writes the Site with the feature. Content without the new skips, such as v1.0.0b7, which has only the earlier Key Vault skip, refuses a Site that lists the feature instead of creating the grants. Validation refuses a Site that sets a skip to `true` without the feature, with [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
 
 The plan confirms the skip under the Site's `Settings changed from their defaults:`, such as `parameters.skipAllRoleAssignments: true`. It still marks the `schema-registry-role` step with `+`, since that step runs, but with `skipAllRoleAssignments` or `skipSchemaRegistryRoleAssignments` its deployment writes no role assignment.
 

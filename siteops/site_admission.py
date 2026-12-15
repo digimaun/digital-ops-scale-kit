@@ -95,7 +95,7 @@ def feature_diagnostics(site: Site, provided: frozenset[str]) -> tuple[ContentDi
                     f"Site '{site.name}' needs {feature}, which the selected content does not provide."
                     f"{feature_suggestion(feature, provided)} The refusal keeps content that cannot honor the "
                     "Site's settings from ignoring them. Select a content release that provides it with "
-                    "`siteops project pin` or `--source`, or update the local workspace. Remove the feature only "
+                    "`siteops project pin` or `--source`, or update the local workspace. Remove a feature only "
                     "together with the settings that need it.",
                     "site",
                 ))

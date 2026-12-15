@@ -108,10 +108,11 @@ def engine_feature_advice(features: Sequence[str]) -> str:
     engine name the advice says a content feature has a dot before it suggests another engine.
     """
     suggestion = feature_suggestion(features[0], SUPPORTED_FEATURES) if len(features) == 1 else ""
+    remove = " Remove a feature only together with the settings that need it."
     if suggestion:
-        return f"{suggestion} Install the Site Ops engine that the content release names."
+        return f"{suggestion} Install the Site Ops engine that the content release names.{remove}"
     return (" A content feature's name has a namespace and a dot, such as example.widget-control/v1. Otherwise, "
-            "install the Site Ops engine that the content release names.")
+            f"install the Site Ops engine that the content release names.{remove}")
 
 
 def feature_inventory_problem(features: object) -> str | None:

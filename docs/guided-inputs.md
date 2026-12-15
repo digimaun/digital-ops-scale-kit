@@ -205,8 +205,8 @@ siteops deploy aio-install --source "official@<release>" --input "cluster=<Arc-c
 ```
 
 Site Ops then adds `aio.role-assignment-control/v1` to the Site's
-`requiredFeatures`, so content without the skips, such as v1.0.0b7, refuses
-the Site instead of creating the grants. The plan lists the skip under the
+`requiredFeatures`, so content without the new skips, such as v1.0.0b7,
+refuses the Site instead of creating the grants. The plan lists the skip under the
 Site's `Settings changed from their defaults:`. To skip one grant that
 already exists under another name, use `skipStorageRoleAssignments`,
 `skipSchemaRegistryRoleAssignments` or, with Secret Sync,

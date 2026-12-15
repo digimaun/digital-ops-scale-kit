@@ -1574,11 +1574,13 @@ class TestReadiness:
         assert "output provisioningState string = cluster.properties.?provisioningState ?? ''" in module
 
     def test_the_migration_guide_names_each_cluster_field_that_custom_identity_needs(self, workspace):
+        """Custom content that passes its own identity without these fields meets the readiness refusal, so the
+        readiness entry names each field that the check reads."""
         source = (workspace / CHECK).read_text(encoding="utf-8")
         fields = re.findall(r"identity\.\?(\w+)", source)
         assert fields
         guide = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").split())
-        section = guide.split("### Upgrade path check", 1)[1].split("### ", 1)[0]
+        section = guide.split("### Arc cluster readiness", 1)[1].split("### ", 1)[0]
         assert "passes its own `identity` to `check-upgrade-path`" in section
         for field in fields:
             assert f"`{field}`" in section, field

@@ -203,9 +203,13 @@ only at deployment. Write that mapping without a template. See
 ## content.site-too-large
 
 A Site, or a file it merges, holds more than 100,000 values, counting each
-use of a YAML alias, or a mapping or list that contains itself. Validation
-reads each Site in bounded memory and time, so it refuses the Site before it
-reads its settings. Local output names the Site or the file. Write repeated
+use of a YAML alias, or a mapping or list that contains itself. Site Ops
+reads each Site file in bounded memory and time as it loads, before it
+merges the file with its parents and overlays or lists its values, so the
+Site fails to load. A command that loads every Site, such as one that
+selects Sites with `-l`, also reports it when the Site is not selected.
+Validation refuses a Site built in Python past the limit the same way.
+Local output names the file, or the Site when it has no file. Write repeated
 values with fewer YAML aliases, and remove any alias that refers back to the
 value that holds it.
 

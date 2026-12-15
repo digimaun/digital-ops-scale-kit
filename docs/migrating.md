@@ -379,14 +379,15 @@ These need action only in uncommon cases.
 - `Parameter file '<path>' cannot be read:`: Site Ops now bounds the work
   that one parameter file can cause, so it refuses a file that refers to
   itself, nests deeper than 100 levels or holds more than 1,000,000 values.
-- `holds more than 100,000 values` or `contains itself`: validation now
-  reads each Site in bounded memory and time, so a Site whose labels,
-  parameters and properties, or any file it merges, hold more than 100,000
-  values, counting each use of a YAML alias, or a value that contains
-  itself, is refused with
-  [`content.site-too-large`](diagnostics.md#contentsite-too-large). Write
-  repeated values with fewer YAML aliases, and remove any alias that refers
-  back to the value that holds it.
+- `holds more than 100,000 values` or `contains itself`: Site Ops now reads
+  each Site file in bounded memory and time as it loads, so a Site file that
+  holds more than 100,000 values, counting each use of a YAML alias, or a
+  value that contains itself, fails to load with
+  [`content.site-too-large`](diagnostics.md#contentsite-too-large), as does
+  every Site that inherits it. Like any Site file that fails to load, it
+  stops a command that selects Sites with `-l`, even when the Site is not
+  selected. Write repeated values with fewer YAML aliases, and remove any
+  alias that refers back to the value that holds it.
 - `SITEOPS_ARC_PROXY_WAIT must be a whole number of seconds from 1 to 999999999.`:
   a value that `deploy` cannot use now stops the run before any change.
   This, `SITEOPS_ARC_PROXY_MAX_PORT_RETRIES` and

@@ -426,17 +426,25 @@ def test_an_admitted_site_is_selected_as_the_site_it_came_from(root, built):
         assert orchestrator._selects(site, {"tier": ["gold"]})
 
 
-def test_a_site_past_the_value_limit_fails_no_selection_and_is_refused_once_selected(root):
-    """Selection reads such a Site by its labels as written, and validation names it when a selector reaches it."""
+def test_a_site_file_past_the_value_limit_fails_to_load_and_a_built_site_is_selected_by_its_labels(root):
+    """A Site file past the limit fails to load, as any Site file that cannot be read does, so a selector run
+    reports it with the incomplete target set. A Site built in Python past the limit is read by its labels as
+    written, so it fails no selection, and validation refuses it once it is selected."""
     value = {"k": "v"}
     for _ in range(17):
         value = {"left": value, "right": value}
     manifest = _tiered(root, ("plant-x", {"labels": {"environment": "dev", "tier": "bronze"}, "properties": {"box": value}}))
     orchestrator = Orchestrator(root)
     assert _selected(orchestrator, manifest, "widgetTier=gold") == ["plant-a", "plant-b"]
-    assert _codes(orchestrator.validate(manifest, "widgetTier=gold")) == []
-    assert _selected(orchestrator, manifest, "tier=bronze") == ["plant-x"]
-    assert _codes(orchestrator.validate(manifest, "tier=bronze")) == ["content.site-too-large"]
+    for selector in ("widgetTier=gold", "tier=bronze"):
+        assert _codes(orchestrator.validate(manifest, selector)) == ["content.site-too-large", "plan.target-set-incomplete"]
+    (root / "sites" / "plant-x.yaml").unlink()
+    built = Site("plant-x", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                 labels={"environment": "dev", "tier": "bronze"}, properties={"box": value})
+    orchestrator = Orchestrator(root)
+    assert orchestrator.selection_labels(built) == {"environment": "dev", "tier": "bronze"}
+    assert orchestrator._selects(built, {"tier": ["bronze"]})
+    assert _codes(orchestrator.validate(manifest, sites=[built])) == ["content.site-too-large"]
 
 
 def test_a_refused_site_that_sets_the_old_label_is_still_selected_and_refused(root):
@@ -1223,7 +1231,8 @@ def test_admission_refuses_a_value_that_contains_itself_or_repeats_past_the_limi
 
 
 def test_validate_writes_a_json_document_for_a_site_past_the_value_limit(root, monkeypatch, capsys):
-    """A Site file whose YAML aliases repeat one mapping past the limit is refused with a diagnostic."""
+    """A Site file whose YAML aliases repeat one mapping past the limit fails to load with a diagnostic, and the
+    selector run reports the incomplete target set."""
     levels = "".join(f"  v{n}: &v{n} {{left: *v{n - 1}, right: *v{n - 1}}}\n" for n in range(1, 18))
     site_file = root / "sites" / "plant-a.yaml"
     site_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1235,7 +1244,8 @@ def test_validate_writes_a_json_document_for_a_site_past_the_value_limit(root, m
     )
     code = _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml", "--output", "json")
     document = json.loads(capsys.readouterr().out)
-    assert (code, [item["code"] for item in document["diagnostics"]]) == (1, ["content.site-too-large"])
+    assert (code, [item["code"] for item in document["diagnostics"]]) == (
+        1, ["content.site-too-large", "plan.target-set-incomplete"])
 
 
 def test_a_file_that_a_site_merged_is_read_under_the_value_limit_too(root):
@@ -1256,7 +1266,68 @@ def test_a_file_that_a_site_merged_is_read_under_the_value_limit_too(root):
     )
     _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", properties={"box": "small"}))
     assert [(item.code, item.source_path, item.private_detail.split(" holds")[0])
-            for item in _validate(root).diagnostics] == [("content.site-too-large", fleet, "sites/fleet.yaml")]
+            for item in _validate(root).diagnostics if item.code == "content.site-too-large"] == [
+        ("content.site-too-large", fleet, "sites/fleet.yaml")]
+
+
+SITE_HEADER = ("apiVersion: siteops/v1\nkind: Site\nname: plant-a\nsubscription: 00000000-0000-0000-0000-000000000001\n"
+               "resourceGroup: rg-plant-a\nlocation: eastus\nlabels: {environment: dev}\n")
+TEMPLATE_HEADER = "apiVersion: siteops/v1\nkind: SiteTemplate\n"
+CYCLIC_BOX = "properties:\n  box: &box {k: v, self: *box}\n"
+PLAIN_BOX = "properties:\n  box: {k: w}\n"
+# Each route merges files where one or two set properties.box to a mapping that contains itself, and names the
+# first such file that loading reads: the Site's own file, then its parents, then its overlays.
+_CYCLIC_ROUTES = {
+    "inherited": ({"sites/fleet.yaml": TEMPLATE_HEADER + CYCLIC_BOX,
+                   "sites/plant-a.yaml": SITE_HEADER + "inherits: fleet.yaml\n" + CYCLIC_BOX}, "sites/plant-a.yaml"),
+    "inherited, parent only": ({"sites/fleet.yaml": TEMPLATE_HEADER + CYCLIC_BOX,
+                                "sites/plant-a.yaml": SITE_HEADER + "inherits: fleet.yaml\n" + PLAIN_BOX},
+                               "sites/fleet.yaml"),
+    "chained": ({"sites/base.yaml": TEMPLATE_HEADER + CYCLIC_BOX,
+                 "sites/fleet.yaml": TEMPLATE_HEADER + "inherits: base.yaml\n" + CYCLIC_BOX,
+                 "sites/plant-a.yaml": SITE_HEADER + "inherits: fleet.yaml\n"}, "sites/fleet.yaml"),
+    "sites.local overlay": ({"sites/plant-a.yaml": SITE_HEADER + CYCLIC_BOX,
+                             "sites.local/plant-a.yaml": CYCLIC_BOX}, "sites/plant-a.yaml"),
+    "sites.local overlay only": ({"sites/plant-a.yaml": SITE_HEADER + PLAIN_BOX,
+                                  "sites.local/plant-a.yaml": CYCLIC_BOX}, "sites.local/plant-a.yaml"),
+    "extra directory overlay": ({"sites/plant-a.yaml": SITE_HEADER + CYCLIC_BOX,
+                                 "extra/plant-a.yaml": CYCLIC_BOX}, "sites/plant-a.yaml"),
+}
+
+
+def _cyclic_files(root, files):
+    for relative, text in files.items():
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("route", _CYCLIC_ROUTES)
+def test_a_site_file_with_a_value_that_contains_itself_is_refused_before_any_merge(root, route):
+    """Each Site file is read under the value limit as it loads, so no merge, provenance walk or listing reads
+    a value that contains itself, and every route refuses the Site with the same message."""
+    files, first = _CYCLIC_ROUTES[route]
+    _cyclic_files(root, files)
+    (root / "extra").mkdir(exist_ok=True)
+    message = f"{first} holds a mapping or list that contains itself. Remove the YAML alias that refers back to it."
+    orchestrator = Orchestrator(root, extra_trusted_sites_dirs=[root / "extra"])
+    for load in (orchestrator.load_site, orchestrator.load_site_with_provenance):
+        with pytest.raises(ContentError) as refused:
+            load("plant-a")
+        assert (refused.value.diagnostic.code, str(refused.value)) == ("content.site-too-large", message)
+        assert refused.value.diagnostic.source_path == root / first
+    result = orchestrator.validate(root / "manifests" / "widget.yaml")
+    assert [(item.code, item.source_path, item.private_detail) for item in result.diagnostics
+            if item.code == "content.site-too-large"] == [("content.site-too-large", root / first, message)]
+
+
+@pytest.mark.parametrize("arguments", [["sites"], ["sites", "plant-a"], ["sites", "plant-a", "--show-sources"]],
+                         ids=["every site", "one site", "with sources"])
+def test_sites_reports_a_site_file_with_a_value_that_contains_itself(root, monkeypatch, capsys, arguments):
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "0")
+    _cyclic_files(root, {"sites/plant-a.yaml": SITE_HEADER + CYCLIC_BOX})
+    assert _inputs(monkeypatch, "-w", str(root), *arguments) == 1
+    error = " ".join(capsys.readouterr().err.split())
+    assert "sites/plant-a.yaml holds a mapping or list that contains itself." in error
 
 
 def _without_renames(root):

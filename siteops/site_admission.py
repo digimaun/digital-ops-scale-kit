@@ -221,7 +221,7 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
             merged, holds more than 100,000 values, counting each use of a
             YAML alias, or a value that contains itself.
     """
-    containers = _bounded(site_containers(site), f"Site '{site.name}'")
+    containers = bounded_site_value(site_containers(site), f"Site '{site.name}'")
     if site._renamed:
         declared = [
             (site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed
@@ -239,7 +239,9 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
                 and read_site_value(containers, old) is SITE_VALUE_ABSENT
             ):
                 _undo(containers, old, new, depth, held)
-    layers = tuple(replace(layer, data=_bounded(layer.data, layer.origin, layer.path)) for layer in site._layers)
+    layers = tuple(
+        replace(layer, data=bounded_site_value(layer.data, layer.origin, layer.path)) for layer in site._layers
+    )
     return replace(site, **containers, _layers=layers, _renamed=())
 
 
@@ -270,8 +272,12 @@ _MAX_SITE_VALUES = 100_000
 SITE_TOO_LARGE = "content.site-too-large"
 
 
-def _bounded(value: Any, owner: str, source: Path | None = None) -> Any:
+def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> Any:
     """Copy a value so that each mapping and list in it sits at one path.
+
+    Loading reads each Site file through this before any merge, provenance
+    walk or listing reads it, and admission reads a Site and its files
+    through it again, since a Site built in Python was never loaded.
 
     Raises:
         ContentError: `content.site-too-large`, naming `owner`, when the value
@@ -572,9 +578,10 @@ def selection_labels(site: Site, interface: ContentInterface) -> dict[str, Any]:
     Site, so a selector reaches a refused Site by the value admission gives
     it, and validation reports why it is refused. An admitted Site is read
     as its files wrote it, as admission reads it, so it is selected as the
-    Site it came from. A Site past the value limit is read by its labels as
-    written, so it fails no selection, and validation refuses it once it is
-    selected.
+    Site it came from. A Site built in Python past the value limit is read
+    by its labels as written, so it fails no selection, and validation
+    refuses it once it is selected. A Site file past the limit fails to
+    load instead.
     """
     if not any(site_path_segments(item.path)[0] == "labels" for item in interface.renamed):
         return site.labels

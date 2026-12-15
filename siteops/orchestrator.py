@@ -185,6 +185,7 @@ from siteops.site_admission import (
     SITE_TOO_LARGE,
     Admission,
     admit_site,
+    bounded_site_value,
     changed_settings,
     selection_labels,
     site_near_misses,
@@ -1749,13 +1750,19 @@ class Orchestrator:
         )
 
     def _site_file_layer(self, data: Any, path: Path) -> tuple[Any, SiteLayer]:
-        """Check one Site file's features and return its data for the merge without them.
+        """Check one Site file's size and features and return its data for the merge without them.
+
+        The file is read under the value limit before any merge, provenance
+        walk or listing reads it, so a file that holds more than 100,000
+        values, counting each use of a YAML alias, or a value that contains
+        itself, fails to load with `content.site-too-large`, naming the file.
 
         `requiredFeatures` is unioned across a Site's files rather than replaced
         like other lists, so each file's list is read in that file's own shape
         and the union is restored once every file has merged.
         """
         origin = self._origin_label(path)
+        data = bounded_site_value(data, origin, path)
         features = read_site_features(data, origin, source=path)
         layer = SiteLayer(origin, copy.deepcopy(data) if isinstance(data, dict) else {}, features, path)
         return without_site_features(data), layer

@@ -56,6 +56,12 @@ The retained files are the `install-downloads`, `engine-references`,
 line names.
 The bootstrap uses only the pinned uv copy for its own pin, so you can delete
 a copy that an earlier release kept, such as `<data>/tools/uv/0.12.20/`.
+Outside the data root, the installer keeps an empty `.siteops-install.lock`
+file in uv's tool directory, beside uv's own `.lock`. A running installation
+holds it open from its first check of the Site Ops tool until uv ends, so runs
+that share that directory, such as through one `UV_TOOL_DIR`, change Site Ops
+one at a time. uv lists no tool for it, and you can delete it when no
+installation runs.
 A rerun that moves Site Ops to a newer CPython patch release leaves the earlier
 runtime in uv's Python directory. Remove it with `uv python uninstall` and its
 version once no tool uses it.

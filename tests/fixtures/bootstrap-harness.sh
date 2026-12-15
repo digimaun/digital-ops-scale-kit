@@ -386,6 +386,19 @@ scenario_concurrent() {
   exec 8>&-
   succeeds concurrent-released "${first[@]}"
   [[ ! -e "$data/install-staging/held-run" ]] || die "Staging that no run holds was not removed."
+  # A run with another data root that shares this uv tool storage holds its lock. This run's data root
+  # lock is free, so the helper refuses before it checks or changes the tool.
+  local tool_state
+  tool_state="$(find "$tools/siteops" -type f -exec stat -c '%n %s %Y %i' {} + | sort | sha256sum)"
+  exec 8>> "$tools/.siteops-install.lock"
+  flock -n 8 || die "The harness could not take the tool storage lock."
+  refuses concurrent-storage \
+    "Another Site Ops installation is changing the same uv tool storage. Wait for it to finish, then run this command again." \
+    "${first[@]}" 8>&-
+  [[ "$(find "$tools/siteops" -type f -exec stat -c '%n %s %Y %i' {} + | sort | sha256sum)" == "$tool_state" ]] ||
+    die "A run that found the tool storage held changed the tool."
+  exec 8>&-
+  succeeds concurrent-storage-released "${first[@]}"
 }
 scenario_interrupt() {
   local signal before

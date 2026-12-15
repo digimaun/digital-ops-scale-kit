@@ -1514,8 +1514,9 @@ if (-not $Yes) {
 }
 
 Require-PrivateDataRoot $data
-# One installation runs at a time for each data root. Windows releases the lock when this process ends,
-# however it ends.
+# One installation runs at a time for each data root. Runs with other data roots can share uv tool storage, so the
+# installer helper also locks that storage while it checks and changes the tool. Windows releases each lock when
+# the process that holds it ends, however it ends.
 try {
     $lockPath = Join-Path $data 'install.lock'
     $lockPresent = $true

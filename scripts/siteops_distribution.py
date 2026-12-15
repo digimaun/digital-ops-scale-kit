@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -100,6 +101,13 @@ _UNRECOGNIZED_STARTUP = (
 _UNRECOGNIZED_CREATOR = (
     "The Site Ops tool was built by a uv release that this installer does not recognize. "
     "Remove it with uv tool uninstall siteops and retry."
+)
+
+# Runs that share uv tool storage, such as through one UV_TOOL_DIR with different data roots, take turns.
+_TOOL_STORAGE_LOCK = ".siteops-install.lock"
+_TOOL_STORAGE_BUSY = (
+    "Another Site Ops installation is changing the same uv tool storage. "
+    "Wait for it to finish, then run this command again."
 )
 
 
@@ -596,6 +604,54 @@ def _lock_descriptors() -> tuple[int, ...]:
     return (int(value),)
 
 
+@contextlib.contextmanager
+def _holding_tool_storage(tool_directory: Path):
+    """Hold the uv tool storage from the first inspection of the tool until the uv that changes it ends.
+
+    uv locks its storage only while it writes, and runs with different data roots can share that storage, so
+    a run that inspected the tool earlier could otherwise act on what another run has since changed. The lock
+    is a regular file beside uv's own lock, which uv lists as no tool. A held lock refuses this run at once.
+    On POSIX the uv that changes the tool holds it too, so a uv that outlives this helper keeps other runs
+    out until it ends. A process that uv starts can inherit it and hold it as long, which only makes another
+    run stop at the lock, and so fails closed.
+    """
+    _require_node(tool_directory, directory=True, label="selected uv storage")
+    path = tool_directory / _TOOL_STORAGE_LOCK
+    if os.path.lexists(path):
+        _require_node(path, directory=False, label="uv tool storage lock")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except OSError as error:
+        raise DistributionError("The uv tool storage lock could not be opened.") from error
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode) or _reparse(opened) or getattr(opened, "st_nlink", 1) != 1:
+            raise DistributionError("The uv tool storage lock must be a regular file.")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            # Only a lock that another process holds means another run. Any other failure is no answer.
+            if isinstance(error, BlockingIOError) or error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise InstallationError(_TOOL_STORAGE_BUSY, exit_code=9) from None
+            raise DistributionError("The uv tool storage lock could not be taken.") from error
+        try:
+            yield descriptor
+        finally:
+            if os.name == "nt":
+                # Windows can release the lock of a closed file later, so release it before closing.
+                with contextlib.suppress(OSError):
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(descriptor)
+
+
 def _verify_uv_command(command: Path, environment: Path) -> None:
     if not os.path.lexists(command):
         # A uv change that did not finish can leave the tool without its exposed command.
@@ -719,7 +775,8 @@ def install_verified_bundle(
 
     earlier_home names the runtime the caller moves the tool from. A tool bound to it is rebuilt on
     the selected runtime, the interpreter running this helper. The selection rules still apply first,
-    so a different selection needs replace. staging is passed to admit_bundle.
+    so a different selection needs replace. staging is passed to admit_bundle. The uv tool storage
+    stays locked from the first inspection of the tool until uv and the checks after it end.
     """
     if not all(path.is_absolute() for path in (archive, bundle, uv, tool_directory, command_directory)):
         raise InstallationError("Native installation requires absolute tool, bundle and storage paths.")
@@ -740,58 +797,61 @@ def install_verified_bundle(
     _require_node(uv, directory=False, label="selected uv executable")
     tool = tool_directory / "siteops"
     command = command_directory / ("siteops.exe" if os.name == "nt" else "siteops")
-    existing = os.path.lexists(tool)
-    if os.path.lexists(command) and not existing:
-        raise InstallationError(
-            "The exposed command belongs to another installation. Remove it with its original manager.",
-            exit_code=3,
-        )
-    if existing:
-        with _inspecting_tool():
-            # Every installed tool exposes its command, so a missing one marks a change that did not finish.
-            _verify_uv_command(command, tool)
-            earlier = _uv_runtime_binding(tool, earlier_home)
-            matching = _uv_matches_selection(tool, bundle, manifest)
-        if not matching and not replace:
+    with _holding_tool_storage(tool_directory) as storage:
+        existing = os.path.lexists(tool)
+        if os.path.lexists(command) and not existing:
             raise InstallationError(
-                "Another Site Ops selection is installed. Use --replace after review.", exit_code=2,
+                "The exposed command belongs to another installation. Remove it with its original manager.",
+                exit_code=3,
             )
-        if not replace and not earlier:
+        if existing:
             with _inspecting_tool():
-                verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
+                # Every installed tool exposes its command, so a missing one marks a change that did not finish.
                 _verify_uv_command(command, tool)
-            return manifest
-    child = {
-        key: value for key, value in (os.environ if environment is None else environment).items()
-        if not key.upper().startswith(("UV_", "PIP_", "PYTHON"))
-        and key.upper() not in {"VIRTUAL_ENV", "CONDA_PREFIX"}
-    }
-    child.update(UV_TOOL_DIR=str(tool_directory), UV_TOOL_BIN_DIR=str(command_directory))
-    # A uv that outlives this run keeps other runs from changing the same tool until it ends.
-    locks = _lock_descriptors()
-    # Scratch goes in the run's own temporary directory, which the bootstrap removes.
-    with tempfile.TemporaryDirectory(prefix="uv-install-") as scratch:
-        child.update(TEMP=scratch, TMP=scratch, TMPDIR=scratch)
-        with (Path(scratch) / "uv.log").open("wb") as log:
-            try:
-                result = subprocess.run(
-                    [str(uv), "tool", "install", str(bundle / manifest.application_wheel),
-                     "--with-requirements", str(bundle / "pylock.toml"),
-                     "--find-links", str(bundle / "wheels"), "--python", sys._base_executable,
-                     "--no-config", "--offline", "--no-index", "--no-build", "--no-cache",
-                     "--no-python-downloads", "--link-mode", "copy", "--no-progress",
-                     *(["--reinstall"] if existing else [])],
-                    cwd=scratch, env=child, stdin=subprocess.DEVNULL, stdout=log,
-                    stderr=subprocess.STDOUT, timeout=300, check=False, pass_fds=locks,
+                earlier = _uv_runtime_binding(tool, earlier_home)
+                matching = _uv_matches_selection(tool, bundle, manifest)
+            if not matching and not replace:
+                raise InstallationError(
+                    "Another Site Ops selection is installed. Use --replace after review.", exit_code=2,
                 )
-            except (OSError, subprocess.TimeoutExpired):
-                raise InstallationError(_INCOMPLETE_TOOL, exit_code=5) from None
-            if result.returncode:
-                raise InstallationError(_INCOMPLETE_TOOL, exit_code=5)
-    _uv_runtime_binding(tool)
-    verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
-    _verify_uv_command(command, tool)
-    return manifest
+            if not replace and not earlier:
+                with _inspecting_tool():
+                    verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
+                    _verify_uv_command(command, tool)
+                return manifest
+        child = {
+            key: value for key, value in (os.environ if environment is None else environment).items()
+            if not key.upper().startswith(("UV_", "PIP_", "PYTHON"))
+            and key.upper() not in {"VIRTUAL_ENV", "CONDA_PREFIX"}
+        }
+        child.update(UV_TOOL_DIR=str(tool_directory), UV_TOOL_BIN_DIR=str(command_directory))
+        # A uv that outlives this run keeps other runs from changing the same tool until it ends, so on POSIX it
+        # holds the installation lock and the tool storage lock too. On Windows each lock ends with the process
+        # that holds it.
+        locks = _lock_descriptors() + (() if os.name == "nt" else (storage,))
+        # Scratch goes in the run's own temporary directory, which the bootstrap removes.
+        with tempfile.TemporaryDirectory(prefix="uv-install-") as scratch:
+            child.update(TEMP=scratch, TMP=scratch, TMPDIR=scratch)
+            with (Path(scratch) / "uv.log").open("wb") as log:
+                try:
+                    result = subprocess.run(
+                        [str(uv), "tool", "install", str(bundle / manifest.application_wheel),
+                         "--with-requirements", str(bundle / "pylock.toml"),
+                         "--find-links", str(bundle / "wheels"), "--python", sys._base_executable,
+                         "--no-config", "--offline", "--no-index", "--no-build", "--no-cache",
+                         "--no-python-downloads", "--link-mode", "copy", "--no-progress",
+                         *(["--reinstall"] if existing else [])],
+                        cwd=scratch, env=child, stdin=subprocess.DEVNULL, stdout=log,
+                        stderr=subprocess.STDOUT, timeout=300, check=False, pass_fds=locks,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    raise InstallationError(_INCOMPLETE_TOOL, exit_code=5) from None
+                if result.returncode:
+                    raise InstallationError(_INCOMPLETE_TOOL, exit_code=5)
+        _uv_runtime_binding(tool)
+        verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
+        _verify_uv_command(command, tool)
+        return manifest
 
 
 def verify_payload(root: Path, manifest: BundleManifest) -> None:
@@ -1043,7 +1103,8 @@ def main() -> None:
     for unrecognized startup files, 5 for a tool with missing files and 7 for a tool that an
     unrecognized uv built, without running uv. install and replace also exit 5 when uv does not
     finish, and 8 for a tool bound to another runtime. Every mode exits 6 when a retained bundle that
-    it did not publish is missing some of its files.
+    it did not publish is missing some of its files. selection, install and replace exit 9 while another
+    run holds the same uv tool storage.
     """
     try:
         mode, archive, bundle, repository, commit, ref, *remaining = sys.argv[1:]
@@ -1066,7 +1127,8 @@ def main() -> None:
                 Path(archive), root, repository=repository, source_sha=commit, source_ref=ref,
                 staging=prepared,
             )
-            with _inspecting_tool():
+            # A tool that another run is changing would read as incomplete.
+            with _holding_tool_storage(tool.parent), _inspecting_tool():
                 matching = _uv_matches_selection(tool, root, manifest)
             if not matching:
                 raise InstallationError(

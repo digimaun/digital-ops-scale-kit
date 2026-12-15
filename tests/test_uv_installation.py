@@ -1316,21 +1316,148 @@ def test_helper_passes_the_installation_lock_to_uv(bundle, synthetic_state, monk
     with pytest.raises(OSError):
         os.fstat(closed)
     calls = []
-    monkeypatch.setattr(distribution, "subprocess", _helper_subprocess(
-        lambda arguments, **kwargs: calls.append(kwargs) or subprocess.CompletedProcess(arguments, 2),
-    ))
+
+    def run(arguments, **kwargs):
+        # The storage lock is open while uv runs, so its descriptor names the lock file then.
+        storage = synthetic_state.tools / ".siteops-install.lock"
+        calls.append((kwargs["pass_fds"], [
+            os.path.samestat(os.fstat(descriptor), os.stat(storage)) for descriptor in kwargs["pass_fds"]
+        ]))
+        return subprocess.CompletedProcess(arguments, 2)
+
+    monkeypatch.setattr(distribution, "subprocess", _helper_subprocess(run))
     monkeypatch.setenv("SITEOPS_INSTALL_LOCK_FD", {"held": str(lock), "closed": str(closed), "invalid": "1"}[value])
     try:
         if value == "held":
             with pytest.raises(distribution.InstallationError, match="uv tool uninstall siteops after review"):
                 _install(bundle, synthetic_state.state, earlier_home=synthetic_state.earlier)
-            assert [call["pass_fds"] for call in calls] == [(lock,)]
+            # uv holds the installation lock and the tool storage lock.
+            assert len(calls) == 1
+            assert calls[0][0][0] == lock and calls[0][1] == [False, True]
         else:
             with pytest.raises(distribution.DistributionError, match="installation lock descriptor"):
                 _install(bundle, synthetic_state.state, earlier_home=synthetic_state.earlier)
             assert calls == []
     finally:
         os.close(lock)
+
+
+# Another run's helper, which holds the uv tool storage while its uv changes the tool. Only uv is replaced: it
+# says that it started, then waits until the test lets it finish.
+_OTHER_RUN = r"""
+import json, subprocess, sys, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import siteops_distribution as distribution
+values = json.loads(sys.argv[2])
+
+def run(arguments, **kwargs):
+    print("uv started", flush=True)
+    sys.stdin.readline()
+    return subprocess.CompletedProcess(arguments, 2)
+
+distribution.subprocess = types.SimpleNamespace(**{**vars(subprocess), "run": run})
+try:
+    distribution.install_verified_bundle(
+        Path(values["archive"]), Path(values["bundle"]), uv=Path(values["uv"]),
+        tool_directory=Path(values["tools"]), command_directory=Path(values["bin"]),
+        repository=values["repository"], source_sha=values["sha"], source_ref=values["ref"],
+        replace=values["replace"], environment={},
+    )
+except distribution.InstallationError as error:
+    print("exit", error.exit_code, flush=True)
+"""
+
+
+@pytest.mark.parametrize("change", ["install", "replace", "selection"])
+def test_helper_checks_no_tool_while_another_run_changes_the_same_storage(
+    bundle, synthetic_state, monkeypatch, capsys, change,
+):
+    # Two runs with different data roots share one uv tool storage. While the first one's uv changes the tool,
+    # the second checks nothing, so it cannot act later on what it saw before that change.
+    root, manifest, archive = bundle
+    uv, home, _ = synthetic_state.state
+    existing = change != "install"
+    if existing:
+        _synthetic_tool(synthetic_state.tools, home=synthetic_state.selected, wheel=synthetic_state.wheel)
+    values = {
+        "archive": str(archive), "bundle": str(root), "uv": str(uv), "tools": str(home / "tools"),
+        "bin": str(home / "bin"), "repository": manifest.repository, "sha": manifest.source_sha,
+        "ref": manifest.source_ref, "replace": existing,
+    }
+    other = subprocess.Popen(
+        [sys.executable, "-I", "-c", _OTHER_RUN, str(SCRIPTS), json.dumps(values)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    argv = [
+        "siteops-install.py", "selection", str(archive), str(root), manifest.repository, manifest.source_sha,
+        manifest.source_ref, str(synthetic_state.tools),
+    ]
+    try:
+        assert other.stdout.readline() == "uv started\n"
+        if change == "selection":
+            monkeypatch.setattr(sys, "argv", argv)
+            with pytest.raises(SystemExit) as stopped:
+                distribution.main()
+            assert stopped.value.code == 9
+            assert capsys.readouterr().err == distribution._TOOL_STORAGE_BUSY + "\n"
+        else:
+            with pytest.raises(distribution.InstallationError) as refused:
+                _install(bundle, synthetic_state.state, replace=change == "replace")
+            assert (refused.value.exit_code, str(refused.value)) == (9, distribution._TOOL_STORAGE_BUSY)
+        assert synthetic_state.calls == []
+    finally:
+        output, _ = other.communicate("\n", timeout=60)
+    assert output == "exit 5\n"
+    # Once the other run ends, this run checks the tool and reaches uv or answers.
+    if change == "selection":
+        distribution.main()
+    else:
+        calls = []
+        monkeypatch.setattr(distribution, "subprocess", _helper_subprocess(
+            lambda arguments, **kwargs: calls.append(arguments) or subprocess.CompletedProcess(arguments, 2),
+        ))
+        with pytest.raises(distribution.InstallationError) as refused:
+            _install(bundle, synthetic_state.state, replace=change == "replace")
+        assert refused.value.exit_code == 5 and len(calls) == 1
+
+
+@pytest.mark.parametrize("shape", ["directory", "link"])
+def test_helper_refuses_a_tool_storage_lock_that_is_no_regular_file(bundle, synthetic_state, tmp_path, shape):
+    lock = synthetic_state.tools / ".siteops-install.lock"
+    target = tmp_path / "elsewhere.lock"
+    if shape == "directory":
+        lock.mkdir()
+    else:
+        target.write_bytes(b"")
+        try:
+            lock.symlink_to(target)
+        except OSError:
+            pytest.skip("Creating symbolic links is unavailable for this account.")
+    with pytest.raises(distribution.DistributionError, match="uv tool storage lock must be a regular file"):
+        _install(bundle, synthetic_state.state)
+    assert synthetic_state.calls == []
+
+
+@pytest.mark.parametrize(("code", "busy"), [
+    (errno.EAGAIN, True), (errno.EACCES, True), (errno.EDEADLK, True), (errno.ENOLCK, False), (errno.EIO, False),
+])
+def test_helper_reports_another_run_only_for_a_lock_that_is_held(bundle, synthetic_state, monkeypatch, code, busy):
+    # Each platform's lock call refuses a held lock with its own code, and any other failure says nothing about
+    # another run.
+    def refuse(*arguments):
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=refuse))
+    monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=refuse))
+    with pytest.raises(distribution.DistributionError) as refused:
+        _install(bundle, synthetic_state.state)
+    if busy:
+        assert (type(refused.value), refused.value.exit_code) == (distribution.InstallationError, 9)
+    else:
+        assert type(refused.value) is distribution.DistributionError
+        assert str(refused.value) == "The uv tool storage lock could not be taken."
+    assert synthetic_state.calls == []
 
 
 # The helper that v1.0.0b7 published, unchanged.

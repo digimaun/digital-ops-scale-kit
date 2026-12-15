@@ -848,8 +848,9 @@ fi
 
 admit_directory "$data" private || refuse_data_root
 data="$admitted"
-# One installation runs at a time for each data root. The lock is a plain file, never a link that would
-# open a file elsewhere.
+# One installation runs at a time for each data root. Runs with other data roots can share uv tool storage,
+# so the installer helper also locks that storage while it checks and changes the tool, and passes that lock
+# to its uv as it passes this one. The lock is a plain file, never a link that would open a file elsewhere.
 lock_installation() {
   [[ ! -L "$data/install.lock" && ( ! -e "$data/install.lock" || -f "$data/install.lock" ) ]] &&
     exec 9>>"$data/install.lock" ||

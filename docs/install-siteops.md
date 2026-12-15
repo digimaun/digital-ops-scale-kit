@@ -412,6 +412,8 @@ tools or downloads. It stages
 downloads in `%LOCALAPPDATA%\siteops\install-staging`, never `%TEMP%`, and
 removes each run's directory when it exits. Both scripts run one installation
 at a time for each data root, and remove the staging that a stopped run left.
+Runs that share uv tool storage also check and change the Site Ops tool one
+at a time.
 The Linux script keeps only the `PATH` directories that other users cannot
 change, and runs base tools such as `stat` and `flock` only when their files
 are owned by you or the system and protected from other users. Both scripts use the first
@@ -975,6 +977,7 @@ Remove the rest only after you confirm that nothing else uses it.
 | Retained files, installation staging and the installation lock, including `tools/uv/0.12.20` from earlier releases | In the data root that the `Retained files:` line names, delete `install-downloads`, `engine-references`, `bundles`, `tools`, `install-staging` and `install.lock`, and keep everything else. On Windows that folder also holds approved sources in `sources` and the package cache in `cache`. |
 | uv-managed Python, including a runtime that a `Moving` line left behind | `uv python uninstall <version>` |
 | The maintenance uv in uv's command directory | Delete that `uv` or `uv.exe` when no other tool uses it |
+| The tool storage lock in uv's tool directory | Delete `.siteops-install.lock` there when no installation runs |
 | The user PATH entry that the Windows bootstrap saved | Remove the command directory from your user PATH |
 | Approved sources | Run `siteops source remove <name>` before the removal command |
 | Workspace packages in the package cache | Follow [cache maintenance](cache.md) before the removal command |

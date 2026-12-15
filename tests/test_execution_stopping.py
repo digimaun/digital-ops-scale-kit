@@ -182,11 +182,22 @@ def test_a_throttled_submission_is_observed_by_name_before_it_is_sent_again(exec
     assert verbs == ["create", "show", "create"]
 
 
-def test_the_word_throttled_in_another_codes_message_does_not_send_a_submission_again(executor, monkeypatch):
-    """Only a code marks a submission as safe to observe and repeat. A message's words do not."""
-    verbs = _scripted(monkeypatch, executor, {
-        "create": [_THROTTLED_IN_PROSE, ToolCallResult(True)], "show": [_MISSING],
-    })
+@pytest.mark.parametrize("failure", [
+    pytest.param(_THROTTLED_IN_PROSE, id="word-in-prose"),
+    pytest.param(
+        ToolCallResult(False, "", "ERROR: (InvalidParameter) The value '{\"code\": \"Throttled\"}' is not allowed."),
+        id="quoted-json-code",
+    ),
+    pytest.param(
+        ToolCallResult(False, "", "ERROR: (InvalidParameter) Upstream reported ERROR: (Throttled) while validating."),
+        id="quoted-error-line",
+    ),
+])
+def test_a_throttled_code_inside_another_codes_message_does_not_send_a_submission_again(
+    executor, monkeypatch, failure,
+):
+    """Only the first error line's code marks a submission as safe to observe and repeat. Its message does not."""
+    verbs = _scripted(monkeypatch, executor, {"create": [failure, ToolCallResult(True)], "show": [_MISSING]})
     monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", 0)
 
     proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])

@@ -2802,6 +2802,18 @@ def test_the_http_refusal_counts_only_as_azure_clis_own_first_error_line(stderr,
     pytest.param(b"(TooManyRequests) Synthetic.\n", "THROTTLED", id="code-without-an-error-line"),
     pytest.param(b"Operation returned an invalid status 'Bad Gateway'\n", "SERVER_ERROR",
                  id="status-without-an-error-line"),
+    # Without an `ERROR: ` line, a form counts only where it leads the text.
+    pytest.param(b"Validation failed:\n(TooManyRequests) Synthetic.\n", "FAILED", id="code-on-a-later-line"),
+    pytest.param(b"Code: Throttled\nMessage: Synthetic.\n", "THROTTLED", id="code-line-without-an-error-line"),
+    # `az deployment` writes an error it refused before the deployment as the error object, and an ARM
+    # error envelope can fill the line. Any other JSON names no code, and its text is the server's.
+    pytest.param(b'ERROR: {"code": "Throttled", "message": "Synthetic."}\n', "THROTTLED", id="error-object"),
+    pytest.param(b'ERROR: {"error": {"code": "ResourceNotFound", "message": "Synthetic."}}\n', "NOT_FOUND",
+                 id="error-envelope"),
+    pytest.param(b'ERROR: {"result": {"code": "Throttled", "message": "Please run az login"}}\n', "FAILED",
+                 id="other-json"),
+    pytest.param(b'ERROR: {"code": "Throttled", "message": "Synthetic."} and more\n', "FAILED",
+                 id="error-object-that-does-not-end-the-line"),
 ])
 def test_the_first_error_line_names_the_failure_and_not_the_text_after_it(stderr, code):
     assert azure_cli_errors.classify(stderr) == code

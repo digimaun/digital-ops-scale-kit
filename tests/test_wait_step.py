@@ -227,9 +227,26 @@ class TestClassifyAzError:
             ("ERROR: (SubscriptionRequestsThrottled) Please try again after '6' seconds.", "transient"),
             # AKS's resource provider names a throttled request `Throttled`.
             ("ERROR: (Throttled) Please try again after '6' seconds.", "transient"),
-            # A code counts where Azure CLI writes one: a detail line, a `Code:` line or a JSON `code`.
-            ("ERROR: (OperationNotAllowed) Too many requests.\n\t(TooManyRequests) Retry later.", "transient"),
-            ("ERROR: Deployment failed.\nCode: Throttled\nMessage: Retry later.", "transient"),
+            # Azure CLI 2.70.0 and 2.94.1 wrote these byte for byte, from `az resource show`, an Azure SDK
+            # client, and from `az rest`: the first `ERROR: ` line names a code or a reason phrase.
+            (
+                "ERROR: (TooManyRequests) Synthetic message.\nCode: TooManyRequests\nMessage: Synthetic message.\n",
+                "transient",
+            ),
+            (
+                'ERROR: Too Many Requests({"error": {"code": "TooManyRequests", "message": "Synthetic message."}})\n',
+                "transient",
+            ),
+            ('ERROR: ({"error": {"code": "ServiceUnavailable", "message": "Synthetic message."}})\n', "transient"),
+            ("ERROR: Operation returned an invalid status 'Internal Server Error'\n", "transient"),
+            ("ERROR: Internal Server Error(<html>Synthetic failure.</html>)\n", "transient"),
+            ("ERROR: Bad Gateway\n", "transient"),
+            # `az deployment` writes an error it refused before the deployment started as the error object.
+            (
+                'ERROR: {"code": "Throttled", "message": "Retry later."}\n\nInner Errors: \n'
+                '{"code": "Inner", "message": "x"}',
+                "transient",
+            ),
             ('ERROR: {"error": {"code": "Throttled", "message": "Retry later."}}', "transient"),
             # A message's own words are not a code, whatever the code that leads it.
             ("ERROR: (Conflict) Another operation on the resource was throttled.", "unknown"),
@@ -268,6 +285,41 @@ class TestClassifyAzError:
     )
     def test_classification(self, stderr, expected):
         assert _classify_az_error(stderr) == expected
+
+    # A code that a message, a response body or a later line quotes is not a code, so it never makes a
+    # deployment's failed submission look safe to send again.
+    @pytest.mark.parametrize("stderr", [
+        "ERROR: (InvalidParameter) Upstream reported ERROR: (Throttled) while validating.",
+        "ERROR: (Conflict) See log error: (ServiceUnavailable) for details.",
+        "ERROR: (InvalidParameter) Unsupported value:\n(Throttled) is not allowed.\nCode: InvalidParameter\n"
+        "Message: Unsupported value:\n(Throttled) is not allowed.\n",
+        "ERROR: (InvalidParameter) Rate-limit mode\n(throttled) is unsupported.\n",
+        "ERROR: (InvalidParameter) Template line:\n\t(TooManyRequests) example\n",
+        "ERROR: Bad Request(<html>\n(TooManyRequests) cached\n</html>)\n",
+        "Validation failed:\n(Throttled) is invalid.\n",
+        "ERROR: (InvalidParameter) Rejected:\nCode: Throttled\nCode: InvalidParameter\nMessage: Rejected:\nCode: Throttled\n",
+        "ERROR: (Conflict) Policy check failed:\n  code: serviceunavailable\n",
+        "ERROR: Bad Request(Validation failed:\nCode: InternalServerError\n)\n",
+        "Validation failed:\nCode: Throttled\n",
+        "ERROR: (InvalidParameter) The value '{\"code\": \"Throttled\"}' is not allowed.",
+        "ERROR: (InvalidParameter) Invalid payload: {'code': 'BadGateway'}",
+        'ERROR: Bad Request({"error": {"code": "InvalidParameter", "message": "Rejected {\'code\': \'Throttled\'}"}})',
+        'ERROR: (Conflict) Parameter "code": "throttled" rejected.',
+        'ERROR: Bad Request(<html><script>const x = {"code": "GatewayTimeout"};</script></html>)',
+        'ERROR: Bad Request({"code": "Throttled", "field": "status"})',
+        'ERROR: Bad Request({"data": {"code": "Throttled"}})',
+        'ERROR: {"result": {"code": "ServiceUnavailable"}}',
+        'ERROR: {"error": {"code": "InvalidParameter", "message": "bad"}, "debug": {"code": "Throttled"}}',
+        'ERROR: (Conflict) Outer\nCode: Conflict\nMessage: Outer\nInner error: {\n    "code": "InternalServerError",\n'
+        '    "message": "Inner"\n}',
+        # An object with a code and no message is not the error object `az deployment` writes.
+        'ERROR: {"code": "Throttled"}',
+        # The status and timeout phrases count only in the text Azure CLI wrote itself.
+        'ERROR: Bad Request({"error": {"code": "InvalidParameter", "message": "The job timed out."}})\n',
+        'ERROR: {"code": "DeploymentFailed", "message": "Connection reset by the server."}\n',
+    ])
+    def test_a_code_that_a_message_or_body_quotes_is_not_a_code(self, stderr):
+        assert _classify_az_error(stderr) == "unknown"
 
     @pytest.mark.parametrize("code", [*THROTTLING_CODES, *SERVER_ERROR_CODES])
     def test_every_code_a_read_reports_as_throttling_or_a_server_fault_is_transient(self, code):

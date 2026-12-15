@@ -30,8 +30,13 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, TextIO
 
-from siteops import process_supervision
-from siteops.azure_cli_errors import SERVER_ERROR_CODES, THROTTLING_CODES
+from siteops import azure_cli_errors, process_supervision
+from siteops.azure_cli_errors import (
+    SERVER_ERROR_CODES,
+    SERVER_ERROR_REASONS,
+    THROTTLING_CODES,
+    THROTTLING_REASONS,
+)
 from siteops.diagnostics import (
     ARC_PROXY_EXIT_UNCONFIRMED,
     ARC_PROXY_STOP_FORCED,
@@ -245,23 +250,23 @@ _WAIT_PERMANENT_ERROR_PATTERN = re.compile(
     r"InvalidTemplate",
     re.IGNORECASE,
 )
-_TRANSIENT_CODES = "(?:" + "|".join((*THROTTLING_CODES, *SERVER_ERROR_CODES, "RequestTimeout")) + ")"
 _WAIT_TRANSIENT_ERROR_PATTERN = re.compile(
-    # `timeout` is bounded as a whole word. Azure parameter names embed it
-    # freely (`idleTimeoutInMinutes`, `sessionTimeoutSeconds`), and an unbounded
+    # Transport and status failures in Azure CLI's own words. `timeout` is
+    # bounded as a whole word. Azure parameter names embed it freely
+    # (`idleTimeoutInMinutes`, `sessionTimeoutSeconds`), and an unbounded
     # match would read a deterministic validation error naming one as transient
     # and retry a submit that can never succeed.
     r"timed out|\btimeouts?\b|status code:\s*429|status code:\s*5\d\d|"
-    r"connection (?:reset|aborted|refused)|temporarily unavailable|Gateway Time-?out|"
-    # ARM codes for a temporary server fault, a 408 or 5xx response, or throttling, the
-    # same codes a resource read reports. Each counts only where Azure CLI writes a code:
-    # in parentheses that lead a line or an `ERROR: ` message, on a `Code:` line, or as a
-    # JSON `code` value. A message's own words, such as "throttled", are not a code, so
-    # they never resubmit a deployment.
-    rf"(?:^|ERROR: )[ \t]*\({_TRANSIENT_CODES}\)(?=[ \t\r\n]|$)|"
-    rf"^[ \t]*Code:[ \t]*{_TRANSIENT_CODES}[ \t]*\r?$|"
-    rf"[\"']code[\"'][ \t]*:[ \t]*[\"']{_TRANSIENT_CODES}[\"']",
-    re.IGNORECASE | re.MULTILINE,
+    r"connection (?:reset|aborted|refused)|temporarily unavailable|Gateway Time-?out",
+    re.IGNORECASE,
+)
+# ARM codes and HTTP reason phrases for a temporary server fault, a 408 or 5xx
+# response, or throttling, the same ones a resource read reports.
+_TRANSIENT_CODES = frozenset(
+    map(azure_cli_errors.folded, (*THROTTLING_CODES, *SERVER_ERROR_CODES, "RequestTimeout")),
+)
+_TRANSIENT_REASONS = frozenset(
+    map(azure_cli_errors.folded, (*THROTTLING_REASONS, *SERVER_ERROR_REASONS, "Request Timeout")),
 )
 
 
@@ -418,6 +423,21 @@ def _subscription_not_visible_message(stderr: str, *, submission: bool) -> str:
     return " ".join(parts)
 
 
+def _is_transient_az_error(stderr: str) -> bool:
+    """Whether Azure CLI reports throttling, a temporary server fault or a transport failure.
+
+    The code and reason phrase come only from the first `ERROR: ` line, as a resource read reads
+    them, so a code that a message or a response body quotes never resubmits a deployment. The
+    status, timeout and connection phrases count only in the text Azure CLI wrote itself.
+    """
+    reported = azure_cli_errors.extract(stderr)
+    if reported.code is not None and azure_cli_errors.folded(reported.code) in _TRANSIENT_CODES:
+        return True
+    if reported.reason is not None and azure_cli_errors.folded(reported.reason) in _TRANSIENT_REASONS:
+        return True
+    return bool(_WAIT_TRANSIENT_ERROR_PATTERN.search(reported.own))
+
+
 def _classify_az_error(stderr: str) -> str:
     """Classify an `az` failure stderr for wait-step polling.
 
@@ -433,7 +453,7 @@ def _classify_az_error(stderr: str) -> str:
         return "resource_not_found"
     if _WAIT_PERMANENT_ERROR_PATTERN.search(text):
         return "permanent"
-    if _WAIT_TRANSIENT_ERROR_PATTERN.search(text):
+    if _is_transient_az_error(text):
         return "transient"
     if _WAIT_NOT_FOUND_PHRASE_PATTERN.search(text):
         return "resource_not_found"

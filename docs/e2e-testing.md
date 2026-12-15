@@ -747,7 +747,10 @@ with no cluster and no Azure sign-in. That job installs the official v1.0.0b7
 engine and workspace from Azure/digital-ops-scale-kit, the last release before
 the feature, so it runs from a fork too. It checks that they refuse a saved
 Site with the mode's skip before any operation, as a configured Site and
-through `--site-file`.
+through `--site-file`. A fork's run log is public, so that job shows only
+fixed outcomes for each stage and route, such as the exit status, the result
+status, the operation and target counts and known diagnostic codes, and keeps
+the engine's output on the runner.
 
 ```bash
 gh workflow run e2e-test.yaml \

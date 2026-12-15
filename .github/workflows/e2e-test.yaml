@@ -3268,16 +3268,20 @@ jobs:
           state: ${{ runner.temp }}/rollback-siteops
 
       # The configured Site and the Site file are the two routes an operator
-      # uses with a saved Site. Each result stays in a private runner file.
-      # Site Ops refuses project commands while output is redacted, so the pin
-      # alone runs unredacted, into its private log, as the published E2E pin does.
+      # uses with a saved Site. A fork's run log is public, so engine output
+      # stays in private runner files, and the step prints only fixed stage and
+      # route names with allowlisted outcomes. Site Ops refuses project commands
+      # while output is redacted, so the pin alone runs unredacted, into its
+      # private log, as the published E2E pin does.
       - name: Refuse the Site on v1.0.0b7
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          siteops --version > "$RUNNER_TEMP/rollback-version.log" 2> "$RUNNER_TEMP/rollback-version.err" || true
+          status=0
+          siteops --version > "$RUNNER_TEMP/rollback-version.log" 2> "$RUNNER_TEMP/rollback-version.err" || status=$?
           if [[ "$(< "$RUNNER_TEMP/rollback-version.log")" != "siteops $SITEOPS_E2E_ENGINE_VERSION" ]]; then
+            echo "version: exit $status, output differs"
             echo "::error::The published v1.0.0b7 engine is not the one on PATH."
             exit 1
           fi
@@ -3286,10 +3290,20 @@ jobs:
           mkdir "$project" "$GH_CONFIG_DIR"
           unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
           trust=(--trust-policy "$SITEOPS_E2E_POLICY" --trusted-root "$SITEOPS_E2E_TRUSTED_ROOT")
-          if ! SITEOPS_REDACT_OUTPUT=0 siteops "${trust[@]}" project pin "$project" \
+          log="$RUNNER_TEMP/rollback-pin.log"
+          status=0
+          SITEOPS_REDACT_OUTPUT=0 siteops "${trust[@]}" project pin "$project" \
             --source "github:$ROLLBACK_REPOSITORY" --release "$ROLLBACK_RELEASE" \
-            --release-workspace workspaces/iot-operations \
-            > "$RUNNER_TEMP/rollback-pin.log" 2>&1; then
+            --release-workspace workspaces/iot-operations > "$log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            # The log can name runner paths, so only a fixed reason leaves it.
+            reason=unclassified
+            if grep -q 'Project source details are private' "$log"; then reason=output-redacted
+            elif grep -qi 'rate limit' "$log"; then reason=rate-limited
+            elif grep -q 'could not be reached' "$log"; then reason=github-unreachable
+            elif grep -qiE 'verification|attestation' "$log"; then reason=verification-failed
+            fi
+            echo "pin: exit $status, $reason"
             echo "::error::The v1.0.0b7 workspace could not be pinned."
             exit 1
           fi
@@ -3312,45 +3326,62 @@ jobs:
           from pathlib import Path
 
           root = Path(os.environ["RUNNER_TEMP"])
+          expected = os.environ["SITEOPS_E2E_ENGINE_VERSION"]
+          # The log names only these codes and statuses, and counts any other code.
+          codes_shown = frozenset({
+              "content.unknown-field", "plan.validation-failed", "run.validation-failed", "site.invalid",
+              "plan.targeting-empty", "run.targeting-empty", "lookup.missing", "content.syntax-invalid",
+              "content.file-missing", "content.invalid-type", "content.required-field-missing",
+          })
+          statuses_shown = frozenset({"invalid", "failed", "succeeded", "partial", "planned", "cancelled"})
+          # v1.0.0b7's publishable counters: a plan counts operations and targets, a run operations and Sites.
+          counters = {"plan": (("operationCount",), ("targetCount",)),
+                      "run": (("operations", "total"), ("sites", "total"))}
+
+
+          def count(summary, path):
+              for key in path:
+                  summary = summary.get(key) if isinstance(summary, dict) else None
+              return summary if type(summary) is int and summary >= 0 else None
+
+
+          failed = []
           for route in ("plan", "deploy", "site-file"):
               try:
                   status = int((root / f"rollback-{route}.exit").read_text(encoding="utf-8"))
+              except (OSError, ValueError):
+                  status = None
+              exit_text = status if status in range(256) else "unavailable"
+              try:
                   result = json.loads((root / f"rollback-{route}.json").read_text(encoding="utf-8"))
-                  codes = {item["code"] for item in result["diagnostics"]}
-                  summary = result["summary"]
-                  operations = summary.get("operationCount", 0) + summary.get("operations", {}).get("total", 0)
-              except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                  raise SystemExit(f"v1.0.0b7 gave no readable result on the {route} route.") from None
-              if (
-                  status != 1
-                  or result.get("engine", {}).get("version") != os.environ["SITEOPS_E2E_ENGINE_VERSION"]
-                  or result.get("status") != "invalid"
-                  or "content.unknown-field" not in codes
-                  or operations != 0
-                  or result.get("sites")
-              ):
-                  raise SystemExit(f"v1.0.0b7 did not refuse the Site on the {route} route before any operation.")
+              except (OSError, ValueError):
+                  result = None
+              if not isinstance(result, dict):
+                  print(f"{route}: exit {exit_text}, result unavailable")
+                  failed.append(route)
+                  continue
+              summary = result.get("summary")
+              operations, targets = (count(summary, path) for path in counters["plan" if route == "plan" else "run"])
+              diagnostics = result.get("diagnostics")
+              codes = [item.get("code") for item in diagnostics if isinstance(item, dict)] if isinstance(
+                  diagnostics, list) else []
+              shown = [code for code in codes if isinstance(code, str) and code in codes_shown]
+              engine = result.get("engine")
+              matches = isinstance(engine, dict) and engine.get("version") == expected
+              state = result.get("status")
+              state = state if isinstance(state, str) and state in statuses_shown else "other"
+              unlisted = f" and {len(codes) - len(shown)} unlisted" if len(codes) > len(shown) else ""
+              print(f"{route}: exit {exit_text}, status {state}, engine {'matches' if matches else 'differs'}, "
+                    f"operations {'unknown' if operations is None else operations}, "
+                    f"targets {'unknown' if targets is None else targets}, codes {' '.join(shown) or 'none'}{unlisted}")
+              if not (status == 1 and matches and state == "invalid" and "content.unknown-field" in shown
+                      and operations == 0 and targets == 0):
+                  failed.append(route)
+          if failed:
+              raise SystemExit(f"v1.0.0b7 did not refuse the Site before any operation on the {', '.join(failed)} "
+                               f"route{'s' if len(failed) > 1 else ''}.")
           print("v1.0.0b7 refused the Site on the configured and Site file routes before any operation.")
           PY
-
-      # Engine output and setup logs stay in private runner files. When the
-      # job fails, this prints the last lines of each, masked as published test
-      # output is, so the run log shows the cause.
-      - name: Show the private output of a failed rollback check
-        if: failure()
-        shell: bash
-        run: |
-          set -uo pipefail
-          shopt -s nullglob
-          for file in "$RUNNER_TEMP"/rollback-save.log "$RUNNER_TEMP"/rollback-siteops/*.log \
-            "$RUNNER_TEMP"/rollback-version.{log,err} "$RUNNER_TEMP"/rollback-pin.log \
-            "$RUNNER_TEMP"/rollback-{plan,deploy,site-file}.{exit,err,json}; do
-            [[ -f "$file" ]] || continue
-            echo "::group::${file#"$RUNNER_TEMP"/}"
-            tail -n 200 "$file" | python3 -I -S -B scripts/mask-test-output.py stream ||
-              echo "The rest of this file could not be masked, so it is not shown."
-            echo "::endgroup::"
-          done
 
   acceptance:
     name: Release acceptance result

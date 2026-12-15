@@ -675,7 +675,7 @@ def test_the_rollback_site_lists_the_feature_beside_the_mode_skip(tmp_path, monk
 
 
 def _refused(route: str, version: str) -> dict:
-    """A result shaped as v1.0.0b7 reports a Site with an unknown top-level key."""
+    """The parts of the publishable result v1.0.0b7 writes for a Site with an unknown top-level key."""
     first = "run.validation-failed" if route == "deploy" else "plan.validation-failed" if route == "plan" else (
         "site.invalid")
     result = {
@@ -685,7 +685,7 @@ def _refused(route: str, version: str) -> dict:
     if route == "plan":
         result["summary"] = {"operationCount": 0, "targetCount": 0}
     else:
-        result["summary"] = {"operations": {"total": 0}}
+        result["summary"] = {"operations": {"total": 0}, "sites": {"total": 0}}
     return result
 
 
@@ -712,7 +712,7 @@ def test_the_rollback_check_accepts_a_refusal_on_every_route(tmp_path):
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("change", [
-    "accepted", "other-code", "other-engine", "operations", "targets", "exit", "missing",
+    "accepted", "other-code", "other-engine", "operations", "targets", "no-counters", "exit", "missing",
 ])
 def test_the_rollback_check_fails_unless_v1_0_0b7_refused_before_any_operation(tmp_path, route, change):
     results = {name: _refused(name, "1.0.0b1+build.7") for name in ROUTES}
@@ -725,16 +725,20 @@ def test_the_rollback_check_fails_unless_v1_0_0b7_refused_before_any_operation(t
     elif change == "other-engine":
         broken["engine"]["version"] = "1.0.0b8"
     elif change == "operations":
-        broken["summary"] = {"operationCount": 3} if route == "plan" else {"operations": {"total": 3}}
+        broken["summary"] = {"operationCount": 3, "targetCount": 0} if route == "plan" else {
+            "operations": {"total": 3}, "sites": {"total": 0}}
     elif change == "targets":
-        broken["sites"] = [{"target": "rollback-check"}]
+        broken["summary"] = {"operationCount": 0, "targetCount": 1} if route == "plan" else {
+            "operations": {"total": 0}, "sites": {"total": 1}}
+    elif change == "no-counters":
+        broken["summary"] = {}
     elif change == "exit":
         statuses[route] = 0
     else:
         del results[route]
     result = _check_refusals(tmp_path, results, statuses)
     assert result.returncode != 0
-    assert route in result.stderr
+    assert f"on the {route} route." in result.stderr
 
 
 # A double for the published v1.0.0b7 engine. As that release does, it refuses a project command while
@@ -752,6 +756,8 @@ redacted = explicit in {"1", "true", "yes", "on"} or (
 arguments = sys.argv[1:]
 with open(os.environ["V1_0_0B7_CALLS"], "a", encoding="utf-8") as calls:
     calls.write(json.dumps({"arguments": arguments, "redacted": redacted}) + "\n")
+if os.environ.get("V1_0_0B7_STDERR"):
+    print(os.environ["V1_0_0B7_STDERR"], file=sys.stderr)
 if arguments == ["--version"]:
     print("siteops " + os.environ.get("V1_0_0B7_VERSION", os.environ["SITEOPS_E2E_ENGINE_VERSION"]))
     sys.exit(0)
@@ -768,7 +774,8 @@ if "project" in arguments:
     print(f"Project: {project}")
     sys.exit(0)
 route = "plan" if "plan" in arguments else "site-file" if "--site-file" in arguments else "deploy"
-print(json.dumps(json.loads(os.environ["V1_0_0B7_RESULTS"])[route]))
+result = json.loads(os.environ["V1_0_0B7_RESULTS"])[route]
+print(result if isinstance(result, str) else json.dumps(result))
 sys.exit(1)
 '''
 
@@ -821,60 +828,88 @@ def test_the_rollback_step_pins_v1_0_0b7_unredacted_and_reads_each_route_redacte
     assert len(routes) == 3 and all(call["redacted"] for call in routes)
 
 
-SHOW = "Show the private output of a failed rollback check"
+REFUSE = "Refuse the Site on v1.0.0b7"
+VERSION = "1.0.0b1+build.7"
+PLAN_REFUSED = ("plan: exit 1, status invalid, engine matches, operations 0, targets 0, "
+                "codes plan.validation-failed content.unknown-field")
+SITE_FILE_REFUSED = ("site-file: exit 1, status invalid, engine matches, operations 0, targets 0, "
+                     "codes site.invalid content.unknown-field")
 
 
-def _shown_groups(output: str) -> dict[str, list[str]]:
-    """The lines the failure step printed in each group, by the file the group names."""
-    groups, current = {}, None
-    for line in output.splitlines():
-        if line.startswith("::group::"):
-            current = groups.setdefault(line.removeprefix("::group::"), [])
-        elif line == "::endgroup::":
-            current = None
-        elif current is not None:
-            current.append(line)
-    return groups
+def _private(tmp_path: Path) -> str:
+    """Values that a fork's public run log must never show: unconfigured names and the runner's paths."""
+    return (f"Site plant-east-private in rg-contoso-private for tenant contoso-private, "
+            f"project {tmp_path.as_posix()}/rollback-project ::error::injected")
 
 
-def test_a_failed_pin_shows_its_log_masked_in_the_run_log(tmp_path):
-    guid = str(uuid.uuid4())
-    result, _ = _run_rollback_step(tmp_path, "Refuse the Site on v1.0.0b7",
-                                   V1_0_0B7_PIN_ERROR=f"Error: release {guid} could not be read.\n::error::injected")
-    assert result.returncode == 1 and "::error::The v1.0.0b7 workspace could not be pinned." in result.stdout
-    assert guid not in result.stdout + result.stderr
-    shown, _ = _run_rollback_step(tmp_path, SHOW)
-    assert shown.returncode == 0, shown.stderr
-    assert _shown_groups(shown.stdout)["rollback-pin.log"] == [
-        "Error: release <guid-1> could not be read.", ":: error::injected",
-    ]
-    assert guid not in shown.stdout and "::error::injected" not in shown.stdout
+def _assert_public(result: subprocess.CompletedProcess, tmp_path: Path) -> None:
+    shown = result.stdout + result.stderr
+    for value in ("plant-east-private", "rg-contoso-private", "contoso-private", "injected", tmp_path.as_posix(),
+                  str(tmp_path)):
+        assert value not in shown, value
 
 
-def test_a_failed_version_check_shows_the_engine_that_ran(tmp_path):
-    result, _ = _run_rollback_step(tmp_path, "Refuse the Site on v1.0.0b7", V1_0_0B7_VERSION="1.0.0b8")
-    assert result.returncode == 1 and "The published v1.0.0b7 engine is not the one on PATH." in result.stdout
-    shown, _ = _run_rollback_step(tmp_path, SHOW)
-    assert _shown_groups(shown.stdout)["rollback-version.log"] == ["siteops 1.0.0b8"]
+@pytest.mark.parametrize("message,reason", [
+    ("Error: Project source details are private. Use SITEOPS_REDACT_OUTPUT=0 for an authorized destination.",
+     "output-redacted"),
+    ("Error: The asset source rate limit was reached. Retry after the limit resets.", "rate-limited"),
+    ("Error: GitHub could not be reached for a read-only metadata request.", "github-unreachable"),
+    ("Error: The verification tool could not complete within its output/time limits.", "verification-failed"),
+    ("Error: The release has no such workspace.", "unclassified"),
+], ids=["output-redacted", "rate-limited", "github-unreachable", "verification-failed", "unclassified"])
+def test_a_failed_pin_shows_its_exit_and_a_fixed_reason_only(tmp_path, message, reason):
+    """The pin log can name runner paths and private values, so the run log gets a fixed reason instead."""
+    private = _private(tmp_path)
+    result, _ = _run_rollback_step(tmp_path, REFUSE, V1_0_0B7_PIN_ERROR=f"{private}\n{message}",
+                                   V1_0_0B7_STDERR=private)
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [f"pin: exit 1, {reason}",
+                                          "::error::The v1.0.0b7 workspace could not be pinned."]
+    _assert_public(result, tmp_path)
 
 
-def test_the_failure_step_shows_every_private_file_the_rollback_job_writes(tmp_path):
-    """Each log, error and result file of the job and its published setup, so any failure is diagnosable."""
-    steps = _workflow()["jobs"]["role-rollback"]["steps"]
-    assert (steps[-1]["name"], steps[-1]["if"]) == (SHOW, "failure()")
-    scripts = "\n".join(step.get("run", "") for step in steps[:-1])
-    written = set()
-    for name in re.findall(r'"\$RUNNER_TEMP/(rollback-[^"/]+\.(?:log|err|json|exit))"', scripts):
-        written.update(name.replace("$route", route) for route in ROUTES)
-    setup = cached_safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"][-1]["run"]
-    written.update(f"rollback-siteops/{name}" for name in re.findall(r'"\$STATE/([^"/]+\.log)"', setup))
-    assert {"rollback-save.log", "rollback-pin.log", "rollback-plan.json", "rollback-siteops/install.log"} <= written
-    for index, name in enumerate(sorted(written)):
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(f"line {index}\n", encoding="utf-8")
-    shown, _ = _run_rollback_step(tmp_path, SHOW)
-    assert shown.returncode == 0, shown.stderr
-    assert _shown_groups(shown.stdout) == {name: [f"line {index}"] for index, name in enumerate(sorted(written))}
+def test_a_failed_version_check_shows_its_exit_only(tmp_path):
+    result, _ = _run_rollback_step(tmp_path, REFUSE, V1_0_0B7_VERSION=_private(tmp_path))
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == ["version: exit 0, output differs",
+                                          "::error::The published v1.0.0b7 engine is not the one on PATH."]
+    _assert_public(result, tmp_path)
+
+
+@pytest.mark.parametrize("change,shown", [
+    ("accepted", "deploy: exit 1, status succeeded, engine matches, operations 0, targets 0, codes none"),
+    ("private", "deploy: exit 1, status other, engine differs, operations unknown, targets unknown, "
+                "codes run.validation-failed content.unknown-field and 2 unlisted"),
+    ("malformed", "deploy: exit 1, result unavailable"),
+], ids=["accepted", "private", "malformed"])
+def test_a_failed_route_check_shows_allowlisted_outcomes_only(tmp_path, change, shown):
+    """After a successful pin, whose log names the runner's project path, a route that v1.0.0b7 did not
+    refuse is reported by fixed fields, never by its JSON, its stderr or the pin log."""
+    private = _private(tmp_path)
+    results = {route: _refused(route, VERSION) for route in ROUTES}
+    if change == "accepted":
+        results["deploy"].update(status="succeeded", diagnostics=[])
+    elif change == "private":
+        results["deploy"].update(status=private, engine={"version": private}, sites=[{"name": private}],
+                                 summary={"operations": {"total": private}, "sites": {"total": [private]}})
+        results["deploy"]["diagnostics"] += [{"code": "plant-east-private", "summary": private}, {"code": [private]}]
+    else:
+        results["deploy"] = "{" + private
+    result, _ = _run_rollback_step(tmp_path, REFUSE, V1_0_0B7_RESULTS=json.dumps(results), V1_0_0B7_STDERR=private)
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [PLAN_REFUSED, shown, SITE_FILE_REFUSED]
+    assert result.stderr.strip() == "v1.0.0b7 did not refuse the Site before any operation on the deploy route."
+    assert "Project: " in (tmp_path / "rollback-pin.log").read_text(encoding="utf-8")
+    _assert_public(result, tmp_path)
+
+
+def test_no_rollback_step_prints_or_uploads_a_private_file():
+    """A fork's run log is public, so the job reports fixed outcomes and keeps engine output on the runner."""
+    for step in _workflow()["jobs"]["role-rollback"]["steps"]:
+        assert "upload-artifact" not in str(step.get("uses", "")), step.get("name")
+        run = step.get("run", "")
+        assert not re.search(r"\b(cat|tail|head|less|more|tee|sed|awk)\b", run), step.get("name")
+        assert all(command.startswith("grep -q") for command in re.findall(r"\bgrep\b\S* *\S*", run)), step.get("name")
 
 
 def test_the_rollback_and_guided_steps_never_name_a_private_value_in_their_messages():
@@ -890,7 +925,6 @@ def test_the_rollback_and_guided_steps_never_name_a_private_value_in_their_messa
     ("e2e", "Save the guided Site without role assignments"),
     ("role-rollback", "Save a Site with the run's role skip"),
     ("role-rollback", "Refuse the Site on v1.0.0b7"),
-    ("role-rollback", "Show the private output of a failed rollback check"),
 ])
 def test_each_new_bash_step_parses(job, name):
     parsed = subprocess.run([str(_bash_executable()), "-n"], input=_step(job, name)["run"],

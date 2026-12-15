@@ -1045,7 +1045,7 @@ describes.
 | No matching distribution during a release wheel installation | The configured feed does not serve a required runtime wheel for this interpreter. Use the verified bundle, which carries them. |
 | `uv` is not found | Use the bootstrap, or provision the qualified uv through an approved channel. |
 | The installed build is not the one you selected | Use the intended release's bootstrap with `--replace` or `-Replace`, then check command ownership and version. |
-| `siteops` runs an unexpected program | Another command with that name is earlier in `PATH`. On Windows, the bootstrap names it in a warning that starts with `Warning: new terminals run`. Resolve the ownership of that command before retrying. |
+| `siteops` runs an unexpected program | Another command with that name is earlier in `PATH`. On Windows, the bootstrap names it in a warning that contains `Warning: new terminals run`. Resolve the ownership of that command before retrying. |
 | The Windows bootstrap refuses a retained uv executable or Python directory | Inspect the selected path, ACL and pinned bytes before retrying. It preserves another uv installation and will not overwrite an unrelated command. |
 | The Site Ops tool in `<path>` has Python startup files that its uv release does not write | A file in the tool's `site-packages` runs at Python startup, and the uv that built the tool does not write it. Review the tool, run the removal command that the message names, then rerun the bootstrap. |
 | `Keep: CPython <version> for the existing Site Ops installation.` | The installation works on its current runtime. The next line names why the newer patch release could not be installed and how to allow it. Follow it, then rerun the bootstrap to move. |

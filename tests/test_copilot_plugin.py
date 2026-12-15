@@ -214,6 +214,19 @@ def test_install_skill_follows_the_path_lines_of_current_and_older_bootstraps():
     assert "offer to run `uv tool update-shell`, and run it only with their agreement" in fallback
 
 
+def test_install_skill_finds_bootstrap_lines_by_what_they_contain():
+    # Every bootstrap line begins with its own prefix, so the skill and the guide match a line by what it contains.
+    scripts = ROOT / "scripts" / "bootstrap"
+    assert "stage() { printf 'Site Ops installation: %s\\n' \"$1\"; }" in (scripts / "siteops-bootstrap.sh").read_text(
+        encoding="utf-8")
+    assert 'Write-Host "Site Ops installation: $Message"' in (scripts / "siteops-bootstrap.ps1").read_text(
+        encoding="utf-8")
+    for document in (PLUGIN / "skills" / "install-siteops" / "SKILL.md", ROOT / "docs" / "install-siteops.md"):
+        prose = " ".join(document.read_text(encoding="utf-8").split())
+        assert not re.search(r"(?:line|warning) that starts with `", prose), document.name
+        assert "contains `Warning: new terminals run`" in prose, document.name
+
+
 def test_upgrade_skill_maps_each_aio_release_to_its_minor_version():
     skill = " ".join((PLUGIN / "skills" / "upgrade-aio" / "SKILL.md").read_text(encoding="utf-8").split())
     minors = {}

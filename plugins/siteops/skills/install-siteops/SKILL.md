@@ -180,7 +180,7 @@ When the user's next message agrees, run the same command again with
 Ops even when the release matches, which also repairs changed files. It does
 not repair an incomplete tool, which needs the removal command below.
 
-If the installer printed a line that starts with `Keep: CPython`, the
+If the installer printed a line that contains `Keep: CPython`, the
 installation succeeded on its existing runtime because a newer patch release
 could not be installed. Show the user that line and the next one, which names
 the cause and its remedy.
@@ -217,7 +217,7 @@ Site Ops by its full path wherever a skill shows `siteops`, for example
 If the version differs from the `Installed Site Ops` line, another
 `siteops` comes first on PATH, such as a pip installation. On Windows, the
 installer also names a command that new terminals would run first, in a
-line that starts with `Warning: new terminals run`. Find it with
+line that contains `Warning: new terminals run`. Find it with
 `Get-Command siteops -All` in PowerShell or `type -a siteops` in bash, tell
 the user and let them remove it.
 
@@ -226,10 +226,10 @@ Then follow the installer's PATH lines:
 - After `Saved the command directory to your user PATH.` or
   `Your user PATH already includes the command directory.`, a new
   terminal, and Copilot started from one, will find `siteops`.
-- After any other line that starts with `Your user PATH` or
+- After any other line that contains `Your user PATH` or
   `Your saved PATH`, show the user that line and the steps it printed
-  after it. After `Your saved PATH is unchanged.` or a line that starts
-  with `Your user PATH is unchanged because`, do not run
+  after it. After `Your saved PATH is unchanged.` or a line that contains
+  `Your user PATH is unchanged because`, do not run
   `uv tool update-shell`.
 - After a line that contains `For new shells, add the directory to your PATH`,
   which the Linux bootstrap prints, run Site Ops by its full path for now.

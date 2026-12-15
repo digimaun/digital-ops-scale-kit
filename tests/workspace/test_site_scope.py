@@ -25,6 +25,10 @@ SITE_GROUP = f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/rg-plant"
 LOCATION_TYPE = "Microsoft.ExtendedLocation/customLocations"
 CLUSTER_TYPE = "Microsoft.Kubernetes/connectedClusters"
 VAULT_TYPE = "Microsoft.KeyVault/vaults"
+# Each refusal says where the Site stopped and what to do next.
+STOPPED = "so Site Ops stopped this Site before reading it, and no later step ran."
+MALFORMED = f"{STOPPED} Inspect the resource that names this ID in Azure."
+MANAGE = "Manage this instance with the Azure CLI, such as az iot ops, or your own templates."
 LAYOUT = (
     "Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and "
     "resource group."
@@ -128,7 +132,7 @@ class TestForm:
         outputs = _document(site, f"form-{zlib.crc32(value.encode())}", "probe.bicep", {"cases": [[value, kind]]})
         assert outputs["outputs"]["shapes"] == [False]
         assert outputs["outputs"]["problems"] == [
-            f"The custom location ID '{value}' does not have the form {_form(kind)}."
+            f"The custom location ID '{value}' does not have the form {_form(kind)}, {MALFORMED}"
         ]
 
     def test_an_id_in_the_sites_group_passes_whatever_its_case(self, site):
@@ -166,8 +170,8 @@ class TestForm:
         ]
         outputs = _document(site, "form-other", "probe.bicep", {"cases": [[other, LOCATION_TYPE] for other in others]})
         assert outputs["outputs"]["problems"] == [
-            f"The custom location {other} is outside the Site's subscription and resource group, so Site Ops stopped "
-            "this Site before it read it. S." for other in others
+            f"The custom location {other} is outside the Site's subscription and resource group, {STOPPED} S. {MANAGE}"
+            for other in others
         ]
 
     def test_the_migration_guide_quotes_the_refusal_of_the_resolve_aio_route(self, site, workspace):
@@ -192,8 +196,8 @@ class TestResolvers:
         other = _id(kind, name, group)
         message = _refused(site, f"resolver-{name}-{group.split('/')[-1]}-{group.split('/')[2][-1]}", template,
                            {parameter: other})
-        assert (f"The {what} {other} is outside the Site's subscription and resource group, so Site Ops stopped this "
-                f"Site before it read it. {LAYOUT}") in message
+        assert (f"The {what} {other} is outside the Site's subscription and resource group, {STOPPED} {LAYOUT} "
+                f"{MANAGE}") in message
 
     @pytest.mark.parametrize("what", RESOLVERS)
     @pytest.mark.parametrize("value", ["", "/", "?api-version=2024-07-15-preview"],
@@ -202,7 +206,7 @@ class TestResolvers:
         template, parameter, kind, name = RESOLVERS[what]
         given = "" if value == "" else _id(kind, name) + value
         message = _refused(site, f"resolver-form-{name}-{zlib.crc32(value.encode())}", template, {parameter: given})
-        assert f"The {what} ID '{given}' does not have the form {_form(kind)}." in message
+        assert f"The {what} ID '{given}' does not have the form {_form(kind)}, {MALFORMED}" in message
 
     @pytest.mark.parametrize("what", RESOLVERS)
     def test_an_id_in_the_sites_group_resolves_whatever_its_case(self, site, what):
@@ -217,10 +221,10 @@ class TestResolvers:
         assert "connectedClusterResourceId: resolvedCl.outputs.hostResourceId" in source
 
     def test_every_route_names_the_owner_of_the_id_it_refuses(self, workspace):
-        """Both routes that read an instance's custom location and its host cluster name what owns each ID,
+        """Both routes that read an instance's custom location and its Arc cluster name what owns each ID,
         as the upgrade checks do."""
         assert _resolve_aio_subjects(workspace) == {
-            "resolvedCl": "instance's custom location", "resolvedCluster": "custom location's host cluster",
+            "resolvedCl": "instance's custom location", "resolvedCluster": "custom location's Arc cluster",
         }
         upgrade = _compiled_resources(workspace / "templates" / "aio" / "upgrade" / "resolve-aio-extension.bicep")
         assert upgrade["customLocation"]["properties"]["parameters"]["subject"] == {
@@ -235,7 +239,7 @@ class TestResolvers:
         outside = _refused(site, f"resolver-subject-{name}", template, {parameter: other, "subject": subject})
         assert f"The {subject} {other} is outside the Site's subscription and resource group" in outside
         malformed = _refused(site, f"resolver-subject-form-{name}", template, {parameter: name, "subject": subject})
-        assert f"The {subject} ID '{name}' does not have the form {_form(kind)}." in malformed
+        assert f"The {subject} ID '{name}' does not have the form {_form(kind)}, {MALFORMED}" in malformed
 
 
 SECRETSYNC = "templates/secretsync/enable-secretsync.bicep"
@@ -445,7 +449,7 @@ def test_every_reader_of_a_named_id_checks_its_form_first(workspace):
             "param subject string = 'Arc cluster'", "siteResourceProblem(subject, connectedClusterResourceId",
         ],
         "templates/aio/upgrade/resolve-aio-extension.bicep": [
-            "siteResourceProblem(\n  'instance\\'s custom location'", "siteResourceProblem(\n  'custom location\\'s host cluster'",
+            "siteResourceProblem(\n  'instance\\'s custom location'", "siteResourceProblem(\n  'custom location\\'s Arc cluster'",
         ],
         "templates/secretsync/enable-secretsync.bicep": [
             "isResourceIdOf(existingKeyVaultResourceId", "isResourceIdOf(existingSpcResourceId",

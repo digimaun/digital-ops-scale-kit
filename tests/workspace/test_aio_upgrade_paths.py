@@ -71,7 +71,7 @@ IDENTITY = {
     "extensionId": f"{EXTENSIONS}/azure-iot-operations-abcde", "extensionType": "microsoft.iotoperations",
 }
 SUPPORTED_IDENTITY = (
-    "aio-upgrade supports an instance whose custom location, host cluster and AIO extension are in the Site's "
+    "aio-upgrade supports an instance whose custom location, Arc cluster and AIO extension are in the Site's "
     "subscription and resource group, with the extension listed by the custom location."
 )
 # The identity read's API version is a deliberate choice. It was the newest generation this content
@@ -1003,7 +1003,7 @@ class TestIdentity:
     @pytest.mark.parametrize(("identity", "message"), [
         pytest.param(
             _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"),
-            f"The custom location's host cluster is {OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc, "
+            f"The custom location's Arc cluster is {OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc, "
             f"which is not {CLUSTER} in the Site's subscription and resource group. {SUPPORTED_IDENTITY}",
             id="same-cluster-name-in-another-resource-group",
         ),
@@ -1062,7 +1062,7 @@ class TestIdentity:
             "identity": _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"),
         })
         assert result.returncode != 0
-        assert "The custom location's host cluster is" in result.stderr
+        assert "The custom location's Arc cluster is" in result.stderr
         assert SINGLE_REPLICA not in result.stderr and DOWNGRADE not in result.stderr
 
     def test_the_resolver_reads_nothing_outside_the_sites_resource_group(self, workspace):
@@ -1073,7 +1073,7 @@ class TestIdentity:
         source = (workspace / IDENTITY_TEMPLATE).read_text(encoding="utf-8")
         assert re.search(r"var locationOutsideSite = siteResourceProblem\(\s*'instance\\'s custom location',\s*"
                          r"instance\.extendedLocation\.name,\s*'Microsoft\.ExtendedLocation/customLocations',", source)
-        assert re.search(r"var hostOutsideSite = siteResourceProblem\(\s*'custom location\\'s host cluster',\s*"
+        assert re.search(r"var hostOutsideSite = siteResourceProblem\(\s*'custom location\\'s Arc cluster',\s*"
                          r"hostResourceId,\s*'Microsoft\.Kubernetes/connectedClusters',", source)
         assert re.search(r"customLocationResourceId: empty\(locationOutsideSite\)\s*\?\s*"
                          r"instance\.extendedLocation\.name\s*:\s*fail\(locationOutsideSite\)", source)
@@ -1469,7 +1469,7 @@ class TestSettle:
             "aio": _writer("1.4.73", state="Updating")["aio"], "broker": REPLICATED, "aioVersion": "1.4.112",
             "aioTrain": "stable", "identity": _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"),
         })
-        assert "The custom location's host cluster is" in result.stderr and "provisioning state" not in result.stderr
+        assert "The custom location's Arc cluster is" in result.stderr and "provisioning state" not in result.stderr
         for name, parameters in {
             "settle-before-target": {"aioVersion": "latest", "aioTrain": "stable", "broker": REPLICATED},
             "settle-before-broker": {"aioVersion": "1.4.112", "aioTrain": "stable", "broker": SINGLE},
@@ -1553,7 +1553,7 @@ class TestReadiness:
             "identity": _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc",
                               clusterConnectivityStatus="Offline"),
         })
-        assert "The custom location's host cluster is" in result.stderr and "Offline" not in result.stderr
+        assert "The custom location's Arc cluster is" in result.stderr and "Offline" not in result.stderr
 
     def test_the_identity_read_reports_the_clusters_readiness(self, workspace):
         values = " ".join(_output_values(_compiled(workspace / IDENTITY_TEMPLATE)))
@@ -1916,13 +1916,15 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
     layout = ("Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and "
               "resource group.")
     other_cluster = f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"
-    outside = "is outside the Site's subscription and resource group, so Site Ops stopped this Site before it read it."
+    outside = ("is outside the Site's subscription and resource group, so Site Ops stopped this Site before reading "
+               "it, and no later step ran.")
+    manage = "Manage this instance with the Azure CLI, such as az iot ops, or your own templates."
     refusals = {
         # The refusals before a read, from resolve-aio and from resolve-aio-extension, with each caller's support.
-        f"The instance's custom location {OTHER_LOCATION} {outside} {layout}": "is outside the Site's",
-        f"The custom location's host cluster {other_cluster} {outside} {layout}": "is outside the Site's",
-        f"The instance's custom location {OTHER_LOCATION} {outside} {SUPPORTED_IDENTITY}": "is outside the Site's",
-        f"The custom location's host cluster {other_cluster} {outside} {SUPPORTED_IDENTITY}": "is outside the Site's",
+        f"The instance's custom location {OTHER_LOCATION} {outside} {layout} {manage}": "is outside the Site's",
+        f"The custom location's Arc cluster {other_cluster} {outside} {layout} {manage}": "is outside the Site's",
+        f"The instance's custom location {OTHER_LOCATION} {outside} {SUPPORTED_IDENTITY} {manage}": "is outside the Site's",
+        f"The custom location's Arc cluster {other_cluster} {outside} {SUPPORTED_IDENTITY} {manage}": "is outside the Site's",
         # The identity refusals after the reads, as TestIdentity checks them.
         (f"The AIO extension {SITE_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc-2/providers/"
          f"Microsoft.KubernetesConfiguration/extensions/azure-iot-operations-abcde is not an extension of the cluster "
@@ -1938,7 +1940,7 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
         _too_old("1.0.34"): "supports AIO 1.2",
         (f"The custom location {LOCATION} does not list the AIO extension {EXTENSIONS}/azure-iot-operations-abcde "
          f"among its cluster extensions. {SUPPORTED_IDENTITY}"): "among its cluster extensions",
-        (f"The custom location's host cluster is {other_cluster}, which is not {CLUSTER} in the Site's subscription and "
+        (f"The custom location's Arc cluster is {other_cluster}, which is not {CLUSTER} in the Site's subscription and "
          f"resource group. {SUPPORTED_IDENTITY}"): "which is not",
         # The early binding, before any change, and the late one, after the extension update.
         (f"resolve-aio read the custom location {OTHER_LOCATION}, but check-upgrade-path checked {LOCATION}, so "

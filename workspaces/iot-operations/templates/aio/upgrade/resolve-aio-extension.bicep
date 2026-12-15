@@ -69,7 +69,7 @@ module customLocation '../../common/modules/resolve-custom-location.bicep' = {
 
 var hostResourceId = customLocation.outputs.hostResourceId
 var hostOutsideSite = siteResourceProblem(
-  'custom location\'s host cluster',
+  'custom location\'s Arc cluster',
   hostResourceId,
   'Microsoft.Kubernetes/connectedClusters',
   supported()

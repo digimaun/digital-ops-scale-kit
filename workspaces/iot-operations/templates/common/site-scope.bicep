@@ -30,13 +30,13 @@ func outsideSite(what string, named string, read string, support string) string 
     : 'The ${what} is ${named}, which is not ${read} in the Site\'s subscription and resource group. ${support}'
 
 @export()
-@description('Why id is not the full resource ID of a resource of the given type in the Site\'s subscription and resource group, or empty when it is. Content checks it before it reads the resource, and support names the layout that the content supports.')
+@description('Why id is not the full resource ID of a resource of the given type in the Site\'s subscription and resource group, or empty when it is. Content checks it before it reads the resource, and support names the layout that the content supports. Each refusal says that no later step ran and what to do next.')
 func siteResourceProblem(what string, id string, type string, support string) string =>
   !isResourceIdOf(id, type)
-    ? 'The ${what} ID \'${id}\' does not have the form ${resourceIdForm(type)}.'
+    ? 'The ${what} ID \'${id}\' does not have the form ${resourceIdForm(type)}, so Site Ops stopped this Site before reading it, and no later step ran. Inspect the resource that names this ID in Azure.'
     : isInSiteGroup(split(id, '/'))
       ? ''
-      : 'The ${what} ${id} is outside the Site\'s subscription and resource group, so Site Ops stopped this Site before it read it. ${support}'
+      : 'The ${what} ${id} is outside the Site\'s subscription and resource group, so Site Ops stopped this Site before reading it, and no later step ran. ${support} Manage this instance with the Azure CLI, such as az iot ops, or your own templates.'
 
 @export()
 @description('The layout that content reading an instance through its custom location supports.')

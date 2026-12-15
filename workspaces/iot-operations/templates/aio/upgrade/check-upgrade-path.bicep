@@ -38,7 +38,7 @@ import { arcReadinessProblem } from '../../common/arc-readiness.bicep'
 @description('AIO extension snapshot from resolve-aio-extension.outputs.aio. Reads provisioningState, currentVersion, version and releaseTrain, and name when it has one. Without a name, a refusal names the extension in identity.extensionId.')
 param aio object
 
-@description('Full IDs from resolve-aio-extension.outputs.identity, which must name the instance\'s own custom location, host cluster and AIO extension, with the cluster\'s clusterConnectivityStatus and clusterProvisioningState.')
+@description('Full IDs from resolve-aio-extension.outputs.identity, which must name the instance\'s own custom location, Arc cluster and AIO extension, with the cluster\'s clusterConnectivityStatus and clusterProvisioningState.')
 param identity object
 
 @description('Default broker snapshot from resolve-aio-extension.outputs.broker. Reads redundancyFactor, its backend redundancy factor.')

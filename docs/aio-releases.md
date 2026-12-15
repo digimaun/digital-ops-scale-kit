@@ -241,7 +241,7 @@ Microsoft lists, for each AIO version, the versions that can upgrade to it, in t
 - The extension's release train does not match its installed version, or the target train does not match the target version.
 - The target AIO version is not a valid semantic version.
 - The instance's default broker has a backend redundancy factor of 1, which cannot upgrade, and the run is a version change: anything but a settled rerun at the installed version and train with no other pending version request. Only an invalid or incoherent target is reported before it.
-- The custom location, host cluster or AIO extension that it read is not the instance's own in the Site's subscription and resource group.
+- The custom location, Arc cluster or AIO extension that it read is not the instance's own in the Site's subscription and resource group.
 - The Arc cluster does not report connectivity status `Connected` and provisioning state `Succeeded`.
 - The AIO extension reports a change in progress, such as `Updating`, or no provisioning state. Wait for the change to finish, then run `aio-upgrade` again. A `Failed` or `Canceled` change is settled, and an explicit target repairs it.
 

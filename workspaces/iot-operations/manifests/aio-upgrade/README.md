@@ -60,7 +60,7 @@ location, then checks the path before any read that the target release
 selects. It stops before any change
 when the target's list does not include it, when the target is older, or
 when the version change switches between preview and GA. It also stops
-when the custom location, host cluster or AIO extension that it read is not
+when the custom location, Arc cluster or AIO extension that it read is not
 the instance's own in the Site's subscription and resource group. The message names the AIO release to upgrade to first when a release
 in this workspace offers a path, for example:
 

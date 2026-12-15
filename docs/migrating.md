@@ -212,7 +212,7 @@ and `clusterProvisioningState`, as `resolve-aio-extension` outputs them.
 ### Instance resources in the Site's resource group
 
 ```text
-The instance's custom location /subscriptions/<subscription>/resourceGroups/rg-iot-shared/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl is outside the Site's subscription and resource group, so Site Ops stopped this Site before it read it. Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and resource group.
+The instance's custom location /subscriptions/<subscription>/resourceGroups/rg-iot-shared/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl is outside the Site's subscription and resource group, so Site Ops stopped this Site before reading it, and no later step ran. Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and resource group. Manage this instance with the Azure CLI, such as az iot ops, or your own templates.
 ```
 
 Site Ops no longer reads a custom location or Arc cluster that only shares a
@@ -400,7 +400,7 @@ These need action only in uncommon cases.
   `aioTrain` on the `update-extensions` step of `aio-upgrade` must set it on
   the Site or on `check-upgrade-path` instead.
 - `aio-upgrade` now reads the default broker to check its redundancy, and
-  checks that the custom location, host cluster and AIO extension it reads
+  checks that the custom location, Arc cluster and AIO extension it reads
   belong to the instance. The deployment identity needs
   `Microsoft.IoTOperations/instances/brokers/read`, which Contributor
   includes. See the

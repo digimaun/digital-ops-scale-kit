@@ -269,7 +269,8 @@ change roles yourself.
 
 Cause: The AIO instance names a custom location or Arc cluster in another
 subscription or resource group than the Site. Site Ops supports them only in
-the Site's subscription and resource group, and stopped before it read them.
+the Site's subscription and resource group, so it stopped the Site before
+reading them, and no later step ran.
 
 Fix: Show the message to the user and report that Site Ops does not support
 this layout for the route. The user can manage that instance with the Azure
@@ -288,7 +289,7 @@ change the resources yourself.
 
 ### "which is not ... in the Site's subscription and resource group", "is not an extension of the cluster" or "not microsoft.iotoperations"
 
-Cause: `aio-upgrade` read the instance's custom location, its host cluster
+Cause: `aio-upgrade` read the instance's custom location, its Arc cluster
 and the AIO extension, and one of them is not the instance's own. The reads
 place an ID elsewhere, the extension belongs to another cluster, or it has
 another type. `aio-upgrade` stopped before any change.

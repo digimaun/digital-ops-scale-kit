@@ -165,7 +165,7 @@ module resolvedCluster '../common/modules/resolve-cluster.bicep' = {
   name: 'resolve-cluster-${uniqueString(aioInstanceName)}'
   params: {
     connectedClusterResourceId: resolvedCl.outputs.hostResourceId
-    subject: 'custom location\'s host cluster'
+    subject: 'custom location\'s Arc cluster'
   }
 }
 

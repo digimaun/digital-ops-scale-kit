@@ -707,8 +707,8 @@ change.
 
 **Solution**: Wait for the change to finish, then run `aio-upgrade` again.
 With no provisioning state, the extension's state is unknown, so inspect it
-in Azure before you run `aio-upgrade` again. Until `aio-upgrade` finishes, make no other change to the cluster's
-extensions. See the
+in Azure before you run `aio-upgrade` again. Until `aio-upgrade` finishes,
+make no other change to the cluster's extensions. See the
 [aio-upgrade guide](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
 
 ### "supports AIO 1.2 and later" or "Microsoft's supported upgrade list for AIO release"

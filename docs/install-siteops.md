@@ -533,12 +533,13 @@ with `;` cannot be a PATH entry, so the bootstrap then prints the full
 
 Saving the command directory puts it after the machine PATH entries and
 before every user entry. New terminals then run this `siteops`. When a user
-entry provides another command today that a file in the command directory
-would then replace in new terminals, such as another `uv.exe`, the bootstrap
-leaves your user PATH unchanged. It names that command and the file that runs
-today, prints the full `siteops.exe` path to run in this terminal, and asks
-you to add the directory to your user PATH after the folder of that file, so
-new terminals keep running it.
+entry provides another command today, by its name or by its whole file name,
+that a file in the command directory would then replace in new terminals,
+such as another `uv.exe`, the bootstrap leaves your user PATH unchanged. It
+names that command and the file that runs today, prints the full
+`siteops.exe` path to run in this terminal, and asks you to add the directory
+to your user PATH after the folder of that file, so new terminals keep
+running it.
 
 On Linux, if `siteops` is not on the parent shell's current PATH, add the
 printed directory for this session:

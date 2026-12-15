@@ -4030,6 +4030,65 @@ foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
     assert dict(line.split("=", 1) for line in result.stdout.splitlines()) == expected
 
 
+# Each case lists the machine and user entries, the files in each folder beyond the command directory's own, and
+# the command that saving the directory would change. The command directory holds uv.exe and siteops.exe.
+_SHADOW_CASES = {
+    # A user entry provides uv today.
+    "name": ("", "{user}", {"user": ["uv.exe"]}, "uv"),
+    # uv still runs uv.cmd from a machine entry, which stays first, but uv.exe runs from a user entry today.
+    "whole-file-name": ("{machine}", "{user}", {"machine": ["uv.cmd"], "user": ["uv.exe"]}, "uv.exe"),
+    # A machine entry provides both, and it stays first.
+    "machine": ("{machine}", "{user}", {"machine": ["uv.exe"], "user": ["uv.exe"]}, None),
+    # Another spelling of the command directory provides the same files.
+    "same-files": ("", "{ours}\\", {}, None),
+    # New terminals are meant to run this siteops, by either name.
+    "siteops": ("{machine}", "{user}", {"machine": ["siteops.cmd"], "user": ["siteops.exe"]}, None),
+}
+
+
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
+def test_native_shadowed_command_is_found_by_name_and_whole_file_name(tmp_path, shell):
+    program = _shell(shell)
+    cases, expected = [], {}
+    for case, (machine, user, files, shadowed) in _SHADOW_CASES.items():
+        folders = {name: tmp_path / case / name for name in ("ours", "machine", "user")}
+        for folder in folders.values():
+            folder.mkdir(parents=True)
+        for filename in ("uv.exe", "siteops.exe"):
+            (folders["ours"] / filename).write_bytes(b"ours " + filename.encode("ascii"))
+        for name, filenames in files.items():
+            for filename in filenames:
+                (folders[name] / filename).write_bytes(b"other " + filename.encode("ascii"))
+        values = {name: str(folder) for name, folder in folders.items()}
+        cases.append({
+            "name": case, "directory": values["ours"], "machine": machine.format(**values),
+            "user": user.format(**values),
+        })
+        path = str(folders["user"] / "uv.exe")
+        expected[case] = "" if shadowed is None else f"{shadowed}|{path}"
+    wrapper = tmp_path / "shadowed.ps1"
+    wrapper.write_text(
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
+                   "Find-ShadowedCommand")
+        + _PATH_STUBS
+        + r"""
+foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
+    $env:TEST_MACHINE_PATH = $case.machine
+    $script:userPath = $case.user
+    $found = Find-ShadowedCommand $case.directory
+    $case.name + '=' + $(if ($found) { $found.Name + '|' + $found.Path })
+}
+""",
+        encoding="utf-8",
+    )
+    result = _run(
+        wrapper, tmp_path, program=program, TEST_CASES=json.dumps(cases), TEST_UV="unused",
+        PATHEXT=".COM;.EXE;.BAT;.CMD",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert dict(line.split("=", 1) for line in result.stdout.splitlines()) == expected
+
+
 # Each case lists the saved user PATH and which file identity Windows does not report.
 _UNKNOWN_IDENTITIES = {
     "installed-unknown": ("{ours}", "installed", None),

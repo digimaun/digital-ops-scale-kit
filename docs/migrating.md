@@ -294,7 +294,8 @@ These need action only in uncommon cases.
   command directory to your user PATH, so new terminals find `siteops`, and
   warns when another `siteops` would run first. To keep every command that
   runs today, it leaves the PATH unchanged when adding the directory would
-  change which command a user entry provides, and says
+  change which command a user entry provides, by its name or by its whole
+  file name, such as `uv.exe`, and says
   `Your user PATH is unchanged because adding <directory> would change which <name> runs.`
   Then run `siteops` by the full path that follows, or add the directory to
   your user PATH after the folder that the next line names. Add

@@ -1327,11 +1327,12 @@ function Get-CommandExtensions() {
     if (-not $extensions) { $extensions = @('.COM', '.EXE', '.BAT', '.CMD') }
     return @('.PS1') + @($extensions | Where-Object { $_ -cne '.PS1' })
 }
-# Returns the file that a new terminal runs first for a command name, with the scope of the saved entry that
-# provides it, once for each way a PowerShell release searches the saved PATH. A new terminal searches the
-# machine entries before the user entries.
-function Find-SavedCommand([string]$Name) {
-    $extensions = Get-CommandExtensions
+# Returns the file that a new terminal runs first for a command, with the scope of the saved entry that provides it,
+# once for each way a PowerShell release searches the saved PATH. A command named without its extension runs the
+# first file by extension in a folder, and -Exact names a whole file name, such as uv.exe. A new terminal searches
+# the machine entries before the user entries.
+function Find-SavedCommand([string]$Name, [switch]$Exact) {
+    $extensions = if ($Exact) { @('') } else { Get-CommandExtensions }
     # PowerShell 7.7 and later also search an entry with white space after it, so their terminals can find another
     # command first.
     foreach ($trimEnd in @($false, $true)) {
@@ -1365,29 +1366,43 @@ function Find-EarlierSiteOps([string]$Directory) {
     return $null
 }
 # Saving the command directory puts it after the machine entries and before every user entry. Returns the first
-# command in it, other than siteops, that would then replace the one a user entry provides today, as that name and
-# the file that runs today, or $null when saving it only adds commands. New terminals are meant to run this siteops.
+# command in it, other than siteops, that would then replace the one a user entry provides today, by its name or by
+# its whole file name, as that command and the file that runs today, or $null when saving it only adds commands. New
+# terminals are meant to run this siteops.
 function Find-ShadowedCommand([string]$Directory) {
     $extensions = Get-CommandExtensions
     try {
-        $names = @([IO.Directory]::GetFiles($Directory) | Where-Object {
-            $extensions -ccontains [IO.Path]::GetExtension($_).ToUpperInvariant()
-        } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } | Sort-Object -Unique)
+        $files = @([IO.Directory]::GetFiles($Directory) | Where-Object {
+            $extensions -ccontains [IO.Path]::GetExtension($_).ToUpperInvariant() -and -not [string]::Equals(
+                [IO.Path]::GetFileNameWithoutExtension($_), 'siteops', [StringComparison]::OrdinalIgnoreCase)
+        } | Sort-Object)
     } catch {
         return $null
     }
-    foreach ($name in @($names | Where-Object { -not [string]::Equals($_, 'siteops', [StringComparison]::OrdinalIgnoreCase) })) {
-        $ours = $null
-        foreach ($extension in $extensions) {
-            $candidate = Join-Path $Directory ($name + $extension.ToLowerInvariant())
-            if ([IO.File]::Exists($candidate)) { $ours = Get-FileIdentity $candidate; break }
+    # A command runs by its name, which finds the first file by extension in a folder, and by its whole file name,
+    # such as uv.exe, which another folder can provide.
+    $commands = @(
+        foreach ($name in @($files | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } | Sort-Object -Unique)) {
+            foreach ($extension in $extensions) {
+                $candidate = Join-Path $Directory ($name + $extension.ToLowerInvariant())
+                if ([IO.File]::Exists($candidate)) {
+                    [pscustomobject]@{ Name = $name; Exact = $false; File = $candidate }
+                    break
+                }
+            }
         }
-        foreach ($first in @(Find-SavedCommand $name)) {
+        foreach ($file in $files) {
+            [pscustomobject]@{ Name = [IO.Path]::GetFileName($file); Exact = $true; File = $file }
+        }
+    )
+    foreach ($command in $commands) {
+        $ours = Get-FileIdentity $command.File
+        foreach ($first in @(Find-SavedCommand $command.Name -Exact:$command.Exact)) {
             if ($first.Scope -cne 'User') { continue }
             # A file without a known identity cannot be told apart from this directory's own.
             $today = Get-FileIdentity $first.Path
             if ($ours -and $today -and $today -cne $ours) {
-                return [pscustomobject]@{ Name = $name; Path = $first.Path }
+                return [pscustomobject]@{ Name = $command.Name; Path = $first.Path }
             }
         }
     }

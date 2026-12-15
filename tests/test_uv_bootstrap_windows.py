@@ -78,7 +78,7 @@ def _functions(*names):
     for name in dict.fromkeys(
         ("Read-NodeAcl", "Invoke-Tool", "Get-SystemTool", "Fail-Incomplete", "Remove-EmptyDirectory",
          "Move-StagedEntry", "Expose-MaintenanceUv", "Require-PrivateDescendants", "Invoke-Helper",
-         "Get-RemovalCommand", "Fail-IncompleteTool", "Fail-ToolReview", "Fail-UnrecognizedTool",
+         "Get-UvCommand", "Get-RemovalCommand", "Fail-IncompleteTool", "Fail-ToolReview", "Fail-UnrecognizedTool",
          "Get-HelperInterface", "Fail-EarlierEngine", "Test-RetainedDirectory", *names),
     ):
         found = re.search(rf"(?ms)^function {name}\([^\n]*\) \{{.*?^\}}", source)
@@ -908,10 +908,11 @@ def test_windows_install_admits_storage_and_runtime_before_execution():
         "$installed = Check-Payload",
     ]
     assert [flow.index(step) for step in steps] == sorted(flow.index(step) for step in steps)
-    # The command is spelled only in the remedy that a provisioning failure names.
-    assert source.count("uv python install") == source.count(
-        "prepare the runtime with uv python install $Version --no-bin --no-registry"
+    # The command is spelled only in the remedy that a provisioning failure names, with the admitted uv.
+    assert source.count("python install $Version") == source.count(
+        '$prepare = Get-UvCommand $Uv "python install $Version --no-bin --no-registry" @(\'UV_PYTHON_INSTALL_DIR\')'
     ) == 1
+    assert "prepare the runtime with $prepare, then retry." in source
     assert "'--no-bin', '--no-registry'" in source
     assert f"$pinned = '{MANAGED_PYTHON}'" in runtime_selection
     assert '"cpython-$version-windows-x86_64-none"' in runtime_selection
@@ -1975,9 +1976,10 @@ if ($python -cne (Join-Path $env:TEST_PYTHON_DIR ('cpython-' + $env:TEST_PINNED 
         assert (concrete / "operator-file").read_text(encoding="ascii") == "unchanged"
 
 
+# {command} stands for the admitted uv's command, which each test fills in.
 _RUNTIME_REMEDY = (
     "Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime "
-    f"with uv python install {MANAGED_PYTHON} --no-bin --no-registry, then retry."
+    "with {command}, then retry."
 )
 _RUNTIME_GENERIC = f"CPython {MANAGED_PYTHON} could not be provisioned through uv. {_RUNTIME_REMEDY}"
 _UV_INSTALL_FAILED = f"error: Failed to install {MANAGED_KEY}\n"
@@ -2061,6 +2063,8 @@ def test_native_runtime_provisioning_failure_names_its_cause(tmp_path, shell, re
     )
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
+    # The remedy runs the uv that this run admitted, not whichever uv PATH finds.
+    expected = expected.replace("{command}", f"& '{uv}' python install {MANAGED_PYTHON} --no-bin --no-registry")
     assert f"FAIL: {expected}" in " ".join(result.stdout.split())
     # uv's report selects the message and is never shown.
     for detail in ("private.example.invalid", "b" * 64, "cause:", "os error"):
@@ -4644,7 +4648,7 @@ if (-not $bound) { 'NO_TOOL' }
 
 _MOVED_REMEDY = (
     "Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime "
-    f"with uv python install {MOVED_PYTHON} --no-bin --no-registry, then retry."
+    "with {command}, then retry."
 )
 
 
@@ -4712,10 +4716,16 @@ def test_windows_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path, 
         _move_wrapper(tmp_path), tmp_path, program=program, TEST_UV=uv, TEST_UV_CALLED=tmp_path / "called",
         TEST_REPORT=tmp_path / "report.txt", TEST_PYTHON_DIR=directory, TEST_BOUND=PREVIOUS_PYTHON,
         TEST_BOUND_HOME=bound_home, TEST_TARGET=MOVED_PYTHON,
-        UV_PYTHON_INSTALL_MIRROR="https://private.example.invalid/python",
+        UV_PYTHON_INSTALL_MIRROR="https://private.example.invalid/python", UV_PYTHON_INSTALL_DIR=directory,
     )
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
+    # The remedy runs the admitted uv with the runtime directory that this run honored, for that command alone.
+    expected = expected.replace("{command}", (
+        f"& {{ $saved = $env:UV_PYTHON_INSTALL_DIR; $env:UV_PYTHON_INSTALL_DIR = '{directory}'; "
+        f"try {{ & '{uv}' python install {MOVED_PYTHON} --no-bin --no-registry }} "
+        "finally { $env:UV_PYTHON_INSTALL_DIR = $saved } }"
+    ))
     lines = [" ".join(line.split()) for line in result.stdout.splitlines()]
     assert lines == [
         f"STAGE Provisioning uv-managed CPython {MOVED_PYTHON} without command aliases or registry changes.",

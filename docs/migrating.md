@@ -325,7 +325,9 @@ These need action only in uncommon cases.
   Follow its remedy, then rerun the bootstrap to move.
 - `CPython 3.14.10 could not be downloaded.`: new installations start on
   CPython 3.14.10, the patch release that Site Ops qualifies, and stop when
-  it cannot be downloaded. Follow the remedy in the message.
+  it cannot be downloaded. Follow the remedy in the message. Its command
+  runs the pinned uv copy by its full path, since another uv on `PATH`, such
+  as the uv 0.12.20 that v1.0.0b7 placed, cannot provision that release.
 - `is incomplete`: so that it never rebuilds over the files that a stopped
   change left, the bootstrap stops at an incomplete tool. Close every
   `siteops` command, run the removal command that the message names, then

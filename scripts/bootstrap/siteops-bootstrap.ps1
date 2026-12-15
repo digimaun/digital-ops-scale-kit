@@ -352,19 +352,23 @@ function Invoke-Helper([string]$Python, [string[]]$Arguments) {
     if (-not $failure) { $failure = 'The bundle or installed payload failed validation.' }
     return [pscustomobject]@{ Code = $codeExit; Output = $output; Failure = $failure }
 }
-# The command that removes this installation, with the uv this run admitted and the uv storage
-# settings it honored. Those settings apply to the command alone, and the terminal keeps its own.
-function Get-RemovalCommand([string]$Uv) {
-    $command = "& '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Uv))' tool uninstall siteops"
-    $settings = @(foreach ($name in @('UV_TOOL_DIR', 'UV_TOOL_BIN_DIR')) {
+# A command that runs the uv this run admitted with the uv settings it honored among -Names. Those settings apply to
+# the command alone, and the terminal keeps its own.
+function Get-UvCommand([string]$Uv, [string]$Arguments, [string[]]$Names) {
+    $command = "& '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Uv))' $Arguments"
+    $settings = @(foreach ($name in $Names) {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($value) {
             "`$env:$name = '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($value))'"
         }
     })
     if (-not $settings) { return $command }
-    return "& { `$saved = `$env:UV_TOOL_DIR, `$env:UV_TOOL_BIN_DIR; $($settings -join '; '); " +
-        "try { $command } finally { `$env:UV_TOOL_DIR, `$env:UV_TOOL_BIN_DIR = `$saved } }"
+    $saved = @($Names | ForEach-Object { "`$env:$_" }) -join ', '
+    return "& { `$saved = $saved; $($settings -join '; '); try { $command } finally { $saved = `$saved } }"
+}
+# The command that removes this installation, with the uv storage settings that this run honored.
+function Get-RemovalCommand([string]$Uv) {
+    return Get-UvCommand $Uv 'tool uninstall siteops' @('UV_TOOL_DIR', 'UV_TOOL_BIN_DIR')
 }
 function Fail-IncompleteTool([string]$Tool = $toolHome) {
     Fail "The Site Ops tool in $Tool is incomplete. Close every running siteops command, run $(Get-RemovalCommand $uv), then run this command again."
@@ -557,9 +561,11 @@ function Ensure-UvStorage([string]$Path) {
     foreach ($directory in $missing) { Require-PrivateDataRoot $directory -Managed }
     Require-PrivateDataRoot $Path -Managed
 }
-# uv's report can name the runtime source, so it only selects one of these messages.
-function Get-RuntimeFailure([string[]]$Report, [string]$Version) {
-    $remedy = "Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime with uv python install $Version --no-bin --no-registry, then retry."
+# uv's report can name the runtime source, so it only selects one of these messages. The remedy runs the uv that
+# this run admitted, since another uv on PATH, such as the uv 0.12.20 that v1.0.0b7 placed, may not know the runtime.
+function Get-RuntimeFailure([string[]]$Report, [string]$Version, [string]$Uv) {
+    $prepare = Get-UvCommand $Uv "python install $Version --no-bin --no-registry" @('UV_PYTHON_INSTALL_DIR')
+    $remedy = "Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime with $prepare, then retry."
     $mismatch = "Hash mismatch for ``cpython-$Version-windows-x86_64-none``"
     foreach ($line in $Report) {
         if ($line -and $line.Contains($mismatch)) {
@@ -660,10 +666,10 @@ function Invoke-Uv([string]$Executable, [string[]]$Arguments, [string]$Runtime, 
     $code = $LASTEXITCODE
     if ($KeepRuntime) {
         if ($code -eq 0) { return [pscustomobject]@{ Ok = $true; Failure = '' } }
-        return [pscustomobject]@{ Ok = $false; Failure = (Get-RuntimeFailure $report $Runtime) }
+        return [pscustomobject]@{ Ok = $false; Failure = (Get-RuntimeFailure $report $Runtime $Executable) }
     }
     if ($code -ne 0) {
-        if ($Runtime) { Fail (Get-RuntimeFailure $report $Runtime) }
+        if ($Runtime) { Fail (Get-RuntimeFailure $report $Runtime $Executable) }
         Fail 'The selected uv operation failed. Inspect the approved tool and runtime source.'
     }
     return ($lines -join "`n")

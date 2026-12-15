@@ -310,7 +310,7 @@ def _select_runtime(tmp_path: Path, run_uv: str) -> subprocess.CompletedProcess[
     text = SCRIPT.read_text(encoding="utf-8")
     functions = []
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file",
-                 "admit_runtime_tree", "admit_tool_tree", "install_runtime", "runtime_failure",
+                 "admit_runtime_tree", "admit_tool_tree", "install_runtime", "runtime_command", "runtime_failure",
                  "provision_runtime", "admit_runtime", "admit_bound_runtime", "select_runtime",
                  "quoted", "removal_command", "incomplete_tool", "tool_review"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", text)
@@ -419,7 +419,7 @@ def test_linux_other_runtime_provisioning_failures_keep_the_runtime_remedies(tmp
     assert result.stdout.splitlines()[-1] == (
         f"FAIL: CPython {MANAGED_PYTHON} could not be provisioned through uv. Allow uv's runtime source, "
         "set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime with "
-        f"uv python install {MANAGED_PYTHON} --no-bin --no-registry, then retry."
+        f"'{tmp_path}/uv' python install {MANAGED_PYTHON} --no-bin --no-registry, then retry."
     )
     assert "private-source-detail" not in result.stdout + result.stderr
     assert "SELECTED" not in result.stdout
@@ -571,7 +571,8 @@ def _select_move(tmp_path: Path, bound: str, *, status: int = 0, replace: bool =
     source = SCRIPT.read_text(encoding="utf-8")
     functions = []
     for name in ("writers_trusted", "trusted_parent", "admit_directory", "admit_file", "admit_runtime_tree",
-                 "runtime_patch", "install_runtime", "runtime_failure", "admit_runtime", "select_move",
+                 "runtime_patch", "install_runtime", "runtime_command", "runtime_failure", "admit_runtime",
+                 "select_move",
                  "check_payload", "helper_failure", "quoted", "removal_command", "incomplete_tool", "tool_review",
                  "unrecognized_tool"):
         found = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", source)
@@ -744,7 +745,9 @@ def test_linux_move_refuses_another_exposed_command_before_any_download(tmp_path
 
 
 @linux_only
-def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path):
+def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path, monkeypatch):
+    # The remedy runs the admitted uv with the runtime directory that this run honored.
+    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", str(tmp_path / "python dir"))
     result = _select_move(tmp_path, PREVIOUS_PYTHON, install="fail")
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.splitlines() == [
@@ -752,7 +755,8 @@ def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path):
         f"STAGE: Keep: CPython {PREVIOUS_PYTHON} for the existing Site Ops installation.",
         f"STAGE: CPython {MOVED_PYTHON} could not be downloaded. Its runtime source, mirror or proxy could not be "
         "reached or refused the request. Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, "
-        f"or prepare the runtime with uv python install {MOVED_PYTHON} --no-bin --no-registry, then retry.",
+        f"or prepare the runtime with UV_PYTHON_INSTALL_DIR='{tmp_path}/python dir' '{tmp_path}/uv' python install "
+        f"{MOVED_PYTHON} --no-bin --no-registry, then retry.",
         "EARLIER -",
         f"PYTHON {tmp_path}/selection",
     ]

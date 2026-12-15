@@ -3855,6 +3855,9 @@ foreach ($name in $entries.PSObject.Properties.Name) {
         ("shadowed-unknown", "Your user PATH is unchanged because adding ", False),
         ("failed", "Your user PATH could not be updated.", True),
         ("kept", "Your saved PATH is unchanged.", True),
+        # A refused maintenance uv also keeps the steps for adding the directory yourself from being printed.
+        ("kept-refused", "Your saved PATH is unchanged.", False),
+        ("failed-refused", "Your user PATH could not be updated.", False),
     ],
 )
 def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, state, reason, uv_step):
@@ -3870,8 +3873,9 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
         + "function Save-CommandDirectory([string]$Uv, [string]$Directory) {\n"
         + "    $script:ShadowedCommand = [pscustomobject]@{\n"
         + "        Name = 'uv'; Path = 'C:\\Other\\uv.exe'; Unknown = $env:TEST_STATE -ceq 'shadowed-unknown' }\n"
-        + "    return $env:TEST_STATE -replace '-unknown$', ''\n}\n"
-        + "$NoModifyPath = $env:TEST_STATE -ceq 'kept'\n"
+        + "    return $env:TEST_STATE -replace '-(unknown|refused)$', ''\n}\n"
+        + "$NoModifyPath = $env:TEST_STATE -cin @('kept', 'kept-refused')\n"
+        + "$script:RefusedMaintenanceUv = $env:TEST_STATE -cin @('refused-uv', 'kept-refused', 'failed-refused')\n"
         + "$uv = $env:TEST_UV\n$commandDirectory = $env:TEST_DIRECTORY\n"
         + "$expectedCommand = Join-Path $commandDirectory 'siteops.exe'\n"
         + block.group(),
@@ -3894,6 +3898,13 @@ def test_native_unchanged_user_path_names_the_reason_and_safe_steps(tmp_path, st
             f"Your user PATH is unchanged because saving the command directory would make {tmp_path / 'bin' / 'uv.exe'}, "
             "which this installation did not run, the uv in new terminals. Inspect or remove that file, then run the "
             "bootstrap again.",
+            exact,
+        ]
+        return
+    if state.endswith("-refused"):
+        assert lines[1:] == [
+            f"Adding the command directory to PATH would make {tmp_path / 'bin' / 'uv.exe'}, which this installation "
+            "did not run, the uv in new terminals. Inspect or remove that file before you add the directory.",
             exact,
         ]
         return

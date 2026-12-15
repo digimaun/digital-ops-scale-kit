@@ -82,17 +82,17 @@ class TestAioInstallDeployment:
             )
 
     def test_arc_cluster_readiness_check_passes(self, aio_install_result):
-        """check-aio reads the Arc cluster before any AIO write and returns its ID
+        """check-aio-prerequisites reads the Arc cluster before any AIO write and returns its ID
         only when the cluster is connected and provisioned."""
         for name in site_names(aio_install_result):
-            step = assert_step_succeeded(aio_install_result, name, "check-aio")
+            step = assert_step_succeeded(aio_install_result, name, "check-aio-prerequisites")
             cluster_id = assert_output_exists(step, "clusterId")
             # Raised rather than asserted, so pytest prints neither the ID nor the Site in a public log.
             if not isinstance(cluster_id, str) or (
                 "/providers/microsoft.kubernetes/connectedclusters/" not in cluster_id.lower()
             ):
                 raise AssertionError(
-                    f"Site '{site_name_for_output(name)}': check-aio output clusterId is not an "
+                    f"Site '{site_name_for_output(name)}': check-aio-prerequisites output clusterId is not an "
                     "Arc cluster resource ID."
                 )
 

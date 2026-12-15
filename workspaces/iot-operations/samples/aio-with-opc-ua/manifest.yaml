@@ -9,7 +9,7 @@ description: |
 
   Flattened step sequence (preview with `siteops plan <manifest> --describe`):
     1. global-edge-site         (gated by enableGlobalSite)
-    2. check-aio                (Arc cluster Connected and Succeeded)
+    2. check-aio-prerequisites  (Arc cluster Connected and Succeeded)
     3. edge-site                (gated by enableEdgeSite)
     4. schema-registry
     5. adr-ns

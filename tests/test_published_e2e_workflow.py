@@ -1508,8 +1508,8 @@ def _mutated(document, change):
     plan = changed["plan"]
     operations = plan["targets"][0]["operations"]
     if change == "check-removed":
-        plan["steps"] = [step for step in plan["steps"] if step["name"] != "check-aio"]
-        plan["targets"][0]["operations"] = [item for item in operations if item["identity"]["step"] != "check-aio"]
+        plan["steps"] = [step for step in plan["steps"] if step["name"] != "check-aio-prerequisites"]
+        plan["targets"][0]["operations"] = [item for item in operations if item["identity"]["step"] != "check-aio-prerequisites"]
         changed["summary"]["operationCount"] = len(plan["targets"][0]["operations"])
     elif change == "fixed-steps-gated":
         for step in plan["steps"]:
@@ -1635,7 +1635,7 @@ def test_prep_decides_the_secret_sync_steps_from_the_content_source(inputs, guar
     expected = (["resolve-aio", "check-secretsync-prerequisites", "secretsync"] if guarded
                 else ["resolve-aio", "secretsync"])
     assert json.loads(_outputs(result)["secret_sync_steps"]) == expected
-    assert json.loads(_outputs(result)["install_check_steps"]) == (["check-aio"] if guarded else [])
+    assert json.loads(_outputs(result)["install_check_steps"]) == (["check-aio-prerequisites"] if guarded else [])
     workflow = cached_safe_load(_workflow())
     assert workflow["jobs"]["prep"]["outputs"]["secret-sync-steps"] == "${{ steps.v.outputs.secret_sync_steps }}"
     assert workflow["jobs"]["e2e"]["env"]["E2E_SECRET_SYNC_STEPS"] == "${{ needs.prep.outputs.secret-sync-steps }}"

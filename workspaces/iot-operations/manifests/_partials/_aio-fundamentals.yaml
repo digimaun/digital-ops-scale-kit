@@ -4,7 +4,7 @@ name: aio-fundamentals
 description: |
   AIO fundamentals partial: Arc extensions, custom location, instance, Schema
   Registry, ADR namespace, plus the optional global Edge Site and Edge Site.
-  Secret Sync and samples are composed separately. check-aio stops the Site
+  Secret Sync and samples are composed separately. check-aio-prerequisites stops the Site
   before any AIO write when its Arc cluster does not report connectivity
   status Connected and provisioning state Succeeded.
 
@@ -35,7 +35,7 @@ steps:
 
   # Reads the Site's Arc cluster and stops the Site before any AIO write
   # unless the cluster is Connected and Succeeded.
-  - name: check-aio
+  - name: check-aio-prerequisites
     template: templates/aio/check-aio-install.bicep
     scope: resourceGroup
 

@@ -14,7 +14,7 @@ description: |
     1. aksee-bootstrap          (Windows VM through K3s + Arc + custom locations)
     2. wait-for-bootstrap       (gate on the siteops.bootstrap.state tag)
     3. global-edge-site         (gated by enableGlobalSite)
-    4. check-aio                (Arc cluster Connected and Succeeded)
+    4. check-aio-prerequisites  (Arc cluster Connected and Succeeded)
     5. edge-site                (gated by enableEdgeSite)
     6. schema-registry
     7. adr-ns

@@ -648,7 +648,7 @@ jobs:
           install_check_steps = (
               []
               if published_key is not None and published_key <= release_key("v1.0.0b7")
-              else ["check-aio"]
+              else ["check-aio-prerequisites"]
           )
           print(f"install_check_steps={json.dumps(install_check_steps, separators=(',', ':'))}")
           print(f"published_source_sha={published_source_sha}")

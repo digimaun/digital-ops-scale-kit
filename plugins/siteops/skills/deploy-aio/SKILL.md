@@ -185,7 +185,7 @@ confirmation. With several, show them and ask which one. With none, ask the
 user which subscription holds the cluster, then look it up again with
 `--subscription <subscription-ID>`. Do not change the default subscription.
 The cluster must report connectivity status `Connected` and provisioning
-state `Succeeded`. Otherwise the `check-aio` step stops the deployment
+state `Succeeded`. Otherwise the `check-aio-prerequisites` step stops the deployment
 before any AIO write, and its message names the state and what to do.
 
 Then check that the cluster's resource group has no AIO instance yet. Take

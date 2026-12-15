@@ -129,7 +129,7 @@ def _live_checks():
     upgrade = TestAioUpgradeResolveAioExtension()
     ready = {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Succeeded"}
     return {
-        "check-aio": (TestAioInstallDeployment().test_arc_cluster_readiness_check_passes, "check-aio", {
+        "check-aio-prerequisites": (TestAioInstallDeployment().test_arc_cluster_readiness_check_passes, "check-aio-prerequisites", {
             "clusterId": CLUSTER.lower()}, [
             {"clusterId": CLUSTER.replace("connectedClusters", "provisionedClusters")}, {"clusterId": ["private-arc"]},
         ]),
@@ -146,7 +146,7 @@ def _live_checks():
     }
 
 
-@pytest.mark.parametrize("check", ["check-aio", "settled", "ready"])
+@pytest.mark.parametrize("check", ["check-aio-prerequisites", "settled", "ready"])
 def test_live_readiness_checks_fail_without_publishing_a_site_or_resource(monkeypatch, check):
     """The live checks that this release adds name neither the Site nor any resource identity in a
     failure that reaches a public log."""
@@ -193,7 +193,7 @@ MARKER = "plantmarkerqz"
 # Each published check with a step output that holds an unconfigured name, and the fixed text its failure
 # prints instead of that name.
 MARKED_CASES = [
-    ("check-aio", "check-aio", {"clusterId": MARKER}, "is not an Arc cluster resource ID"),
+    ("check-aio-prerequisites", "check-aio-prerequisites", {"clusterId": MARKER}, "is not an Arc cluster resource ID"),
     ("settled", "resolve-aio-extension", {"aio": {"provisioningState": MARKER}}, "is not a state Azure documents"),
     ("ready", "resolve-aio-extension",
      {"identity": {"clusterConnectivityStatus": MARKER, "clusterProvisioningState": "Succeeded"}},
@@ -220,7 +220,7 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
 
         # Module attributes rather than imported names, so this module collects no live test class.
         CHECKS = {{
-            "check-aio": install.TestAioInstallDeployment().test_arc_cluster_readiness_check_passes,
+            "check-aio-prerequisites": install.TestAioInstallDeployment().test_arc_cluster_readiness_check_passes,
             "settled": upgrade.TestAioUpgradeResolveAioExtension().test_aio_extension_is_settled,
             "ready": upgrade.TestAioUpgradeResolveAioExtension().test_arc_cluster_is_ready,
             "fields": upgrade.TestAioUpgradeResolveExtensions().test_aio_snapshot_fields,

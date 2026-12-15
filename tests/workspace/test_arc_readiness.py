@@ -121,13 +121,13 @@ def test_every_installation_guide_states_the_cluster_state_that_the_check_requir
 
 @pytest.mark.parametrize("composition", INSTALL_COMPOSITIONS)
 def test_every_installation_checks_the_cluster_before_any_aio_write(workspace, composition):
-    """check-aio follows the subscription step and any host bootstrap, and precedes every step that
+    """check-aio-prerequisites follows the subscription step and any host bootstrap, and precedes every step that
     writes in the Site's resource group for AIO."""
     from siteops.models import Manifest
 
     steps = Manifest.from_file(workspace / composition, workspace_root=workspace).steps
     names = [step.name for step in steps]
-    check = names.index("check-aio")
+    check = names.index("check-aio-prerequisites")
     assert names[check - 1] == "global-edge-site"
     assert {"edge-site", "schema-registry", "adr-ns", "aio-enablement", "aio-instance"} <= set(names[check + 1:])
     step = steps[check]

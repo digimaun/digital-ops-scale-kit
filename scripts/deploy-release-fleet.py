@@ -28,7 +28,7 @@ SELECTOR = "name=fleet-one,name=fleet-two"
 # The outcome of each aio-install step in order, for a Site saved from fleet_answers. The test
 # tests/workspace/test_fleet_steps.py keeps this map equal to the plan of those answers.
 EXPECTED_OPERATIONS = {
-    "global-edge-site": "skipped", "check-aio": "succeeded", "edge-site": "skipped",
+    "global-edge-site": "skipped", "check-aio-prerequisites": "succeeded", "edge-site": "skipped",
     "schema-registry": "succeeded", "adr-ns": "succeeded", "aio-enablement": "succeeded",
     "aio-instance": "succeeded", "schema-registry-role": "succeeded", "resolve-aio": "skipped",
     "check-secretsync-prerequisites": "skipped", "secretsync": "skipped",

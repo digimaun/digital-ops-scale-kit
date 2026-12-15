@@ -1398,6 +1398,18 @@ def test_removal_deletes_only_the_bootstrap_entries_in_the_data_root(tmp_path, m
         ]
 
 
+def test_removal_steps_come_in_an_order_that_works():
+    # Source and cache cleanup need siteops, and uv python uninstall needs the pinned uv in the retained tools, so
+    # each comes before the step that removes what it needs.
+    section = " ".join(_section("### What removal leaves").split())
+    order = [
+        "Before running the removal command", "`siteops source remove <name>`", "[cache maintenance](cache.md)",
+        "The removal command removes the Site Ops tool", "`uv python uninstall <version>`",
+        "`Retained files:` line names", "The maintenance uv in uv's command directory",
+    ]
+    assert [section.index(text) for text in order] == sorted(section.index(text) for text in order)
+
+
 def test_guide_sends_tool_refusals_to_the_printed_removal_command():
     # A refusal prints the removal command with the uv and storage settings that the run used, so the guide
     # names the bare command only as the maintenance uv's purpose and as the fallback for removal.

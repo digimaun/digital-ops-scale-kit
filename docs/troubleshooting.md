@@ -580,8 +580,13 @@ at that scope:
   roles, so a role that it omits is denied the same way. When
   [Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists an omitted
   role for that operation, add it to the condition. Where the role table there
-  names a setting for that role, you can instead set that setting and grant
-  every role that the setting leaves to you. Role assignments are additive, so
+  names a setting for that role, you can instead set that setting and have an
+  administrator grant every role that the setting leaves to you. When the
+  identity cannot get role assignment rights at all, set
+  `skipAllRoleAssignments: true` with `aio.role-assignment-control/v1` in the
+  Site's `requiredFeatures`, as
+  [deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+  shows. Role assignments are additive, so
   Owner or User Access Administrator on the deployment identity would defeat
   the condition. Do not grant either as a workaround.
 - A resource write in a deployment at the Site's resource group: Contributor

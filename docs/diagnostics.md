@@ -585,6 +585,15 @@ Check the identity and its access at the required Azure scope. For unknown
 work, confirm the provider state before another deployment.
 The admitted structured Azure code is `AuthorizationFailed`.
 
+When the denied action is `Microsoft.Authorization/roleAssignments/write`,
+the content writes role assignments that the identity may not write.
+[AuthorizationFailed](troubleshooting.md#authorizationfailed) shows the
+condition that delegates only those roles. With the shipped AIO content, to
+have an administrator grant them instead, set `skipAllRoleAssignments: true`
+with `aio.role-assignment-control/v1` in the Site's `requiredFeatures`, as
+[deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows.
+
 ## provider.template-invalid
 
 The deployment template or its parameters were rejected.

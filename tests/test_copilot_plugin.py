@@ -195,6 +195,21 @@ def test_install_skill_follows_the_path_lines_of_current_and_older_bootstraps():
     bash = (ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.sh").read_text(encoding="utf-8")
     assert 'stage "For new shells, add the directory to your PATH, for example with: ' in bash
     assert "`For new shells, add the directory to your PATH`" in skill
+    # When the command directory must stay off PATH, both bootstraps print a line that keeps siteops on its full path.
+    # The skill matches it before the older-bootstrap fallback, whose steps would put that directory, and the uv in it
+    # that the run may have refused, on PATH.
+    full_path = "To run siteops, use its full path"
+    steps = re.search(r"(?ms)^path_steps\(\) \{.*?^\}", bash).group()
+    staged = [line for line in steps.splitlines() if line.lstrip().startswith("stage ")]
+    assert sum(full_path in line for line in staged) == 2
+    for line in staged:
+        assert any(key in line for key in (
+            full_path, "For new shells, add the directory to your PATH", "To use siteops in this shell")), line
+    assert f'Stage "{full_path}, for example: ' in current
+    assert f"`{full_path}`" in skill
+    bullet = skill.split(f"`{full_path}`", 1)[1].split("When the installer printed none of these lines", 1)
+    assert len(bullet) == 2
+    assert "Do not run `uv tool update-shell` or the `uv` in the printed directory" in bullet[0]
     _tagged_commit()
     released = f"{RELEASE_COMMIT}:scripts/bootstrap/siteops-bootstrap.ps1"
     older = subprocess.run(

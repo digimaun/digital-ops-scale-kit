@@ -236,6 +236,12 @@ Then follow the installer's PATH lines:
   When the user's request is complete, offer to run the command on that
   line, and run it only with their agreement. Then tell the user that a new
   terminal, and Copilot started from one, will find `siteops`.
+- After a line that contains `To run siteops, use its full path`, which
+  either bootstrap prints when the command directory cannot be a PATH entry
+  or adding it would change which command runs, show the user that line and
+  keep running Site Ops by that full path. Do not run `uv tool update-shell`
+  or the `uv` in the printed directory, now or later. Leave any PATH change
+  to the user, as the installer's lines describe.
 - When the installer printed none of these lines, as older bootstraps do,
   and `siteops` was not found, new terminals also
   need the directory on the saved PATH. Do not stop for this now. When the

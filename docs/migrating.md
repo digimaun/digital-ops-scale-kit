@@ -204,7 +204,6 @@ Without the feature, validation refuses the Site with
 Set it also when `aio-install` fails with `RoleAssignmentExists`, which
 means the extension already has this role under another assignment.
 
-
 An existing instance keeps Contributor. To replace it with the narrower
 role, see the
 [`aio-install` guide](../workspaces/iot-operations/manifests/aio-install/README.md#schema-registry-role).
@@ -477,7 +476,6 @@ These need action only in uncommon cases.
   is shown once, with the number of Sites. With `--output json` or output
   redaction on, the warnings stay on stderr, and the JSON result counts each
   Site.
-
 
 ## To v1.0.0b7
 

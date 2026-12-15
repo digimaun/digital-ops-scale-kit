@@ -3586,7 +3586,7 @@ def test_native_command_directory_is_saved_once_through_uv(tmp_path, case, kind,
     wrapper.write_text(
         _functions(
             "Test-QualifiedPath", "Get-SearchedFolder", "Get-FileIdentity", "Test-SameDirectory",
-            "Get-CommandExtensions", "Find-SavedCommand", "Find-ShadowedCommand", "Save-CommandDirectory",
+            "Get-CommandExtensions", "Get-CommandFileNames", "Find-SavedCommand", "Find-ShadowedCommand", "Save-CommandDirectory",
         )
         + _PATH_STUBS
         + _SHOW_TEXT
@@ -3671,6 +3671,7 @@ def test_native_counted_command_directory_is_one_discovery_searches(tmp_path, sh
             "Get-FileIdentity",
             "Test-SameDirectory",
             "Get-CommandExtensions",
+            "Get-CommandFileNames",
             "Find-SavedCommand",
             "Find-ShadowedCommand",
             "Save-CommandDirectory",
@@ -3857,6 +3858,7 @@ def test_native_path_steps_report_failures_and_continue(tmp_path, shell, compile
             "Get-FileIdentity",
             "Test-SameDirectory",
             "Get-CommandExtensions",
+            "Get-CommandFileNames",
             "Find-SavedCommand",
             "Find-ShadowedCommand",
             "Save-CommandDirectory",
@@ -4013,7 +4015,7 @@ def test_native_earlier_siteops_follows_new_terminal_order(tmp_path, shell):
         expected[case] = "" if found is None else str(folders[found] / files[found])
     wrapper = tmp_path / "earlier.ps1"
     wrapper.write_text(
-        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Get-CommandFileNames", "Find-SavedCommand",
                    "Find-EarlierSiteOps")
         + _PATH_STUBS
         + r"""
@@ -4038,27 +4040,47 @@ foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
     assert dict(line.split("=", 1) for line in result.stdout.splitlines()) == expected
 
 
-# Each case lists the machine and user entries, the files in each folder beyond the command directory's own, and
-# the command that saving the directory would change. The command directory holds uv.exe and siteops.exe.
+# Each case lists the machine and user entries, the files in each folder beyond the command directory's own, PATHEXT,
+# and the command that saving the directory would change with the file that runs it today. The command directory
+# holds uv.exe and siteops.exe.
+_STANDARD_EXTENSIONS = ".COM;.EXE;.BAT;.CMD"
 _SHADOW_CASES = {
     # A user entry provides uv today.
-    "name": ("", "{user}", {"user": ["uv.exe"]}, "uv"),
+    "name": ("", "{user}", {"user": ["uv.exe"]}, _STANDARD_EXTENSIONS, ("uv", "uv.exe")),
     # uv still runs uv.cmd from a machine entry, which stays first, but uv.exe runs from a user entry today.
-    "whole-file-name": ("{machine}", "{user}", {"machine": ["uv.cmd"], "user": ["uv.exe"]}, "uv.exe"),
+    "whole-file-name": (
+        "{machine}", "{user}", {"machine": ["uv.cmd"], "user": ["uv.exe"]}, _STANDARD_EXTENSIONS, ("uv.exe", "uv.exe"),
+    ),
+    # uv.exe finds uv.exe.ps1 when no folder before it holds uv.exe.
+    "added-extension": ("", "{user}", {"user": ["uv.exe.ps1"]}, _STANDARD_EXTENSIONS, ("uv.exe", "uv.exe.ps1")),
+    # A whole file name is found whatever PATHEXT names.
+    "outside-pathext": ("", "{user}", {"user": ["uv.exe"]}, ".CMD", ("uv.exe", "uv.exe")),
+    # uv finds a file without an extension after every extension.
+    "bare-name": ("", "{user}", {"user": ["uv"]}, _STANDARD_EXTENSIONS, ("uv", "uv")),
+    # Any file in the command directory is found by its whole file name.
+    "any-extension": (
+        "", "{user}", {"ours": ["notes.txt"], "user": ["notes.txt"]}, _STANDARD_EXTENSIONS, ("notes.txt", "notes.txt"),
+    ),
+    # A user entry provides only other commands.
+    "other-commands": ("", "{user}", {"user": ["uvx.exe", "uv.txt"]}, _STANDARD_EXTENSIONS, None),
     # A machine entry provides both, and it stays first.
-    "machine": ("{machine}", "{user}", {"machine": ["uv.exe"], "user": ["uv.exe"]}, None),
+    "machine": ("{machine}", "{user}", {"machine": ["uv.exe"], "user": ["uv.exe"]}, _STANDARD_EXTENSIONS, None),
     # Another spelling of the command directory provides the same files.
-    "same-files": ("", "{ours}\\", {}, None),
+    "same-files": ("", "{ours}\\", {}, _STANDARD_EXTENSIONS, None),
     # New terminals are meant to run this siteops, by either name.
-    "siteops": ("{machine}", "{user}", {"machine": ["siteops.cmd"], "user": ["siteops.exe"]}, None),
+    "siteops": (
+        "{machine}", "{user}", {"machine": ["siteops.cmd"], "user": ["siteops.exe"]}, _STANDARD_EXTENSIONS, None,
+    ),
 }
 
 
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
 def test_native_shadowed_command_is_found_by_name_and_whole_file_name(tmp_path, shell):
+    # Each case also asks the shell's own command discovery which file each name finds before and after the
+    # directory is saved, so the guard follows what new terminals run.
     program = _shell(shell)
     cases, expected = [], {}
-    for case, (machine, user, files, shadowed) in _SHADOW_CASES.items():
+    for case, (machine, user, files, extensions, shadowed) in _SHADOW_CASES.items():
         folders = {name: tmp_path / case / name for name in ("ours", "machine", "user")}
         for folder in folders.values():
             folder.mkdir(parents=True)
@@ -4066,33 +4088,50 @@ def test_native_shadowed_command_is_found_by_name_and_whole_file_name(tmp_path, 
             (folders["ours"] / filename).write_bytes(b"ours " + filename.encode("ascii"))
         for name, filenames in files.items():
             for filename in filenames:
-                (folders[name] / filename).write_bytes(b"other " + filename.encode("ascii"))
+                (folders[name] / filename).write_bytes(name.encode("ascii") + b" " + filename.encode("ascii"))
         values = {name: str(folder) for name, folder in folders.items()}
         cases.append({
             "name": case, "directory": values["ours"], "machine": machine.format(**values),
-            "user": user.format(**values),
+            "user": user.format(**values), "extensions": extensions,
         })
-        path = str(folders["user"] / "uv.exe")
-        expected[case] = "" if shadowed is None else f"{shadowed}|{path}"
+        found = "" if shadowed is None else f"{shadowed[0]}|{folders['user'] / shadowed[1]}"
+        expected[case] = f"{found}#{found}"
     wrapper = tmp_path / "shadowed.ps1"
     wrapper.write_text(
-        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
-                   "Find-ShadowedCommand")
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Get-CommandFileNames",
+                   "Find-SavedCommand", "Find-ShadowedCommand")
         + _PATH_STUBS
         + r"""
+function Find-NativeCommand([string]$Name, [string[]]$Folders) {
+    $env:PATH = @($Folders | Where-Object { $_ }) -join ';'
+    $command = Get-Command -Name $Name -CommandType Application, ExternalScript -ErrorAction Ignore |
+        Select-Object -First 1
+    if ($command) { return [IO.Path]::GetFullPath($command.Source) }
+}
+$path = $env:PATH
 foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
+    $env:PATHEXT = $case.extensions
     $env:TEST_MACHINE_PATH = $case.machine
     $script:userPath = $case.user
     $found = Find-ShadowedCommand $case.directory
-    $case.name + '=' + $(if ($found) { $found.Name + '|' + $found.Path })
+    $native = ''
+    $names = Get-ChildItem -LiteralPath $case.directory -File | ForEach-Object { $_.BaseName; $_.Name } |
+        Sort-Object -Unique
+    foreach ($name in $names) {
+        $before = Find-NativeCommand $name @($case.machine, $case.user)
+        $after = Find-NativeCommand $name @($case.machine, $case.directory, $case.user)
+        if ($before -and $before -cne $after -and [IO.Path]::GetFileNameWithoutExtension($after) -cne 'siteops') {
+            $native = $name + '|' + $before
+            break
+        }
+    }
+    $env:PATH = $path
+    $case.name + '=' + $(if ($found) { $found.Name + '|' + $found.Path }) + '#' + $native
 }
 """,
         encoding="utf-8",
     )
-    result = _run(
-        wrapper, tmp_path, program=program, TEST_CASES=json.dumps(cases), TEST_UV="unused",
-        PATHEXT=".COM;.EXE;.BAT;.CMD",
-    )
+    result = _run(wrapper, tmp_path, program=program, TEST_CASES=json.dumps(cases), TEST_UV="unused")
     assert result.returncode == 0, result.stdout + result.stderr
     assert dict(line.split("=", 1) for line in result.stdout.splitlines()) == expected
 
@@ -4113,7 +4152,7 @@ def test_native_shadowed_command_counts_an_unknown_identity(tmp_path, shell):
         expected[case] = f"uv|{folders['user'] / 'uv.exe'}|{case != 'none'}"
     wrapper = tmp_path / "unknown-shadowed.ps1"
     wrapper.write_text(
-        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Get-CommandFileNames", "Find-SavedCommand",
                    "Find-ShadowedCommand")
         + _PATH_STUBS
         + r"""
@@ -4173,7 +4212,7 @@ def test_native_earlier_siteops_needs_both_identities(tmp_path, shell):
         expected[case] = "" if found is None else str(folders[found] / "siteops.exe")
     wrapper = tmp_path / "unknown.ps1"
     wrapper.write_text(
-        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Get-CommandFileNames", "Find-SavedCommand",
                    "Find-EarlierSiteOps")
         + _PATH_STUBS
         + r"""
@@ -4238,7 +4277,7 @@ def test_native_earlier_siteops_script_follows_discovery(tmp_path, shell):
         cases.append({"name": case, "directory": values["ours"], "user": user.format(**values)})
     wrapper = tmp_path / "script.ps1"
     wrapper.write_text(
-        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Find-SavedCommand",
+        _functions("Get-SearchedFolder", "Get-FileIdentity", "Get-CommandExtensions", "Get-CommandFileNames", "Find-SavedCommand",
                    "Find-EarlierSiteOps")
         + _PATH_STUBS
         + r"""

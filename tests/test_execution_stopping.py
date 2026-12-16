@@ -1,5 +1,6 @@
 """Provider completion and cooperative stopping use the real execution boundary."""
 
+import ast
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,21 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import siteops.executor as executor_module
+from siteops import azure_cli_errors, process_supervision
+from siteops.arm_failures import (
+    CallEndCause,
+    CallEnded,
+    FailureClass,
+    LocalDiagnostic,
+    Opaque,
+    ServerResponse,
+    TransportFailure,
+    failure_class,
+)
+from siteops.diagnostics import ProviderFailure
 from siteops.executor import (
+    DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES,
     DEFAULT_DEPLOYMENT_SUBMIT_TIMEOUT_SECONDS,
     ENGINE_TIMEOUT_SENTINEL,
     AzCliExecutor,
@@ -30,6 +45,7 @@ from siteops.orchestrator import Orchestrator
 from siteops.planning import PlanExecutionMode
 from siteops.results import OperationStatus, OutcomeReasonCode, RunStatus
 from siteops.runtime import RuntimePaths
+from tests.azure_cli_stderr import RECORDED_DEPLOYMENT, ROWS, SDK
 from tests.test_orchestrator_results import _plan_result
 
 
@@ -58,6 +74,11 @@ def _deployment(executor, stop, *, parameters=None):
     )
 
 
+def _envelope(code, message):
+    """What `az deployment ... create` prints for a request Azure refused: the response's ARM error body."""
+    return "ERROR: " + json.dumps({"error": {"code": code, "message": message}}) + "\n"
+
+
 @pytest.mark.parametrize(
     ("state", "unconfirmed"),
     [("Succeeded", None), ("Failed", None), ("Canceled", None)],
@@ -82,8 +103,8 @@ def test_terminal_observation_survives_a_simultaneous_stop(
 @pytest.mark.parametrize(
     ("observation", "setting", "unconfirmed"),
     [
-        (ToolCallResult(False, "", "ResourceNotFound"), "DEPLOYMENT_NOTFOUND_GRACE_SECONDS",
-         UnconfirmedCompletion.NEVER_VISIBLE),
+        (ToolCallResult(False, "", "ERROR: (DeploymentNotFound) Deployment 'deployment' could not be found."),
+         "DEPLOYMENT_NOTFOUND_GRACE_SECONDS", UnconfirmedCompletion.NEVER_VISIBLE),
         (ToolCallResult(False, "", "AuthorizationFailed"), "DEPLOYMENT_OBSERVATION_GRACE_SECONDS",
          UnconfirmedCompletion.OBSERVATION_LOST),
         (ToolCallResult(True, '{"properties":{"provisioningState":"Running"}}', ""),
@@ -101,11 +122,12 @@ def test_observation_deadlines_do_not_claim_remote_failure(
     assert not result.success
     assert result.unconfirmed is unconfirmed
     assert result.deployment_name == "deployment"
+    assert _CONFIRM in result.error
 
 
 @pytest.mark.parametrize(
     ("message", "unconfirmed"),
-    [("AuthorizationFailed", None),
+    [(_envelope("AuthorizationFailed", "The client does not have authorization."), None),
      ("unrecognized client failure", UnconfirmedCompletion.SUBMIT_UNCLASSIFIED)],
 )
 def test_submit_rejection_is_distinct_from_unclassified_failure(
@@ -120,7 +142,10 @@ def test_submit_rejection_is_distinct_from_unclassified_failure(
     assert not result.success
 
 
-_RESET = ToolCallResult(False, "", "Connection reset by peer")
+# What Azure CLI 2.94.1 writes when its HTTP client loses the connection on Linux.
+_RESET = ToolCallResult(
+    False, "", "ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))\n",
+)
 _MISSING = ToolCallResult(False, "", "ERROR: (DeploymentNotFound) Deployment 'deployment' could not be found.")
 _RUNNING = ToolCallResult(True, json.dumps({"properties": {"provisioningState": "Running"}}))
 
@@ -141,9 +166,9 @@ def _scripted(monkeypatch, executor, responses, on_show=None):
 
 
 _SERVER_ERRORS = [
-    ToolCallResult(False, "", "ERROR: (InternalServerError) Encountered internal server error."),
-    ToolCallResult(False, "", "ERROR: (BadGateway) The gateway received an invalid response."),
-    ToolCallResult(False, "", "ERROR: (GatewayTimeout) The gateway did not receive a response in time."),
+    ToolCallResult(False, "", _envelope("InternalServerError", "Encountered internal server error.")),
+    ToolCallResult(False, "", _envelope("BadGateway", "The gateway received an invalid response.")),
+    ToolCallResult(False, "", _envelope("GatewayTimeout", "The gateway did not receive a response in time.")),
 ]
 
 
@@ -162,14 +187,8 @@ def test_a_submission_azure_answers_with_a_server_error_is_observed_by_name(exec
     assert verbs == (["create", "show"] if seen else ["create", "show", "create"])
 
 
-_THROTTLED = ToolCallResult(
-    False, "", "ERROR: (Throttled) Please try again after '6' seconds.\nCode: Throttled\n"
-    "Message: Please try again after '6' seconds.\n",
-)
-_THROTTLED_IN_PROSE = ToolCallResult(
-    False, "", "ERROR: (Conflict) Another operation on the resource was throttled.\nCode: Conflict\n"
-    "Message: Another operation on the resource was throttled.\n",
-)
+_THROTTLED = ToolCallResult(False, "", _envelope("Throttled", "Please try again after '6' seconds."))
+_THROTTLED_IN_PROSE = ToolCallResult(False, "", _envelope("Conflict", "Another operation on the resource was throttled."))
 # `az deployment group create` prints a failed request's body as Azure sent it, here wrapped with CRLF, as
 # Azure CLI 2.70.0's and 2.94.1's template handler renders it.
 _WRAPPED_THROTTLED = ToolCallResult(
@@ -190,9 +209,7 @@ def test_a_throttled_submission_is_observed_by_name_before_it_is_sent_again(exec
 
 
 def _provider_message(message):
-    return ToolCallResult(
-        False, "", f"ERROR: (InvalidParameter) {message}\r\nCode: InvalidParameter\r\nMessage: {message}\r\n",
-    )
+    return ToolCallResult(False, "", _envelope("InvalidParameter", message))
 
 
 @pytest.mark.parametrize("failure", [
@@ -213,9 +230,10 @@ def test_a_providers_message_does_not_send_a_submission_again(executor, monkeypa
     assert verbs == ["create"]
 
 
-# What Azure CLI 2.94.1 writes when its HTTP client loses the connection on Linux, or a read times out.
+# What Azure CLI writes when its HTTP client loses the connection on Windows, or a read times out.
 _RECORDED_RESET = ToolCallResult(
-    False, "", "ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))\n",
+    False, "", "ERROR: ('Connection aborted.', ConnectionResetError(10054, 'An existing connection was forcibly "
+    "closed by the remote host', None, 10054, None))\n",
 )
 _READ_TIMED_OUT = ToolCallResult(
     False, "", "ERROR: HTTPSConnectionPool(host='management.azure.com', port=443): Read timed out. (read timeout=300)\n",
@@ -223,7 +241,7 @@ _READ_TIMED_OUT = ToolCallResult(
 
 
 @pytest.mark.parametrize(
-    "failure", [_RESET, _RECORDED_RESET, _READ_TIMED_OUT], ids=["connection-reset", "recorded-reset", "read-timed-out"],
+    "failure", [_RESET, _RECORDED_RESET, _READ_TIMED_OUT], ids=["reset-linux", "reset-windows", "read-timed-out"],
 )
 def test_an_ambiguous_submission_is_sent_again_only_after_azure_confirms_it_absent(executor, monkeypatch, failure):
     verbs = _scripted(monkeypatch, executor, {"create": [failure, ToolCallResult(True)], "show": [_MISSING]})
@@ -233,6 +251,218 @@ def test_an_ambiguous_submission_is_sent_again_only_after_azure_confirms_it_abse
 
     assert result == (True, None)
     assert verbs == ["create", "show", "create"]
+
+
+# Python converts no integer of more than 4,300 digits, so `json.loads` raises a plain ValueError, and a
+# deep enough array makes it raise a RecursionError.
+_UNREADABLE = {"long-integer": "1" * 5000, "deep-nesting": "[" * 100000 + "]" * 100000}
+
+
+@pytest.mark.parametrize("value", _UNREADABLE.values(), ids=_UNREADABLE)
+def test_a_show_that_json_cannot_read_does_not_confirm_a_submission(executor, monkeypatch, value):
+    unreadable = ToolCallResult(True, '{"properties": {"provisioningState": "Running", "n": ' + value + "}}")
+    verbs = _scripted(monkeypatch, executor, {"create": [_RESET], "show": [unreadable]})
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    assert not proceed and result.unconfirmed is UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
+    assert verbs == ["create", "show"]
+
+
+@pytest.mark.parametrize("value", _UNREADABLE.values(), ids=_UNREADABLE)
+def test_a_poll_that_json_cannot_read_is_no_observation(executor, monkeypatch, value):
+    verbs = _scripted(monkeypatch, executor, {"show": [
+        ToolCallResult(True, '{"properties": {"provisioningState": "Running", "n": ' + value + "}}"),
+        ToolCallResult(True, json.dumps({"properties": {"provisioningState": "Succeeded"}})),
+    ]})
+
+    result = executor._poll_deployment(["show"], ["operations"], "deployment", "step", "site")
+
+    assert result.success and verbs == ["show", "show"]
+
+
+@pytest.mark.parametrize("value", _UNREADABLE.values(), ids=_UNREADABLE)
+def test_failed_operations_that_json_cannot_read_keep_the_deployment_error(executor, monkeypatch, value):
+    failed = {"properties": {"provisioningState": "Failed", "error": {"code": "Conflict", "message": "Rejected."}}}
+    verbs = _scripted(monkeypatch, executor, {
+        "show": [ToolCallResult(True, json.dumps(failed))],
+        "operations": [ToolCallResult(True, '[{"n": ' + value + "}]")],
+    })
+
+    result = executor._poll_deployment(["show"], ["operations"], "deployment", "step", "site")
+
+    assert not result.success and result.unconfirmed is None and "Rejected." in result.error
+    assert verbs == ["show", "operations"]
+
+
+# Stderr that Azure CLI's forms read the other way from the evidence beside it, so a rule that read stderr
+# instead of the evidence fails these tests.
+_READS_DEFINITE = "ERROR: Subscription 'subscription' not found. Check the spelling and casing and try again.\n"
+_READS_TRANSIENT = "ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))\n"
+_READS_ABSENT = "ERROR: (DeploymentNotFound) Deployment 'deployment' could not be found.\n"
+
+
+# What every unconfirmed deployment outcome asks of the operator.
+_CONFIRM = "Check the deployment by name and its operations in Azure before you deploy again."
+
+
+def _typed(evidence, stderr=None):
+    """A failed call with typed evidence, beside stderr that reads differently."""
+    if stderr is None:
+        stderr = _READS_TRANSIENT if failure_class(evidence).definite else _READS_DEFINITE
+    return ToolCallResult(False, "", stderr, evidence=evidence)
+
+
+def _absent():
+    return _typed(ServerResponse("DeploymentNotFound"))
+
+
+@pytest.mark.parametrize("evidence", [
+    ServerResponse("TooManyRequests"), ServerResponse(reason="Bad Gateway"), ServerResponse("RequestTimeout"),
+    TransportFailure(),
+], ids=repr)
+def test_a_submission_is_sent_again_on_transient_evidence_alone(executor, monkeypatch, evidence):
+    verbs = _scripted(monkeypatch, executor, {"create": [_typed(evidence), ToolCallResult(True)],
+                                              "show": [_absent()]})
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", 0)
+
+    result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    assert result == (True, None)
+    assert verbs == ["create", "show", "create"]
+
+
+@pytest.mark.parametrize(("evidence", "failure", "message"), [
+    (ServerResponse("AuthorizationFailed"), ProviderFailure("authorization-failed"), None),
+    (ServerResponse("InvalidTemplateDeployment"), ProviderFailure(), None),
+    (ServerResponse("ResourceGroupNotFound"), ProviderFailure(), None),
+    (ServerResponse(reason="Forbidden"), ProviderFailure(), None),
+    (ServerResponse("SubscriptionNotFound"), ProviderFailure("subscription-not-visible"), "No deployment was started."),
+    (LocalDiagnostic("SUBSCRIPTION_MISSING"), ProviderFailure("subscription-not-visible"),
+     "No deployment was started."),
+    (LocalDiagnostic("PARAMETERS_MISSING"), ProviderFailure("template-invalid"), "Template parameters have no value"),
+    (LocalDiagnostic("TOOL_MISSING"), ProviderFailure("tool-unavailable"), None),
+    (LocalDiagnostic("TOOL_NOT_STARTED"), ProviderFailure("tool-unavailable"), None),
+    (LocalDiagnostic("INVALID_ENDPOINT"), ProviderFailure(),
+     "Run `az cloud show` and check `endpoints.resourceManager`."),
+], ids=repr)
+def test_a_submission_fails_definitely_on_definite_evidence_alone(executor, monkeypatch, evidence, failure, message):
+    verbs = _scripted(monkeypatch, executor, {"create": [_typed(evidence)], "show": [_absent()]})
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    assert not proceed and not result.success and result.unconfirmed is None
+    assert result.failure == failure
+    assert verbs == ["create"]
+    if message is None:
+        assert "No deployment was started." not in result.error
+    else:
+        assert message in result.error
+
+
+@pytest.mark.parametrize("evidence", [
+    ServerResponse("Conflict"), ServerResponse(), Opaque(), CallEnded(CallEndCause.OUTPUT_LIMIT),
+    CallEnded(CallEndCause.SUPERVISION), ServerResponse("Conflict", "Not Found"),
+], ids=repr)
+def test_a_submission_without_definite_or_transient_evidence_is_unconfirmed(executor, monkeypatch, evidence):
+    verbs = _scripted(monkeypatch, executor, {"create": [_typed(evidence, _READS_DEFINITE)], "show": [_absent()]})
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    assert not proceed and result.unconfirmed is UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
+    assert "No deployment was started." not in result.error
+    assert verbs == ["create"]
+
+
+def test_a_submission_site_ops_ended_is_polled_by_its_evidence(executor, monkeypatch):
+    verbs = _scripted(monkeypatch, executor, {"create": [_typed(CallEnded(CallEndCause.TIMEOUT))], "show": []})
+
+    assert executor._submit_deployment(["create"], "deployment", "step", "site") == (True, None)
+    assert verbs == ["create"]
+
+
+def test_typed_evidence_outranks_the_timeout_message_in_stderr(executor, monkeypatch):
+    stderr = ENGINE_TIMEOUT_SENTINEL.format(timeout=DEFAULT_DEPLOYMENT_SUBMIT_TIMEOUT_SECONDS)
+    verbs = _scripted(monkeypatch, executor, {"create": [_typed(Opaque(), stderr)], "show": []})
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site")
+
+    assert not proceed and result.unconfirmed is UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
+    assert verbs == ["create"]
+
+
+@pytest.mark.parametrize("evidence", [
+    ServerResponse("ResourceNotFound"), ServerResponse("ResourceGroupNotFound"), ServerResponse(reason="Not Found"),
+    LocalDiagnostic("NOT_FOUND"), Opaque(),
+], ids=repr)
+def test_only_azures_deployment_not_found_code_confirms_absence(executor, monkeypatch, evidence):
+    verbs = _scripted(monkeypatch, executor, {"create": [_RESET, ToolCallResult(True)],
+                                              "show": [_typed(evidence, _READS_ABSENT)]})
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", 0)
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    assert not proceed and result.unconfirmed is UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
+    assert verbs == ["create", "show"]
+
+
+@pytest.mark.parametrize(("evidence", "stderr", "unconfirmed"), [
+    (ServerResponse("DeploymentNotFound"), _READS_TRANSIENT, UnconfirmedCompletion.NEVER_VISIBLE),
+    (ServerResponse("ResourceNotFound"), _READS_TRANSIENT, UnconfirmedCompletion.NEVER_VISIBLE),
+    (TransportFailure(), _READS_ABSENT, UnconfirmedCompletion.OBSERVATION_LOST),
+    (ServerResponse("AuthorizationFailed"), _READS_ABSENT, UnconfirmedCompletion.OBSERVATION_LOST),
+    (Opaque(), _READS_ABSENT, UnconfirmedCompletion.OBSERVATION_LOST),
+], ids=repr)
+def test_a_poll_reads_a_deployment_missing_from_its_evidence_alone(executor, monkeypatch, evidence, stderr,
+                                                                   unconfirmed):
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", -1)
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_OBSERVATION_GRACE_SECONDS", -1)
+    monkeypatch.setattr(executor, "_run_az", lambda *a, **k: _typed(evidence, stderr))
+
+    result = executor._poll_deployment(["show"], ["operations"], "deployment", "step", "site")
+
+    assert not result.success and result.unconfirmed is unconfirmed
+
+
+def _class(stderr, command):
+    return failure_class(azure_cli_errors.parse(stderr, command=command))
+
+
+def _recorded_stderr(case):
+    return next(param.values[0] for param in RECORDED_DEPLOYMENT if param.id.startswith(case))
+
+
+@pytest.mark.parametrize(("stderr", "parsed", "expected"), RECORDED_DEPLOYMENT)
+def test_a_submission_acts_on_each_recorded_form_by_its_class(executor, monkeypatch, stderr, parsed, expected):
+    verbs = _scripted(monkeypatch, executor, {"create": [ToolCallResult(False, "", stderr), ToolCallResult(True)],
+                                              "show": [_MISSING]})
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", 0)
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    category = failure_class(expected)
+    if category is FailureClass.TRANSIENT:
+        assert (proceed, result) == (True, None) and verbs == ["create", "show", "create"]
+    else:
+        assert not proceed and verbs == ["create"]
+        assert result.unconfirmed is (None if category.definite else UnconfirmedCompletion.SUBMIT_UNCLASSIFIED)
+
+
+_SDK_ROWS = [row for row in ROWS if row.values[1] is SDK]
+
+
+@pytest.mark.parametrize(("stderr", "command", "read", "resend"), _SDK_ROWS)
+def test_a_poll_acts_on_each_form_of_a_show_by_its_class(executor, monkeypatch, stderr, command, read, resend):
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", -1)
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_OBSERVATION_GRACE_SECONDS", -1)
+    monkeypatch.setattr(executor, "_run_az", lambda *a, **k: ToolCallResult(False, "", stderr.decode()))
+
+    result = executor._poll_deployment(["show"], ["operations"], "deployment", "step", "site")
+
+    missing = _class(stderr.decode(), command) is FailureClass.NOT_FOUND
+    assert result.unconfirmed is (
+        UnconfirmedCompletion.NEVER_VISIBLE if missing else UnconfirmedCompletion.OBSERVATION_LOST
+    )
 
 
 def test_one_not_found_does_not_confirm_absence_within_the_grace(executor, monkeypatch):
@@ -301,6 +531,7 @@ def test_a_stop_while_observing_an_ambiguous_submission_sends_nothing_more(execu
     assert verbs == ["create", "show"]
     assert not proceed and not result.success and not result.stopped_before_start
     assert result.unconfirmed is UnconfirmedCompletion.STOPPED_OBSERVING
+    assert _CONFIRM in result.error
 
 
 def test_a_deployment_seen_as_a_stop_arrives_is_handed_to_polling(executor, monkeypatch):
@@ -525,11 +756,13 @@ def test_the_last_ambiguous_attempt_is_polled_rather_than_observed(executor, mon
 
     result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
 
-    assert result == (True, None)
+    # Polling carries the last submission's report, in case the deployment never appears.
+    assert result == (True, executor_module._FailedSubmissions(_RESET.stderr, ProviderFailure()))
     assert verbs == ["create", "show", "create", "show", "create"]
 
 
-def test_a_refusal_after_azure_confirms_absence_stays_definite(executor, monkeypatch):
+def test_a_refusal_of_a_submission_sent_again_stays_unknown(executor, monkeypatch):
+    """A deployment Azure reported missing may still exist, so a later refusal cannot make the step definite."""
     refusal = "Subscription 'test' not found. Check the spelling and casing and try again."
     verbs = _scripted(
         monkeypatch, executor, {"create": [_RESET, ToolCallResult(False, "", refusal)], "show": [_MISSING]},
@@ -539,8 +772,221 @@ def test_a_refusal_after_azure_confirms_absence_stays_definite(executor, monkeyp
     proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
 
     assert verbs == ["create", "show", "create"]
+    assert not proceed and result.unconfirmed is UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
+    assert result.error.startswith("Deployment 'deployment' may have reached Azure.")
+    assert "The target subscription is not visible" in result.error
+    assert "No deployment was started" not in result.error
+
+
+@pytest.mark.parametrize(("evidence", "failure", "detail"), [
+    (ServerResponse("AuthorizationFailed"), ProviderFailure("authorization-failed"), "Azure reported AuthorizationFailed."),
+    (LocalDiagnostic("PARAMETERS_MISSING"), ProviderFailure("template-invalid"), "Template parameters have no value."),
+    (LocalDiagnostic("TOOL_NOT_STARTED"), ProviderFailure("tool-unavailable"), "The submission sent again reported:"),
+    (LocalDiagnostic("SUBSCRIPTION_MISSING"), ProviderFailure("subscription-not-visible"),
+     "The target subscription is not visible"),
+    (LocalDiagnostic("INVALID_ENDPOINT"), ProviderFailure(), "Run `az cloud show`"),
+], ids=repr)
+def test_a_definite_answer_to_a_submission_sent_again_is_unknown(executor, monkeypatch, evidence, failure, detail):
+    verbs = _scripted(monkeypatch, executor, {"create": [_typed(TransportFailure()), _typed(evidence)],
+                                              "show": [_absent()]})
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", 0)
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    assert verbs == ["create", "show", "create"]
+    assert not proceed and result.unconfirmed is UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
+    assert result.failure == failure
+    assert "may have reached Azure" in result.error and detail in result.error
+    assert _CONFIRM in result.error
+    assert "No deployment was started" not in result.error
+    assert "before any resource changed" not in result.error
+
+
+def test_a_subscription_refusal_in_a_traceback_names_azures_code(executor, monkeypatch):
+    traceback = _recorded_stderr("row-109 ").replace(
+        "azure.core.exceptions.HttpResponseError: (AuthorizationFailed)",
+        "azure.core.exceptions.ResourceNotFoundError: (SubscriptionNotFound)",
+    )
+    assert "(SubscriptionNotFound)" in traceback
+    verbs = _scripted(monkeypatch, executor, {"create": [ToolCallResult(False, "", traceback)], "show": []})
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site")
+
+    assert verbs == ["create"]
     assert not proceed and result.unconfirmed is None
-    assert "No deployment was started" in result.error
+    assert result.failure == ProviderFailure("subscription-not-visible")
+    assert "No deployment was started." in result.error
+    assert f"Azure reported SubscriptionNotFound. Azure CLI reported: {traceback.strip()}" in result.error
+
+
+@pytest.mark.parametrize("failure", [
+    pytest.param(ToolCallResult(False, "", "ERROR: <html><body>502 Bad Gateway</body></html>\n"), id="html"),
+    pytest.param(ToolCallResult(False, "", "ERROR: InvalidTemplateDeployment - The template failed validation.\n"),
+                 id="validation-result-line"),
+])
+def test_an_unreadable_submission_error_asks_to_check_azure(executor, monkeypatch, failure):
+    verbs = _scripted(monkeypatch, executor, {"create": [failure], "show": []})
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    assert verbs == ["create"]
+    assert not proceed and result.unconfirmed is UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
+    assert result.error.startswith("Deployment 'deployment' may have reached Azure")
+    assert _CONFIRM in result.error and result.error.endswith(failure.stderr)
+
+
+# What `cmd.exe` printed, on Windows in English, for an `az.cmd` that was removed with its folder or alone.
+_REMOVED_BATCH = "The system cannot find the path specified.\n"
+_REMOVED_BATCH_FILE = (
+    "'\"C:\\azure-cli\\wbin\\az.cmd\"' is not recognized as an internal or external command,\n"
+    "operable program or batch file.\n"
+)
+
+
+@pytest.mark.parametrize(("failure", "cause"), [
+    pytest.param(
+        ToolCallResult(False, "", "Site Ops stopped Azure CLI and every process it started because it wrote "
+                       "more than 64 MiB to stdout.", evidence=CallEnded(CallEndCause.OUTPUT_LIMIT)),
+        "Deployment 'deployment' may have reached Azure: Site Ops stopped Azure CLI during its submission, "
+        "before Azure CLI reported whether Azure accepted it.",
+        id="output-limit",
+    ),
+    pytest.param(
+        ToolCallResult(False, "", "Site Ops could not supervise Azure CLI, so it did not let it run.",
+                       evidence=CallEnded(CallEndCause.SUPERVISION)),
+        "Site Ops could not supervise Azure CLI through the submission of deployment 'deployment', so it "
+        "reports the outcome as unknown.",
+        id="supervision",
+    ),
+    # `cmd.exe` starts, so Site Ops reads only its words, which name no refusal Site Ops can rely on.
+    pytest.param(
+        ToolCallResult(False, "", _REMOVED_BATCH),
+        "Deployment 'deployment' may have reached Azure: its submission failed, and Site Ops could not "
+        "confirm that Azure refused it.",
+        id="removed-az-cmd-folder",
+    ),
+    pytest.param(
+        ToolCallResult(False, "", _REMOVED_BATCH_FILE),
+        "Deployment 'deployment' may have reached Azure: its submission failed, and Site Ops could not "
+        "confirm that Azure refused it.",
+        id="removed-az-cmd",
+    ),
+])
+def test_an_unconfirmed_submission_names_why_site_ops_could_not_confirm_it(executor, monkeypatch, failure, cause):
+    verbs = _scripted(monkeypatch, executor, {"create": [failure], "show": []})
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    assert verbs == ["create"]
+    assert not proceed and result.unconfirmed is UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
+    assert result.error == f"{cause} {_CONFIRM} The submission reported: {failure.stderr}"
+
+
+def test_every_unconfirmed_deployment_result_is_built_with_the_check_before_deploying_again():
+    """Only `_unconfirmed_deployment` builds a deployment result with an unconfirmed outcome, and it adds the check."""
+    tree = ast.parse(Path(executor_module.__file__).read_text(encoding="utf-8"))
+    enclosing = {}
+    # `ast.walk` goes breadth first, so an inner function's name replaces its outer function's.
+    for function in ast.walk(tree):
+        if isinstance(function, ast.FunctionDef):
+            enclosing.update((id(node), function.name) for node in ast.walk(function))
+    builders = {
+        enclosing.get(id(node), "<module>") for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "DeploymentResult"
+        and (len(node.args) > 6 or any(keyword.arg in {"unconfirmed", None} for keyword in node.keywords))
+    }
+    assert builders == {"_unconfirmed_deployment"}
+    result = executor_module._unconfirmed_deployment(
+        "step", "site", "deployment", UnconfirmedCompletion.OBSERVATION_LOST, "Cause.", "Reported.",
+    )
+    assert result.error == f"Cause. {_CONFIRM} Reported."
+    assert result.unconfirmed is UnconfirmedCompletion.OBSERVATION_LOST
+
+
+def test_a_definite_refusal_leads_with_azures_code(executor, monkeypatch):
+    traceback = _recorded_stderr("row-109 ")
+    verbs = _scripted(monkeypatch, executor, {"create": [ToolCallResult(False, "", traceback)], "show": []})
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site")
+
+    assert verbs == ["create"]
+    assert not proceed and result.unconfirmed is None
+    assert result.error == f"Azure reported AuthorizationFailed. {traceback}"
+
+
+def _scripted_deployment(monkeypatch, executor, responses):
+    """Answer a whole deployment's `create` and `show` calls, whose verb is the argument after its scope."""
+    verbs = []
+
+    def run(args, **kwargs):
+        verbs.append(args[2])
+        return responses[args[2]].pop(0)
+
+    monkeypatch.setattr(executor, "_run_az", run)
+    monkeypatch.setattr("siteops.executor._wait_or_stop", lambda *args: False)
+    return verbs
+
+
+def test_submissions_that_all_fail_report_their_cause_when_the_deployment_never_appears(executor, monkeypatch):
+    throttled = ToolCallResult(False, "", _recorded_stderr("row-112 "))
+    verbs = _scripted_deployment(monkeypatch, executor, {
+        "create": [throttled] * DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES,
+        "show": [_MISSING] * (DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES + 1),
+    })
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", -1)
+
+    result = _deployment(executor, None)
+
+    assert verbs == ["create", "show"] * DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES
+    assert not result.success and result.unconfirmed is UnconfirmedCompletion.NEVER_VISIBLE
+    assert result.error.startswith("Deployment 'deployment' may have reached Azure. Each of its "
+                                   f"{DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES} submissions failed")
+    assert "Check the deployment by name and its operations in Azure before you deploy again." in result.error
+    assert "The last read: Azure reported DeploymentNotFound." in result.error
+    assert result.error.endswith(f"The last submission reported: {throttled.stderr}")
+    assert "deploy again" not in result.error.replace("Check the deployment by name and its operations in Azure before you deploy again.", "")
+    assert result.failure == ProviderFailure()
+
+
+def test_submissions_that_all_fail_give_the_last_read_when_the_group_is_missing(executor, monkeypatch):
+    throttled = ToolCallResult(False, "", _recorded_stderr("row-112 "))
+    group_missing = ToolCallResult(False, "", "ERROR: (ResourceGroupNotFound) Resource group 'rg' could not be found.\n")
+    _scripted_deployment(monkeypatch, executor, {
+        "create": [throttled] * DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES,
+        "show": [_MISSING] * (DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES - 1) + [group_missing],
+    })
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", -1)
+
+    result = _deployment(executor, None)
+
+    assert result.unconfirmed is UnconfirmedCompletion.NEVER_VISIBLE
+    assert "The last read: Azure reported ResourceGroupNotFound." in result.error
+
+
+def test_a_deployment_that_never_appears_after_an_accepted_submission_keeps_the_targeting_advice(executor, monkeypatch):
+    verbs = _scripted_deployment(monkeypatch, executor, {"create": [ToolCallResult(True)], "show": [_MISSING]})
+    monkeypatch.setattr("siteops.executor.DEPLOYMENT_NOTFOUND_GRACE_SECONDS", -1)
+
+    result = _deployment(executor, None)
+
+    assert verbs == ["create", "show"]
+    assert result.unconfirmed is UnconfirmedCompletion.NEVER_VISIBLE
+    # Targeting is a check to make, not the diagnosed cause.
+    assert "Check the deployment by name and its operations in Azure before you deploy again." in result.error
+    assert "check that the step's subscription and resource group are the ones you expect" in result.error
+
+
+def test_a_submission_azure_cli_cannot_start_fails_definitely(executor, monkeypatch):
+    def run_text(*args, **kwargs):
+        raise process_supervision.ProcessStartError(24, "Too many open files")
+
+    monkeypatch.setattr("siteops.executor.process_supervision.run_text", run_text)
+
+    proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site", show_args=["show"])
+
+    assert not proceed and result.unconfirmed is None
+    assert result.failure == ProviderFailure("tool-unavailable")
+    assert result.error == "Failed to execute az command: [Errno 24] Too many open files"
 
 
 def test_a_deployment_passes_its_show_arguments_to_the_submission(executor, monkeypatch):
@@ -665,11 +1111,11 @@ def test_an_unknown_execution_mode_is_refused_before_any_operation(tmp_path, exe
 @pytest.mark.parametrize(
     ("message", "unconfirmed"),
     [
-        ("AuthorizationFailed", None),
-        ("InvalidTemplate", None),
-        ("ResourceNotFound", None),
+        (_envelope("AuthorizationFailed", "The client does not have authorization."), None),
+        (_envelope("InvalidTemplate", "Deployment template validation failed."), None),
+        (_envelope("ResourceGroupNotFound", "Resource group 'rg' could not be found."), None),
         ("unrecognized client failure", UnconfirmedCompletion.STOPPED_OBSERVING),
-        ("ERROR: (ServiceUnavailable) The service is unavailable.", UnconfirmedCompletion.STOPPED_OBSERVING),
+        (_envelope("ServiceUnavailable", "The service is unavailable."), UnconfirmedCompletion.STOPPED_OBSERVING),
         (
             ENGINE_TIMEOUT_SENTINEL.format(
                 timeout=DEFAULT_DEPLOYMENT_SUBMIT_TIMEOUT_SECONDS,
@@ -698,7 +1144,9 @@ def test_submit_response_survives_a_simultaneous_stop(
     assert not result.stopped_before_start
     assert result.unconfirmed is unconfirmed
     if unconfirmed is None:
-        assert result.error == message
+        assert result.error.startswith("Azure reported ") and result.error.endswith(message)
+    else:
+        assert _CONFIRM in result.error
     call.assert_called_once()
 
 
@@ -760,6 +1208,7 @@ def test_stopping_after_submit_retains_uncertain_completion(executor, monkeypatc
 
     assert not result.success
     assert result.unconfirmed is UnconfirmedCompletion.STOPPED_OBSERVING
+    assert _CONFIRM in result.error
     assert not result.stopped_before_start
     assert list(executor.tmp_dir.iterdir()) == []
     assert call.call_count == 1
@@ -768,7 +1217,7 @@ def test_stopping_after_submit_retains_uncertain_completion(executor, monkeypatc
 def test_stop_wakes_submit_backoff_without_another_attempt(executor, monkeypatch):
     stop = threading.Event()
     call = MagicMock(side_effect=[
-        ToolCallResult(False, "", "ERROR: (ServiceUnavailable) The service is unavailable."), _MISSING,
+        ToolCallResult(False, "", _envelope("ServiceUnavailable", "The service is unavailable.")), _MISSING,
     ])
     monkeypatch.setattr(executor, "_run_az", call)
 
@@ -783,6 +1232,7 @@ def test_stop_wakes_submit_backoff_without_another_attempt(executor, monkeypatch
 
     assert not proceed
     assert result.unconfirmed is UnconfirmedCompletion.STOPPED_OBSERVING
+    assert _CONFIRM in result.error
     assert call.call_count == 2
 
 

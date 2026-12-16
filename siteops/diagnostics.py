@@ -172,13 +172,17 @@ _definitions = [
 ]
 _PROVIDERS = (
     ("subscription-not-visible", "The target subscription is not visible to the current Azure account.",
-     "Check the subscriptions visible to the current account and use an identity with access to the target subscription."),
+     "Check the subscriptions visible to the current account and use an identity with access to the target "
+     "subscription. For unknown work, confirm the provider state before another deployment."),
     ("authorization-failed", "The current identity is not authorized for the requested operation.",
      "Check the identity and its access at the required Azure scope. For unknown work, confirm the provider state before another deployment."),
     ("template-invalid", "The deployment template or its parameters were rejected.",
-     "Correct the template or required parameter inputs, then review a new plan. Inspect the full provider detail locally or in the Azure activity log."),
+     "Correct the template or required parameter inputs, then review a new plan. Inspect the full provider "
+     "detail locally or in the Azure activity log. For unknown work, confirm the provider state before another "
+     "deployment."),
     ("tool-unavailable", "A required local tool is unavailable.",
-     "Install or repair the tools required by the selected steps, then plan again."),
+     "Install or repair the tools required by the selected steps, then plan again. For unknown work, confirm "
+     "the provider state before another deployment."),
     ("timeout", "The local execution or observation deadline was reached.",
      "Confirm the provider state before another deployment. A local deadline does not establish whether cloud work completed."),
     ("other", "The operation failed or its completion could not be established.",

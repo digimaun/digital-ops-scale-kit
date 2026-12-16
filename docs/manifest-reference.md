@@ -483,7 +483,7 @@ Behavior notes:
 
 - The deploying identity reads the tag, so it needs read access on the resource. No extra service is provisioned.
 - The wait checks the condition once before sleeping, so a condition that is already satisfied returns on the first poll.
-- A permanent error (authorization failure, resource not found, malformed `resourceId`) fails the step fast rather than polling for the full timeout. Transient errors (throttling, 5xx, network) keep polling.
+- A permanent error (authorization failure, resource not found, a `resourceId` that Azure rejects) fails the step fast rather than polling for the full timeout. Other errors, such as throttling, 5xx, a lost connection or an Azure CLI that could not start, keep polling, and `SITEOPS_WAIT_MAX_CONSECUTIVE_ERRORS` failed polls in a row (10 by default) end the wait as unknown, unless its timeout passes first. A poll starts only while time is left before the timeout, and is capped to that time.
 - A timeout or failure message reports the last observed tag value and the last underlying error.
 - These authoring errors fail when the manifest loads: a `failurePattern` that
   also matches `expectedValue`, and a `pollIntervalSeconds` longer than

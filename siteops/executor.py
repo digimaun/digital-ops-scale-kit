@@ -24,24 +24,28 @@ import time
 from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, TextIO
 
 from siteops import azure_cli_errors, process_supervision
-from siteops.azure_cli_errors import (
-    SERVER_ERROR_CODES,
-    SERVER_ERROR_REASONS,
-    THROTTLING_CODES,
-    THROTTLING_REASONS,
-    Command,
+from siteops.arm_failures import (
+    CallEndCause,
+    CallEnded,
+    Evidence,
+    FailureClass,
+    LocalDiagnostic,
+    ServerResponse,
+    deployment_absent,
+    failure_class,
+    public_failure,
 )
+from siteops.azure_cli_errors import Command
 from siteops.diagnostics import (
     ARC_PROXY_EXIT_UNCONFIRMED,
     ARC_PROXY_STOP_FORCED,
-    CHECK_REFUSED,
     CLEANUP_INCOMPLETE,
     OTHER_FAILURE,
     ProviderFailure,
@@ -228,47 +232,6 @@ DEPLOYMENT_OBSERVATION_GRACE_SECONDS = 600
 _DEPLOYMENT_TERMINAL_SUCCESS = frozenset({"Succeeded"})
 _DEPLOYMENT_TERMINAL_FAILURE = frozenset({"Failed", "Canceled"})
 
-# Classification patterns for `az` failures during a wait poll. Order matters.
-# Codes are matched before prose, because "was not found" appears in messages of
-# every class: an authorization failure reports a principal that could not be
-# found, and a 5xx can carry it as incidental detail. A permanent error fails the
-# wait immediately, a transient one keeps polling.
-_WAIT_NOT_FOUND_CODE_PATTERN = re.compile(
-    # `NotFound` is bounded so it does not match the tail of a more specific
-    # code. `SubscriptionNotFound` is a permanent configuration error, not a
-    # missing resource, and an unbounded match classified it as the latter.
-    r"ResourceNotFound|status code:\s*404|\(?\bNotFound\b\)?",
-    re.IGNORECASE,
-)
-_WAIT_NOT_FOUND_PHRASE_PATTERN = re.compile(
-    r"was not found|could not be found",
-    re.IGNORECASE,
-)
-_WAIT_PERMANENT_ERROR_PATTERN = re.compile(
-    r"AuthorizationFailed|does not have authorization|\bForbidden\b|status code:\s*403|"
-    r"az login|not logged in|AADSTS|SubscriptionNotFound|InvalidResourceId|"
-    r"is not a valid resource id|InvalidAuthenticationToken|ExpiredAuthenticationToken|"
-    r"InvalidTemplate",
-    re.IGNORECASE,
-)
-# ARM's codes and reason phrases for throttling, a temporary server fault or a 408, the same ones a
-# resource read reports.
-_TRANSIENT_CODES = frozenset(map(azure_cli_errors.folded, (*THROTTLING_CODES, *SERVER_ERROR_CODES, "RequestTimeout")))
-_TRANSIENT_REASONS = frozenset(
-    map(azure_cli_errors.folded, (*THROTTLING_REASONS, *SERVER_ERROR_REASONS, "Request Timeout")),
-)
-# A status line, a timeout or a lost connection in a failure that is not a response from the server. These
-# fallbacks stay as they were until the executor reads every failure in its command's forms.
-_WAIT_TRANSIENT_TEXT_PATTERN = re.compile(
-    # `timeout` is bounded as a whole word. Azure parameter names embed it
-    # freely (`idleTimeoutInMinutes`, `sessionTimeoutSeconds`), and an unbounded
-    # match would read a deterministic validation error naming one as transient
-    # and retry a submit that can never succeed.
-    r"timed out|\btimeouts?\b|status code:\s*429|status code:\s*5\d\d|"
-    r"connection (?:reset|aborted|refused)|temporarily unavailable|Gateway Time-?out",
-    re.IGNORECASE,
-)
-
 
 class WaitState(Enum):
     """Outcome of a single wait-condition observation."""
@@ -282,8 +245,18 @@ class WaitState(Enum):
 class ToolCallResult:
     success: bool
     stdout: str = ""
+    # Private detail. No rule reads it: a failed ARM call's `evidence` decides.
     stderr: str = ""
     diagnostic: ProviderFailure | None = None
+    evidence: Evidence | None = None
+
+
+@dataclass(frozen=True)
+class _FailedSubmissions:
+    """Every submission of a deployment failed with an error that can pass, and the last one reported this."""
+
+    error: str
+    failure: ProviderFailure | None
 
 
 @dataclass(frozen=True)
@@ -301,40 +274,13 @@ class ProxySession:
     error: str | None = None
 
 
-def _cli_failure(stdout: str, stderr: str) -> ProviderFailure:
-    if len(stderr) > 8192:
-        return OTHER_FAILURE
-    text = stderr
-    try:
-        envelope = json.loads(text)
-    except (ValueError, RecursionError):
-        if text.lstrip().startswith(("{", "[")):
-            return OTHER_FAILURE
-    else:
-        return arm_failure([envelope["error"]]) if type(envelope) is dict and "error" in envelope else OTHER_FAILURE
-    # An ARM code outranks Azure CLI prose, which a refusal's own message may quote.
-    code = _CLI_ERROR_CODE.match(text)
-    if code and (refusal := arm_failure([{"code": code["code"]}])) == CHECK_REFUSED:
-        return refusal
-    if _is_subscription_not_visible(text):
-        return ProviderFailure("subscription-not-visible")
-    if _is_missing_parameter_prompt(stdout[:8192], text):
-        return ProviderFailure("template-invalid")
-    match = re.match(r"(?:ERROR:\s*)?\(?((?:AuthorizationFailed|InvalidTemplate))\)?(?:\s*[: -]|$)", text)
-    if match:
-        return ProviderFailure("authorization-failed" if match[1] == "AuthorizationFailed" else "template-invalid")
-    return OTHER_FAILURE
-
-
-# Azure CLI prints an ARM error response as `ERROR: (Code) Message`.
-_CLI_ERROR_CODE = re.compile(r"(?:ERROR:\s*)?\((?P<code>[A-Za-z][A-Za-z0-9.]{0,63})\)")
-
-
 def _provisioning_state(stdout: str) -> str | None:
     """Return the provisioning state in a deployment `show` response, or None."""
     try:
         document = json.loads(stdout)
-    except json.JSONDecodeError:
+    # Malformed JSON and an integer longer than Python converts are both ValueErrors, and deep
+    # nesting is a RecursionError.
+    except (ValueError, RecursionError):
         return None
     properties = document.get("properties") if isinstance(document, dict) else None
     state = properties.get("provisioningState") if isinstance(properties, dict) else None
@@ -347,69 +293,112 @@ def _observation_reason(call: ToolCallResult | None) -> str:
         return "its deadline passed first"
     if call.success:
         return "Azure returned no provisioning state"
-    code = _CLI_ERROR_CODE.match(call.stderr or "")
-    if code:
-        return f"Azure reported {code['code']}"
+    if isinstance(call.evidence, ServerResponse) and call.evidence.code is not None:
+        return f"Azure reported {call.evidence.code}"
     lines = (call.stderr or "").strip().splitlines()
     return f"Azure CLI reported: {lines[0][:200]}" if lines else "Azure CLI reported no detail"
+
+
+def _ended(stderr: str, evidence: Evidence) -> ToolCallResult:
+    """A call that Site Ops ended, or that Azure CLI never ran, with its private detail and evidence."""
+    return ToolCallResult(False, stderr=stderr, diagnostic=public_failure(evidence), evidence=evidence)
 
 
 def _provider_error_text(detail: str, failure: ProviderFailure = OTHER_FAILURE) -> str:
     return provider_document(failure)["summary"] if is_redaction_enabled() else detail
 
 
-# Azure CLI refuses locally when `--subscription` names a subscription the
-# account signed in to Azure CLI cannot see, including an account with tenant
-# access only. ARM reports the same condition as `SubscriptionNotFound`. In
-# both cases the request is rejected before any deployment starts.
-_SUBSCRIPTION_NOT_VISIBLE_PATTERN = re.compile(
-    r"Subscription '[^'\r\n]*' not found|tenant-level account only|SubscriptionNotFound",
-    re.IGNORECASE,
-)
-
-
-def _is_subscription_not_visible(stderr: str) -> bool:
-    return bool(_SUBSCRIPTION_NOT_VISIBLE_PATTERN.search(stderr or ""))
-
-
-# Azure CLI asks for any template parameter without a value before it sends the
-# deployment. Stdin is empty, so the question fails at once: "Missing input
-# parameters" where stdin is not a terminal, or, on Windows, where the null
-# device counts as one, the question on stdout followed by an end of input
-# error.
-_AZ_MISSING_PARAMETERS_PATTERN = re.compile(r"Missing input parameters", re.IGNORECASE)
-_AZ_PARAMETER_PROMPT_PATTERN = re.compile(r"Please provide \S+ value for '[^'\r\n]+'")
-_AZ_END_OF_INPUT_PATTERN = re.compile(r"EOF when reading a line")
-
-
-def _is_missing_parameter_prompt(stdout: str, stderr: str) -> bool:
-    return bool(
-        _AZ_MISSING_PARAMETERS_PATTERN.search(stderr or "")
-        or (
-            _AZ_END_OF_INPUT_PATTERN.search(stderr or "")
-            and _AZ_PARAMETER_PROMPT_PATTERN.search(stdout or "")
-        )
-    )
-
-
-def _missing_parameter_message(stdout: str, stderr: str) -> str:
+def _missing_parameter_message(stdout: str, stderr: str, *, resubmitted: bool = False) -> str:
     """Explain a deployment that failed because template parameters have no value."""
     parts = [
+        "Template parameters have no value. Add values for them to the step's "
+        "parameter files or the Site's parameters."
+        if resubmitted else
         "Template parameters have no value, so the deployment was rejected "
         "before any resource changed. Add values for them to the step's "
         "parameter files or the Site's parameters, then retry."
     ]
-    asked = [match.group(0) for match in _AZ_PARAMETER_PROMPT_PATTERN.finditer(stdout or "")]
-    if asked:
-        parts.append(f"Azure CLI asked: {asked[0]}")
-    reported = (stderr or "").strip()
-    if reported:
-        parts.append(f"Azure CLI reported: {reported}")
+    if detail := azure_cli_errors.missing_parameter_detail(stdout or "", stderr or ""):
+        parts.append(detail)
     return " ".join(parts)
 
 
-def _subscription_not_visible_message(stderr: str, *, submission: bool) -> str:
-    """Explain a subscription that Azure CLI's account cannot see."""
+# What an operator checks before deploying again after an outcome Site Ops could not confirm.
+_CONFIRM_DEPLOYMENT = "Check the deployment by name and its operations in Azure before you deploy again."
+
+
+def _unconfirmed_deployment(
+    step_name: str,
+    site_name: str,
+    deployment_name: str,
+    unconfirmed: "UnconfirmedCompletion",
+    cause: str,
+    reported: str = "",
+    *,
+    failure: ProviderFailure | None = None,
+) -> "DeploymentResult":
+    """A deployment whose outcome Site Ops could not confirm.
+
+    Every such result is built here, so each message gives its cause, then asks the operator to check
+    the deployment in Azure before deploying again, then gives what the last call reported.
+    """
+    return DeploymentResult(
+        False, step_name, site_name, deployment_name,
+        error=" ".join(part for part in (cause, _CONFIRM_DEPLOYMENT, reported) if part),
+        unconfirmed=unconfirmed,
+        failure=failure,
+    )
+
+
+def _code_of(evidence: Evidence | None) -> str | None:
+    return evidence.code if isinstance(evidence, ServerResponse) else None
+
+
+def _refusal_message(evidence: Evidence | None, stderr: str) -> str:
+    """Lead a definite failure's private detail with Azure's code, which a long traceback can bury."""
+    code = _code_of(evidence)
+    return stderr if code is None else f"Azure reported {code}. {stderr}"
+
+
+def _invalid_endpoint_message(stderr: str) -> str:
+    """Explain Azure CLI's refusal to send a request to a Resource Manager endpoint without HTTPS."""
+    return (
+        "Azure CLI refused to send the request, because the active cloud's Resource Manager endpoint does "
+        "not use HTTPS. Run `az cloud show` and check `endpoints.resourceManager`. Then run `az cloud set "
+        "--name <cloud>` to select a cloud whose endpoint uses HTTPS, or `az cloud update "
+        f"--endpoint-resource-manager <address>` to correct it. Azure CLI reported: {stderr.strip()}"
+    )
+
+
+def _resubmission_cause(deployment_name: str) -> str:
+    """Why a definite answer to a submission sent again leaves the deployment unconfirmed."""
+    return (
+        f"Deployment '{deployment_name}' may have reached Azure. An earlier submission failed with an "
+        "error that can pass, and Azure then reported the deployment missing, which shows only that it "
+        "was not visible then."
+    )
+
+
+def _unclassified_cause(deployment_name: str, evidence: Evidence | None) -> str:
+    """Why a submission whose failure shows neither a refusal nor an error that can pass is unconfirmed."""
+    if evidence == CallEnded(CallEndCause.OUTPUT_LIMIT):
+        return (
+            f"Deployment '{deployment_name}' may have reached Azure: Site Ops stopped Azure CLI during "
+            "its submission, before Azure CLI reported whether Azure accepted it."
+        )
+    if evidence == CallEnded(CallEndCause.SUPERVISION):
+        return (
+            f"Site Ops could not supervise Azure CLI through the submission of deployment "
+            f"'{deployment_name}', so it reports the outcome as unknown."
+        )
+    return (
+        f"Deployment '{deployment_name}' may have reached Azure: its submission failed, and Site Ops "
+        "could not confirm that Azure refused it."
+    )
+
+
+def _subscription_not_visible_message(stderr: str, *, submission: bool, code: str | None = None) -> str:
+    """Explain a subscription that Azure CLI's account cannot see, with Azure's code when Azure answered."""
     parts = ["The target subscription is not visible to the account signed in to Azure CLI."]
     if submission:
         parts.append("No deployment was started.")
@@ -417,49 +406,12 @@ def _subscription_not_visible_message(stderr: str, *, submission: bool) -> str:
         "Run `az account list` to see the subscriptions this account can use, "
         "or run `az login` with an account that can access the subscription."
     )
+    if code is not None:
+        parts.append(f"Azure reported {code}.")
     reported = (stderr or "").strip()
     if reported:
         parts.append(f"Azure CLI reported: {reported}")
     return " ".join(parts)
-
-
-def _is_transient_az_error(stderr: str, *, command: Command) -> bool:
-    """Whether `command`'s failure shows throttling, a temporary server fault or a lost connection.
-
-    When the first error record is a response from the server, as `azure_cli_errors.parse` reads it,
-    only its ARM code or reason phrase decides. A provider's message, a response body or inner details
-    then never count, so they never send a deployment again. Otherwise the text fallbacks decide.
-    """
-    reported = azure_cli_errors.parse(stderr, command=command)
-    if isinstance(reported, azure_cli_errors.ServerResponse):
-        return (
-            reported.code is not None and azure_cli_errors.folded(reported.code) in _TRANSIENT_CODES
-            or reported.reason is not None and azure_cli_errors.folded(reported.reason) in _TRANSIENT_REASONS
-        )
-    return bool(_WAIT_TRANSIENT_TEXT_PATTERN.search(stderr))
-
-
-def _classify_az_error(stderr: str, *, command: Command) -> str:
-    """Classify the stderr of `command`'s failure, for a submission, a deployment's poll or a wait step.
-
-    Returns one of `resource_not_found`, `permanent`, `transient`, or `unknown`.
-    Codes are tested before the not-found prose, which appears in messages of
-    every class. A subscription the account cannot see is permanent, since
-    Azure CLI rejects it before sending anything. `_is_transient_az_error`
-    decides `transient`.
-    """
-    text = stderr or ""
-    if _is_subscription_not_visible(text):
-        return "permanent"
-    if _WAIT_NOT_FOUND_CODE_PATTERN.search(text):
-        return "resource_not_found"
-    if _WAIT_PERMANENT_ERROR_PATTERN.search(text):
-        return "permanent"
-    if _is_transient_az_error(text, command=command):
-        return "transient"
-    if _WAIT_NOT_FOUND_PHRASE_PATTERN.search(text):
-        return "resource_not_found"
-    return "unknown"
 
 
 def _format_arm_error(error_node: Any) -> str:
@@ -1208,7 +1160,7 @@ def _run_local_az(
 def _json_field(stdout: str | None, name: str) -> str | None:
     try:
         document = json.loads(stdout or "")
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
     value = document.get(name) if isinstance(document, dict) else None
     return value.strip() if isinstance(value, str) and value.strip() else None
@@ -1439,10 +1391,12 @@ class AzCliExecutor:
             timeout: Command timeout in seconds (default: 60 minutes)
 
         Returns:
-            Private command output and typed failure evidence.
+            Private command output. When Site Ops ends the call itself, or Azure CLI cannot
+            start, typed evidence and the public category too. `_arm_call` reads the evidence
+            of Azure CLI's own failures, since that needs the command that wrote them.
         """
         if not self.az_path:
-            return ToolCallResult(False, stderr=_AZURE_CLI_NOT_FOUND, diagnostic=ProviderFailure("tool-unavailable"))
+            return _ended(_AZURE_CLI_NOT_FOUND, LocalDiagnostic("TOOL_MISSING"))
 
         cmd = [self.az_path] + args
         # Rendered from the vector rather than scrubbed after joining, so a
@@ -1469,18 +1423,45 @@ class AzCliExecutor:
             result = process_supervision.run_text(
                 cmd, timeout=timeout, env=azure_cli_environment(), tool="Azure CLI",
             )
-            stdout, stderr = result.stdout or "", result.stderr or ""
-            return ToolCallResult(result.returncode == 0, stdout, stderr,
-                                  None if result.returncode == 0 else _cli_failure(stdout, stderr))
+            return ToolCallResult(result.returncode == 0, result.stdout or "", result.stderr or "")
         except subprocess.TimeoutExpired:
-            return ToolCallResult(False, stderr=ENGINE_TIMEOUT_SENTINEL.format(timeout=timeout),
-                                  diagnostic=ProviderFailure("timeout"))
-        except (process_supervision.OutputLimitError, process_supervision.ProcessSupervisionError) as e:
-            # Azure CLI may have sent its request, so the outcome is unknown.
-            return ToolCallResult(False, stderr=str(e), diagnostic=OTHER_FAILURE)
+            return _ended(ENGINE_TIMEOUT_SENTINEL.format(timeout=timeout), CallEnded(CallEndCause.TIMEOUT))
+        # Azure CLI may have sent its request before either, so the outcome is unknown.
+        except process_supervision.OutputLimitError as e:
+            return _ended(str(e), CallEnded(CallEndCause.OUTPUT_LIMIT))
+        except process_supervision.ProcessSupervisionError as e:
+            return _ended(str(e), CallEnded(CallEndCause.SUPERVISION))
         except OSError as e:
-            return ToolCallResult(False, stderr=f"Failed to execute az command: {e}",
-                                  diagnostic=ProviderFailure("tool-unavailable"))
+            # Only preparing or starting the process raises it, so Azure CLI did not run.
+            return _ended(f"Failed to execute az command: {e}", LocalDiagnostic("TOOL_NOT_STARTED"))
+
+    def _arm_call(
+        self,
+        args: list[str],
+        *,
+        command: Command,
+        timeout: int = DEFAULT_AZ_TIMEOUT_SECONDS,
+        site_name: str = "",
+    ) -> ToolCallResult:
+        """Run an Azure CLI command that calls ARM, and read a failure's evidence once.
+
+        `_run_az` is looked up at each call, so a replacement set on the instance takes effect.
+        A result that already holds evidence keeps it. Otherwise Azure CLI's stderr is read in
+        the forms of `command`. The public category comes from the same evidence, unless the
+        result already names one.
+        """
+        call = self._run_az(args, timeout=timeout, site_name=site_name)
+        if call.success:
+            return call
+        evidence = call.evidence
+        if evidence is None:
+            if call.stderr == ENGINE_TIMEOUT_SENTINEL.format(timeout=timeout):
+                evidence = CallEnded(CallEndCause.TIMEOUT)
+            elif command is Command.DEPLOYMENT:
+                evidence = azure_cli_errors.deployment_evidence(call.stdout or "", call.stderr or "")
+            else:
+                evidence = azure_cli_errors.parse(call.stderr or "", command=command)
+        return replace(call, evidence=evidence, diagnostic=call.diagnostic or public_failure(evidence))
 
     def _run_kubectl(
         self,
@@ -2010,7 +1991,7 @@ class AzCliExecutor:
 
             if self.dry_run:
                 # Log the intended submit. Never submit or poll in dry-run.
-                self._run_az(submit_args, site_name=site_name)
+                self._arm_call(submit_args, command=Command.DEPLOYMENT, site_name=site_name)
                 return DeploymentResult(
                     success=True,
                     step_name=step_name,
@@ -2039,6 +2020,7 @@ class AzCliExecutor:
                 show_args, ops_args, deployment_name, step_name, site_name, stop_requested,
                 deadline=deadline,
                 observed=early_result if isinstance(early_result, ToolCallResult) else None,
+                submissions=early_result if isinstance(early_result, _FailedSubmissions) else None,
             )
         finally:
             # Clean up the per-deploy params file. ARM has the parameters inline in the
@@ -2058,7 +2040,7 @@ class AzCliExecutor:
         *,
         show_args: list[str] | None = None,
         deadline: float | None = None,
-    ) -> tuple[bool, DeploymentResult | ToolCallResult | None]:
+    ) -> tuple[bool, DeploymentResult | ToolCallResult | _FailedSubmissions | None]:
         """Submit the deployment with `--no-wait`, retrying only once Azure confirms it absent.
 
         A `--no-wait` submit makes a synchronous ARM PUT and returns once the request is
@@ -2068,7 +2050,8 @@ class AzCliExecutor:
         through the not-found grace reports it missing. Any other observation leaves the
         outcome unknown, and it is reported as unknown without another submission. A
         submit timeout, or a transient failure on the last attempt, falls through to
-        polling, where the same grace decides.
+        polling, where the same grace decides. A definite failure of a submission sent
+        again is reported as unknown, since the earlier one may have reached Azure.
 
         Args:
             submit_args: Full `az deployment ... create ... --no-wait` arguments.
@@ -2082,25 +2065,24 @@ class AzCliExecutor:
 
         Returns:
             A tuple `(proceed_to_poll, early_result)`. When `proceed_to_poll` is True,
-            the caller polls, and `early_result` is None or the `show` that found the
-            deployment, which polling processes before it calls again. When False,
+            the caller polls, and `early_result` is None, the `show` that found the
+            deployment, which polling processes before it calls again, or the last
+            report when every submission failed with an error that can pass. When False,
             `early_result` is a terminal DeploymentResult for a fail-fast submit error.
         """
         last_error = ""
         last_failure = None
         for attempt in range(1, DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES + 1):
             if _stopping(stop_requested):
+                if attempt > 1:
+                    return False, _unconfirmed_deployment(
+                        step_name, site_name, deployment_name, UnconfirmedCompletion.STOPPED_OBSERVING,
+                        "Stopped locally. An earlier submission may still be running.", failure=last_failure,
+                    )
                 return False, DeploymentResult(
                     False, step_name, site_name, deployment_name,
-                    error=(
-                        "Stopped before deployment submission."
-                        if attempt == 1
-                        else "Stopped locally. An earlier submission may still be running."
-                    ),
-                    unconfirmed=(
-                        UnconfirmedCompletion.STOPPED_OBSERVING if attempt > 1 else None
-                    ),
-                    stopped_before_start=attempt == 1,
+                    error="Stopped before deployment submission.",
+                    stopped_before_start=True,
                     failure=last_failure,
                 )
             timeout = DEFAULT_DEPLOYMENT_SUBMIT_TIMEOUT_SECONDS
@@ -2109,55 +2091,61 @@ class AzCliExecutor:
                 if remaining < 1:
                     # A not-found read shows only that the deployment was not visible
                     # then, so an earlier attempt that may have reached ARM stays unknown.
+                    if attempt > 1:
+                        return False, _unconfirmed_deployment(
+                            step_name, site_name, deployment_name, UnconfirmedCompletion.DEADLINE_EXCEEDED,
+                            f"Deployment '{deployment_name}' may have reached Azure, and it was not "
+                            f"submitted again because its {DEFAULT_AZ_TIMEOUT_SECONDS // 60}m deadline "
+                            "passed. Azure last reported DeploymentNotFound, which shows only that it was "
+                            "not visible then.",
+                            f"The submission reported: {last_error}",
+                            failure=ProviderFailure("timeout"),
+                        )
                     return False, DeploymentResult(
                         False, step_name, site_name, deployment_name,
                         error=(
                             f"Deployment '{deployment_name}' was not submitted because its "
                             f"{DEFAULT_AZ_TIMEOUT_SECONDS // 60}m deadline passed."
-                            if attempt == 1 else
-                            f"Deployment '{deployment_name}' may have reached Azure, and it was not "
-                            f"submitted again because its {DEFAULT_AZ_TIMEOUT_SECONDS // 60}m deadline "
-                            "passed. Azure last reported DeploymentNotFound, which shows only that it was "
-                            "not visible then. Inspect it in Azure before you deploy again. The "
-                            f"submission reported: {last_error}"
                         ),
-                        unconfirmed=UnconfirmedCompletion.DEADLINE_EXCEEDED if attempt > 1 else None,
                         failure=ProviderFailure("timeout"),
                     )
                 timeout = min(timeout, int(remaining))
-            call = self._run_az(submit_args, timeout=timeout, site_name=site_name)
+            call = self._arm_call(submit_args, command=Command.DEPLOYMENT, timeout=timeout, site_name=site_name)
             ok, stdout, stderr = call.success, call.stdout, call.stderr
             if ok:
                 return True, None
-            last_failure = call.diagnostic or _cli_failure(stdout, stderr)
-            # A template's own refusal is a definite answer from ARM. Its code
-            # outranks Azure CLI prose that its message may quote.
-            refused = last_failure == CHECK_REFUSED
-            if not refused and _is_missing_parameter_prompt(stdout, stderr):
-                # Azure CLI names missing parameters before Azure Resource Manager
-                # validates the template, so no resource changed and this is definite.
+            last_failure = call.diagnostic
+            if call.evidence == LocalDiagnostic("PARAMETERS_MISSING"):
+                # Template parameters have no value, which Azure Resource Manager refuses
+                # before the deployment starts, so no resource changed and this is definite,
+                # unless an earlier submission may have reached Azure.
+                detail = _missing_parameter_message(stdout, stderr, resubmitted=attempt > 1)
+                if attempt > 1:
+                    return False, _unconfirmed_deployment(
+                        step_name, site_name, deployment_name, UnconfirmedCompletion.SUBMIT_UNCLASSIFIED,
+                        _resubmission_cause(deployment_name), f"The submission sent again reported: {detail}",
+                        failure=last_failure,
+                    )
                 return False, DeploymentResult(
                     success=False,
                     step_name=step_name,
                     site_name=site_name,
                     deployment_name=deployment_name,
-                    error=_missing_parameter_message(stdout, stderr),
-                    failure=ProviderFailure("template-invalid"),
+                    error=detail,
+                    failure=last_failure,
                 )
             last_error = stderr
-            category = "permanent" if refused else _classify_az_error(stderr, command=Command.DEPLOYMENT)
+            category = failure_class(call.evidence)
             # Stopping must preserve a definitive response already received.
-            if _stopping(stop_requested) and category not in {
-                "permanent", "resource_not_found",
-            }:
-                return False, DeploymentResult(
-                    False, step_name, site_name, deployment_name,
-                    error="Stopped observing submission. Azure was not cancelled.",
-                    unconfirmed=UnconfirmedCompletion.STOPPED_OBSERVING,
+            if _stopping(stop_requested) and not category.definite:
+                return False, _unconfirmed_deployment(
+                    step_name, site_name, deployment_name, UnconfirmedCompletion.STOPPED_OBSERVING,
+                    "Stopped observing the submission, which may have reached Azure. Site Ops did not "
+                    "cancel the deployment.",
                     failure=last_failure,
                 )
 
-            if stderr == ENGINE_TIMEOUT_SENTINEL.format(timeout=timeout):
+            if call.evidence == CallEnded(CallEndCause.TIMEOUT):
                 # The engine's own timeout, not an ARM error. The PUT may have
                 # reached ARM, so poll and let the not-found grace decide.
                 logger.warning(
@@ -2171,11 +2159,11 @@ class AzCliExecutor:
                 )
                 return True, None
 
-            if category == "transient":
+            if category is FailureClass.TRANSIENT:
                 if attempt == DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES:
-                    # The PUT may still have reached ARM. Poll and let the
-                    # not-found grace decide.
-                    return True, None
+                    # The PUT may still have reached ARM. Poll and let the not-found grace
+                    # decide, and report the last submission's failure if it never appears.
+                    return True, _FailedSubmissions(last_error, last_failure)
                 if show_args is None:
                     presence, observed = "unknown", None
                 else:
@@ -2188,38 +2176,48 @@ class AzCliExecutor:
                     continue
                 if presence == "present":
                     return True, observed
-                stopped = presence == "stopped"
-                return False, DeploymentResult(
-                    False, step_name, site_name, deployment_name,
-                    error=(
-                        "Stopped locally. An earlier submission may still be running."
-                        if stopped else
-                        f"Deployment '{deployment_name}' may have reached Azure, and Azure could not "
-                        f"confirm whether it exists: {_observation_reason(observed)}. Inspect it in "
-                        f"Azure before you deploy again. The submission reported: {last_error}"
-                    ),
-                    unconfirmed=(
-                        UnconfirmedCompletion.STOPPED_OBSERVING
-                        if stopped else UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
-                    ),
+                if presence == "stopped":
+                    return False, _unconfirmed_deployment(
+                        step_name, site_name, deployment_name, UnconfirmedCompletion.STOPPED_OBSERVING,
+                        "Stopped locally. An earlier submission may still be running.", failure=last_failure,
+                    )
+                return False, _unconfirmed_deployment(
+                    step_name, site_name, deployment_name, UnconfirmedCompletion.SUBMIT_UNCLASSIFIED,
+                    f"Deployment '{deployment_name}' may have reached Azure, and Azure could not confirm "
+                    f"whether it exists: {_observation_reason(observed)}.",
+                    f"The submission reported: {last_error}",
                     failure=last_failure,
                 )
 
-            # Unclassified transport/tool errors cannot prove the PUT was rejected.
+            # A definite answer fails the submission. Anything else cannot prove the PUT was
+            # rejected, and neither can a definite answer once an earlier submission may have
+            # reached Azure.
+            if not category.definite:
+                return False, _unconfirmed_deployment(
+                    step_name, site_name, deployment_name, UnconfirmedCompletion.SUBMIT_UNCLASSIFIED,
+                    _unclassified_cause(deployment_name, call.evidence), f"The submission reported: {last_error}",
+                    failure=last_failure,
+                )
+            if category is FailureClass.SUBSCRIPTION:
+                error = _subscription_not_visible_message(
+                    last_error, submission=attempt == 1, code=_code_of(call.evidence),
+                )
+            elif call.evidence == LocalDiagnostic("INVALID_ENDPOINT"):
+                error = _invalid_endpoint_message(last_error)
+            else:
+                error = _refusal_message(call.evidence, last_error)
+            if attempt > 1:
+                return False, _unconfirmed_deployment(
+                    step_name, site_name, deployment_name, UnconfirmedCompletion.SUBMIT_UNCLASSIFIED,
+                    _resubmission_cause(deployment_name), f"The submission sent again reported: {error}",
+                    failure=last_failure,
+                )
             return False, DeploymentResult(
                 success=False,
                 step_name=step_name,
                 site_name=site_name,
                 deployment_name=deployment_name,
-                error=(
-                    _subscription_not_visible_message(last_error, submission=True)
-                    if not refused and _is_subscription_not_visible(last_error)
-                    else last_error
-                ),
-                unconfirmed=(
-                    UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
-                    if category == "unknown" else None
-                ),
+                error=error,
                 failure=last_failure,
             )
 
@@ -2251,8 +2249,9 @@ class AzCliExecutor:
             remaining = deadline - started
             if remaining < 1:
                 return "unknown", None
-            call = self._run_az(
+            call = self._arm_call(
                 show_args,
+                command=Command.SDK,
                 timeout=min(DEFAULT_WAIT_POLL_AZ_TIMEOUT_SECONDS, int(remaining)),
                 site_name=site_name,
             )
@@ -2262,8 +2261,7 @@ class AzCliExecutor:
                 return "stopped", None
             # Only the deployment's own not-found code shows that it is missing. A
             # missing resource group, a bare 404 or matching prose does not.
-            code = None if call.success else _CLI_ERROR_CODE.match(call.stderr)
-            if code is None or code["code"] != "DeploymentNotFound":
+            if call.success or not deployment_absent(call.evidence):
                 return "unknown", call
             if started >= boundary:
                 return "absent", None
@@ -2287,6 +2285,7 @@ class AzCliExecutor:
         *,
         deadline: float | None = None,
         observed: ToolCallResult | None = None,
+        submissions: _FailedSubmissions | None = None,
     ) -> DeploymentResult:
         """Poll a submitted deployment to a terminal state with short `show` calls.
 
@@ -2307,6 +2306,8 @@ class AzCliExecutor:
             deadline: Monotonic time shared with submission retries. Each `show` is
                 capped to the time left. Defaults to the poll budget from now.
             observed: A `show` already made, processed before any other call.
+            submissions: The last report when every submission failed with an error that
+                can pass, which a deployment that never appears is reported with.
 
         Returns:
             DeploymentResult. On success, `outputs` carries `properties.outputs`.
@@ -2322,19 +2323,12 @@ class AzCliExecutor:
         poll_count = 0
 
         def deadline_exceeded() -> DeploymentResult:
-            return DeploymentResult(
-                success=False,
-                step_name=step_name,
-                site_name=site_name,
-                deployment_name=deployment_name,
-                unconfirmed=UnconfirmedCompletion.DEADLINE_EXCEEDED,
+            return _unconfirmed_deployment(
+                step_name, site_name, deployment_name, UnconfirmedCompletion.DEADLINE_EXCEEDED,
+                f"Deployment '{deployment_name}' did not reach a terminal state within "
+                f"{DEFAULT_AZ_TIMEOUT_SECONDS // 60}m (last observed state: {last_state or 'none'}). "
+                "Site Ops did not cancel it, and it may still be in progress.",
                 failure=ProviderFailure("timeout"),
-                error=(
-                    f"Deployment '{deployment_name}' did not reach a terminal state within "
-                    f"{DEFAULT_AZ_TIMEOUT_SECONDS // 60}m (last observed state: "
-                    f"{last_state or 'none'}). ARM was not canceled and may still be in "
-                    f"progress."
-                ),
             )
 
         while True:
@@ -2342,17 +2336,18 @@ class AzCliExecutor:
                 call, observed = observed, None
             else:
                 if _stopping(stop_requested):
-                    return DeploymentResult(
-                        False, step_name, site_name, deployment_name,
-                        error="Stopped local observation. Azure was not cancelled.",
-                        unconfirmed=UnconfirmedCompletion.STOPPED_OBSERVING,
+                    return _unconfirmed_deployment(
+                        step_name, site_name, deployment_name, UnconfirmedCompletion.STOPPED_OBSERVING,
+                        "Stopped local observation. Site Ops did not cancel the deployment, which may "
+                        "still be running.",
                         failure=last_failure,
                     )
                 remaining = deadline - time.monotonic()
                 if remaining < 1:
                     return deadline_exceeded()
-                call = self._run_az(
+                call = self._arm_call(
                     show_args,
+                    command=Command.SDK,
                     timeout=min(DEFAULT_WAIT_POLL_AZ_TIMEOUT_SECONDS, int(remaining)),
                     site_name=site_name,
                 )
@@ -2364,7 +2359,7 @@ class AzCliExecutor:
             if ok and stdout:
                 try:
                     parsed = json.loads(stdout)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     parsed = None
                 if isinstance(parsed, dict):
                     deployment_obj = parsed
@@ -2425,40 +2420,41 @@ class AzCliExecutor:
                     stderr or "deployment show returned no parseable provisioningState"
                 )
                 if not ok:
-                    last_failure = call.diagnostic or _cli_failure(stdout, stderr)
-                category = _classify_az_error(stderr, command=Command.SDK) if stderr else "unknown"
+                    last_failure = call.diagnostic
+                category = FailureClass.UNKNOWN if ok else failure_class(call.evidence)
                 now = time.monotonic()
 
-                if category == "resource_not_found" and not ever_visible:
+                if category is FailureClass.NOT_FOUND and not ever_visible:
                     if now - start > DEPLOYMENT_NOTFOUND_GRACE_SECONDS:
-                        return DeploymentResult(
-                            success=False,
-                            step_name=step_name,
-                            site_name=site_name,
-                            deployment_name=deployment_name,
-                            unconfirmed=UnconfirmedCompletion.NEVER_VISIBLE,
-                            error=(
+                        if submissions is None:
+                            return _unconfirmed_deployment(
+                                step_name, site_name, deployment_name, UnconfirmedCompletion.NEVER_VISIBLE,
                                 f"Deployment '{deployment_name}' never became visible within "
-                                f"{DEPLOYMENT_NOTFOUND_GRACE_SECONDS}s of submit. Verify the "
-                                f"create and show target the same subscription and resource "
-                                f"group. Last error: {last_obs_error}"
-                            ),
+                                f"{DEPLOYMENT_NOTFOUND_GRACE_SECONDS}s of submit, which shows only that "
+                                "Azure did not show it then.",
+                                "Also check that the step's subscription and resource group are the ones "
+                                f"you expect. Last error: {last_obs_error}",
+                            )
+                        return _unconfirmed_deployment(
+                            step_name, site_name, deployment_name, UnconfirmedCompletion.NEVER_VISIBLE,
+                            f"Deployment '{deployment_name}' may have reached Azure. Each of its "
+                            f"{DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES} submissions failed with an error "
+                            "that can pass, such as throttling or a server error, and it never became "
+                            f"visible within {DEPLOYMENT_NOTFOUND_GRACE_SECONDS}s of the last one, which "
+                            "shows only that Azure did not show it then.",
+                            f"The last read: {_observation_reason(call)}. The last submission reported: "
+                            f"{submissions.error}",
+                            failure=submissions.failure,
                         )
                     # Still within the registration window. Keep polling.
                 elif now - last_clean_obs > DEPLOYMENT_OBSERVATION_GRACE_SECONDS:
-                    return DeploymentResult(
-                        success=False,
-                        step_name=step_name,
-                        site_name=site_name,
-                        deployment_name=deployment_name,
-                        unconfirmed=UnconfirmedCompletion.OBSERVATION_LOST,
+                    return _unconfirmed_deployment(
+                        step_name, site_name, deployment_name, UnconfirmedCompletion.OBSERVATION_LOST,
+                        f"Lost the ability to observe deployment '{deployment_name}' for over "
+                        f"{DEPLOYMENT_OBSERVATION_GRACE_SECONDS}s (last observed state: "
+                        f"{last_state or 'none'}). Site Ops did not cancel it, and it may still be running.",
+                        f"Last error: {last_obs_error}",
                         failure=last_failure,
-                        error=(
-                            f"Lost the ability to observe deployment '{deployment_name}' for "
-                            f"over {DEPLOYMENT_OBSERVATION_GRACE_SECONDS}s (last observed state: "
-                            f"{last_state or 'none'}). ARM was not canceled and may still be "
-                            f"running. Last error: {last_obs_error}"
-                        ),
                     )
 
             remaining = deadline - time.monotonic()
@@ -2522,12 +2518,12 @@ class AzCliExecutor:
             if remaining < 1:
                 return None, None
             timeout = min(timeout, int(remaining))
-        call = self._run_az(ops_args, timeout=timeout, site_name=site_name)
+        call = self._arm_call(ops_args, command=Command.SDK, timeout=timeout, site_name=site_name)
         if not call.success or not call.stdout:
             return None, None
         try:
             operations = json.loads(call.stdout)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return None, None
         if not isinstance(operations, list):
             return None, None
@@ -2850,7 +2846,9 @@ class AzCliExecutor:
         with nullcontext():
             yield
 
-    def _evaluate_condition(self, condition: Any, subscription: str) -> ConditionObservation:
+    def _evaluate_condition(
+        self, condition: Any, subscription: str, timeout: int = DEFAULT_WAIT_POLL_AZ_TIMEOUT_SECONDS,
+    ) -> ConditionObservation:
         """Take one observation of a wait condition.
 
         Returns a typed state, observed value, private error and failure evidence.
@@ -2863,11 +2861,13 @@ class AzCliExecutor:
         validate time, so this guard is defensive.
         """
         if condition.type == "arm-tag":
-            return self._evaluate_arm_tag(condition, subscription)
+            return self._evaluate_arm_tag(condition, subscription, timeout)
         raise ValueError(f"Unsupported wait condition type: {condition.type}")
 
-    def _evaluate_arm_tag(self, condition: Any, subscription: str) -> ConditionObservation:
-        """Take one observation of an arm-tag condition via `az resource show`."""
+    def _evaluate_arm_tag(
+        self, condition: Any, subscription: str, timeout: int = DEFAULT_WAIT_POLL_AZ_TIMEOUT_SECONDS,
+    ) -> ConditionObservation:
+        """Take one observation of an arm-tag condition via `az resource show`, within `timeout` seconds."""
         args = [
             "resource",
             "show",
@@ -2883,13 +2883,13 @@ class AzCliExecutor:
             # mutates global state and races across concurrent site threads.
             args.extend(["--subscription", subscription])
 
-        call = self._run_az(args, timeout=DEFAULT_WAIT_POLL_AZ_TIMEOUT_SECONDS)
+        call = self._arm_call(args, command=Command.SDK, timeout=timeout)
         success, stdout, stderr = call.success, call.stdout, call.stderr
 
         if success:
             try:
                 tags = json.loads(stdout) if stdout.strip() else {}
-            except json.JSONDecodeError as e:
+            except (ValueError, RecursionError) as e:
                 # A malformed tags payload is unexpected. Treat as a transient
                 # hiccup and keep polling, but surface it for the diagnostic.
                 return ConditionObservation(WaitState.PENDING, error=f"could not parse tags JSON: {e}")
@@ -2916,26 +2916,31 @@ class AzCliExecutor:
             # Tag absent or some intermediate value. Not ready yet.
             return ConditionObservation(WaitState.PENDING, observed)
 
-        # The `az` call failed. Classify so permanent errors fail fast instead
-        # of polling for the full timeout.
-        classification = _classify_az_error(stderr, command=Command.SDK)
+        # The call failed. A missing resource or subscription, or a refusal, fails the wait fast
+        # instead of polling for the full timeout. A request the provider never sent is definite for a
+        # submission, but the next poll can start, so it is retried like the rest.
+        classification = failure_class(call.evidence)
         message = stderr.strip()
-        if classification == "resource_not_found":
+        if classification is FailureClass.NOT_FOUND:
             return ConditionObservation(WaitState.FAILED, None, (
                 f"resource not found: {condition.resource_id}. For arm-tag the resource is "
                 f"expected to exist before the wait. Check the resourceId (subscription, resource "
                 f"group, name). az error: {message}"
             ), call.diagnostic)
-        if classification == "permanent":
-            if _is_subscription_not_visible(stderr):
-                return ConditionObservation(WaitState.FAILED, None, _subscription_not_visible_message(
-                    stderr, submission=False
-                ), call.diagnostic or ProviderFailure("subscription-not-visible"))
-            return ConditionObservation(WaitState.FAILED, None, f"permanent error polling tags: {message}",
-                                        call.diagnostic or _cli_failure(stdout, stderr))
-        # transient or unknown: keep polling, surface for the diagnostic.
+        if classification is FailureClass.SUBSCRIPTION:
+            return ConditionObservation(WaitState.FAILED, None, _subscription_not_visible_message(
+                stderr, submission=False, code=_code_of(call.evidence),
+            ), call.diagnostic)
+        if classification is FailureClass.PERMANENT:
+            return ConditionObservation(WaitState.FAILED, None, (
+                _invalid_endpoint_message(stderr)
+                if call.evidence == LocalDiagnostic("INVALID_ENDPOINT") else
+                f"permanent error polling tags: {message}"
+            ), call.diagnostic)
+        # Transient, unknown or never sent: keep polling, and surface it for the diagnostic and the
+        # consecutive error limit.
         return ConditionObservation(WaitState.PENDING, None, message or "transient error polling tags",
-                                    call.diagnostic or _cli_failure(stdout, stderr))
+                                    call.diagnostic)
 
     def wait_for_condition(
         self,
@@ -2951,8 +2956,9 @@ class AzCliExecutor:
         """Poll `condition` until satisfied, failed, or the timeout elapses.
 
         Evaluates before sleeping (an already-satisfied condition returns on the
-        first poll), uses a monotonic deadline, and clamps the final sleep so the
-        wait does not overshoot the timeout. A permanent error or a failure-glob
+        first poll), uses a monotonic deadline, starts a poll only with at least a
+        second left, caps each poll to the time left, and clamps the final sleep so
+        the wait does not overshoot the timeout. A permanent error or a failure-glob
         match aborts fast. A run of consecutive polling errors trips a circuit
         breaker so a broken `az`/network does not burn the full timeout.
 
@@ -2996,6 +3002,22 @@ class AzCliExecutor:
         poll_count = 0
         consecutive_errors = 0
 
+        def timed_out() -> WaitResult:
+            return WaitResult(
+                success=False,
+                step_name=step_name,
+                site_name=site_name,
+                error=_wait_failure_message(
+                    condition,
+                    reason=f"timed out after {timeout_minutes}m",
+                    last_value=last_value,
+                    last_error=last_error,
+                    poll_count=poll_count,
+                    elapsed_seconds=time.monotonic() - start,
+                ),
+                failure=ProviderFailure("timeout"),
+            )
+
         with self._condition_session(condition):
             while True:
                 if _stopping(stop_requested):
@@ -3005,8 +3027,14 @@ class AzCliExecutor:
                         unconfirmed=UnconfirmedCompletion.STOPPED_OBSERVING,
                         failure=last_failure,
                     )
+                # Each poll, including the process start it begins with, fits in the time left.
+                remaining = deadline - time.monotonic()
+                if remaining < 1:
+                    return timed_out()
                 poll_count += 1
-                observation = self._evaluate_condition(condition, subscription)
+                observation = self._evaluate_condition(
+                    condition, subscription, min(DEFAULT_WAIT_POLL_AZ_TIMEOUT_SECONDS, int(remaining)),
+                )
                 state, observed, error = observation.state, observation.observed, observation.error
                 if observed is not None:
                     last_value = observed
@@ -3064,18 +3092,5 @@ class AzCliExecutor:
 
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return WaitResult(
-                        success=False,
-                        step_name=step_name,
-                        site_name=site_name,
-                        error=_wait_failure_message(
-                            condition,
-                            reason=f"timed out after {timeout_minutes}m",
-                            last_value=last_value,
-                            last_error=last_error,
-                            poll_count=poll_count,
-                            elapsed_seconds=time.monotonic() - start,
-                        ),
-                        failure=ProviderFailure("timeout"),
-                    )
+                    return timed_out()
                 _wait_or_stop(min(poll_interval_seconds, remaining), stop_requested)

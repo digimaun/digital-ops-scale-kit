@@ -381,10 +381,23 @@ These need action only in uncommon cases.
   Site Ops now checks Azure before it submits a deployment again. After a
   submission fails with a transient error, it looks for the deployment by
   name, and submits again only when Azure keeps reporting it missing for two
-  minutes. A submission that times out is followed by name and not submitted
-  again. When Azure cannot confirm the deployment, Site Ops reports the
-  outcome as unknown. Inspect the deployment in Azure before you deploy
-  again.
+  minutes. An error is transient only when Azure's code or reason phrase names
+  throttling, a server error or a request timeout, or when Azure CLI reports
+  that a connection failed, and never by the words of Azure's message. A
+  submission that times out is followed by name and not submitted
+  again. A submission sent again that Azure or Azure CLI refuses also
+  reports unknown, since the earlier one may exist. A submission error that
+  Site Ops cannot read, such as an HTML page or validation's
+  `<Code> - <message>` line, now reports unknown. v1.0.0b7 reported such an
+  error as failed when it named a code or phrase that b7 matched anywhere in
+  the text, such as `InvalidTemplate` or `AuthorizationFailed`. An arm-tag
+  wait whose read fails with words that only mention a refusal keeps polling,
+  and reports unknown after `SITEOPS_WAIT_MAX_CONSECUTIVE_ERRORS` failed polls
+  in a row, unless its timeout passes first. When each submission fails with
+  an error that can pass and the deployment never becomes visible, Site Ops
+  reports the last read and the last submission's error. When Azure cannot
+  confirm the deployment, Site Ops reports the outcome as unknown. Check the
+  deployment by name and its operations in Azure before you deploy again.
 - Runs that start in the same second are now unlikely to share an Azure
   deployment name: each name ends with eight characters of the run's ID after
   its UTC start time, such as
@@ -1081,7 +1094,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to` or `Workspace pin not found` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `failed with an error that can pass`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to` or `Workspace pin not found` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

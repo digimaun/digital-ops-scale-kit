@@ -252,7 +252,7 @@ operation:
       "azureCode": "SubscriptionNotFound",
       "count": 1,
       "summary": "The target subscription is not visible to the current Azure account.",
-      "guidance": "Check the subscriptions visible to the current account and use an identity with access to the target subscription.",
+      "guidance": "Check the subscriptions visible to the current account and use an identity with access to the target subscription. For unknown work, confirm the provider state before another deployment.",
       "documentation": "https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/diagnostics.md#providersubscription-not-visible"
     },
     {

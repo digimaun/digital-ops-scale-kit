@@ -10,10 +10,17 @@ Azure reports the deployment missing. The executor runs only commands with an Az
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
-from siteops.azure_cli_errors import Command
+from siteops.azure_cli_errors import (
+    Command,
+    LocalDiagnostic,
+    Opaque,
+    ServerResponse,
+    TransportFailure,
+)
 
 REST, SDK, DEPLOYMENT, LOCAL = Command.REST, Command.SDK, Command.DEPLOYMENT, Command.LOCAL
 
@@ -31,6 +38,38 @@ def sdk_form(code, message="Synthetic message."):
 
 def json_body(code, message):
     return json.dumps({"error": {"code": code, "message": message}})
+
+
+def _recorded_evidence(expected):
+    kind = expected["type"]
+    if kind == "ServerResponse":
+        return ServerResponse(expected["code"], expected["reason"])
+    if kind == "LocalDiagnostic":
+        return LocalDiagnostic(expected["category"])
+    return {"TransportFailure": TransportFailure, "Opaque": Opaque}[kind]()
+
+
+# What Azure CLI wrote to stderr for a failed `az deployment group create` or `az deployment sub create`, with
+# the evidence `parse` reads and, where Azure CLI's own missing parameter lines change it, the evidence a
+# submission reads.
+#
+# Provenance: each Azure CLI build ran from its own install, with the packages it pins, against a loopback
+# stand in for Azure Resource Manager that answered each case with a scripted status and body, so no request
+# reached Azure. The builds are releases 2.70.0 to 2.94.1, the main branch at bf879ffa0b, and
+# `2.70.0+azure-mgmt-resource-23.3.0`, which is 2.70.0 with the resource client that 2.73.0 ships. A source
+# names the build, then the command and case. The expected evidence comes from the case, not from the parser:
+# its ARM code, the root code of the raw body read with plain `json`, or the status alone. Paths, ports,
+# connection addresses and IDs are replaced. Identical stderr is one row that names every source that wrote
+# it. Row ids are stable labels, so a row merged into another leaves a gap. The recording harness is not part
+# of this repository, so a new row is recorded the same way and appended with the next id.
+_CORPUS = Path(__file__).parent / "fixtures" / "azure_cli_deployment_stderr.json"
+RECORDED_DEPLOYMENT = [
+    pytest.param(
+        row["stderr"], _recorded_evidence(row["expected"]), _recorded_evidence(row.get("deployment", row["expected"])),
+        id=f"{row['id']} {row['sources'][0]}",
+    )
+    for row in json.loads(_CORPUS.read_text(encoding="utf-8"))
+]
 
 
 # azure-core refuses to send a token to an `http` endpoint before any request.
@@ -158,10 +197,9 @@ ROWS = [
          "connect-timed-out"),
     _row(b"ERROR: HTTPSConnection(host='management.azure.com', port=443): Failed to establish a new connection: "
          b"[Errno 111] Connection refused\n", SDK, "FAILED", True, "connection-refused-linux"),
-    # Windows's refusal stays unknown, as it was before Site Ops read Azure CLI's forms.
     _row(b"ERROR: HTTPSConnection(host='management.azure.com', port=443): Failed to establish a new connection: "
          b"[WinError 10061] No connection could be made because the target machine actively refused it\n", SDK,
-         "FAILED", False, "connection-refused-windows"),
+         "FAILED", True, "connection-refused-windows"),
     _row(b"ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))\n", REST, "FAILED",
          None, "connection-reset-from-az-rest"),
     # Azure CLI 2.94.1's own messages, and its refusal of an `http` endpoint, which counts only as the whole
@@ -396,11 +434,13 @@ ROWS = [
     _row("ERROR: status code: 503 ServiceUnavailable", SDK, "SERVER_ERROR", True, "status-503"),
     _row("ERROR: status code: 403 Forbidden", SDK, "FORBIDDEN", False, "status-403"),
     _row("ERROR: status code: 503 ServiceUnavailable", REST, "FAILED", None, "status-from-az-rest"),
-    # The executor's own whole-text checks still come first, for any command.
-    _row("ERROR: (Throttled) Check SubscriptionNotFound, ResourceNotFound and InvalidTemplate.", DEPLOYMENT,
-         "THROTTLED", False, "subscription-words-in-a-throttled-message"),
-    _row("ERROR: (Throttled) Check ResourceNotFound and InvalidTemplate.", DEPLOYMENT, "THROTTLED", False,
-         "not-found-words-in-a-throttled-message"),
-    _row("ERROR: (Throttled) Check InvalidTemplate.", DEPLOYMENT, "THROTTLED", False,
+    # A failure's class comes from its own code, never from the codes its message quotes.
+    _row("ERROR: (Throttled) Check SubscriptionNotFound, ResourceNotFound and InvalidTemplate.", SDK,
+         "THROTTLED", True, "subscription-words-in-a-throttled-message"),
+    _row('ERROR: {"error": {"code": "Throttled", "message": "Check ResourceNotFound and InvalidTemplate."}}',
+         DEPLOYMENT, "THROTTLED", True, "not-found-words-in-a-throttled-message"),
+    _row('ERROR: {"code": "Throttled", "message": "Check InvalidTemplate."}', DEPLOYMENT, "THROTTLED", True,
          "permanent-words-in-a-throttled-message"),
+    # `az deployment ... create` prints the server's body where an Azure SDK client frames a response.
+    _row("ERROR: (Throttled) Check InvalidTemplate.", DEPLOYMENT, "FAILED", False, "frame-from-deployment"),
 ]

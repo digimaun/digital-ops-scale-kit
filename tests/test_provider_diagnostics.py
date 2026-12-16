@@ -12,7 +12,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from siteops import diagnostics
+from siteops import azure_cli_errors, diagnostics
+from siteops.arm_failures import public_failure
+from siteops.azure_cli_errors import Command
 from siteops.executor import AzCliExecutor, ToolCallResult, UnconfirmedCompletion
 from siteops.planning import OperationIdentity, OperationKind, PlanProjection, TargetKind
 from siteops.reporting import render_plain_run, serialize_run_json
@@ -103,17 +105,21 @@ def test_tool_exception_evidence_is_typed(tmp_workspace, tool, error, category):
 
 
 @pytest.mark.parametrize("text,category", [
-    ("Subscription 'FactoryBlue' not found", "subscription-not-visible"),
-    ("AuthorizationFailed: customerA has no authorization", "authorization-failed"),
-    ("InvalidTemplate: idleTimeoutInMinutes is invalid", "template-invalid"),
-    ("Missing input parameters: customerA", "template-invalid"),
+    ("ERROR: Subscription 'FactoryBlue' not found. Check the spelling and casing and try again.",
+     "subscription-not-visible"),
+    ('ERROR: {"code": "AuthorizationFailed", "message": "customerA has no authorization"}', "authorization-failed"),
+    ('ERROR: {"code": "InvalidTemplate", "message": "idleTimeoutInMinutes is invalid"}', "template-invalid"),
+    ("ERROR: Missing input parameters: customerA", "template-invalid"),
     ("resource customerA mentions AuthorizationFailedPlant", "other"),
+    # A long error keeps its category: the bound lies inside the parser, beyond any real error object.
+    pytest.param('ERROR: {"code": "SubscriptionNotFound", "message": "' + "x" * 9000 + '"}',
+                 "subscription-not-visible", id="long-error-object"),
 ])
 def test_cli_category_never_synthesizes_an_azure_code(tmp_workspace, text, category):
     executor = AzCliExecutor(tmp_workspace)
     executor._az_path = "private-az"
     with patch("siteops.process_supervision.run_text", return_value=subprocess.CompletedProcess([], 1, "", text)):
-        result = executor._run_az(["deployment", "group", "create"])
+        result = executor._arm_call(["deployment", "group", "create"], command=Command.DEPLOYMENT)
     assert result.diagnostic.category == category
     assert result.diagnostic.azure_code is None
 
@@ -123,13 +129,13 @@ def test_cli_category_never_synthesizes_an_azure_code(tmp_workspace, text, categ
     '{"code":"SubscriptionNotFound","resourceName":"AuthorizationFailed"}',
     '["SubscriptionNotFound"]', '"SubscriptionNotFound"',
     '{"error":{"code":"SubscriptionNotFound"}',
-    '{"error":{"code":"SubscriptionNotFound","message":"' + "x" * 8192 + '"}}',
+    '{"error":{"code":"SubscriptionNotFound","message":"' + "x" * 65536 + '"}}',
 ], ids=["message", "wrong-envelope", "array", "scalar", "malformed-json", "bounded-out"])
 def test_cli_structured_or_bounded_out_errors_never_fall_back_to_text(tmp_workspace, text):
     executor = AzCliExecutor(tmp_workspace)
     executor._az_path = "private-az"
     with patch("siteops.process_supervision.run_text", return_value=subprocess.CompletedProcess([], 1, "", text)):
-        result = executor._run_az(["deployment", "group", "create"])
+        result = executor._arm_call(["deployment", "group", "create"], command=Command.DEPLOYMENT)
     assert result.diagnostic == diagnostics.OTHER_FAILURE
 
 
@@ -452,11 +458,13 @@ def test_structured_cli_evidence_survives_wait_rejection(tmp_workspace, code, ca
 
     executor = AzCliExecutor(tmp_workspace)
     executor._az_path = "private-az"
-    error = json.dumps({"error": {"code": code, "message": "FactoryBlue", "target": "customerA"}})
+    # What `az resource show` prints for a response Azure refused, as its Azure SDK client frames it.
+    error = f"ERROR: ({code}) FactoryBlue\nCode: {code}\nMessage: FactoryBlue\n"
     with patch("siteops.process_supervision.run_text", return_value=subprocess.CompletedProcess([], 1, "", error)):
         result = executor.wait_for_condition(_condition(), 1, 1, "subscription", "step", "site")
     assert not result.success and result.unconfirmed is None
-    assert result.failure == diagnostics.ProviderFailure(category, code)
+    # A category from stderr never carries an Azure code. Only a structured error node can.
+    assert result.failure == diagnostics.ProviderFailure(category)
 
 
 @pytest.mark.parametrize("code,category", [
@@ -717,21 +725,32 @@ def test_only_template_evaluation_codes_report_a_check_refusal(template_fail_cod
         assert document["category"] == "check-refused" and "azureCode" not in document
 
 
-@pytest.mark.parametrize("stderr,category", [
-    ("ERROR: (TemplateFailed) The template output 'status' is not valid.\nCode: TemplateFailed", "check-refused"),
-    ("(TemplateFailed) The template output 'status' is not valid.", "check-refused"),
-    ("ERROR: (InvalidTemplate) Deployment template validation failed.", "template-invalid"),
-    ("ERROR: (OtherFailure) TemplateFailed", "other"),
-    ("ERROR: The deployment TemplateFailed.", "other"),
-    ("ERROR: TemplateFailed: the template refused.", "other"),
-    ("ERROR: Deployment failed. (TemplateFailed) The template refused.", "other"),
-    ("ERROR: (TemplateFailed) Missing input parameters for this Site.", "check-refused"),
-    ("ERROR: (TemplateFailed) Subscription 'test' not found for this Site.", "check-refused"),
-])
-def test_azure_cli_reports_a_check_refusal_by_its_leading_code(template_fail_code, stderr, category):
-    from siteops.executor import _cli_failure
+_REFUSED_OBJECT = 'ERROR: {"code": "TemplateFailed", "message": "The template output \'status\' is not valid."}'
 
-    assert _cli_failure("", stderr).category == category
+
+@pytest.mark.parametrize("command,stderr,category", [
+    (Command.SDK, "ERROR: (TemplateFailed) The template output 'status' is not valid.\nCode: TemplateFailed",
+     "check-refused"),
+    (Command.SDK, "(TemplateFailed) The template output 'status' is not valid.", "check-refused"),
+    (Command.SDK, "ERROR: (InvalidTemplate) Deployment template validation failed.", "template-invalid"),
+    (Command.SDK, "ERROR: (OtherFailure) TemplateFailed", "other"),
+    (Command.SDK, "ERROR: The deployment TemplateFailed.", "other"),
+    (Command.SDK, "ERROR: TemplateFailed: the template refused.", "other"),
+    (Command.SDK, "ERROR: Deployment failed. (TemplateFailed) The template refused.", "other"),
+    (Command.SDK, "ERROR: (TemplateFailed) Missing input parameters for this Site.", "check-refused"),
+    (Command.SDK, "ERROR: (TemplateFailed) Subscription 'test' not found for this Site.", "check-refused"),
+    # `az deployment ... create` prints validation's error object or the PUT's raw body, never an SDK frame.
+    (Command.DEPLOYMENT, _REFUSED_OBJECT, "check-refused"),
+    pytest.param(Command.DEPLOYMENT, _REFUSED_OBJECT + "\n\nInner Errors: \n" + '{"code": "Detail", "message": "x"}' * 300,
+                 "check-refused", id="long-inner-errors"),
+    (Command.DEPLOYMENT, 'ERROR: {"error": {"code": "TemplateFailed", "message": "refused"}}', "check-refused"),
+    (Command.DEPLOYMENT, "ERROR: (TemplateFailed) The template output 'status' is not valid.", "other"),
+    (Command.DEPLOYMENT, 'ERROR: {"code": "OtherFailure", "message": "TemplateFailed"}', "other"),
+])
+def test_azure_cli_reports_a_check_refusal_by_its_leading_code(template_fail_code, command, stderr, category):
+    evidence = (azure_cli_errors.deployment_evidence("", stderr) if command is Command.DEPLOYMENT
+                else azure_cli_errors.parse(stderr, command=command))
+    assert public_failure(evidence).category == category
 
 
 @pytest.mark.parametrize("recorded", [True, False])
@@ -739,7 +758,7 @@ def test_a_check_refusal_at_submission_is_definite(tmp_workspace, monkeypatch, r
     if recorded:
         monkeypatch.setattr(diagnostics, "TEMPLATE_EVALUATION_CODES", frozenset({"TemplateFailed"}))
     executor = AzCliExecutor(tmp_workspace)
-    stderr = "ERROR: (TemplateFailed) The template variable 'refusal' is not valid."
+    stderr = 'ERROR: {"code": "TemplateFailed", "message": "The template variable \'refusal\' is not valid."}\n'
     monkeypatch.setattr(executor, "_run_az", lambda *args, **kwargs: ToolCallResult(False, "", stderr))
     proceed, result = executor._submit_deployment([], "deployment", "step", "site")
     assert not proceed and not result.success
@@ -756,13 +775,13 @@ def test_a_check_refusal_at_submission_is_definite(tmp_workspace, monkeypatch, r
 ])
 def test_a_check_refusal_code_outranks_azure_cli_prose_at_submission(tmp_workspace, template_fail_code, message):
     executor = AzCliExecutor(tmp_workspace)
-    stderr = f"ERROR: (TemplateFailed) {message}"
+    stderr = "ERROR: " + json.dumps({"code": "TemplateFailed", "message": message})
     stdout = "Please provide string value for 'region' (? for help): "
     response = ToolCallResult(False, stdout, stderr)
     with patch.object(executor, "_run_az", return_value=response):
         proceed, result = executor._submit_deployment([], "deployment", "step", "site")
     assert not proceed and result.unconfirmed is None
-    assert result.failure == diagnostics.CHECK_REFUSED and result.error == stderr
+    assert result.failure == diagnostics.CHECK_REFUSED and result.error == f"Azure reported TemplateFailed. {stderr}"
 
 
 @pytest.mark.parametrize("path", ["root", "operations", "stop"])

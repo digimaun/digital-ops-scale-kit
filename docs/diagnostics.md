@@ -492,8 +492,9 @@ value, or unset it to use the default.
 
 The target subscription is not visible to the current Azure account.
 Check the subscriptions visible to the current account and use an identity with
-access to the target subscription. `SubscriptionNotFound` is published only
-when it comes from a supported structured Azure error.
+access to the target subscription. For unknown work, confirm the provider state
+before another deployment. `SubscriptionNotFound` is published only when it
+comes from a supported structured Azure error.
 
 ## provider.authorization-failed
 
@@ -506,13 +507,33 @@ The admitted structured Azure code is `AuthorizationFailed`.
 
 The deployment template or its parameters were rejected.
 Correct the template or required parameter inputs, then review a new plan.
-Inspect the full provider detail locally or in the Azure activity log.
+Inspect the full provider detail locally or in the Azure activity log. For
+unknown work, confirm the provider state before another deployment.
 The admitted structured Azure code is `InvalidTemplate`.
 
 ## provider.tool-unavailable
 
 A required local tool is unavailable. Install or repair the tools required by
-the selected steps, then plan again.
+the selected steps, then plan again. For unknown work, confirm the provider
+state before another deployment.
+
+When the operating system does not start Azure CLI, local output reads
+`Failed to execute az command:` and the system's reason, such as
+`[Errno 24] Too many open files`. When a native executable that Site Ops found
+was removed, as an upgrade can do, the reason is `[WinError 2] The system cannot
+find the file specified` on Windows or `[Errno 2] No such file or directory`
+on Linux and macOS. A deployment's first submission then fails, since that
+request was not sent. An arm-tag wait counts it as a polling error and keeps
+polling, since the cause can clear. The wait reports unknown after
+`SITEOPS_WAIT_MAX_CONSECUTIVE_ERRORS` such errors in a row, or fails when its
+timeout passes first.
+
+On Windows, Azure CLI installs `az.cmd`, which Site Ops runs through the
+system's `cmd.exe`. When that file was removed, `cmd.exe` itself starts and
+reports the missing file in its own words, such as `The system cannot find the
+path specified.`, which Site Ops does not read. A submission then reports
+unknown with `provider.other`, so check the deployment in Azure before you
+deploy again, and an arm-tag wait counts a polling error as above.
 
 ## provider.timeout
 
@@ -547,22 +568,21 @@ smaller limits and its own code, a template compilation fails, and an Arc
 proxy's output has no byte limit.
 
 A deployment step also reports this category with one of these messages when
-Site Ops cannot supervise its Azure CLI call to the end:
+Site Ops cannot supervise its Azure CLI call to the end. It reports the
+deployment as unknown for each of them, so check the deployment by name and
+its operations in Azure before you deploy again:
 
 - `Site Ops could not confirm that Azure CLI and every process it started
   stopped.` On Linux and macOS the message ends `every process in its process
   group stopped.` Site Ops stopped the call but could not confirm that its
-  processes exited. Treat the step's Azure work as unknown and confirm it in
-  Azure before another deployment. End any process from the call that is still
-  running.
+  processes exited. End any process from the call that is still running.
 - `Site Ops could not supervise Azure CLI, so it did not let it run.` The
   operating system did not let Site Ops place the call in a process tree it
-  supervises, so the call never ran and nothing reached Azure. Retry the
-  command.
+  supervises, so that call never ran. An earlier submission of the same
+  deployment may still have reached Azure.
 - `Site Ops could not read the output of Azure CLI.` Site Ops stopped the call
   because it could not read its output, for example when the system could not
-  start another thread. Azure CLI may already have sent its request, so confirm
-  the deployment state in Azure before you retry.
+  start another thread. Azure CLI may already have sent its request.
 - `Site Ops cannot supervise Azure CLI while SIGCHLD is ignored or has a
   handler, because either can discard its exit status. Set SIGCHLD to its
   default action first.` On Linux and macOS, Site Ops runs Azure CLI only while

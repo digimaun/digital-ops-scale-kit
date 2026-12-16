@@ -207,8 +207,8 @@ def test_a_qualified_fragment_leaves_the_next_fragment_whole():
     ]
 
 
-# The searchable text of each refusal that the AIO content checks raise before they write.
-PREFLIGHT_REFUSALS = (
+# The searchable text of each refusal that the AIO check steps and the steps that read or write through an ID raise.
+CHECK_STEP_REFUSALS = (
     "Arc cluster '...' reports", "The AIO extension '...' reports", "supports AIO 1.2 and later",
     "Microsoft's supported upgrade list for AIO release", "Switching between preview and GA",
     "does not support a downgrade", "is outside the Site's subscription and resource group",
@@ -216,27 +216,27 @@ PREFLIGHT_REFUSALS = (
 )
 
 
-def test_the_troubleshooting_guide_explains_each_preflight_refusal():
+def test_the_troubleshooting_guide_explains_each_check_step_refusal():
     """The plugin's error reference promises that the troubleshooting guide explains each message, so the guide
     has an entry for each refusal, and each entry links to the guide that owns it."""
     guide = (DOCS / "troubleshooting.md").read_text(encoding="utf-8").replace("\r\n", "\n")
-    section = guide.split("\n## Preflight check refusals\n", 1)[1].split("\n## ", 1)[0]
+    section = guide.split("\n## Check step refusals\n", 1)[1].split("\n## ", 1)[0]
     entries = re.findall(r"^### ([^\n]+)\n(.*?)(?=^### |\Z)", section, re.MULTILINE | re.DOTALL)
-    for refusal in PREFLIGHT_REFUSALS:
+    for refusal in CHECK_STEP_REFUSALS:
         (body,) = [body for heading, body in entries if refusal in heading]
         assert re.search(r"\]\((?:migrating\.md|secret-sync\.md|\.\./workspaces/)[^)]*#", body), refusal
 
 
-def _preflight_entry(heading: str) -> str:
+def _check_step_entry(heading: str) -> str:
     guide = (DOCS / "troubleshooting.md").read_text(encoding="utf-8").replace("\r\n", "\n")
-    section = guide.split("\n## Preflight check refusals\n", 1)[1].split("\n## ", 1)[0]
+    section = guide.split("\n## Check step refusals\n", 1)[1].split("\n## ", 1)[0]
     return " ".join(section.split(f"\n### {heading}\n", 1)[1].split("\n### ", 1)[0].split())
 
 
 def test_a_missing_extension_state_is_unknown_in_the_troubleshooting_guide():
     """A snapshot without a provisioning state shows only that the extension reported none, so the guide asks
     for an inspection before a retry and does not claim that no change runs."""
-    entry = _preflight_entry("\"The AIO extension '...' reports\"")
+    entry = _check_step_entry("\"The AIO extension '...' reports\"")
     assert ("With no provisioning state, the extension's state is unknown, so inspect it in Azure before you run "
             "`aio-upgrade` again.") in entry
     assert "runs no change" not in entry
@@ -245,18 +245,18 @@ def test_a_missing_extension_state_is_unknown_in_the_troubleshooting_guide():
 def test_each_upgrade_path_refusal_has_its_own_action():
     """The path check names an intermediate release, finds no listed path, or refuses a change that needs a
     reinstall. Each needs another action, so the guide does not send every reader to an intermediate release."""
-    path = _preflight_entry("\"supports AIO 1.2 and later\" or \"Microsoft's supported upgrade list for AIO release\"")
+    path = _check_step_entry("\"supports AIO 1.2 and later\" or \"Microsoft's supported upgrade list for AIO release\"")
     assert ("`Upgrade to AIO release <release> first`: run `aio-upgrade` to that AIO release first, then to the "
             "target that you chose.") in path
     assert ("`Choose a path at https://aka.ms/aio-versions`: no AIO release in this content upgrades the installed "
             "version.") in path
     assert "Otherwise upgrade to the AIO release that the message names first" not in path
-    reinstall = _preflight_entry('"Switching between preview and GA" or "does not support a downgrade"')
+    reinstall = _check_step_entry('"Switching between preview and GA" or "does not support a downgrade"')
     assert "uninstall Azure IoT Operations, then install the version with `aio-install`" in reinstall
 
 
 def test_a_malformed_cluster_id_leads_to_the_custom_location_that_names_it():
-    entry = _preflight_entry('"does not have the form" or "is not a Key Vault resource ID"')
+    entry = _check_step_entry('"does not have the form" or "is not a Key Vault resource ID"')
     assert ("inspect the instance in Azure for a malformed custom location ID, and its custom location for a "
             "malformed Arc cluster ID") in entry
     assert "comes from Azure" not in entry
@@ -266,7 +266,7 @@ def test_a_malformed_cluster_id_leads_to_the_custom_location_that_names_it():
 def test_the_categories_of_a_check_refusal_lead_to_the_troubleshooting_entries(code):
     index = (DOCS / "diagnostics.md").read_text(encoding="utf-8").replace("\r\n", "\n")
     section = index.split(f"\n## {code}\n", 1)[1].split("\n## ", 1)[0]
-    assert "(troubleshooting.md#preflight-check-refusals)" in section, code
+    assert "(troubleshooting.md#check-step-refusals)" in section, code
 
 
 @pytest.mark.parametrize(("code", "source"), [
@@ -283,9 +283,9 @@ def test_a_check_refusal_note_leads_to_the_error_in_azure(code, source):
     assert "in a local run" not in section, code
 
 
-def test_the_preflight_section_reads_the_refusal_in_azure_and_retries_only_where_safe():
+def test_the_check_step_section_reads_the_refusal_in_azure_and_retries_only_where_safe():
     guide = (DOCS / "troubleshooting.md").read_text(encoding="utf-8").replace("\r\n", "\n")
-    intro = " ".join(guide.split("\n## Preflight check refusals\n", 1)[1].split("\n### ", 1)[0].split())
+    intro = " ".join(guide.split("\n## Check step refusals\n", 1)[1].split("\n### ", 1)[0].split())
     # The category and the operation's status are separate facts.
     assert "The category records how Azure reported the error. The operation's status records whether" in intro
     assert "read it in Azure: in the failed deployment's error" in intro

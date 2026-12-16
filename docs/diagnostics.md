@@ -509,11 +509,10 @@ Correct the template or required parameter inputs, then review a new plan.
 Inspect the full provider detail locally or in the Azure activity log.
 The admitted structured Azure code is `InvalidTemplate`.
 
-A content check that stops a Site before it writes, such as the Arc cluster
-readiness check, can report this category when Azure rejects the deployment
-as it validates it. The message names the reason. With output redaction on,
+A check step that stops a Site, such as the Arc cluster readiness check, can
+report this category when Azure rejects the deployment as it validates it. The message names the reason. With output redaction on,
 read it in the Azure activity log, and see
-[preflight check refusals](troubleshooting.md#preflight-check-refusals).
+[check step refusals](troubleshooting.md#check-step-refusals).
 
 ## provider.tool-unavailable
 
@@ -535,19 +534,19 @@ its message names the reason. The category does not say whether the
 deployment failed or its result is unknown. The operation's status does.
 With output redaction on, as in pipelines, read the message in the failed
 deployment's error in Azure, and see
-[preflight check refusals](troubleshooting.md#preflight-check-refusals).
+[check step refusals](troubleshooting.md#check-step-refusals).
 
 ## provider.other
 
 The operation failed or its completion could not be established.
 Inspect the detailed error locally or in the Azure activity log. Confirm
 unknown work before another deployment. Unrecognized or conflicting causes
-use this category without an Azure code, including `QuotaExceeded`. A content
-check that stops a Site before it writes, such as the Arc cluster readiness
-check, currently reports this category too, and its message names the
+use this category without an Azure code, including `QuotaExceeded`. A check
+step that stops a Site, such as the Arc cluster readiness check, currently
+reports this category too, and its message names the
 reason. With output redaction on, read it in the failed deployment's error in
 Azure. See
-[preflight check refusals](troubleshooting.md#preflight-check-refusals).
+[check step refusals](troubleshooting.md#check-step-refusals).
 
 An Azure CLI call of a deployment step that writes more than 64 MiB to
 standard output or standard error also reports this category. Site Ops stops

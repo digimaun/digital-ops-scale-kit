@@ -669,10 +669,10 @@ az deployment sub show --name <deployment> --subscription <subscription>
 For a kubectl or wait operation, inspect its resources or condition at the
 target. See [run-output.md](run-output.md).
 
-## Preflight check refusals
+## Check step refusals
 
 AIO content checks the Arc cluster, the instance and the IDs it reads before
-it writes. A refusal names what it found, where the Site stopped and what to
+it relies on them. A refusal names what it found, where the Site stopped and what to
 do next. Site Ops reports it in category
 [`provider.other`](diagnostics.md#providerother) or
 [`provider.template-invalid`](diagnostics.md#providertemplate-invalid). The

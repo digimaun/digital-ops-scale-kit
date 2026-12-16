@@ -1,4 +1,4 @@
-"""Live checks of the readiness outputs that the AIO preflight checks add.
+"""Live checks of the readiness outputs that the AIO check steps add.
 
 The live tests and the publication tests both call these functions. A failure raises fixed text: it names a
 Site only through `site_name_for_output`, a state only by its label from the closed list that Azure documents

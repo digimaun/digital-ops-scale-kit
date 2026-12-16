@@ -1256,6 +1256,14 @@ def test_validate_writes_a_json_document_for_a_site_past_the_value_limit(root, m
         1, ["content.site-too-large", "plan.target-set-incomplete"])
 
 
+def test_the_value_limit_guidance_says_each_site_file_is_checked_as_it_loads():
+    """The bound applies when a Site file loads, not at validation, so a run that loads every Site reports a Site
+    it does not select."""
+    entry = public_entry(REGISTRY["content.site-too-large"].member, "site")
+    assert "validation" not in entry.summary
+    assert entry.guidance.startswith("Site Ops checks each Site file as it loads, so the Site fails to load")
+
+
 def test_a_file_that_a_site_merged_is_read_under_the_value_limit_too(root):
     """The cache key reads each file a Site merged, even a value that a later file overrides."""
     cyclic = {"k": "v"}

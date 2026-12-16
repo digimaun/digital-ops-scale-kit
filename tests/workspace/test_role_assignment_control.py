@@ -370,13 +370,15 @@ def test_every_grant_the_workspace_deploys_is_pinned_to_the_settings_that_skip_i
     unskipped = [(template, role) for template, grants in found.items() for role, names in grants if ALL not in names]
     assert not unskipped, f"skipAllRoleAssignments must skip every grant: {unskipped}"
     found_coverage, pinned_coverage = _coverage(found), _coverage(pinned)
-    for name in sorted(set(found_coverage) | set(pinned_coverage) - {ALL}):
+    for name in sorted((set(found_coverage) | set(pinned_coverage)) - {ALL}):
         assert found_coverage.get(name) == pinned_coverage.get(name), (
             f"{name} leaves {found_coverage.get(name)} to the operator, pinned {pinned_coverage.get(name)}. A per "
             "grant setting never widens: give a new grant its own setting, named for its feature and then its "
             "target, in a new content interface feature."
         )
-    assert found == pinned
+    assert found == pinned, (
+        "Pin each grant in PINNED_GRANTS with the settings that skip it, and its row in the CI/CD setup guide."
+    )
     assert _settings() <= set(found_coverage), "Each listed and renamed setting skips a grant."
     for template, document in deployed.items():
         declared = set(_skip_settings(set(document.get("parameters") or {})))

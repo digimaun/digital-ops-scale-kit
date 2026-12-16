@@ -2082,6 +2082,9 @@ jobs:
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
           # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
           MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The live role tests add each private name they read, such as the storage account's, so both maskers
+          # hide it.
+          MASK_VALUES_FILE: ${{ runner.temp }}/e2e-mask-values
         # AIO_RELEASE is routed through env (not ${{ }} interpolated into the
         # shell line) so a workflow_dispatch input containing shell metachars
         # cannot break out of the command. PYTEST_PATHS comes from prep, which
@@ -2635,6 +2638,9 @@ jobs:
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
           # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
           MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The live role tests add each private name they read, such as the storage account's, so both maskers
+          # hide it.
+          MASK_VALUES_FILE: ${{ runner.temp }}/e2e-mask-values
           INTEGRATION_SELECTOR: name=${{ steps.names.outputs.site_name }}
         run: python3 -I -S -B scripts/mask-test-output.py junit "$RUNNER_TEMP/test-reports/$REPORT" "$REPORT"
 
@@ -2726,6 +2732,9 @@ jobs:
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
           # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
           MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The live role tests add each private name they read, such as the storage account's, so both maskers
+          # hide it.
+          MASK_VALUES_FILE: ${{ runner.temp }}/e2e-mask-values
         # SITEOPS_E2E_UPGRADE_PHASE is the contract with conftest.py:
         #   - aio_install_result becomes a sentinel (re-running install on
         #     an existing instance at a new release is unsupported).
@@ -2760,6 +2769,9 @@ jobs:
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
           # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
           MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The live role tests add each private name they read, such as the storage account's, so both maskers
+          # hide it.
+          MASK_VALUES_FILE: ${{ runner.temp }}/e2e-mask-values
           INTEGRATION_SELECTOR: name=${{ steps.names.outputs.site_name }}
         run: python3 -I -S -B scripts/mask-test-output.py junit "$RUNNER_TEMP/test-reports/$REPORT" "$REPORT"
 

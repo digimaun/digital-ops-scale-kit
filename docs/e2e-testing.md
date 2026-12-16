@@ -752,6 +752,13 @@ fixed outcomes for each stage and route, such as the exit status, the result
 status, the operation and target counts and known diagnostic codes, and keeps
 the engine's output on the runner.
 
+The live role checks publish as little. A failed check names only the Site,
+the role and counts, and ends without a traceback, since the job's
+`--tb=long` prints the values in each frame. The harness also writes each
+private name it reads, such as the storage account's, to the file that
+`MASK_VALUES_FILE` names, so the log and report maskers hide it wherever else
+it appears.
+
 ```bash
 gh workflow run e2e-test.yaml \
   -f aio-releases=2609 \

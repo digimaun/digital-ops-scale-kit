@@ -347,7 +347,7 @@ def test_content_names_need_exactly_one_assignment_under_the_content_name(monkey
     if passes:
         roles.assert_content_names([grant], "plant")
         return
-    with pytest.raises(AssertionError) as raised:
+    with pytest.raises(pytest.fail.Exception) as raised:
         roles.assert_content_names([grant], "plant")
     message = str(raised.value)
     assert grant.label in message and f"has {len(names)} assignments" in message
@@ -1026,7 +1026,7 @@ def test_the_skip_all_zero_check_fails_on_any_assignment_at_any_scope():
     roles.check_no_role_assigned({"plant": (grants, empty, {})})
     for grant in grants:
         before = {**empty, grant.scope: [{"name": "made-by-content"}]}
-        with pytest.raises(AssertionError) as raised:
+        with pytest.raises(pytest.fail.Exception) as raised:
             roles.check_no_role_assigned({"plant": (grants, before, {})})
         assert grant.label in str(raised.value)
 
@@ -1038,9 +1038,9 @@ def test_the_skip_all_grant_check_needs_only_the_stage_assignment(monkeypatch):
     monkeypatch.setattr(roles, "wait_for_assignment", lambda grant: listed[grant.scope + grant.role_id])
     roles.check_every_role_granted({"plant": (grants, {}, granted)})
     listed[grants[1].scope + grants[1].role_id].append({"name": grants[1].content_name})
-    with pytest.raises(AssertionError, match="Expected only the stage's own"):
+    with pytest.raises(pytest.fail.Exception, match="Expected only the stage's own"):
         roles.check_every_role_granted({"plant": (grants, {}, granted)})
-    with pytest.raises(AssertionError, match="could not assign"):
+    with pytest.raises(pytest.fail.Exception, match="could not assign"):
         roles.check_every_role_granted(
             {"plant": (grants, {}, {**granted, grants[0]: RuntimeError("AuthorizationFailed")})})
 
@@ -1055,7 +1055,7 @@ def test_the_saved_site_check_reads_the_file_in_the_extra_site_directory(tmp_pat
     roles.check_saved_sites(request, [tmp_path])
     for broken in ({"requiredFeatures": []}, {"parameters": {"skipAllRoleAssignments": False}}):
         (tmp_path / "plant.yaml").write_text(yaml.safe_dump({**document, **broken}), encoding="utf-8")
-        with pytest.raises(AssertionError):
+        with pytest.raises(pytest.fail.Exception):
             roles.check_saved_sites(request, [tmp_path])
     monkeypatch.setenv(roles.MODE_ENV, "managed")
     with pytest.raises(pytest.skip.Exception):
@@ -1114,7 +1114,7 @@ def test_each_check_requests_only_the_deployments_of_its_own_mode(monkeypatch, m
     for check, (run, own, names) in checks.items():
         request = _Request()
         # A requested run without Sites stops the check at its first use of the run.
-        with pytest.raises((pytest.skip.Exception, AssertionError)):
+        with pytest.raises((pytest.skip.Exception, pytest.fail.Exception, AssertionError)):
             run(request)
         assert request.names == (names if mode == own else []), check
 
@@ -1153,16 +1153,16 @@ def test_the_storage_existing_checks_need_one_assignment_under_another_name():
     roles.check_redeploy_succeeded(stage)
     roles.check_only_the_other_assignment_remains(stage)
     content = roles.install_grants(*_install_outputs())[0].content_name
-    with pytest.raises(AssertionError, match="despite skipSchemaRegistryStorageRoleAssignments"):
+    with pytest.raises(pytest.fail.Exception, match="despite skipSchemaRegistryStorageRoleAssignments"):
         roles.check_no_storage_role_assigned(_storage_stage([{"name": content}], foreign, [foreign]))
-    with pytest.raises(AssertionError):
+    with pytest.raises(pytest.fail.Exception):
         roles.check_redeploy_succeeded(_storage_stage([], foreign, [foreign], status="failed"))
     for names in ([], [foreign, content], [content]):
-        with pytest.raises(AssertionError, match="Expected only the one granted under another name"):
+        with pytest.raises(pytest.fail.Exception, match="Expected only the one granted under another name"):
             roles.check_only_the_other_assignment_remains(_storage_stage([], foreign, names))
     refused = _storage_stage([], RuntimeError("AuthorizationFailed"), [])
     for check in (roles.check_redeploy_succeeded, roles.check_only_the_other_assignment_remains):
-        with pytest.raises(AssertionError, match="granted under another name"):
+        with pytest.raises(pytest.fail.Exception, match="granted under another name"):
             check(refused)
 
 
@@ -1228,7 +1228,7 @@ def _fail_role_check(case: str, monkeypatch, tmp_path) -> None:
 def test_a_failed_role_check_shows_no_assignment_principal_scope_or_account(monkeypatch, tmp_path, case):
     """pytest explains a failed assert with the values it compared and the repr of each object it read, and the
     live test output is public, so a role check fails with its message alone."""
-    with pytest.raises(AssertionError) as raised:
+    with pytest.raises(pytest.fail.Exception) as raised:
         _fail_role_check(case, monkeypatch, tmp_path)
     text = str(raised.value)
     assert text.startswith(("Site 'plant-a'", "The schema registry redeploy ended failed."))
@@ -1254,3 +1254,135 @@ def test_each_live_role_check_fails_through_require():
         found += [f"{relative}:{node.lineno}" for scope in scopes for node in ast.walk(scope)
                   if isinstance(node, ast.Assert)]
     assert found == []
+
+
+# The planted values live in their own module, so a rendered frame's source lines cannot hold them.
+LIVE_PLANTED = """
+from siteops.results import OperationStatus, RunStatus
+from tests.integration.helpers import roles
+
+SCOPE = ("/subscriptions/planted-subscription/resourceGroups/planted-group/providers/Microsoft.Storage/"
+         "storageAccounts/plantedaccount/blobServices/default/containers/planted-container")
+GRANT = roles.Grant("storage", "Storage Blob Data Contributor on the schema registry's storage container",
+                    SCOPE, "planted-principal", roles.STORAGE_BLOB_DATA_CONTRIBUTOR, "planted-content")
+ROW = {"name": "planted-name", "principalId": "planted-principal", "scope": SCOPE}
+SAVED = "parameters: {skipAllRoleAssignments: true\\nsubscription: planted-yaml\\n"
+
+
+class Private:
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+
+    def __repr__(self):
+        return f"Result(detail='planted-detail', fields={self.__dict__!r})"
+
+
+def redeploy(run, step):
+    operation = Private(identity=Private(step="schema-registry"), status=OperationStatus(step))
+    return Private(status=RunStatus(run), sites=(Private(target="plant-a", operations=(operation,)),))
+
+
+RUN = Private(sites=(Private(target="plant-a", operations=()),))
+"""
+LIVE_PUBLISHED = """
+import pytest
+
+import planted
+from tests.integration import test_role_assignment_modes as live
+from tests.integration.helpers import roles
+from tests.integration.test_role_assignment_modes import skip_all_stage
+
+pytestmark = pytest.mark.integration
+OBSERVED = {"plant-a": (planted.GRANT, [], "planted-granted")}
+
+
+@pytest.fixture(autouse=True)
+def private_listing(monkeypatch, tmp_path):
+    monkeypatch.setattr(roles, "wait_for_assignment", lambda grant: [planted.ROW])
+    monkeypatch.setenv("SITEOPS_EXTRA_SITES_DIRS", str(tmp_path))
+    (tmp_path / "plant-a.yaml").write_text(planted.SAVED, encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def aio_install_result():
+    return planted.RUN
+
+
+@pytest.fixture(scope="module")
+def opc_ua_solution_result():
+    return planted.RUN
+
+
+def test_saved_site(request):
+    live.TestSkipAllRoleAssignments().test_the_saved_site_lists_the_feature_beside_the_skip(request)
+
+
+def test_assigned_before_the_grant_stage():
+    live.TestSkipAllRoleAssignments().test_no_role_is_assigned_at_any_scope(
+        {"plant-a": ([planted.GRANT], {planted.GRANT.scope: [planted.ROW]}, {})})
+
+
+def test_another_assignment_after_the_grant_stage():
+    live.TestSkipAllRoleAssignments().test_the_grant_stage_assigns_every_role(
+        {"plant-a": ([planted.GRANT], {}, {planted.GRANT: "planted-granted"})})
+
+
+def test_a_check_that_stops_on_an_unexpected_error():
+    live.TestSkipAllRoleAssignments().test_no_role_is_assigned_at_any_scope({"plant-a": ([planted.GRANT], {}, {})})
+
+
+def test_assigned_by_the_skipped_install():
+    live.TestStorageExistingRoleAssignment().test_the_skipped_install_assigned_no_storage_role(
+        ({"plant-a": (planted.GRANT, [planted.ROW], "x")}, None, {}))
+
+
+def test_failed_redeploy():
+    live.TestStorageExistingRoleAssignment().test_the_redeploy_with_the_skip_succeeds(
+        (OBSERVED, planted.redeploy("failed", "failed"), {}))
+
+
+def test_failed_redeploy_step():
+    live.TestStorageExistingRoleAssignment().test_the_redeploy_with_the_skip_succeeds(
+        (OBSERVED, planted.redeploy("succeeded", "failed"), {}))
+
+
+def test_another_assignment_after_the_redeploy():
+    live.TestStorageExistingRoleAssignment().test_only_the_assignment_under_another_name_remains(
+        (OBSERVED, None, {"plant-a": [planted.ROW]}))
+
+
+def test_a_stage_that_stops_while_it_reads_the_deployments(skip_all_stage):
+    pass
+"""
+PLANTED_VALUES = ("planted-subscription", "planted-group", "plantedaccount", "planted-container", "planted-principal",
+                  "planted-name", "planted-content", "planted-detail", "planted-yaml", "planted-granted")
+
+
+def test_a_failed_live_role_check_publishes_no_private_value_under_the_workflow_options(tmp_path):
+    """The E2E job runs pytest with -v, -m integration, --tb=long and a JUnit report, and both reach the public
+    log and artifact. A failed role check, an unexpected error inside one and a failed stage fixture each publish
+    only fixed text, counts and the Site name, whatever the objects they compared hold."""
+    (tmp_path / "planted.py").write_text(LIVE_PLANTED, encoding="utf-8")
+    (tmp_path / "test_live_published.py").write_text(LIVE_PUBLISHED, encoding="utf-8")
+    report, values = tmp_path / "report.xml", tmp_path / "mask-values"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-c", str(ROOT / "pyproject.toml"), "-p", "no:cacheprovider",
+         str(tmp_path / "test_live_published.py"), "-v", "-m", "integration", "--tb=long", f"--junitxml={report}"],
+        cwd=tmp_path, env={**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT), str(tmp_path))),
+                           roles.MODE_ENV: "skip-all", "MASK_VALUES_FILE": str(values)},
+        capture_output=True, text=True, encoding="utf-8", timeout=300, check=False,
+    )
+    published = {"log": result.stdout + result.stderr, "junit": report.read_text(encoding="utf-8")}
+    assert result.returncode == 1 and "8 failed, 1 error" in published["log"], published["log"][-2000:]
+    assert published["log"].count("Site 'plant-a'") >= 5
+    leaks = {channel: [value for value in PLANTED_VALUES if value in text] for channel, text in published.items()}
+    assert leaks == {"log": [], "junit": []}
+    # The grant's private names reach the maskers too, which hide them wherever else they appear.
+    recorded = {line.strip() for line in values.read_text(encoding="utf-8").splitlines()}
+    assert {"planted-subscription", "planted-group", "plantedaccount", "planted-container", "planted-principal",
+            "planted-content"} <= recorded and "default" not in recorded
+    masked = tmp_path / "masked.xml"
+    report.write_text(report.read_text(encoding="utf-8").replace("plant-a", "plantedaccount"), encoding="utf-8")
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "mask-test-output.py"), "junit", str(report), str(masked)],
+                   env={**os.environ, "MASK_VALUES_FILE": str(values)}, timeout=60, check=True)
+    assert "plantedaccount" not in masked.read_text(encoding="utf-8")

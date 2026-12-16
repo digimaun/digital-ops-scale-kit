@@ -50,6 +50,7 @@ from tests.integration.helpers.roles import (
     assert_content_names,
     content_grants,
     deployed_event_hubs_grant,
+    published_failure,
 )
 
 pytestmark = [pytest.mark.integration]
@@ -314,12 +315,13 @@ class TestOpcUaSolutionRoleAssignment:
     def test_the_sender_role_keeps_its_deterministic_name(
         self, orchestrator, aio_install_result, opc_ua_solution_result
     ):
-        checked = 0
-        for name in site_names(opc_ua_solution_result):
-            grant = deployed_event_hubs_grant(name, aio_install_result, opc_ua_solution_result)
-            grants = content_grants([grant], admitted_parameters(orchestrator, name))
-            assert_content_names(grants, name)
-            checked += len(grants)
+        with published_failure("The sample role name check"):
+            checked = 0
+            for name in site_names(opc_ua_solution_result):
+                grant = deployed_event_hubs_grant(name, aio_install_result, opc_ua_solution_result)
+                grants = content_grants([grant], admitted_parameters(orchestrator, name))
+                assert_content_names(grants, name)
+                checked += len(grants)
         if not checked:
             pytest.skip("The Sites under test skip the sample's role.")
 

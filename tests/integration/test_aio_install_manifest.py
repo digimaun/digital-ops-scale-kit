@@ -34,6 +34,7 @@ from tests.integration.helpers.roles import (
     assert_content_names,
     content_grants,
     deployed_install_grants,
+    published_failure,
 )
 
 pytestmark = [pytest.mark.integration]
@@ -369,12 +370,13 @@ class TestAioInstallRoleAssignments:
     """
 
     def test_each_role_keeps_its_deterministic_name(self, orchestrator, aio_install_result):
-        checked = 0
-        for name in site_names(aio_install_result):
-            grants = content_grants(deployed_install_grants(aio_install_result, name),
-                                    admitted_parameters(orchestrator, name))
-            assert_content_names(grants, name)
-            checked += len(grants)
+        with published_failure("The install role name check"):
+            checked = 0
+            for name in site_names(aio_install_result):
+                grants = content_grants(deployed_install_grants(aio_install_result, name),
+                                        admitted_parameters(orchestrator, name))
+                assert_content_names(grants, name)
+                checked += len(grants)
         if not checked:
             pytest.skip("The Sites under test skip both install roles.")
 

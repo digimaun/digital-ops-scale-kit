@@ -8,14 +8,22 @@ other names, as an administrator would.
 
 Standard output from `run_az` stays private here, as in `azure.py`, and every
 resource ID, principal ID and assignment name is redacted from Azure CLI errors.
-Each check fails through `require`, so a failure prints its message alone.
+
+What the live role checks publish: the job log and the JUnit report of a fork
+run are public, so a failed check names only the Site, the role and counts,
+and fixed text. It ends through `require` or `published_failure`, without a
+traceback, since pytest renders each frame's arguments under `--tb=long`. The
+names each `Grant` holds, such as the storage account, also go to the file
+that `MASK_VALUES_FILE` names, so the log and report maskers hide them too.
 """
 
 import json
 import os
+import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,14 +81,54 @@ def require(condition: bool, message: str) -> None:
     output reaches public logs. So each check computes its result first, and
     its message names only the Site, the role and counts.
     """
-    __tracebackhide__ = True
     if not condition:
-        raise AssertionError(message)
+        pytest.fail(message, pytrace=False)
 
 
-@dataclass(frozen=True)
+@contextmanager
+def published_failure(check: str) -> Iterator[None]:
+    """End any error inside a live check as a failure that names `check` and the error's type alone.
+
+    An expected failure already ends through `require`. Any other error, such
+    as a missing output or a refused Azure CLI call, would render its frames
+    and their arguments, so its message and its chain stay private.
+    """
+    try:
+        yield
+    except Exception as error:  # pytest.fail and pytest.skip raise BaseException and pass through.
+        raise pytest.fail.Exception(
+            f"{check} stopped with {type(error).__name__}. Run it locally for the detail.", pytrace=False,
+        ) from None
+
+
+def _resource_names(resource_id: str) -> list[str]:
+    """The subscription, group and resource names in an Azure resource ID, without its fixed segments."""
+    parts, names, index = resource_id.strip("/").split("/"), [], 0
+    while index + 1 < len(parts):
+        if parts[index].casefold() == "providers":
+            index += 2
+            continue
+        names.append(parts[index + 1])
+        index += 2
+    return [name for name in names if name.casefold() != "default"]
+
+
+def record_private(*values: str) -> None:
+    """Add private values to the file that `MASK_VALUES_FILE` names, one a line, for the output maskers."""
+    target = os.environ.get("MASK_VALUES_FILE", "")
+    lines = "".join(f"{value.strip()}\n" for value in values if value and value.strip())
+    if target and lines:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(lines)
+
+
+@dataclass(frozen=True, repr=False)
 class Grant:
-    """One role the content assigns, and the name the content gives the assignment."""
+    """One role the content assigns, and the name the content gives the assignment.
+
+    Its repr names the kind and the role only, since its scope, principal and
+    assignment name are private.
+    """
 
     kind: str
     label: str
@@ -88,6 +136,12 @@ class Grant:
     principal_id: str
     role_id: str
     content_name: str
+
+    def __post_init__(self) -> None:
+        record_private(*_resource_names(self.scope), self.principal_id, self.content_name)
+
+    def __repr__(self) -> str:
+        return f"Grant({self.kind!r}, {self.label!r})"
 
     @property
     def redact(self) -> tuple[str, ...]:
@@ -180,7 +234,7 @@ def deployed_event_hubs_grant(site_name: str, install: RunResult, sample: RunRes
 
 def sample_ids(extension_id: str, namespace: str, extension: str) -> tuple[str, str]:
     """The OPC UA sample's Event Hubs namespace ID and AIO extension ID, as its template forms them."""
-    group = extension_id.split("/providers/", 1)[0]
+    group = re.split("/providers/", extension_id, maxsplit=1, flags=re.IGNORECASE)[0]
     return (
         f"{group}/providers/Microsoft.EventHub/namespaces/{namespace}",
         f"{extension_id.rsplit('/', 1)[0]}/{extension}",
@@ -343,7 +397,13 @@ def check_saved_sites(request: pytest.FixtureRequest, directories: list[Path]) -
         label = site_name_for_output(name)
         paths = [path for directory in directories if (path := directory / f"{name}.yaml").is_file()]
         require(len(paths) == 1, f"Site '{label}' has no single saved Site file.")
-        document = yaml.safe_load(paths[0].read_text(encoding="utf-8"))
+        try:
+            document = yaml.safe_load(paths[0].read_text(encoding="utf-8"))
+            readable = True
+        except (OSError, UnicodeError, yaml.YAMLError):
+            # A parse error quotes the line it stopped at, which can hold a private value.
+            document, readable = None, False
+        require(readable, f"Site '{label}': the saved Site file could not be read as YAML.")
         require(_field(document, "requiredFeatures") == [FEATURE],
                 f"Site '{label}': the saved Site does not list only {FEATURE} in requiredFeatures.")
         require(_field(document, "parameters", "skipAllRoleAssignments") is True,

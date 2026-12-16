@@ -252,6 +252,54 @@ def test_a_configuration_failure_publishes_nothing_and_removes_an_earlier_report
     assert stream.returncode == 1 and stream.stdout == "" and TENANT not in stream.stderr
 
 
+def test_values_that_the_tests_add_to_the_values_file_are_masked_in_the_report_and_the_log(tmp_path):
+    """The live role tests learn private names, such as a storage account's, only as they run, and add each to
+    the file that MASK_VALUES_FILE names before any output that can hold it."""
+    values = tmp_path / "mask-values"
+    values.write_text("plantedaccount\n", encoding="utf-8")
+    environment = {**os.environ, "MASK_VALUES_FILE": str(values)}
+    raw, published = tmp_path / "raw.xml", tmp_path / "published.xml"
+    raw.write_text("<testcase name='storageAccounts/plantedaccount'/>", encoding="utf-8")
+    subprocess.run([sys.executable, str(SCRIPT), "junit", str(raw), str(published)], env=environment,
+                   timeout=60, check=True)
+    log = subprocess.run([sys.executable, str(SCRIPT), "stream"], input="account plantedaccount\n", env=environment,
+                         capture_output=True, text=True, encoding="utf-8", timeout=60, check=True).stdout
+    for output in (_text(published), log):
+        assert "plantedaccount" not in output and "<secret>" in output
+
+
+def test_the_stream_masks_a_value_from_the_line_after_it_is_added(tmp_path):
+    module, _ = _masker()
+    values = tmp_path / "mask-values"
+
+    class Source:
+        """Adds a value to the file once the first line is read, as a test reads a name after a deployment."""
+
+        def __init__(self):
+            self.lines = [f"before {TENANT}\n", "account latevault\n", f"after {TENANT} latevault\n", ""]
+
+        def readline(self):
+            if len(self.lines) == 3:
+                with values.open("a", encoding="utf-8") as handle:
+                    handle.write("latevault\npartial")
+            return self.lines.pop(0)
+
+    log, mask = io.StringIO(), module.Masker()
+    module.mask_stream(Source(), log, mask, values)
+    assert log.getvalue().splitlines() == ["before <guid-1>", "account <secret>", "after <guid-1> <secret>"]
+    # A line without its newline yet is not a value.
+    assert "latevault" in mask.secrets and "partial" not in mask.secrets
+
+
+def test_an_unreadable_values_file_publishes_nothing(tmp_path):
+    raw, published = tmp_path / "raw.xml", tmp_path / "published.xml"
+    raw.write_text(f"<testcase name='{TENANT}'/>", encoding="utf-8")
+    environment = {**os.environ, "MASK_VALUES_FILE": str(tmp_path)}
+    result = subprocess.run([sys.executable, str(SCRIPT), "junit", str(raw), str(published)], env=environment,
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 1 and "nothing was published" in result.stderr and not published.exists()
+
+
 # Adversarial cases for the masker. Each case must not leave any listed value, compared without case, in
 # the log or the report. A report holds each case in a name, an attribute and text, with every escape
 # written as `#x1B`, as pytest writes it. Masking is line based: a value that output wraps across lines
@@ -679,13 +727,15 @@ SECRET_INPUTS = {
                                 "secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}",
         # The cluster name can be an operator input, and a failed check can print an ID that contains it.
         "MASK_VALUES": "${{ steps.names.outputs.cluster }}",
+        # The live role tests add each private name they read, so the log and the report hide it.
+        "MASK_VALUES_FILE": "${{ runner.temp }}/e2e-mask-values",
         # A fixture error can carry the selector into the report.
         "INTEGRATION_SELECTOR": "name=${{ steps.names.outputs.site_name }}",
     },
     "integration-test.yaml": {"SITE_OVERRIDES": "${{ secrets.SITE_OVERRIDES }}"},
 }
 RAW_REPORTS = "$RUNNER_TEMP/test-reports/"
-MASKED_ENV = ("MASK_RESOURCE_GROUPS", "MASK_VALUES", "SITE_OVERRIDES", "INTEGRATION_SELECTOR")
+MASKED_ENV = ("MASK_RESOURCE_GROUPS", "MASK_VALUES", "MASK_VALUES_FILE", "SITE_OVERRIDES", "INTEGRATION_SELECTOR")
 
 
 @pytest.mark.parametrize("name", sorted(SECRET_INPUTS))

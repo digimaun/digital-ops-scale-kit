@@ -34,20 +34,24 @@ INSTALL = WORKSPACE_PATH / "manifests" / "aio-install" / "manifest.yaml"
 @pytest.fixture(scope="module")
 def skip_all_stage(request):
     """What each scope held after the deployments, and the outcome of each grant."""
-    return roles.skip_all_stage(request)
+    with roles.published_failure("The skip-all grant stage"):
+        return roles.skip_all_stage(request)
 
 
 class TestSkipAllRoleAssignments:
     """A Site saved with `skipAllRoleAssignments=true` deploys without any role assignment."""
 
     def test_the_saved_site_lists_the_feature_beside_the_skip(self, request):
-        roles.check_saved_sites(request, _extra_sites_dirs())
+        with roles.published_failure("The saved Site check"):
+            roles.check_saved_sites(request, _extra_sites_dirs())
 
     def test_no_role_is_assigned_at_any_scope(self, skip_all_stage):
-        roles.check_no_role_assigned(skip_all_stage)
+        with roles.published_failure("The check that no role is assigned"):
+            roles.check_no_role_assigned(skip_all_stage)
 
     def test_the_grant_stage_assigns_every_role(self, skip_all_stage):
-        roles.check_every_role_granted(skip_all_stage)
+        with roles.published_failure("The grant stage check"):
+            roles.check_every_role_granted(skip_all_stage)
 
 
 @pytest.fixture(scope="module")
@@ -56,17 +60,21 @@ def storage_existing_stage(request, orchestrator, selector):
 
     A failed grant is kept as its error, and the redeploy then does not run.
     """
-    return roles.storage_existing_stage(request, orchestrator, selector, INSTALL, WORKSPACE_PATH)
+    with roles.published_failure("The storage-existing stage"):
+        return roles.storage_existing_stage(request, orchestrator, selector, INSTALL, WORKSPACE_PATH)
 
 
 class TestStorageExistingRoleAssignment:
     """A storage role granted under another name survives a redeploy with `skipSchemaRegistryStorageRoleAssignments`."""
 
     def test_the_skipped_install_assigned_no_storage_role(self, storage_existing_stage):
-        roles.check_no_storage_role_assigned(storage_existing_stage)
+        with roles.published_failure("The check that the install assigned no storage role"):
+            roles.check_no_storage_role_assigned(storage_existing_stage)
 
     def test_the_redeploy_with_the_skip_succeeds(self, storage_existing_stage):
-        roles.check_redeploy_succeeded(storage_existing_stage)
+        with roles.published_failure("The redeploy check"):
+            roles.check_redeploy_succeeded(storage_existing_stage)
 
     def test_only_the_assignment_under_another_name_remains(self, storage_existing_stage):
-        roles.check_only_the_other_assignment_remains(storage_existing_stage)
+        with roles.published_failure("The check of the storage role after the redeploy"):
+            roles.check_only_the_other_assignment_remains(storage_existing_stage)

@@ -17,11 +17,16 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
+import pytest
+import yaml
+
+from siteops.models import DeploymentStep, Manifest
 from siteops.orchestrator import Orchestrator
-from siteops.results import RunResult
+from siteops.results import OperationStatus, RunResult, RunStatus
 from siteops.sanitize import site_name_for_output
-from tests.integration.helpers.assertions import assert_output_exists, find_step
+from tests.integration.helpers.assertions import assert_output_exists, find_step, site_names
 from tests.integration.helpers.azure import is_transient_az_failure, poll_az_observation, run_az
 
 MODE_ENV = "E2E_ROLE_ASSIGNMENT_MODE"
@@ -289,3 +294,145 @@ def grant_stage(grants: list[Grant]) -> tuple[dict[str, list[dict]], dict[Grant,
         except RuntimeError as error:
             granted[grant] = error
     return before, granted
+
+
+# --- The live checks of tests/integration/test_role_assignment_modes.py --------------------------
+
+
+def require_mode(mode: str) -> None:
+    current = role_assignment_mode()
+    if current != mode:
+        pytest.skip(f"This check runs in the {mode} role assignment mode, and this run uses {current}.")
+
+
+def deployments(request: pytest.FixtureRequest, mode: str, *names: str) -> list:
+    """The deployment fixtures a check uses, requested only in the check's own mode.
+
+    A fixture named as a parameter would deploy before the mode is known, so a
+    run in another mode would deploy content it never checks.
+    """
+    require_mode(mode)
+    return [request.getfixturevalue(name) for name in names]
+
+
+def _field(document, *keys):
+    """The value at `keys` in a parsed document, or None where the document has no such mapping or key."""
+    for key in keys:
+        document = document.get(key) if isinstance(document, dict) else None
+    return document
+
+
+def skip_all_stage(request: pytest.FixtureRequest) -> dict:
+    """What each scope held after the deployments, and the outcome of each grant."""
+    install, sample = deployments(request, "skip-all", "aio_install_result", "opc_ua_solution_result")
+    stage = {}
+    for name in site_names(install):
+        grants = [
+            *deployed_install_grants(install, name),
+            *deployed_vault_grants(install, name),
+            deployed_event_hubs_grant(name, install, sample),
+        ]
+        stage[name] = (grants, *grant_stage(grants))
+    return stage
+
+
+def check_saved_sites(request: pytest.FixtureRequest, directories: list[Path]) -> None:
+    """Each Site has one saved Site file, which lists the feature beside the skip and Secret Sync."""
+    (install,) = deployments(request, "skip-all", "aio_install_result")
+    for name in site_names(install):
+        label = site_name_for_output(name)
+        paths = [path for directory in directories if (path := directory / f"{name}.yaml").is_file()]
+        require(len(paths) == 1, f"Site '{label}' has no single saved Site file.")
+        document = yaml.safe_load(paths[0].read_text(encoding="utf-8"))
+        require(_field(document, "requiredFeatures") == [FEATURE],
+                f"Site '{label}': the saved Site does not list only {FEATURE} in requiredFeatures.")
+        require(_field(document, "parameters", "skipAllRoleAssignments") is True,
+                f"Site '{label}': the saved Site does not set skipAllRoleAssignments to true.")
+        require(_field(document, "properties", "deployOptions", "enableSecretSync") is True,
+                f"Site '{label}': the saved Site does not enable Secret Sync.")
+
+
+def check_no_role_assigned(stage: dict) -> None:
+    for name, (grants, before, _) in stage.items():
+        found = {grant.label: len(before[grant.scope]) for grant in grants if before[grant.scope]}
+        require(not found, (
+            f"Site '{site_name_for_output(name)}': assignments exist before the grant stage at the "
+            f"scope of {found}."
+        ))
+
+
+def check_every_role_granted(stage: dict) -> None:
+    for name, (grants, _, granted) in stage.items():
+        label = site_name_for_output(name)
+        failed = [grant.label for grant in grants if isinstance(granted[grant], RuntimeError)]
+        require(not failed, f"Site '{label}': the grant stage could not assign {failed}.")
+        for grant in grants:
+            rows = wait_for_assignment(grant)
+            only_its_own = [str(row.get("name", "")).casefold() for row in rows] == [granted[grant]]
+            require(only_its_own, (
+                f"Site '{label}': {grant.label} has {len(rows)} assignments after the grant stage. "
+                "Expected only the stage's own."
+            ))
+
+
+def storage_existing_stage(
+    request: pytest.FixtureRequest, orchestrator, selector, install_manifest: Path, workspace: Path,
+) -> tuple:
+    """Grant the storage role under another name, then redeploy the schema registry with the skip.
+
+    A failed grant is kept as its error, and the redeploy then does not run.
+    """
+    (install,) = deployments(request, "storage-existing", "aio_install_result")
+    observed = {}
+    for name in site_names(install):
+        grant = deployed_install_grants(install, name)[0]
+        before, granted = grant_stage([grant])
+        observed[name] = (grant, matching(before[grant.scope], grant), granted[grant])
+    if any(isinstance(assignment, RuntimeError) for _, _, assignment in observed.values()):
+        return observed, None, {}
+    manifest = Manifest.from_file(install_manifest, workspace_root=workspace)
+    manifest.steps[:] = [
+        step for step in manifest.steps if isinstance(step, DeploymentStep) and step.name == "schema-registry"
+    ]
+    require(bool(manifest.steps), "aio-install has no schema-registry step to redeploy.")
+    sites = orchestrator.resolve_sites(manifest, selector)
+    redeploy = orchestrator.deploy(manifest_path=install_manifest, manifest=manifest, sites=sites)
+    # The read waits, since the redeploy can finish before the grant is listed.
+    after = {name: wait_for_assignment(grant) for name, (grant, _, _) in observed.items()}
+    return observed, redeploy, after
+
+
+def check_no_storage_role_assigned(stage: tuple) -> None:
+    observed, _, _ = stage
+    for name, (_, before, _) in observed.items():
+        require(not before, (
+            f"Site '{site_name_for_output(name)}': the install assigned the storage role "
+            f"{len(before)} times despite skipSchemaRegistryStorageRoleAssignments."
+        ))
+
+
+def check_redeploy_succeeded(stage: tuple) -> None:
+    observed, redeploy, _ = stage
+    failed = [site_name_for_output(name) for name, (_, _, assignment) in observed.items()
+              if isinstance(assignment, RuntimeError)]
+    require(not failed, f"The storage role could not be granted under another name for {failed}.")
+    status = redeploy.status
+    require(status is RunStatus.SUCCEEDED, f"The schema registry redeploy ended {status.value}.")
+    for name in observed:
+        step = find_step(redeploy, name, "schema-registry")
+        require(step.status is OperationStatus.SUCCEEDED, (
+            f"Site '{site_name_for_output(name)}': the schema registry redeploy did not succeed."
+        ))
+
+
+def check_only_the_other_assignment_remains(stage: tuple) -> None:
+    observed, _, after = stage
+    for name, (grant, _, assignment) in observed.items():
+        label = site_name_for_output(name)
+        require(not isinstance(assignment, RuntimeError),
+                f"Site '{label}': the storage role was not granted under another name.")
+        names = [str(row.get("name", "")).casefold() for row in after[name]]
+        require(names == [assignment] and assignment != grant.content_name, (
+            f"Site '{label}': the container holds {len(names)} storage role "
+            "assignments after the redeploy. Expected only the one granted under another name."
+        ))

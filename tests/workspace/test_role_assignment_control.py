@@ -59,18 +59,21 @@ from siteops.planning import (
 from siteops.site_admission import site_near_misses
 from tests.integration.helpers import roles
 from tests.workspace import arm_grants
+from tests.workspace.bicep_snapshot_helpers import _bicep, _snapshot, _snapshot_document
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
-from tests.workspace.test_aio_extension_settings import _session
-from tests.workspace.test_aio_upgrade_paths import _bicep, _snapshot, _snapshot_document
+from tests.workspace.plan_helpers import _session
+from tests.workspace.role_assignment_helpers import (
+    ALL,
+    FEATURE,
+    REGISTRY_SKIP,
+    SKIPS,
+    STORAGE_SKIP,
+    VAULT_SKIP,
+    _project,
+)
 
-FEATURE = "aio.role-assignment-control/v1"
-ALL = "skipAllRoleAssignments"
-STORAGE_SKIP = "skipSchemaRegistryStorageRoleAssignments"
-REGISTRY_SKIP = "skipAioSchemaRegistryRoleAssignments"
-VAULT_SKIP = "skipSecretSyncKeyVaultRoleAssignments"
 OLD_VAULT_SKIP = "skipRoleAssignments"
 SAMPLE_OPTION = "createRoleAssignment"
-SKIPS = (ALL, STORAGE_SKIP, REGISTRY_SKIP, VAULT_SKIP)
 STORAGE = "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
 ADMINISTRATOR = "12675fd7-7f59-493f-9201-f7944860a2f1"
 SECRETS_USER = "4633458b-17de-408a-b874-0445c86b69e6"
@@ -962,16 +965,6 @@ def test_the_typed_input_check_reads_each_contract_the_engine_reads(tmp_path, ma
     with pytest.raises(AssertionError) as raised:
         _assert_guided_manifests_ask_for_their_skips(workspace)
     assert message in str(raised.value)
-
-
-def _project(tmp_path: Path, site: dict, fleet: dict | None = None) -> Path:
-    project = tmp_path / "project"
-    (project / "sites").mkdir(parents=True)
-    if fleet is not None:
-        (project / "sites" / "fleet.yaml").write_text(yaml.safe_dump(
-            {"apiVersion": "siteops/v1", "kind": "SiteTemplate", **fleet}), encoding="utf-8")
-    (project / "sites" / f"{site['name']}.yaml").write_text(yaml.safe_dump(site), encoding="utf-8")
-    return project
 
 
 def _site(**fields) -> dict:

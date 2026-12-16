@@ -9,8 +9,8 @@ from siteops import cli
 from siteops.guided_inputs import GuidedInputError, load_contract
 from siteops.orchestrator import Orchestrator
 from siteops.planning import resolve_plan_value
-from tests.workspace.test_aio_extension_settings import MANUAL, _parameters, _plan
-from tests.workspace.test_role_assignment_control import FEATURE, SKIPS, _project
+from tests.workspace.plan_helpers import MANUAL, _parameters, _plan
+from tests.workspace.role_assignment_helpers import FEATURE, SKIPS, _project
 
 
 def test_an_omitted_guided_skip_keeps_a_fleet_template_skip(workspace, tmp_path, monkeypatch):

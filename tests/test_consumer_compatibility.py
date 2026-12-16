@@ -15,11 +15,10 @@ import yaml
 from siteops import cli
 from siteops.content_interface import parse_content_interface
 from tests.ado_helpers import TEMPLATES
+from tests.compatibility_helpers import RELEASE, RELEASE_COMMIT
 from tests.yaml_documents import cached_safe_load
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE = "v1.0.0b7"
-RELEASE_COMMIT = "19c8fefb1080f89eba31325449c77c4f00f93890"
 BASELINE = ROOT / "tests" / "fixtures" / "compatibility" / RELEASE
 SNAPSHOT = json.loads((BASELINE / "ado-templates.json").read_text(encoding="utf-8"))
 CALLER = ROOT / "tests" / "fixtures" / "ado-consumer"

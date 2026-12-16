@@ -1,6 +1,7 @@
 """A declared name is suggested only for a misspelling of it, at every site that suggests one."""
 
 import time
+from collections import deque
 
 import pytest
 
@@ -80,15 +81,30 @@ def test_a_length_difference_beyond_two_edits_is_refused_without_a_search(monkey
     assert distance("Abcd" * 63, "Abcd" * 61) is None
 
 
-def test_matching_stays_fast_at_the_contract_limits():
+class _CountingDeque(deque):
+    """The search's queue, counting each state the search takes from it."""
+
+    taken = 0
+
+    def popleft(self):
+        type(self).taken += 1
+        return super().popleft()
+
+
+def test_matching_stays_fast_at_the_contract_limits(monkeypatch):
     """A contract declares at most 64 inputs, and a name over 256 characters never matches. 64 such names that
     share a prefix of 4 letter words, against a name that matches none of them, are the case that once took
-    20 seconds, since every alignment within two edits is tried. Matching them stays well under a second."""
+    20 seconds, since every alignment within two edits is tried. The search now takes about 72,000 states for
+    all 64, where it once took 12 million, so the bound counts states, which no machine or coverage run changes.
+    The clock only guards against a hang."""
+    monkeypatch.setattr(name_matching, "deque", _CountingDeque)
+    monkeypatch.setattr(_CountingDeque, "taken", 0)
     declared = [("Abcd" * 63) + f"{index:02d}Zz" for index in range(64)]
     start = time.perf_counter()
     found = matches(("Abcd" * 63) + "99Zz", declared)
     elapsed = time.perf_counter() - start
-    assert found == () and elapsed < 3, f"{elapsed:.2f} s"
+    assert found == () and 0 < _CountingDeque.taken <= 150_000, _CountingDeque.taken
+    assert elapsed < 60, f"{elapsed:.2f} s"
     typed = declared[7][:5] + declared[7][6] + declared[7][5] + declared[7][7:120] + declared[7][121:]
     assert matches(typed, declared) == (declared[7],)
 

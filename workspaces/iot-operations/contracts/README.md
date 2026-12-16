@@ -27,10 +27,14 @@ and `skipRoleAssignments` as the earlier name of
 [content interface](../../../docs/content-interface.md) and
 [Azure roles](../../../docs/ci-cd-setup.md#azure-roles).
 
-A template in this workspace that creates a role assignment declares
-`skipAllRoleAssignments` and creates no role assignment when it is `true`.
-That setting keeps its meaning, every grant the content writes, so it covers
-the samples' grants and every later one. A skip for one grant is named
+Each template that a Manifest deploys and that writes a role assignment,
+directly or through the modules it deploys, declares
+`skipAllRoleAssignments` and, when it is `true`, skips every grant it
+writes. A module that holds grants, such as
+`templates/secretsync/modules/keyvault-roles.bicep`, need not declare the
+setting when the template that deploys it skips the whole module.
+`skipAllRoleAssignments` keeps its meaning, every grant the content writes,
+so it covers the samples' grants and every later one. A skip for one grant is named
 `skip<Feature><Target>RoleAssignments`, plural, where `<Feature>` names the
 identity that receives the grant, such as `Aio` for the AIO extension,
 `SchemaRegistry` for the schema registry or `SecretSync` for the Secret Sync

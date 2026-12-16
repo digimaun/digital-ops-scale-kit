@@ -80,7 +80,7 @@ match how you use Scale Kit.
 | Use Site Ops in any way | Install the v1.0.0b8 engine, and take workspace content, Azure Pipelines templates and helper scripts from the same release. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Return to v1.0.0b7 with a Site that lists `requiredFeatures` | Use the v1.0.0b8 engine and content, or remove the field and the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
-| Set `skipRoleAssignments` | Once every pipeline that deploys the Site uses v1.0.0b8, rename it `skipSecretSyncKeyVaultRoleAssignments`, and when it is `true`, add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`. Until then the old name still works. See [Key Vault role skip](#key-vault-role-skip). |
+| Set `skipRoleAssignments` | Once every pipeline that deploys the Site uses v1.0.0b8, rename it `skipSecretSyncKeyVaultRoleAssignments`. Until then the old name still works. Add `aio.role-assignment-control/v1` to the Site's `requiredFeatures` when the new name is `true`, and also when it overrides a different value that another of the Site's files sets under the old name. See [Key Vault role skip](#key-vault-role-skip). |
 | Use a template in a parameter name at the top level of a Site's `parameters` | Write the name without a template. See [templated parameter names](#templated-parameter-names). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
@@ -155,6 +155,7 @@ engine.
 ```text
 sites/plant-a.yaml sets parameters.skipRoleAssignments, renamed parameters.skipSecretSyncKeyVaultRoleAssignments. The old name still works. Use the new name, and add aio.role-assignment-control/v1 to the Site's requiredFeatures.
 Site 'plant-a' sets parameters.skipSecretSyncKeyVaultRoleAssignments, which needs aio.role-assignment-control/v1. Add aio.role-assignment-control/v1 to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site.
+Site 'plant-a' sets parameters.skipSecretSyncKeyVaultRoleAssignments, which overrides parameters.skipRoleAssignments from sites/fleet.yaml and needs aio.role-assignment-control/v1. Add aio.role-assignment-control/v1 to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site.
 Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments, not both with different values.
 ```
 
@@ -172,12 +173,18 @@ Rename it in the file that the warning names. When the value is `true`, also
 add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`, or
 validation refuses the Site with
 [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared),
-the second message above. With the feature, v1.0.0b7 refuses the Site, so
-keep the old name while any pipeline still uses v1.0.0b7. A file that sets
-both names is refused with
+the second message above. So that content without the new name cannot skip
+grants that the Site means to create, add the feature also when the new name
+overrides a different value that another of the Site's files sets under the
+old name, such as `false` in a Site whose parent template sets
+`skipRoleAssignments: true`. Without it, validation refuses the Site with
+the same code and the third message, which names the file that sets the old
+name. With the feature, v1.0.0b7 refuses the Site, so keep the old name
+while any pipeline still uses v1.0.0b7. A file that sets both names is
+refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict). If
 both names reach the template with different values, such as one from a step
-parameter file, the deployment fails with the third message. Keep one name.
+parameter file, the deployment fails with the last message. Keep one name.
 
 ### Templated parameter names
 
@@ -1175,7 +1182,7 @@ Find text from the message in the first column, then follow the link.
 | `This package requires unsupported Site Ops features.`, `has unknown top-level key(s)` or `has unknown spec key(s)` naming `requiredFeatures`, `type must be string, boolean or azureResourceId`, `which the selected content does not provide`, or `content.unknown-field` from a v1.0.0b7 pipeline | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
 | `has unknown step`, `has unsupported type` or `to text, one of:` | v1.0.0b8 | [Unknown step fields and types](#unknown-step-fields-and-types) |
 | `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [RoleAssignmentExists](troubleshooting.md#roleassignmentexists) |
-| `renamed parameters.skipSecretSyncKeyVaultRoleAssignments`, `which needs aio.role-assignment-control/v1` or `Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Key Vault role skip](#key-vault-role-skip) |
+| `renamed parameters.skipSecretSyncKeyVaultRoleAssignments`, `which needs aio.role-assignment-control/v1`, `which overrides parameters.skipRoleAssignments` or `Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Key Vault role skip](#key-vault-role-skip) |
 | `with a template, under` or `content.site-path-templated` | v1.0.0b8 | [Templated parameter names](#templated-parameter-names) |
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |
 | `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |

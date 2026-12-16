@@ -658,6 +658,37 @@ def test_the_earlier_vault_skip_keeps_working_without_the_feature(workspace, tmp
     )
 
 
+def test_the_migration_guide_says_when_the_renamed_vault_skip_needs_the_feature(workspace, tmp_path):
+    """Renaming a false override of a parent's skipRoleAssignments: true changes what content without the new name
+    reads, so the Site needs the feature then too. The migration row and entry say so, and quote the refusal."""
+    guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
+    (row,) = [" ".join(line.split()) for line in guide.splitlines() if line.startswith("| Set `skipRoleAssignments` |")]
+    entry = " ".join(guide.split("\n### Key Vault role skip\n", 1)[1].split("\n### ", 1)[0].split())
+    phrase = "overrides a different value that another of the Site's files sets under the old name"
+    assert phrase in row and phrase in entry
+    lookup = guide.split("## If you see this message", 1)[1].split("\n## ", 1)[0]
+    (lookup_row,) = [line for line in lookup.splitlines() if "(#key-vault-role-skip)" in line]
+    for case, (parent, child, features, codes) in {
+        "override": ({OLD_VAULT_SKIP: True}, {VAULT_SKIP: False}, [], ["content.site-feature-undeclared"]),
+        "override-with-feature": ({OLD_VAULT_SKIP: True}, {VAULT_SKIP: False}, [FEATURE], []),
+        "same-value": ({OLD_VAULT_SKIP: True}, {VAULT_SKIP: True}, [], []),
+        "new-name-alone": ({}, {VAULT_SKIP: False}, [], []),
+    }.items():
+        project = _project(tmp_path / case, _site(
+            name="plant-a", inherits="fleet.yaml", parameters={"clusterName": "existing-arc", **child},
+            **({"requiredFeatures": features} if features else {}),
+        ), fleet={"parameters": parent})
+        result = Orchestrator(workspace, site_config_root=project).validate(
+            workspace / "manifests" / "aio-install" / "manifest.yaml", "name=plant-a",
+        )
+        assert [diagnostic.code for diagnostic in result.diagnostics] == codes, case
+        if codes:
+            (diagnostic,) = result.diagnostics
+            assert diagnostic.private_detail in guide, "The entry quotes the refusal as the command prints it."
+            assert "`which overrides parameters.skipRoleAssignments`" in lookup_row
+            assert "which overrides parameters.skipRoleAssignments" in diagnostic.private_detail
+
+
 def _planned_skips(workspace, tmp_path, monkeypatch, manifest: str, parameters: dict, *, secret_sync=False,
                    features=(FEATURE,)) -> dict:
     """Plan a manifest for a workspace Site with the given parameters, and return each step's skip values."""

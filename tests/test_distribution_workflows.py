@@ -71,7 +71,7 @@ OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 PREDICATE_TYPE = "https://slsa.dev/provenance/v1"
 SIGNER_WORKFLOW = ".github/workflows/_siteops-distribution.yaml"
 QUALIFIED_PLATFORMS = ("ubuntu-24.04", "windows-2025")
-QUALIFIED_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
+QUALIFIED_PYTHONS = ("3.11", "3.12", "3.13", "3.14", "3.15")
 EXTRA_CELLS = (
     f"Qualify bundle (ubuntu-26.04, Python {MANAGED_PYTHON_MINOR})",
     f"Qualify bundle (windows-2025, Python {MANAGED_PYTHON_MINOR}, standard user)",
@@ -625,7 +625,7 @@ def test_each_qualification_cell_runs_only_its_installation_path(cell):
     pytest.param(
         "Windows", "runner", MANAGED_PYTHON_MINOR, {"powershell", "tooling", "lock", "wheel"}, id="windows-runner",
     ),
-    pytest.param("Windows", "runner", "3.10", {"tooling", "lock", "wheel"}, id="windows-other-python"),
+    pytest.param("Windows", "runner", "3.15", {"tooling", "lock", "wheel"}, id="windows-other-python"),
     pytest.param("Windows", "standard", MANAGED_PYTHON_MINOR, {"standard"}, id="windows-standard-user"),
     pytest.param("Linux", None, MANAGED_PYTHON_MINOR, {"bash", "tooling", "lock", "wheel"}, id="linux-missing-account"),
     pytest.param(
@@ -1532,6 +1532,17 @@ def test_windows_qualification_standard_user_installs_from_read_only_staging(tmp
         for code in ("ROOT_PATH", "ROOT_ANCESTOR_TYPE", "ROOT_ANCESTOR_OWNER", "ROOT_ANCESTOR_ACL",
                      "ROOT_DATA_CREATE", "ROOT_DATA_TYPE", "ROOT_DATA_OWNER", "ROOT_DATA_ACL")
     ],
+    # A refusal of uv storage names its directory before the same category.
+    ("bootstrap-failure", "ROOT_ANCESTOR_ACL",
+     "The uv storage directory C:\\uv\\tools must be private. ROOT_ANCESTOR_ACL Use trusted directories."),
+    # A refusal of the Site Ops tool's own files puts the category first.
+    *[
+        ("bootstrap-failure", code, f"{code}: The Site Ops tool in C:\\uv\\tools\\siteops {detail}")
+        for code, detail in (
+            ("TOOL_ACL", "is writable by another user."), ("TOOL_OWNER", "has an untrusted owner."),
+            ("TOOL_TYPE", "contains a redirected entry."),
+        )
+    ],
     *[
         ("bootstrap-failure", code, f"Choose a private Windows tool location. {code} Use trusted directories.")
         for code in ("TOOL_PATH", "TOOL_TYPE", "TOOL_OWNER", "TOOL_ACL")
@@ -1703,10 +1714,11 @@ def test_standard_user_classification_matches_the_bootstrap_messages():
     step = _script(REUSABLE["jobs"]["qualify"], STANDARD_USER_STEP)
     bootstrap = (REPO_ROOT / "scripts" / "bootstrap" / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
     for fragment in (
-        'Configure a private Site Ops data root. $Code', 'Choose a private Windows tool location. $Code',
+        'Configure a private Site Ops data root. $Code', 'must be private. $Code',
+        'Choose a private Windows tool location. $Code',
         'The GitHub CLI executable must be owned by an administrator',
         'GitHub CLI 2.95 or newer is required', 'Rechecking the retained release without downloading',
-        "Provisioning uv-managed CPython $pinned without command aliases",
+        "Provisioning uv-managed CPython $version without command aliases",
     ):
         assert fragment.replace("$Code", "") in bootstrap, fragment
     assert f"$pinned = '{MANAGED_PYTHON}'" in bootstrap
@@ -1718,6 +1730,11 @@ def test_standard_user_classification_matches_the_bootstrap_messages():
     assert not re.search(runtime[1], "Provisioning uv-managed CPython 3.11.16 without command aliases")
     for code in re.findall(r"Reject '((?:ROOT|TOOL)_[A-Z_]+)'", bootstrap):
         assert f"'{code}'" in step, code
+    # The tool's own files are refused in the words of Require-PrivateDescendants, with the category first.
+    assert "Require-PrivateDescendants $Root 'TOOL' \"The Site Ops tool in $Root\"" in bootstrap
+    for suffix in set(re.findall(r'"\$\{Code\}_([A-Z]+): \$Subject ', bootstrap)):
+        assert f"'TOOL_{suffix}'" in step, suffix
+    assert '"$($code): The Site Ops tool in "' in step
     # The staged names are the workflow's own asset names.
     assert "'siteops-install.zip', 'siteops-install.zip.attestation.jsonl'" in step
     assert REUSABLE["env"]["ARCHIVE_NAME"] + REUSABLE["env"]["ATTESTATION_SUFFIX"] == (
@@ -1881,10 +1898,11 @@ def test_qualification_installs_both_supported_paths_with_native_uv():
 def test_the_qualification_tooling_pins_native_uv_and_each_managed_runtime():
     script = _script(REUSABLE["jobs"]["qualify"], "Install the external qualification tooling")
     for value in (
-        "95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06",
-        "6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f",
-        "a0d2742d49564a32488753b02e76276e7b5ef1b1ea8cf30bcbf06ee28f60cd73",
-        "b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246",
+        "6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113",
+        "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595",
+        "36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e",
+        "aa35db9db8270dfef02f15dd2d48fe54cfae0330e0ce96c1b20176fb8fcf5ad0",
+        "/0.13.14/uv-",
         "sys._base_executable",
         "APP_PYTHON=$app_python",
     ):
@@ -2478,7 +2496,7 @@ def test_distribution_summary_refuses_ambiguous_success_claim(tmp_path):
     jobs = _qualification_jobs()
     jobs.append(
         {
-            "name": "Distribute / Qualify bundle (ubuntu-24.04, Python 3.10)",
+            "name": "Distribute / Qualify bundle (ubuntu-24.04, Python 3.11)",
             "status": "completed",
             "conclusion": "failure",
         }
@@ -2488,7 +2506,7 @@ def test_distribution_summary_refuses_ambiguous_success_claim(tmp_path):
 
     assert result.returncode != 0
     assert json.loads(encoded)[0] == {
-        "python": "3.10",
+        "python": "3.11",
         "linux": "unknown",
         "ubuntu-26.04": "n/a",
         "windows": "passed",

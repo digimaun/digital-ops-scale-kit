@@ -12,12 +12,20 @@ from pathlib import Path
 import pytest
 
 from tests.native_uv_consumers import (
+    END_OF_LIFE_PYTHON,
+    LINUX_END_OF_LIFE_PYTHON_SHA256,
+    LINUX_MOVED_PYTHON_SHA256,
     LINUX_PREVIOUS_PYTHON_SHA256,
+    LINUX_PREVIOUS_UV_ARCHIVE_SHA256,
+    LINUX_PUBLISHED_PYTHON_SHA256,
     LINUX_PYTHON_SHA256,
+    LINUX_UV_ARCHIVE_SHA256,
     MANAGED_PYTHON,
+    MOVED_PYTHON,
     PREVIOUS_PYTHON,
 )
 from tests.shell_helpers import run_script
+from tests.test_consumer_compatibility import BASELINE
 from tests.yaml_documents import cached_safe_load
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,39 +44,88 @@ def test_windows_uv_gate_requires_qualified_native_fixtures_before_tests():
     setup = next(step["run"] for step in steps if step.get("name") == "Prepare native uv fixtures")
     run = next(step["run"] for step in steps if step.get("name") == "Windows bootstrap tests")
     assert setup.index("Get-FileHash") < setup.index("Expand-Archive") < setup.index("python install")
-    assert "95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06" in setup
-    assert f"python install {MANAGED_PYTHON} {PREVIOUS_PYTHON} --no-bin --no-registry" in setup
-    assert f"@('{MANAGED_PYTHON}', '{PREVIOUS_PYTHON}' | Where-Object" in setup
+    assert "& curl.exe -q --fail" in setup
+    for digest in (
+        "6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113",
+        "95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06",
+    ):
+        assert digest in setup
+    # The pinned uv provisions the current runtimes and the previous uv provisions the b7 runtimes.
+    assert f"& $previousUv python install {PREVIOUS_PYTHON} {END_OF_LIFE_PYTHON} --no-bin --no-registry" in setup
+    assert f"& $uv python install {MANAGED_PYTHON} {MOVED_PYTHON} --no-bin --no-registry" in setup
+    assert (
+        f"@('{MANAGED_PYTHON}', '{MOVED_PYTHON}', '{PREVIOUS_PYTHON}', '{END_OF_LIFE_PYTHON}' | Where-Object"
+        in setup
+    )
     for variable in (
-        "SITEOPS_TEST_UV", "SITEOPS_TEST_UV_ARCHIVE", "SITEOPS_TEST_UV_PYTHON_DIR",
-        "SITEOPS_REQUIRE_WINDOWS_UV",
+        "SITEOPS_TEST_UV=", "SITEOPS_TEST_UV_ARCHIVE=", "SITEOPS_TEST_UV_PREVIOUS=",
+        "SITEOPS_TEST_UV_PREVIOUS_ARCHIVE=", "SITEOPS_TEST_UV_PYTHON_DIR=", "SITEOPS_REQUIRE_WINDOWS_UV=",
     ):
         assert variable in setup
     assert "tests\\test_uv_bootstrap_windows.py" in run
     assert job["permissions"] == {"contents": "read"}
 
 
-def test_linux_unit_gate_requires_native_archives_on_the_supported_host():
-    job = workflow("ci.yaml")["jobs"]["test"]
-    assert job["runs-on"] == "ubuntu-24.04"
+@pytest.mark.parametrize(("job_name", "host"), [("test", "ubuntu-24.04"), ("linux-bootstrap", "ubuntu-26.04")])
+def test_linux_unit_gate_requires_native_archives_on_the_supported_host(job_name, host):
+    job = workflow("ci.yaml")["jobs"][job_name]
+    assert job["runs-on"] == host
     names = [step.get("name") for step in job["steps"]]
-    assert names.index("Prepare native Linux uv fixtures") < names.index("Run unit tests")
     setup = next(
         step["run"] for step in job["steps"]
         if step.get("name") == "Prepare native Linux uv fixtures"
     )
-    for variable in (
-        "SITEOPS_TEST_UV", "SITEOPS_TEST_UV_ARCHIVE",
-        "SITEOPS_TEST_UV_PYTHON_ARCHIVE", "SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE",
-        "SITEOPS_REQUIRE_LINUX_UV",
+    assert names.index("Prepare native Linux uv fixtures") < max(
+        index for index, step in enumerate(job["steps"]) if "pytest" in step.get("run", "")
+    )
+    for setting in (
+        "SITEOPS_TEST_UV=$fixtures/native/uv",
+        "SITEOPS_TEST_UV_ARCHIVE=$fixtures/uv.tar.gz",
+        "SITEOPS_TEST_UV_PREVIOUS=$fixtures/native-previous/uv",
+        "SITEOPS_TEST_UV_PREVIOUS_ARCHIVE=$fixtures/uv-previous.tar.gz",
+        "SITEOPS_TEST_UV_PYTHON_ARCHIVE=$fixtures/cpython.tar.gz",
+        "SITEOPS_TEST_UV_MOVED_PYTHON_ARCHIVE=$fixtures/cpython-moved.tar.gz",
+        "SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE=$fixtures/cpython-previous.tar.gz",
+        "SITEOPS_TEST_UV_END_OF_LIFE_PYTHON_ARCHIVE=$fixtures/cpython-end-of-life.tar.gz",
+        "SITEOPS_TEST_UV_PUBLISHED_PYTHON_ARCHIVE=$fixtures/cpython-published.tar.gz",
+        "SITEOPS_REQUIRE_LINUX_UV=1",
     ):
-        assert variable in setup
+        assert f'echo "{setting}"' in setup, setting
     assert 'bash tests/fixtures/prepare-native-uv.sh "$fixtures"' in setup
     fixture = (ROOT / "tests" / "fixtures" / "prepare-native-uv.sh").read_text()
-    assert "6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f" in fixture
-    assert LINUX_PYTHON_SHA256 in fixture and LINUX_PREVIOUS_PYTHON_SHA256 in fixture
+    for digest in (
+        LINUX_UV_ARCHIVE_SHA256, LINUX_PREVIOUS_UV_ARCHIVE_SHA256, LINUX_PYTHON_SHA256,
+        LINUX_MOVED_PYTHON_SHA256, LINUX_PREVIOUS_PYTHON_SHA256, LINUX_PUBLISHED_PYTHON_SHA256,
+        LINUX_END_OF_LIFE_PYTHON_SHA256,
+    ):
+        assert digest in fixture
+    assert fixture.count("--max-filesize") == 1 and fixture.count("curl -q --fail") == 1
     assert fixture.index("sha256sum --check") < fixture.index("tar -xzf")
     assert "command -v openssl" in fixture
+
+
+def test_every_curl_call_in_workflows_and_fixtures_ignores_curl_configuration_files():
+    # A curl configuration file on a runner, such as ~/.curlrc, must not change a download or a request. The
+    # bootstraps that v1.0.0b7 published predate curl -q and must keep the bytes of that tag, which the compatibility
+    # test checks, and only their uv selection runs in a test, so only those two files are exempt.
+    released = {BASELINE / "siteops-bootstrap.sh", BASELINE / "siteops-bootstrap.ps1"}
+    calls, exempt = [], set()
+    for root in (ROOT / ".github", ROOT / ".pipelines", ROOT / "tests" / "fixtures"):
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in {".yaml", ".yml", ".sh", ".ps1"}:
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                for first in re.findall(r"(?:^|(?<=[\s(;&|!]))curl(?:\.exe)?\s+(\S+)", line):
+                    if path in released:
+                        exempt.add(path)
+                        continue
+                    calls.append((f"{path.relative_to(ROOT).as_posix()}:{number}", first))
+    assert len(calls) >= 11
+    assert [call for call in calls if call[1] not in ("-q", "--disable")] == []
+    # The exemption names files that still need it, so it cannot outlive them.
+    assert exempt == released
 
 
 def test_windows_gate_runs_native_consumers_and_generated_entries():

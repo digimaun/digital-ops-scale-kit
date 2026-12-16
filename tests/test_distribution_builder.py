@@ -10,23 +10,16 @@ import json
 import shutil
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
 import pytest
 from packaging.utils import parse_wheel_filename
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
-
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-pytestmark = pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="The bundle producer uses Python 3.11 TOML support.",
-)
 
 
 @pytest.fixture(scope="module")
@@ -82,8 +75,6 @@ def built_application(builder, tmp_path_factory):
 
 def _runtime_filenames():
     for python, platform_name, python_tag, _ in (
-        ("3.10", "windows-x86_64", "310", "win_amd64"),
-        ("3.10", "linux-x86_64", "310", "manylinux2014_x86_64"),
         ("3.11", "windows-x86_64", "311", "win_amd64"),
         ("3.11", "linux-x86_64", "311", "manylinux2014_x86_64"),
         ("3.12", "windows-x86_64", "312", "win_amd64"),
@@ -92,10 +83,12 @@ def _runtime_filenames():
         ("3.13", "linux-x86_64", "313", "manylinux2014_x86_64"),
         ("3.14", "windows-x86_64", "314", "win_amd64"),
         ("3.14", "linux-x86_64", "314", "manylinux2014_x86_64"),
+        ("3.15", "windows-x86_64", "315", "win_amd64"),
+        ("3.15", "linux-x86_64", "315", "manylinux2014_x86_64"),
     ):
         yield (
             (python, platform_name),
-            f"pyyaml-6.0.3-cp{python_tag}-cp{python_tag}-{_}.whl",
+            f"pyyaml-6.0.4-cp{python_tag}-cp{python_tag}-{_}.whl",
         )
 
 
@@ -191,7 +184,7 @@ def test_committed_locks_pin_real_runtime_and_build_hashes(builder):
     build = builder._read_locked_requirements(SCRIPTS / "siteops-build-requirements.txt")
 
     assert [(item.name, item.version, len(item.hashes)) for item in runtime] == [
-        ("packaging", "26.3", 1), ("pyyaml", "6.0.3", 10),
+        ("packaging", "26.3", 1), ("pyyaml", "6.0.4", 10),
     ]
     assert {(item.name, item.version, len(item.hashes)) for item in build} == {
         ("pip", "26.2.1", 1),
@@ -219,7 +212,7 @@ def test_genuine_application_wheel_has_derived_identity_and_notices(built_applic
 
         assert metadata["Name"] == "siteops"
         assert metadata["Version"] == version
-        assert direct_requirements == ["packaging==26.3", "pyyaml==6.0.3"]
+        assert direct_requirements == ["packaging==26.3", "pyyaml==6.0.4"]
         assert f'__version__ = "{version}"' in packaged_init
         assert archive.read(prefix + "licenses/LICENSE") == (source / "LICENSE").read_bytes()
         assert archive.read(prefix + "licenses/ThirdPartyNotices.txt") == (
@@ -251,7 +244,7 @@ def test_staged_version_and_dependency_pins_do_not_mutate_checkout(builder, tmp_
     assert b'__version__ = "1.0.0b1+build.7.3.g111111111111"' in (
         source / "siteops" / "__init__.py"
     ).read_bytes()
-    assert 'dependencies = ["packaging==26.3", "pyyaml==6.0.3"]' in (
+    assert 'dependencies = ["packaging==26.3", "pyyaml==6.0.4"]' in (
         source / "pyproject.toml"
     ).read_text(encoding="utf-8")
 
@@ -299,7 +292,7 @@ def test_wheelhouse_selects_every_declared_target(builder, tmp_path):
 
 def test_wheelhouse_rejects_missing_dependency_target(builder, tmp_path):
     wheelhouse, requirements = _synthetic_wheelhouse(builder, tmp_path)
-    (wheelhouse / "pyyaml-6.0.3-cp314-cp314-win_amd64.whl").unlink()
+    (wheelhouse / "pyyaml-6.0.4-cp314-cp314-win_amd64.whl").unlink()
 
     with pytest.raises(builder.BuildError, match="Python 3.14 on windows-x86_64"):
         builder._collect_runtime_wheels(wheelhouse, requirements)
@@ -307,7 +300,7 @@ def test_wheelhouse_rejects_missing_dependency_target(builder, tmp_path):
 
 def test_wheelhouse_rejects_tampered_dependency(builder, tmp_path):
     wheelhouse, requirements = _synthetic_wheelhouse(builder, tmp_path)
-    target = wheelhouse / "pyyaml-6.0.3-cp311-cp311-win_amd64.whl"
+    target = wheelhouse / "pyyaml-6.0.4-cp311-cp311-win_amd64.whl"
     target.write_bytes(target.read_bytes() + b"changed")
 
     with pytest.raises(builder.BuildError, match="hash pins"):
@@ -318,7 +311,7 @@ def test_wheelhouse_rejects_unsupported_pinned_wheel(builder, tmp_path):
     wheelhouse, requirements = _synthetic_wheelhouse(
         builder,
         tmp_path,
-        extra="pyyaml-6.0.3-cp311-cp311-macosx_10_9_x86_64.whl",
+        extra="pyyaml-6.0.4-cp311-cp311-macosx_10_9_x86_64.whl",
     )
 
     with pytest.raises(builder.BuildError, match="unsupported or duplicate"):
@@ -464,7 +457,7 @@ def test_production_reads_locks_only_from_the_exact_export(
 
 @pytest.mark.parametrize(
     "declarations",
-    [["PyYAML>=6.0.4"], ["PyYAML>=6.0", "requests>=2.32"]],
+    [["PyYAML>=6.0.5"], ["PyYAML>=6.0", "requests>=2.32"]],
 )
 def test_source_dependency_drift_is_rejected_before_pinning(builder, tmp_path, declarations):
     source = _copy_build_source(tmp_path / "source")
@@ -487,9 +480,11 @@ def test_source_dependency_drift_is_rejected_before_pinning(builder, tmp_path, d
 def test_wheel_python_requirement_must_cover_every_declared_target(builder, tmp_path):
     source = _copy_build_source(tmp_path / "source")
     project = source / "pyproject.toml"
+    # The build interpreter still satisfies it, and one declared target does not.
+    excluded = "3.14" if sys.version_info >= (3, 15) else "3.15"
     project.write_text(
         project.read_text(encoding="utf-8").replace(
-            'requires-python = ">=3.10"', 'requires-python = ">=3.11"',
+            'requires-python = ">=3.11"', f'requires-python = ">=3.11,!={excluded}.*"',
         ),
         encoding="utf-8",
     )
@@ -604,11 +599,11 @@ def test_download_mode_requests_hashes_binary_wheels_and_every_target(
     assert all("--only-binary=:all:" in command for command in commands)
     assert all("--no-deps" in command and "--no-cache-dir" in command for command in commands)
     assert {command[command.index("--python-version") + 1] for command in commands} == {
-        "310",
         "311",
         "312",
         "313",
         "314",
+        "315",
     }
 
 
@@ -626,8 +621,8 @@ def test_build_environment_must_match_exact_toolchain(builder, monkeypatch):
 
 @pytest.mark.parametrize(
     "dependency",
-    ["unlocked>=1", "PyYAML>=7", "PyYAML==6.0.3; python_version >= '3.12'",
-     "PyYAML[extra]==6.0.3", "PyYAML @ https://example.invalid/unpinned.whl"],
+    ["unlocked>=1", "PyYAML>=7", "PyYAML==6.0.4; python_version >= '3.12'",
+     "PyYAML[extra]==6.0.4", "PyYAML @ https://example.invalid/unpinned.whl"],
 )
 def test_runtime_dependency_closure_is_checked_before_lock_generation(builder, tmp_path, dependency):
     wheelhouse, requirements = _synthetic_wheelhouse(
@@ -639,9 +634,9 @@ def test_runtime_dependency_closure_is_checked_before_lock_generation(builder, t
 
 def test_runtime_python_requirement_must_cover_the_selected_target(builder, tmp_path):
     wheelhouse, requirements = _synthetic_wheelhouse(
-        builder, tmp_path, requires_python=">=3.11",
+        builder, tmp_path, requires_python=">=3.12",
     )
-    with pytest.raises(builder.BuildError, match=r"Python 3\.10"):
+    with pytest.raises(builder.BuildError, match=r"Python 3\.11"):
         builder._collect_runtime_wheels(wheelhouse, requirements)
 
 
@@ -653,7 +648,7 @@ def test_runtime_closure_can_include_a_shared_pure_wheel(builder, tmp_path):
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr(
             "support-1.0.dist-info/METADATA",
-            "Metadata-Version: 2.3\nName: support\nVersion: 1.0\nRequires-Python: >=3.10\n",
+            "Metadata-Version: 2.3\nName: support\nVersion: 1.0\nRequires-Python: >=3.11\n",
         )
         archive.writestr(
             "support-1.0.dist-info/WHEEL",
@@ -721,9 +716,9 @@ def test_generated_pylock_contains_exact_portable_wheel_inventory(builder, built
     lock = tomllib.loads((root / "pylock.toml").read_text(encoding="utf-8"))
     assert lock["lock-version"] == "1.0"
     assert lock["created-by"] == "siteops"
-    assert lock["requires-python"] == ">=3.10,<3.15"
+    assert lock["requires-python"] == ">=3.11,<3.16"
     assert {(package["name"], package["version"]) for package in lock["packages"]} == {
-        ("siteops", manifest.version), ("pyyaml", "6.0.3"), ("packaging", "26.3"),
+        ("siteops", manifest.version), ("pyyaml", "6.0.4"), ("packaging", "26.3"),
     }
     expected = {entry.path: entry for entry in manifest.files if entry.path.endswith(".whl")}
     actual = {}
@@ -751,7 +746,7 @@ def test_lock_environments_allow_only_declared_targets(builder, built_applicatio
     lock = tomllib.loads((root / "pylock.toml").read_text(encoding="utf-8"))
     markers = [Marker(value) for value in lock["environments"]]
     assert len(markers) == len(manifest.targets)
-    for python in ("3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"):
+    for python in ("3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.16"):
         for system, machine in (
             ("win32", "AMD64"), ("linux", "x86_64"), ("darwin", "x86_64"),
             ("win32", "ARM64"), ("linux", "aarch64"),
@@ -762,7 +757,7 @@ def test_lock_environments_allow_only_declared_targets(builder, built_applicatio
                     "platform_machine": machine, "implementation_name": implementation,
                 }) for marker in markers)
                 supported = (
-                    python not in {"3.9", "3.15"} and implementation == "cpython"
+                    python not in {"3.10", "3.16"} and implementation == "cpython"
                     and (system, machine) in {("win32", "AMD64"), ("linux", "x86_64")}
                 )
                 assert matches == int(supported)

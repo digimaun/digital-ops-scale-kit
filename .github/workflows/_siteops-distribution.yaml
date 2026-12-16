@@ -499,7 +499,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         account: [runner]
         include:
           - os: ubuntu-26.04
@@ -840,18 +840,18 @@ jobs:
           export UV_PYTHON_INSTALL_DIR="$owned/python" UV_CACHE_DIR="$owned/cache"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             name=uv-windows.zip
-            url=https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-pc-windows-msvc.zip
-            size=18039150
-            digest=95f9bc30fbb3574d276e28ac4a6de932d25153645853d13da8c21eec3bc88d06
+            url=https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-pc-windows-msvc.zip
+            size=16057989
+            digest=6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113
             uv="$owned/tooling/uv.exe"
           else
             name=uv-linux.tar.gz
-            url=https://github.com/astral-sh/uv/releases/download/0.12.20/uv-x86_64-unknown-linux-gnu.tar.gz
-            size=19827214
-            digest=6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f
+            url=https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz
+            size=17687260
+            digest=7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595
             uv="$owned/tooling/uv"
           fi
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --tlsv1.2 --max-redirs 3 --max-time 180 --max-filesize "$size" \
             --output "$owned/$name" "$url" > "$owned/logs/uv-download.log" 2>&1 ||
             { echo "::error::The pinned native uv archive could not be acquired."; exit 1; }
@@ -868,22 +868,22 @@ jobs:
                   or hashlib.sha256(archive.read_bytes()).hexdigest() != sys.argv[4]):
               raise SystemExit("::error::The native uv archive differs from the selected release.")
           if sys.argv[5] == "Windows":
-              expected = {"uv.exe": 42547504, "uvx.exe": 348976, "uvw.exe": 348976}
+              expected = {"uv.exe": 33782064, "uvx.exe": 338736, "uvw.exe": 339248}
               with zipfile.ZipFile(archive) as source:
                   members = source.infolist()
                   if len(members) != 3 or {m.filename: m.file_size for m in members} != expected:
                       raise SystemExit("::error::The native uv archive inventory is invalid.")
                   with source.open("uv.exe") as stream, output.open("xb") as target:
-                      target.write(stream.read(42547505))
-              size, digest = 42547504, "a0d2742d49564a32488753b02e76276e7b5ef1b1ea8cf30bcbf06ee28f60cd73"
+                      target.write(stream.read(33782065))
+              size, digest = 33782064, "36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e"
           else:
               with tarfile.open(archive, "r:gz") as source:
                   member = source.getmember("uv-x86_64-unknown-linux-gnu/uv")
-                  if not member.isfile() or member.size != 50437584:
+                  if not member.isfile() or member.size != 39917176:
                       raise SystemExit("::error::The native uv archive inventory is invalid.")
                   with source.extractfile(member) as stream, output.open("xb") as target:
-                      target.write(stream.read(50437585))
-              size, digest = 50437584, "b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246"
+                      target.write(stream.read(39917177))
+              size, digest = 39917176, "aa35db9db8270dfef02f15dd2d48fe54cfae0330e0ce96c1b20176fb8fcf5ad0"
           if output.stat().st_size != size or hashlib.sha256(output.read_bytes()).hexdigest() != digest:
               raise SystemExit("::error::The native uv executable differs from the selected release.")
           output.chmod(0o700)
@@ -903,7 +903,7 @@ jobs:
 
           owned, minor, platform = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
           root = owned / "python"
-          if not re.fullmatch(r"3\.(10|11|12|13|14)", minor):
+          if not re.fullmatch(r"3\.(11|12|13|14|15)", minor):
               raise SystemExit("::error::The qualification cell has an invalid Python version.")
           pattern = re.compile(
               r"cpython-" + re.escape(minor) + r"\.[0-9]+-"
@@ -1173,9 +1173,10 @@ jobs:
                   foreach ($code in @('ROOT_PATH', 'ROOT_ANCESTOR_TYPE', 'ROOT_ANCESTOR_OWNER',
                                       'ROOT_ANCESTOR_ACL', 'ROOT_DATA_CREATE', 'ROOT_DATA_TYPE',
                                       'ROOT_DATA_OWNER', 'ROOT_DATA_ACL')) {
-                      if ($privateLog -and $privateLog.Contains(
+                      # uv storage refusals name their directory, then the same category.
+                      if ($privateLog -and ($privateLog.Contains(
                           "Configure a private Site Ops data root. $code"
-                      )) {
+                      ) -or $privateLog.Contains("must be private. $code "))) {
                           throw "The signed PowerShell bootstrap rejected the isolated data root ($code)."
                       }
                   }
@@ -1221,10 +1222,13 @@ jobs:
           function Get-BootstrapFailure([string]$Log) {
               foreach ($code in @('ROOT_PATH', 'ROOT_ANCESTOR_TYPE', 'ROOT_ANCESTOR_OWNER', 'ROOT_ANCESTOR_ACL',
                                   'ROOT_DATA_CREATE', 'ROOT_DATA_TYPE', 'ROOT_DATA_OWNER', 'ROOT_DATA_ACL')) {
-                  if ($Log.Contains("Configure a private Site Ops data root. $code")) { return $code }
+                  if ($Log.Contains("Configure a private Site Ops data root. $code") -or
+                      $Log.Contains("must be private. $code ")) { return $code }
               }
               foreach ($code in @('TOOL_PATH', 'TOOL_TYPE', 'TOOL_OWNER', 'TOOL_ACL')) {
                   if ($Log.Contains("Choose a private Windows tool location. $code")) { return $code }
+                  # A refusal of the Site Ops tool's own files puts the category first and names the tool.
+                  if ($Log.Contains("$($code): The Site Ops tool in ")) { return $code }
               }
               if ($Log.Contains('The GitHub CLI executable must be owned by an administrator')) { return 'GH_ADMISSION' }
               if ($Log.Contains('GitHub CLI 2.95 or newer is required')) { return 'GH_VERSION' }
@@ -1838,7 +1842,7 @@ jobs:
 
 
           # Every cell the qualify matrix declares. Any other qualification job fails the summary.
-          pythons = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+          pythons = ["3.11", "3.12", "3.13", "3.14", "3.15"]
           columns = ["linux", "ubuntu-26.04", "windows", "windows-standard-user"]
           expected = {
               f"Qualify bundle ({runner}, Python {python})": (python, column)

@@ -71,6 +71,8 @@ def test_snapshot_matches_the_release_tag():
         for path in copied:
             relative = path.relative_to(frozen).as_posix()
             assert path.read_bytes() == show(f"{tagged}/{relative}"), relative
+    for name in ("siteops-bootstrap.sh", "siteops-bootstrap.ps1"):
+        assert (BASELINE / name).read_bytes() == show(f"scripts/bootstrap/{name}"), name
 
 
 @pytest.mark.parametrize("platform", ["github", "ado"])

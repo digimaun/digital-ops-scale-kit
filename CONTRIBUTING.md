@@ -4,7 +4,7 @@ This project welcomes contributions and suggestions.
 
 ## Development setup
 
-Use Python 3.10 or newer. Clone the repository and create a virtual environment:
+Use Python 3.11 or newer. Clone the repository and create a virtual environment:
 
 ```bash
 git clone https://github.com/Azure/digital-ops-scale-kit.git
@@ -99,19 +99,28 @@ from authority selection and never execute a retained helper before checking
 its bytes against the authenticated archive.
 
 Native uv tests accept `SITEOPS_TEST_UV` as the path to the qualified
-uv 0.12.20 executable. Acquire the native tool through an approved channel.
+uv 0.13.14 executable. Acquire the native tool through an approved channel.
 The tests use local fixture wheels and isolated tool, runtime and cache
 directories rather than changing the user's installation.
 Platform bootstrap tests also require `SITEOPS_TEST_UV_ARCHIVE` for the
-matching platform. They also need two managed CPython runtimes: the one the
-bootstraps pin, and the one the v1.0.0b7 bootstrap installed, which existing
-installations keep. Windows uses `SITEOPS_TEST_UV_PYTHON_DIR` for an
-admitted managed Python directory holding both. Linux uses
-`SITEOPS_TEST_UV_PYTHON_ARCHIVE` and `SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE`,
-with OpenSSL to serve those runtimes from a local HTTPS mirror.
+matching platform, and `SITEOPS_TEST_UV_PREVIOUS` with
+`SITEOPS_TEST_UV_PREVIOUS_ARCHIVE` for uv 0.12.20, which v1.0.0b7 bootstraps
+used. They also need these managed CPython runtimes: 3.14.10, which the
+bootstraps pin, 3.11.18, the newest supported 3.11 patch release, 3.11.16,
+which the v1.0.0b7 bootstrap installed, and 3.10.21, the CPython 3.10 release
+that uv 0.12.20 installs, for an earlier installation that a rerun moves to
+3.14.10. Windows uses `SITEOPS_TEST_UV_PYTHON_DIR` for an admitted managed
+Python directory holding all four. Linux uses `SITEOPS_TEST_UV_PYTHON_ARCHIVE`,
+`SITEOPS_TEST_UV_MOVED_PYTHON_ARCHIVE`,
+`SITEOPS_TEST_UV_PREVIOUS_PYTHON_ARCHIVE` and
+`SITEOPS_TEST_UV_END_OF_LIFE_PYTHON_ARCHIVE`, with OpenSSL to serve those
+runtimes from a local HTTPS mirror, and
+`SITEOPS_TEST_UV_PUBLISHED_PYTHON_ARCHIVE` for CPython 3.14.7, which the
+published Site Ops setup action installs with uv 0.12.20.
 `tests/fixtures/prepare-native-uv.sh` downloads the Linux archives, and the
-Windows CI job installs both runtimes with the pinned uv. CI requires these
-fixtures rather than silently skipping the native installation cases.
+Windows CI job installs the runtimes, 3.11.16 and 3.10.21 with uv 0.12.20 and
+the others with the pinned uv. CI requires these fixtures rather than silently skipping
+the native installation cases.
 
 Installed engine command coverage builds the real wheel, installs it into an
 isolated environment and invokes its commands from an unrelated directory.

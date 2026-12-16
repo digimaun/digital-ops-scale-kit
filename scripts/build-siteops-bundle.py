@@ -55,8 +55,6 @@ _VERSION_LITERAL = re.compile(
 _PROJECT_DEPENDENCIES = re.compile(r"(?m)^dependencies = \[[^\r\n]*\](?=\r?$)")
 _FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 _TARGETS = (
-    ("3.10", "windows-x86_64", "310", "win_amd64"),
-    ("3.10", "linux-x86_64", "310", "manylinux2014_x86_64"),
     ("3.11", "windows-x86_64", "311", "win_amd64"),
     ("3.11", "linux-x86_64", "311", "manylinux2014_x86_64"),
     ("3.12", "windows-x86_64", "312", "win_amd64"),
@@ -65,6 +63,8 @@ _TARGETS = (
     ("3.13", "linux-x86_64", "313", "manylinux2014_x86_64"),
     ("3.14", "windows-x86_64", "314", "win_amd64"),
     ("3.14", "linux-x86_64", "314", "manylinux2014_x86_64"),
+    ("3.15", "windows-x86_64", "315", "win_amd64"),
+    ("3.15", "linux-x86_64", "315", "manylinux2014_x86_64"),
 )
 
 
@@ -226,6 +226,7 @@ def _validate_source_dependencies(
 ) -> frozenset[str]:
     try:
         import tomllib
+
         from packaging.requirements import Requirement
         from packaging.version import Version
     except ImportError as error:

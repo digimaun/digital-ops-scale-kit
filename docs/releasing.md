@@ -582,7 +582,10 @@ digests. Earlier engine releases with four assets (ZIP, standalone
 wheel and a proof for each) remain valid references. Newer releases also
 carry both bootstrap scripts and their separate proofs. Referencing an
 older release with four assets does not make the bootstrap routes available.
-A release that contains only a ZIP is rejected.
+A release that contains only a ZIP is rejected. The bootstrap of v1.0.0b8
+and newer refuses an engine published before v1.0.0b8, so users of a content
+release that references one need the bootstrap script of that engine release.
+Reference v1.0.0b8 or newer so that the current bootstraps install it.
 
 Add reviewed `workspaces` records to publish complete workspace packages
 and their proofs with the content release. Their package version comes

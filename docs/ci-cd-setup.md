@@ -827,9 +827,12 @@ Site Ops tool.
 
 Use a Linux x64 agent based on glibc, such as `ubuntu-24.04`. The bootstrap
 requires `curl` and GitHub CLI 2.95 or a later 2.x release on PATH, and runs
-GitHub CLI with telemetry disabled. It does not use sudo or install operating
+GitHub CLI with telemetry disabled. It also needs `flock` from util-linux,
+with `tar`, `gzip` and the other base tools, in directories that only
+administrators can change. It does not use sudo or install operating
 system packages. Some distribution packages of GitHub CLI are older than 2.95,
-so check the version on self-hosted agents.
+and minimal self-hosted images can lack `flock`, so check both on
+self-hosted agents.
 
 The deployment identity can remain scoped to the existing resource groups
 of your Sites. Installation does not log in to Azure, grant permissions,

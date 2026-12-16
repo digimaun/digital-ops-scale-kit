@@ -327,7 +327,7 @@ def test_windows_enrollment_delegates_to_siteops_and_refuses_other_builds(tmp_pa
     source = (BOOTSTRAP / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
     assert (
         '    if ($EnrollSource) {\n'
-        '        Invoke-Tool { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }\n'
+        '        Invoke-Tool -Set $bytecode { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }\n'
     ) in source
     assert "--trust-policy" not in source and "trusted-root" not in source
     result = subprocess.run([

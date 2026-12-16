@@ -75,8 +75,8 @@ a beta that includes Site Ops. For guides that match this release, use its
 because links on this page open the guides on the main branch. The release
 page has install and deploy commands ready to copy under **Install Site Ops**
 and **Workspace content**. To use
-the commands below instead, replace `<release>` with that tag. Run them from
-your home directory or another directory that only you can change.
+the commands below instead, replace `<release>` with that tag. They download
+the script into a new private directory and remove it when they finish.
 
 To use a different release, pick one from the
 [releases page](https://github.com/Azure/digital-ops-scale-kit/releases).
@@ -87,21 +87,43 @@ the download URL only.
 Linux x64, including Azure Cloud Shell and GitHub Codespaces:
 
 ```bash
-curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-  --tlsv1.2 --output siteops-bootstrap.sh \
-  "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.sh" &&
-bash siteops-bootstrap.sh --release "<release>" --enroll-source official
+(
+  set -euo pipefail
+  umask 077
+  download="$(mktemp -d)"
+  script="$download/siteops-bootstrap.sh"
+  trap 'rm -f -- "$script"; rmdir -- "$download"' EXIT
+  curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --tlsv1.2 --output "$script" \
+    "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.sh"
+  bash "$script" --release "<release>" --enroll-source official
+)
 ```
 
 Windows x64, Windows PowerShell:
 
 ```powershell
-& "$([Environment]::SystemDirectory)\curl.exe" -q --fail --silent --show-error --location `
-  --proto '=https' --proto-redir '=https' --tlsv1.2 --output siteops-bootstrap.ps1 `
-  "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"
-if ($LASTEXITCODE -eq 0) {
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\siteops-bootstrap.ps1 `
-    -Release "<release>" -EnrollSource official
+& {
+  $ErrorActionPreference = 'Stop'
+  $system = [Environment]::SystemDirectory
+  $download = Join-Path $env:TEMP ('siteops-bootstrap-' + [guid]::NewGuid())
+  New-Item -ItemType Directory -Path $download | Out-Null
+  $script = Join-Path $download 'siteops-bootstrap.ps1'
+  try {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    & "$system\icacls.exe" $download /inheritance:r /grant:r "*${sid}:(OI)(CI)F" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The download directory could not be protected.' }
+    & "$system\curl.exe" -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+      --tlsv1.2 --output $script `
+      "https://github.com/Azure/digital-ops-scale-kit/releases/download/<release>/siteops-bootstrap.ps1"
+    if ($LASTEXITCODE -ne 0) { throw 'The bootstrap script could not be downloaded.' }
+    & "$system\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
+      -Release "<release>" -EnrollSource official
+    if ($LASTEXITCODE -ne 0) { throw 'The installer stopped. See its last message.' }
+  } finally {
+    if (Test-Path -LiteralPath $script) { Remove-Item -LiteralPath $script }
+    [IO.Directory]::Delete($download)
+  }
 }
 ```
 
@@ -111,7 +133,7 @@ with your consent and enrolls the `official` content source for 30 days.
 On this route, Site Ops deploys published content only from a source you
 enroll, which you can renew with `siteops source enroll official`.
 
-The short command downloads the script over HTTPS and runs it before anything
+The command downloads the script over HTTPS and runs it before anything
 is authenticated. It binds the requested tag through that release's download
 location, which is locked because official releases are immutable, then pins
 the commit discovered from the verified engine provenance.
@@ -212,6 +234,7 @@ content or grant deployment permissions.
 | Configure and target a fleet | [Sites](docs/site-configuration.md) and [targeting](docs/targeting.md) |
 | Choose an AIO operation or sample | [IoT Operations workspace](workspaces/iot-operations/README.md) |
 | Run deployments in automation | [CI/CD setup](docs/ci-cd-setup.md) |
+| Move to a newer release | [Upgrade guide](docs/migrating.md) |
 | Build on the engine or contribute content | [Contributing](CONTRIBUTING.md) and [repository guide](docs/repository-guide.md) |
 
 ## License

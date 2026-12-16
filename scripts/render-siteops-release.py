@@ -111,10 +111,10 @@ def bootstrap_commands(
         (Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash -ine '{powershell.sha256}') {{
       throw 'The bootstrap script differs from the reviewed release.'
     }}
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script `
+    & "$system\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
       -Release '{tag}' -SourceCommit '{commit}' `
       -Repository '{repository}' -SourceRef '{source_ref}' -Caller '{caller}'
-    if ($LASTEXITCODE -ne 0) {{ throw 'Site Ops installation did not complete.' }}
+    if ($LASTEXITCODE -ne 0) {{ throw 'The installer stopped. See its last message.' }}
   }} finally {{
     if (Test-Path -LiteralPath $script) {{ Remove-Item -LiteralPath $script }}
     [IO.Directory]::Delete($download)
@@ -248,10 +248,10 @@ def verified_bootstrap_commands(
         }}
       }}
     }}
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script `
+    & "$system\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script `
       -Release $tag -SourceCommit $sha `
       -Repository $repository -SourceRef $sourceRef -Caller '{caller}'
-    if ($LASTEXITCODE -ne 0) {{ throw 'Site Ops installation did not complete.' }}
+    if ($LASTEXITCODE -ne 0) {{ throw 'The installer stopped. See its last message.' }}
   }} finally {{
     foreach ($path in @($script, $proof)) {{
       if (Test-Path -LiteralPath $path) {{ Remove-Item -LiteralPath $path }}
@@ -349,7 +349,7 @@ def render_notes(
     )
     command = (
         f'uv tool install "{downloads}{wheel}" '
-        '--python 3.14.7 --managed-python --no-build --system-certs'
+        '--python 3.14.10 --managed-python --no-build --system-certs'
     )
     bootstrap: list[str] = []
     bootstrap_details: list[str] = []
@@ -411,7 +411,7 @@ def render_notes(
         f"Package version: `{engine_version}`. "
         "Installing the CLI does not authenticate to Azure or deploy resources.",
         "### Already have uv",
-        "Use this route on a supported Windows x64 or Linux x64 host with uv 0.12.20 from an "
+        "Use this route on a supported Windows x64 or Linux x64 host with uv 0.13.14 from an "
         "approved channel and a package index that serves the runtime dependencies as wheels. "
         "The command uses uv-managed CPython and can provision it when needed.",
         f"```console\n{command}\n```",
@@ -542,7 +542,7 @@ def render_summary(plan: dict[str, Any], notes: str, values: Mapping[str, str]) 
         ])
     if engine["bundle"]:
         matrix = json.loads(values["MATRIX"])
-        expected = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        expected = ["3.11", "3.12", "3.13", "3.14", "3.15"]
         columns = ("linux", "ubuntu-26.04", "windows", "windows-standard-user")
         if (
             not isinstance(matrix, list)

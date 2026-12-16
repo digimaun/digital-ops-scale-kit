@@ -18,9 +18,13 @@ under [Protect another release](#protect-another-release).
   `inputs/smoke.inputs.yaml`, the answer file with its values filled in
   `inputs/answers-filled.yaml`, and the workspace sources under `index/`.
   `docs/saved-data.md` lists every file Site Ops saves.
+- `siteops-bootstrap.sh` and `siteops-bootstrap.ps1` are the bootstrap
+  scripts at the tag. The bootstrap tests run their uv selection to check how
+  a return to this release treats the maintenance uv that a later
+  installation leaves.
 
-`tests/test_consumer_compatibility.py` checks the caller fixture and template
-parameters. The current templates must keep each recorded parameter with the
+`tests/test_consumer_compatibility.py` checks the caller fixture, the
+bootstrap scripts and template parameters. The current templates must keep each recorded parameter with the
 same type, and the same default when it has one. A parameter added later
 needs a default, so a caller that passes only the recorded parameters still
 expands.

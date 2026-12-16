@@ -225,3 +225,13 @@ def test_engine_matrix_never_selects_arbitrary_runner_labels(bundle_factory, tmp
     selected = prepare(directory, wheel, tmp_path, Verifier())
     with pytest.raises(ArtifactError, match="unsupported"):
         replace(selected, targets=(("3.11", "self-hosted"),)).matrix()
+
+
+def test_engine_matrix_keeps_the_python_3_10_targets_of_earlier_engines(bundle_factory, tmp_path):
+    bundle, manifest = bundle_factory()
+    directory, wheel = assets(bundle, manifest, tmp_path)
+    selected = prepare(directory, wheel, tmp_path, Verifier())
+    earlier = replace(selected, targets=(("3.10", "linux-x86_64"), ("3.14", "windows-x86_64")))
+    assert [row["python"] for row in earlier.matrix()["include"]] == ["3.10", "3.14"]
+    with pytest.raises(ArtifactError, match="unsupported"):
+        replace(selected, targets=(("3.16", "linux-x86_64"),)).matrix()

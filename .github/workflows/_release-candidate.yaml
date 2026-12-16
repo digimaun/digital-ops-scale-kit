@@ -1122,7 +1122,7 @@ jobs:
               if result.returncode:
                   raise SystemExit("::error::GitHub could not read release-preview CI readiness.")
               jobs = json.loads(result.stdout).get("jobs", [])
-              for name in ("Lint", "Unit Tests", "Validate Manifests"):
+              for name in ("Lint", "Unit Tests (3.11)", "Unit Tests (3.15)", "Validate Manifests"):
                   matches = [job for job in jobs if job.get("name") == name]
                   if len(matches) != 1 or matches[0].get("conclusion") != "success":
                       raise SystemExit("::error::The CI jobs must succeed before the release preview.")

@@ -13,7 +13,7 @@ import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any, BinaryIO
 
 
@@ -78,9 +78,24 @@ def is_link(info: os.stat_result) -> bool:
     )
 
 
+# The device names Windows reserves in every directory. Python 3.15 removed PureWindowsPath.is_reserved(),
+# which named the same set.
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{device}{digit}" for device in ("COM", "LPT") for digit in "123456789\u00b9\u00b2\u00b3"}
+)
+
+
+def is_windows_device_name(part: str) -> bool:
+    """Whether Windows reads a path component as a device, with any extension, as is_reserved() did."""
+    if len(part) >= 2 and part[1] == ":" and part[0].isascii() and part[0].isalpha():
+        part = part[2:]
+    return part.partition(".")[0].partition(":")[0].rstrip(" ").upper() in _WINDOWS_DEVICE_NAMES
+
+
 def check_portable_component(part: str) -> None:
     """Reject Windows aliases without changing a caller's directory policy."""
-    if part != part.rstrip(" .") or PureWindowsPath(part).is_reserved():
+    if part != part.rstrip(" .") or is_windows_device_name(part):
         raise ArtifactError("Ambiguous Windows path components are excluded.", code="path.alias")
     if ":" in part:
         raise ArtifactError("Content paths cannot address alternate streams.", code="path.invalid")

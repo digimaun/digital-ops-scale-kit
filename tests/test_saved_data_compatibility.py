@@ -288,10 +288,13 @@ def test_released_content_index_is_read_unchanged_and_built_identically(tmp_path
 def test_saved_data_lists_every_bootstrap_store():
     bootstrap = ROOT / "scripts" / "bootstrap"
     stores = {
-        *re.findall(r'"\$data/([a-z-]+)', (bootstrap / "siteops-bootstrap.sh").read_text(encoding="utf-8")),
-        *re.findall(r"Join-Path \$data '([a-z-]+)", (bootstrap / "siteops-bootstrap.ps1").read_text(encoding="utf-8"),
+        *re.findall(r'"\$data/([a-z.-]+)', (bootstrap / "siteops-bootstrap.sh").read_text(encoding="utf-8")),
+        *re.findall(r"Join-Path \$data '([a-z.-]+)", (bootstrap / "siteops-bootstrap.ps1").read_text(encoding="utf-8"),
                     re.IGNORECASE),
     }
-    assert stores == {"bundles", "engine-references", "install-downloads", "install-staging", "tools"}
+    assert stores == {"bundles", "engine-references", "install-downloads", "install-staging", "install.lock", "tools"}
     guide = (ROOT / "docs" / "saved-data.md").read_text(encoding="utf-8")
-    assert [store for store in sorted(stores) if f"| `<data>/{store}/" not in guide] == []
+    listed = [f"| `<data>/{store}`" if "." in store else f"| `<data>/{store}/" for store in sorted(stores)]
+    assert [entry for entry in listed if entry not in guide] == []
+    # The table lists a file as well as directories.
+    assert "| Entry | Location | Contents | Kept when |" in guide

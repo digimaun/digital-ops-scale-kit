@@ -524,7 +524,7 @@ jobs:
           root="$RUNNER_TEMP/fleet"
           (
             while sleep 240 && [[ "$(date -u +%s)" -lt "$((FLEET_STARTED_AT + 245 * 60))" ]]; do
-              if curl --fail --silent --show-error --max-time 30 \
+              if curl -q --fail --silent --show-error --max-time 30 \
                 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
                 "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange" \
                 > "$root/refresh-token.json" 2> "$root/refresh-token.err"; then

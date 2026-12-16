@@ -2,14 +2,16 @@
 
 import builtins
 import ctypes
+import importlib.util
 import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import warnings
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -696,6 +698,28 @@ def test_canonical_windows_alias_cannot_hide_a_protected_directory(tmp_path, mon
 def test_reserved_device_names_do_not_reach_file_access(tmp_path, monkeypatch, path):
     monkeypatch.setattr(Path, "open", lambda *a, **k: pytest.fail("Device path was opened"))
     assert inspect_content(tmp_path, path).diagnostics[0].code == "path.alias"
+
+
+# Python 3.15 removed PureWindowsPath.is_reserved(). Both checks keep its rule on every supported Python.
+@pytest.mark.parametrize(("part", "device"), [
+    ("CON", True), ("con.txt", True), ("Nul .yaml", True), ("COM\u00b9", True), ("LPT9.log", True),
+    ("CONIN$", True), ("prn:stream", True), ("c:nul", True), ("console", False), ("COM0", False),
+    ("com10", False), ("a.CON", False), ("c:", False), ("site.yaml", False),
+])
+def test_windows_device_names_follow_the_rule_python_used(part, device):
+    from siteops.artifacts import is_windows_device_name
+
+    spec = importlib.util.spec_from_file_location(
+        "siteops_source_snapshot", Path(__file__).resolve().parents[1] / "scripts" / "source_snapshot.py",
+    )
+    snapshot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(snapshot)
+    assert is_windows_device_name(part) is device
+    assert snapshot.is_windows_device_name(part) is device
+    if hasattr(PureWindowsPath, "is_reserved"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            assert PureWindowsPath(part).is_reserved() is device
 
 
 def test_yaml_extension_case_does_not_hide_an_entry(tmp_path):

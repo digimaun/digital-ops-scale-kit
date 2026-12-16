@@ -5,14 +5,18 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import zipfile
 from collections.abc import Mapping
@@ -28,6 +32,12 @@ _KIND = "SiteOpsBundle"
 _PACKAGE_NAME = "siteops"
 _MANIFEST_NAME = "bundle.json"
 INSTALLER_NAME = "siteops-install.py"
+# The bootstraps read this line to learn which calls the helper takes. Interface 2 adds the selection
+# operation, the earlier runtime and the bundle staging directory. The bootstraps refuse a helper
+# without the line, from an engine published before v1.0.0b8, which takes only three installation
+# values and checks only tools that uv 0.12.20 built. A later helper keeps taking the calls of every
+# earlier interface, which setup-published-siteops and earlier bootstraps still make.
+INSTALLER_INTERFACE = 2
 _MAX_MANIFEST_BYTES = 1024 * 1024
 _MAX_PATH_LENGTH = 512
 _MAX_STRING_LENGTH = 1024
@@ -42,11 +52,19 @@ _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.!+_-]{0,127}")
 _PYTHON = re.compile(r"3\.(?:[0-9]|[1-9][0-9])")
 _PLATFORM = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-# Emitted by the qualified uv 0.12.20 virtual environment creator.
-_UV_STARTUP_FILES = {
-    "_virtualenv.pth": "69ac3d8f27e679c81b94ab30b3b56e9cd138219b1ba94a1fa3606d5a76a1433d",
-    "_virtualenv.py": "cfb3db86aaa53bb62b5ff764970bec2d71c9228590a0ebec57f6ec926cc0bf1a",
+# The startup files each qualified uv writes into a tool environment, by the version that
+# pyvenv.cfg records. A tool environment from any other uv is refused.
+_UV_CREATORS = {
+    "0.12.20": {
+        "_virtualenv.pth": "69ac3d8f27e679c81b94ab30b3b56e9cd138219b1ba94a1fa3606d5a76a1433d",
+        "_virtualenv.py": "cfb3db86aaa53bb62b5ff764970bec2d71c9228590a0ebec57f6ec926cc0bf1a",
+    },
+    "0.13.14": {},
 }
+_UV_STARTUP_NAMES = {name for files in _UV_CREATORS.values() for name in files}
+# The modules that a creator's startup files import, which a package, extension module or bytecode of
+# the same name would replace.
+_UV_STARTUP_MODULES = {name.split(".", 1)[0] for name in _UV_STARTUP_NAMES if name.endswith(".py")}
 _RESERVED_WINDOWS_NAMES = {
     "CON",
     "PRN",
@@ -55,10 +73,57 @@ _RESERVED_WINDOWS_NAMES = {
     *(f"COM{number}" for number in range(1, 10)),
     *(f"LPT{number}" for number in range(1, 10)),
 }
+# Windows refuses to rename a directory while a file inside it is open (ERROR_ACCESS_DENIED), as a file
+# scanner holds a file that was just written, or while the directory is open without delete sharing
+# (ERROR_SHARING_VIOLATION). Such a hold is usually brief, so publication tries the rename again after
+# each of these pauses, about three seconds in all.
+_PUBLISH_RETRY_WINERRORS = frozenset({5, 32})
+_PUBLISH_RETRY_PAUSES = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6)
 
 
 class DistributionError(ValueError):
     """The bundle metadata or payload does not satisfy the distribution contract."""
+
+
+# A uv change that did not finish can leave the tool incomplete, and only uv can remove it.
+_INCOMPLETE_TOOL = (
+    "The Site Ops tool is incomplete. Close every running siteops command, then use "
+    "uv tool uninstall siteops after review and retry."
+)
+
+# Each uv writes only its own startup files, so any other file that runs at Python startup needs review.
+_UNRECOGNIZED_STARTUP = (
+    "The Site Ops tool has Python startup files that its uv release does not write. "
+    "Review them, then remove the tool with uv tool uninstall siteops and retry."
+)
+
+# The startup files of another uv are unknown, so a tool that it built cannot be checked before a rebuild.
+_UNRECOGNIZED_CREATOR = (
+    "The Site Ops tool was built by a uv release that this installer does not recognize. "
+    "Remove it with uv tool uninstall siteops and retry."
+)
+
+# Runs that share uv tool storage, such as through one UV_TOOL_DIR with different data roots, take turns.
+_TOOL_STORAGE_LOCK = ".siteops-install.lock"
+# uv removes the tool before it rebuilds it, and on Windows a running siteops command keeps its files.
+_TOOL_IN_USE = (
+    "A running siteops command holds the Site Ops tool. Close every running siteops command, then run "
+    "this command again."
+)
+# The files that a running siteops command maps into its processes, as Windows keeps them from changing.
+_MAPPED_SUFFIXES = (".exe", ".dll", ".pyd")
+_MAX_TOOL_ENTRIES = 65536
+_TOOL_STORAGE_BUSY = (
+    "Another Site Ops installation is changing the same uv tool storage. "
+    "Wait for it to finish, then run this command again."
+)
+
+
+# Only an interrupted extraction by an earlier release leaves some of a retained bundle's files missing.
+_INCOMPLETE_BUNDLE = (
+    "Retained files in the bundle are incomplete, which an interrupted earlier installation can "
+    "leave. Remove that directory, then run this command again."
+)
 
 
 class InstallationError(DistributionError):
@@ -311,9 +376,17 @@ def _zip_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
 
 def admit_bundle(
     archive: Path, destination: Path, *, repository: str, source_sha: str, source_ref: str,
+    staging: Path | None = None,
 ) -> BundleManifest:
-    """Admit bytes whose external provenance the caller has already verified."""
+    """Admit bytes whose external provenance the caller has already verified.
+
+    A missing bundle is extracted into private staging beside it, verified and published with one rename,
+    so an interrupted extraction never leaves a partial bundle. staging can name an empty directory that
+    the caller created beside the bundle for this, which then becomes the bundle. A bundle that is
+    already there must be complete, and is never moved.
+    """
     _require_node(archive, directory=False, label="authenticated archive")
+    published = False
     with zipfile.ZipFile(archive) as package:
         members = _zip_members(package)
         entry = members.get(_MANIFEST_NAME)
@@ -327,21 +400,101 @@ def admit_bundle(
             raise DistributionError("The authenticated bundle describes another source.")
         if set(members) != {_MANIFEST_NAME, *(item.path for item in manifest.files)}:
             raise DistributionError("The authenticated archive differs from its payload inventory.")
-        if not destination.exists():
-            destination.mkdir(mode=0o700)
-        _require_node(destination, directory=True, label="retained bundle")
-        if not any(destination.iterdir()):
-            for name, member in members.items():
-                target = destination.joinpath(*name.split("/"))
-                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(descriptor, "wb") as output, package.open(member) as incoming:
-                    while block := incoming.read(1024 * 1024):
-                        output.write(block)
-        if _read_manifest_bytes(destination) != raw:
-            raise DistributionError("The retained manifest differs from the authenticated archive.")
+        if not os.path.lexists(destination) or _empty_directory(destination):
+            published = _publish_bundle(package, members, destination, manifest, staging)
+    _require_node(destination, directory=True, label="retained bundle")
+    if not published and _partial_bundle(destination, manifest):
+        raise InstallationError(_INCOMPLETE_BUNDLE, exit_code=6)
+    if _read_manifest_bytes(destination) != raw:
+        raise DistributionError("The retained manifest differs from the authenticated archive.")
     verify_payload(destination, manifest)
     return manifest
+
+
+def _partial_bundle(root: Path, manifest: BundleManifest) -> bool:
+    """Whether the bundle holds only some of its files, as an interrupted extraction leaves it."""
+    try:
+        files, _ = _inventory(root)
+    except DistributionError:
+        return False
+    return files < {_MANIFEST_NAME, *(entry.path for entry in manifest.files)}
+
+
+def _empty_directory(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode) or _reparse(info):
+        return False
+    with os.scandir(path) as entries:
+        return next(entries, None) is None
+
+
+def _publish_bundle(
+    package: zipfile.ZipFile, members: Mapping[str, zipfile.ZipInfo], destination: Path,
+    manifest: BundleManifest, prepared: Path | None = None,
+) -> bool:
+    """Extract, verify and publish with one rename. Returns False when another writer published first.
+
+    A writer only ever renames its own staging, so a bundle that another writer published stays in place.
+    """
+    if os.path.lexists(destination) and not _empty_directory(destination):
+        return False
+    # Staging that is the destination itself, by any spelling, would be removed with the published bundle.
+    aliased = prepared is not None and (
+        prepared == destination
+        or os.path.lexists(destination) and os.path.lexists(prepared) and os.path.samefile(prepared, destination)
+    )
+    if (
+        prepared is not None and not aliased and prepared.parent == destination.parent
+        and _empty_directory(prepared)
+    ):
+        # The caller created this directory as the user, so the published bundle keeps that owner.
+        staging = prepared
+    else:
+        staging = Path(tempfile.mkdtemp(prefix="bundle-staging-", dir=destination.parent))
+    try:
+        for name, member in members.items():
+            target = staging.joinpath(*name.split("/"))
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as output, package.open(member) as incoming:
+                while block := incoming.read(1024 * 1024):
+                    output.write(block)
+        verify_payload(staging, manifest)
+        if _empty_directory(destination):
+            # An earlier bootstrap created this directory for the bundle. Only an empty directory can be
+            # removed, so a bundle that another writer published meanwhile stays.
+            with contextlib.suppress(OSError):
+                os.rmdir(destination)
+        try:
+            _rename_published(staging, destination)
+        except OSError:
+            # Another writer published first. Its bundle stays, and admission checks it.
+            if not os.path.isdir(destination):
+                raise
+            return False
+        return True
+    finally:
+        if os.path.lexists(staging):
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _rename_published(staging: Path, destination: Path) -> None:
+    """Rename staging to destination, again after each pause while Windows refuses it for an open file.
+
+    A destination that appears meanwhile, any other refusal, or the last one ends the attempts with its error.
+    """
+    for pause in (*_PUBLISH_RETRY_PAUSES, None):
+        try:
+            os.rename(staging, destination)
+            return
+        except OSError as error:
+            if (pause is None or os.path.lexists(destination)
+                    or getattr(error, "winerror", None) not in _PUBLISH_RETRY_WINERRORS):
+                raise
+        time.sleep(pause)
 
 
 def _uv_configuration(environment: Path) -> dict[str, str]:
@@ -358,6 +511,14 @@ def _uv_configuration(environment: Path) -> dict[str, str]:
     return settings
 
 
+def _uv_startup_files(settings: Mapping[str, str]) -> dict[str, str]:
+    """Return the startup files that the uv which created a tool environment writes."""
+    files = _UV_CREATORS.get(settings.get("uv", ""))
+    if files is None:
+        raise DistributionError("The installed environment differs from the selected runtime or tool.")
+    return files
+
+
 def verify_installed_payload(
     bundle: Path, manifest: BundleManifest, environment: Path, *, python: str, platform: str,
 ) -> None:
@@ -365,9 +526,9 @@ def verify_installed_payload(
     verify_payload(bundle, manifest)
     target = select_target(manifest, python, platform)
     settings = _uv_configuration(environment)
+    hooks = _uv_startup_files(settings)
     if (
         settings.get("include-system-site-packages") != "false"
-        or settings.get("uv") != "0.12.20"
         or not settings.get("version_info", "").startswith(python + ".")
     ):
         raise DistributionError("The installed environment differs from the selected runtime or tool.")
@@ -397,13 +558,15 @@ def verify_installed_payload(
                     while block := stream.read(1024 * 1024):
                         digest.update(block)
                 expected[name] = (member.file_size, digest.hexdigest())
-    hooks = _UV_STARTUP_FILES
     for name, digest in hooks.items():
         if _hash_regular_file(packages / name)[1] != digest:
             raise DistributionError("The installed environment hook differs from the qualified tool.")
     files, _ = _inventory(packages)
     for name, identity in expected.items():
-        if name not in files or _hash_regular_file(packages.joinpath(*name.split("/"))) != identity:
+        if name not in files:
+            # A uv change that did not finish can leave the tool without some of its files.
+            raise DistributionError("Installed package files are missing.") from FileNotFoundError(name)
+        if _hash_regular_file(packages.joinpath(*name.split("/"))) != identity:
             raise DistributionError("Installed package bytes differ from the authenticated wheels.")
     for name in files - expected.keys() - hooks.keys():
         parts = name.split("/")
@@ -435,7 +598,107 @@ def _uv_command(environment: Path) -> Path:
     return environment / ("Scripts/siteops.exe" if os.name == "nt" else "bin/siteops")
 
 
+def _lock_descriptors() -> tuple[int, ...]:
+    """The installation lock that the caller holds, which the uv that changes the tool also holds."""
+    value = os.environ.get("SITEOPS_INSTALL_LOCK_FD")
+    if value is None or os.name == "nt":
+        return ()
+    if re.fullmatch(r"[1-9][0-9]{0,3}", value) is None or int(value) < 3:
+        raise DistributionError("The installation lock descriptor is invalid.")
+    try:
+        os.fstat(int(value))
+    except OSError as error:
+        raise DistributionError("The installation lock descriptor is not open.") from error
+    return (int(value),)
+
+
+@contextlib.contextmanager
+def _holding_tool_storage(tool_directory: Path):
+    """Hold the uv tool storage from the first inspection of the tool until the uv that changes it ends.
+
+    uv locks its storage only while it writes, and runs with different data roots can share that storage, so
+    a run that inspected the tool earlier could otherwise act on what another run has since changed. The lock
+    is a regular file beside uv's own lock, which uv lists as no tool. A held lock refuses this run at once.
+    On POSIX the uv that changes the tool holds it too, so a uv that outlives this helper keeps other runs
+    out until it ends. A process that uv starts can inherit it and hold it as long, which only makes another
+    run stop at the lock, and so fails closed.
+    """
+    _require_node(tool_directory, directory=True, label="selected uv storage")
+    path = tool_directory / _TOOL_STORAGE_LOCK
+    if os.path.lexists(path):
+        _require_node(path, directory=False, label="uv tool storage lock")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except OSError as error:
+        raise DistributionError("The uv tool storage lock could not be opened.") from error
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode) or _reparse(opened) or getattr(opened, "st_nlink", 1) != 1:
+            raise DistributionError("The uv tool storage lock must be a regular file.")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            # Only a lock that another process holds means another run. Any other failure is no answer.
+            if isinstance(error, BlockingIOError) or error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise InstallationError(_TOOL_STORAGE_BUSY, exit_code=9) from None
+            raise DistributionError("The uv tool storage lock could not be taken.") from error
+        try:
+            yield descriptor
+        finally:
+            if os.name == "nt":
+                # Windows can release the lock of a closed file later, so release it before closing.
+                with contextlib.suppress(OSError):
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(descriptor)
+
+
+def _held_tool_file(environment: Path, command: Path) -> Path | None:
+    """Return a program file of the tool that a running process holds on Windows, or None.
+
+    Windows refuses to write a program or library that a process runs, and to delete a file that a process opened
+    without sharing deletion, so opening each one for writing and deletion, without changing it, finds one that uv
+    could not remove. A reader that shares both, such as a file scanner, holds none.
+    """
+    if os.name != "nt":
+        return None
+    import _winapi
+
+    def held(path: Path) -> bool:
+        try:
+            # 0x10000 is DELETE, and 7 shares reading, writing and deletion.
+            handle = _winapi.CreateFile(str(path), _winapi.GENERIC_WRITE | 0x10000, 7, 0, _winapi.OPEN_EXISTING, 0, 0)
+        except OSError as error:
+            # 32 is a sharing violation. Any other refusal is left for uv to report.
+            return getattr(error, "winerror", None) == 32
+        _winapi.CloseHandle(handle)
+        return False
+
+    if os.path.isfile(command) and held(command):
+        return command
+    seen = 0
+    for directory, directories, files in os.walk(environment):
+        seen += len(directories) + len(files)
+        if seen > _MAX_TOOL_ENTRIES:
+            return None
+        for name in files:
+            path = Path(directory) / name
+            if name.lower().endswith(_MAPPED_SUFFIXES) and held(path):
+                return path
+    return None
+
+
 def _verify_uv_command(command: Path, environment: Path) -> None:
+    if not os.path.lexists(command):
+        # A uv change that did not finish can leave the tool without its exposed command.
+        raise InstallationError(_INCOMPLETE_TOOL, exit_code=5)
     selected = _uv_command(environment)
     _require_node(selected.parent, directory=True, label="uv executable directory")
     _require_node(selected, directory=False, label="uv Site Ops executable")
@@ -469,27 +732,35 @@ def _uv_matches_selection(environment: Path, bundle: Path, manifest: BundleManif
     if _require_node(receipt, directory=False, label="uv tool receipt").st_size > _MAX_MANIFEST_BYTES:
         raise DistributionError("The native tool receipt exceeds its byte limit.")
     configuration = _uv_configuration(environment)
+    hooks = _UV_CREATORS.get(configuration.get("uv", ""))
+    if hooks is None:
+        raise InstallationError(_UNRECOGNIZED_CREATOR, exit_code=7)
+    if configuration.get("include-system-site-packages") != "false":
+        raise DistributionError("The installed environment differs from the selected runtime or tool.")
     version = re.match(r"^(3\.[0-9]{1,2})\.", configuration.get("version_info", ""))
     if version is None:
         raise DistributionError("The existing native runtime identity is invalid.")
     packages = _uv_package_directory(environment, version[1])
     for path in packages.iterdir():
+        # Each uv writes only its own startup files. Any other .pth file runs at Python startup, and so
+        # does a sitecustomize or usercustomize module as source, bytecode, package or extension module.
+        # Another form of a module that a creator's .pth file imports would run in place of its file.
+        module = path.name.split(".", 1)[0]
         if (
-            path.suffix == ".pth" and path.name != "_virtualenv.pth"
-            or path.stem in {"sitecustomize", "usercustomize"}
+            path.name not in hooks and (
+                path.suffix == ".pth" or path.name in _UV_STARTUP_NAMES or module in _UV_STARTUP_MODULES
+            )
+            or module in {"sitecustomize", "usercustomize"}
         ):
-            raise InstallationError(
-                "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.",
-                exit_code=4,
-            )
-    for name, digest in _UV_STARTUP_FILES.items():
+            raise InstallationError(_UNRECOGNIZED_STARTUP, exit_code=4)
+    for name, digest in hooks.items():
         if _hash_regular_file(packages / name)[1] != digest:
-            raise InstallationError(
-                "The tool has unrecognized Python startup files. Inspect it before using uv tool uninstall siteops.",
-                exit_code=4,
-            )
+            raise InstallationError(_UNRECOGNIZED_STARTUP, exit_code=4)
     metadata = [path for path in packages.iterdir() if path.name.startswith("siteops-")
                 and path.name.endswith(".dist-info")]
+    if not metadata:
+        # A uv change that did not finish can remove every package and leave the environment.
+        raise InstallationError(_INCOMPLETE_TOOL, exit_code=5)
     if len(metadata) != 1:
         raise DistributionError("The existing Site Ops tool has an ambiguous package identity.")
     _require_node(metadata[0], directory=True, label="uv application metadata")
@@ -510,25 +781,55 @@ def _uv_matches_selection(environment: Path, bundle: Path, manifest: BundleManif
     )
 
 
-def _uv_runtime_binding(environment: Path) -> None:
-    configuration = _uv_configuration(environment)
-    if Path(configuration.get("home", "")) != Path(sys._base_executable).parent:
-        raise InstallationError(
-            "The installed runtime differs from the selected runtime. "
-            "Inspect the tool before using uv tool uninstall siteops, then retry.",
-        )
+@contextlib.contextmanager
+def _inspecting_tool():
+    """Report a tool missing files, as a stopped uv change leaves it, as one to remove with uv."""
+    try:
+        yield
+    except FileNotFoundError as error:
+        raise InstallationError(_INCOMPLETE_TOOL, exit_code=5) from error
+    except DistributionError as error:
+        if isinstance(error, InstallationError) or not isinstance(error.__cause__, FileNotFoundError):
+            raise
+        raise InstallationError(_INCOMPLETE_TOOL, exit_code=5) from error
+
+
+def _uv_runtime_binding(environment: Path, earlier_home: Path | None = None) -> bool:
+    """Return whether the tool is bound to the earlier runtime, after refusing any other runtime."""
+    home = Path(_uv_configuration(environment).get("home", ""))
+    if home == Path(sys._base_executable).parent:
+        return False
+    if earlier_home is not None and home == earlier_home:
+        return True
+    raise InstallationError(
+        "The Site Ops tool uses a runtime other than the selected one. "
+        "Review it, then remove it with uv tool uninstall siteops and retry.",
+        exit_code=8,
+    )
 
 
 def install_verified_bundle(
     archive: Path, bundle: Path, *, uv: Path, tool_directory: Path, command_directory: Path,
     repository: str, source_sha: str, source_ref: str, replace: bool = False,
-    environment: Mapping[str, str] | None = None,
+    earlier_home: Path | None = None, environment: Mapping[str, str] | None = None,
+    staging: Path | None = None,
 ) -> BundleManifest:
-    """Use native uv after caller-owned provenance, tool and storage admission."""
+    """Use native uv after caller-owned provenance, tool and storage admission.
+
+    earlier_home names the runtime the caller moves the tool from. A tool bound to it is rebuilt on
+    the selected runtime, the interpreter running this helper. The selection rules still apply first,
+    so a different selection needs replace. staging is passed to admit_bundle. The uv tool storage
+    stays locked from the first inspection of the tool until uv and the checks after it end.
+    """
     if not all(path.is_absolute() for path in (archive, bundle, uv, tool_directory, command_directory)):
         raise InstallationError("Native installation requires absolute tool, bundle and storage paths.")
+    if earlier_home is not None and (
+        not earlier_home.is_absolute() or earlier_home == Path(sys._base_executable).parent
+    ):
+        raise DistributionError("The earlier runtime must be absolute and differ from the selected runtime.")
     manifest = admit_bundle(
         archive, bundle, repository=repository, source_sha=source_sha, source_ref=source_ref,
+        staging=staging,
     )
     python = f"{sys.version_info.major}.{sys.version_info.minor}"
     platform = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
@@ -539,53 +840,64 @@ def install_verified_bundle(
     _require_node(uv, directory=False, label="selected uv executable")
     tool = tool_directory / "siteops"
     command = command_directory / ("siteops.exe" if os.name == "nt" else "siteops")
-    existing = os.path.lexists(tool)
-    if os.path.lexists(command):
-        if not existing:
+    with _holding_tool_storage(tool_directory) as storage:
+        existing = os.path.lexists(tool)
+        if os.path.lexists(command) and not existing:
             raise InstallationError(
                 "The exposed command belongs to another installation. Remove it with its original manager.",
                 exit_code=3,
             )
-        _verify_uv_command(command, tool)
-    if existing:
-        _uv_runtime_binding(tool)
-        matching = _uv_matches_selection(tool, bundle, manifest)
-        if not matching and not replace:
-            raise InstallationError(
-                "Another Site Ops selection is installed. Use --replace after review.", exit_code=2,
-            )
-        if not replace:
-            verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
-            _verify_uv_command(command, tool)
-            return manifest
-    child = {
-        key: value for key, value in (os.environ if environment is None else environment).items()
-        if not key.upper().startswith(("UV_", "PIP_", "PYTHON"))
-        and key.upper() not in {"VIRTUAL_ENV", "CONDA_PREFIX"}
-    }
-    child.update(UV_TOOL_DIR=str(tool_directory), UV_TOOL_BIN_DIR=str(command_directory))
-    with tempfile.TemporaryDirectory(prefix="uv-install-", dir=bundle.parent) as scratch:
-        child.update(TEMP=scratch, TMP=scratch, TMPDIR=scratch)
-        with (Path(scratch) / "uv.log").open("wb") as log:
-            try:
-                result = subprocess.run(
-                    [str(uv), "tool", "install", str(bundle / manifest.application_wheel),
-                     "--with-requirements", str(bundle / "pylock.toml"),
-                     "--find-links", str(bundle / "wheels"), "--python", sys._base_executable,
-                     "--no-config", "--offline", "--no-index", "--no-build", "--no-cache",
-                     "--no-python-downloads", "--link-mode", "copy", "--no-progress",
-                     *(["--reinstall"] if existing else [])],
-                    cwd=scratch, env=child, stdin=subprocess.DEVNULL, stdout=log,
-                    stderr=subprocess.STDOUT, timeout=300, check=False,
+        if existing:
+            with _inspecting_tool():
+                # Every installed tool exposes its command, so a missing one marks a change that did not finish.
+                _verify_uv_command(command, tool)
+                earlier = _uv_runtime_binding(tool, earlier_home)
+                matching = _uv_matches_selection(tool, bundle, manifest)
+            if not matching and not replace:
+                raise InstallationError(
+                    "Another Site Ops selection is installed. Use --replace after review.", exit_code=2,
                 )
-            except (OSError, subprocess.TimeoutExpired):
-                raise InstallationError("Native uv could not complete installation. Inspect the tool before retrying.") from None
-            if result.returncode:
-                raise InstallationError("Native uv installation failed. Inspect the tool before retrying.")
-    _uv_runtime_binding(tool)
-    verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
-    _verify_uv_command(command, tool)
-    return manifest
+            if not replace and not earlier:
+                with _inspecting_tool():
+                    verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
+                    _verify_uv_command(command, tool)
+                return manifest
+        # A rebuild that uv cannot finish would leave the tool incomplete, so a held file stops it first.
+        if existing and _held_tool_file(tool, command) is not None:
+            raise InstallationError(_TOOL_IN_USE, exit_code=10)
+        child = {
+            key: value for key, value in (os.environ if environment is None else environment).items()
+            if not key.upper().startswith(("UV_", "PIP_", "PYTHON"))
+            and key.upper() not in {"VIRTUAL_ENV", "CONDA_PREFIX"}
+        }
+        child.update(UV_TOOL_DIR=str(tool_directory), UV_TOOL_BIN_DIR=str(command_directory))
+        # A uv that outlives this run keeps other runs from changing the same tool until it ends, so on POSIX it
+        # holds the installation lock and the tool storage lock too. On Windows each lock ends with the process
+        # that holds it.
+        locks = _lock_descriptors() + (() if os.name == "nt" else (storage,))
+        # Scratch goes in the run's own temporary directory, which the bootstrap removes.
+        with tempfile.TemporaryDirectory(prefix="uv-install-") as scratch:
+            child.update(TEMP=scratch, TMP=scratch, TMPDIR=scratch)
+            with (Path(scratch) / "uv.log").open("wb") as log:
+                try:
+                    result = subprocess.run(
+                        [str(uv), "tool", "install", str(bundle / manifest.application_wheel),
+                         "--with-requirements", str(bundle / "pylock.toml"),
+                         "--find-links", str(bundle / "wheels"), "--python", sys._base_executable,
+                         "--no-config", "--offline", "--no-index", "--no-build", "--no-cache",
+                         "--no-python-downloads", "--link-mode", "copy", "--no-progress",
+                         *(["--reinstall"] if existing else [])],
+                        cwd=scratch, env=child, stdin=subprocess.DEVNULL, stdout=log,
+                        stderr=subprocess.STDOUT, timeout=300, check=False, pass_fds=locks,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    raise InstallationError(_INCOMPLETE_TOOL, exit_code=5) from None
+                if result.returncode:
+                    raise InstallationError(_INCOMPLETE_TOOL, exit_code=5)
+        _uv_runtime_binding(tool)
+        verify_installed_payload(bundle, manifest, tool, python=python, platform=platform)
+        _verify_uv_command(command, tool)
+        return manifest
 
 
 def verify_payload(root: Path, manifest: BundleManifest) -> None:
@@ -828,18 +1140,55 @@ def _hash_regular_file(path: Path) -> tuple[int, str]:
 
 
 def main() -> None:
-    """Run the shared helper only after external archive and storage admission."""
+    """Run the shared helper only after external archive and storage admission.
+
+    install and replace take an optional fourth path, the runtime the tool moves from, or - for
+    none, and then an optional empty directory beside the bundle that a missing bundle is extracted
+    into. selection takes the tool directory and that optional directory. selection exits 0 when the
+    tool in the given tool directory holds the selected bundle, 2 when it holds another selection, 4
+    for unrecognized startup files, 5 for a tool with missing files and 7 for a tool that an
+    unrecognized uv built, without running uv. install and replace also exit 5 when uv does not
+    finish, and 8 for a tool bound to another runtime. Every mode exits 6 when a retained bundle that
+    it did not publish is missing some of its files. selection, install and replace exit 9 while another
+    run holds the same uv tool storage, and install and replace exit 10 on Windows while a running siteops
+    command holds a file that rebuilding the tool would remove.
+    """
     try:
         mode, archive, bundle, repository, commit, ref, *remaining = sys.argv[1:]
-        counts = {"admit": 0, "installed": 1, "install": 3, "replace": 3}
-        if mode not in counts or len(remaining) != counts[mode]:
+        counts = {
+            "admit": {0}, "installed": {1}, "selection": {1, 2}, "install": {3, 4, 5}, "replace": {3, 4, 5},
+        }
+        if mode not in counts or len(remaining) not in counts[mode]:
             raise DistributionError("Unsupported installer helper operation.")
         root = Path(bundle)
+        prepared = None
+        if (mode == "selection" and len(remaining) == 2) or len(remaining) == 5:
+            prepared = Path(remaining[-1])
+            if not prepared.is_absolute():
+                raise DistributionError("The bundle staging directory must be absolute.")
+        if mode == "selection":
+            tool = Path(remaining[0]) / "siteops"
+            if not tool.is_absolute():
+                raise DistributionError("The selection check requires an absolute tool directory.")
+            manifest = admit_bundle(
+                Path(archive), root, repository=repository, source_sha=commit, source_ref=ref,
+                staging=prepared,
+            )
+            # A tool that another run is changing would read as incomplete.
+            with _holding_tool_storage(tool.parent), _inspecting_tool():
+                matching = _uv_matches_selection(tool, root, manifest)
+            if not matching:
+                raise InstallationError(
+                    "Another Site Ops selection is installed. Use --replace after review.", exit_code=2,
+                )
+            return
         if mode in {"install", "replace"}:
-            uv, tools, commands = map(Path, remaining)
+            uv, tools, commands = map(Path, remaining[:3])
+            earlier = None if len(remaining) == 3 or remaining[3] == "-" else Path(remaining[3])
             manifest = install_verified_bundle(
                 Path(archive), root, repository=repository, source_sha=commit, source_ref=ref,
                 uv=uv, tool_directory=tools, command_directory=commands, replace=mode == "replace",
+                earlier_home=earlier, staging=prepared,
             )
         else:
             manifest = admit_bundle(

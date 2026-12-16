@@ -3,7 +3,7 @@
 Site Ops keeps no deployment state between commands. Engine commands save
 only the files below, each in a named format. Reading a file leaves it
 unchanged. Only the command named under **Written by** changes it. The
-bootstrap keeps its own [installation storage](#installation-storage).
+bootstrap keeps its own files in its [data root](#data-root).
 
 ## Locations and formats
 
@@ -27,24 +27,44 @@ bootstrap keeps its own [installation storage](#installation-storage).
 `<config>` is `%LOCALAPPDATA%` on Windows, and `$XDG_CONFIG_HOME` or
 `~/.config` elsewhere. [Cache maintenance](cache.md) describes `<cache>`.
 
-## Installation storage
+## Data root
 
-The bootstrap scripts keep these directories under their data root, `<data>`.
+The bootstrap scripts keep these directories and one file under their data root, `<data>`.
 It is `%LOCALAPPDATA%\siteops` on Windows, and `$XDG_DATA_HOME/siteops` or
-`~/.local/share/siteops` elsewhere. Only the bootstrap writes them. It checks
+`~/.local/share/siteops` elsewhere. On Windows the same folder also holds
+approved sources in `sources` and the package cache in `cache`, which the
+bootstrap never changes. Only the bootstrap writes the entries below. It checks
 each one again before reuse, and stops with a message to inspect a directory
-that differs rather than rewriting it.
+that differs rather than rewriting it. Each directory appears complete, with
+one rename, or not at all. When a directory that an earlier release left
+incomplete is found, the run stops and names it, so you can remove it and run
+the bootstrap again.
 
-| Directory | Location | Contents | Kept when |
+| Entry | Location | Contents | Kept when |
 |---|---|---|---|
 | Retained release download | `<data>/install-downloads/<selection>/` | `siteops-install.zip` and its `.attestation.jsonl` proof | An installation succeeds. The next run with the same selection verifies them again instead of downloading. |
 | Engine reference | `<data>/engine-references/<selection>/` | `siteops-engine.json`, JSON `siteops.release.engine/v1` `EngineReference`, and its `.attestation.jsonl` proof | A content release selects its engine |
 | Installed bundle | `<data>/bundles/<bundle SHA-256>/` | The extracted bundle, described by `bundle.json` (`siteops.install/v1` `SiteOpsBundle`), with its wheels and `pylock.toml` | An installation succeeds. uv installs Site Ops from it. |
-| Native uv copy | `<data>/tools/uv/0.12.20/` | The pinned uv executable. Windows also keeps its archive. | No qualified uv 0.12.20 is on `PATH` |
-| Installation staging | `<data>/install-staging/` | One private directory for each run | A run is interrupted. A later run removes directories older than a day. |
+| Pinned uv copy | `<data>/tools/uv/0.13.14/` | The pinned uv executable. Windows also keeps its archive. | No qualified uv 0.13.14 is on `PATH` |
+| Installation staging | `<data>/install-staging/` | One private directory for each run | A run is interrupted. The next run removes it. |
+| Installation lock | `<data>/install.lock` | An empty file that a running installation holds open, so only one runs at a time with this data root | Always. You can delete it when no installation runs. |
 
 A `<selection>` is the SHA-256 of the repository, release, source commit,
 source ref and calling workflow, each followed by a NUL byte.
+The retained files are the `install-downloads`, `engine-references`,
+`bundles` and `tools` directories, which the bootstrap's `Retained files:`
+line names.
+The bootstrap uses only the pinned uv copy for its own pin, so you can delete
+a copy that an earlier release kept, such as `<data>/tools/uv/0.12.20/`.
+Outside the data root, the installer keeps an empty `.siteops-install.lock`
+file in uv's tool directory, beside uv's own `.lock`. A running installation
+holds it open from its first check of the Site Ops tool until uv ends, so runs
+that share that directory, such as through one `UV_TOOL_DIR`, change Site Ops
+one at a time. uv lists no tool for it, and you can delete it when no
+installation runs.
+A rerun that moves Site Ops to a newer CPython patch release leaves the earlier
+runtime in uv's Python directory. Remove it with `uv python uninstall` and its
+version once no tool uses it.
 Read [retained files](install-siteops.md#retained-files-and-private-diagnostics)
 before you change them.
 

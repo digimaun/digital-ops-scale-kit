@@ -15,21 +15,43 @@ import pytest
 
 from siteops.process_supervision import _CREATE_SUSPENDED, WindowsJob
 
-UV_DIGESTS = {
-    "win32": "a0d2742d49564a32488753b02e76276e7b5ef1b1ea8cf30bcbf06ee28f60cd73",
-    "linux": "b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246",
+# The uv the bootstrap scripts pin, and the uv that v1.0.0b7 bootstraps and the published setup use.
+UV_VERSION = "0.13.14"
+UV_EXECUTABLES = {
+    "win32": ("36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e", 33782064),
+    "linux": ("aa35db9db8270dfef02f15dd2d48fe54cfae0330e0ce96c1b20176fb8fcf5ad0", 39917176),
+}
+PREVIOUS_UV_VERSION = "0.12.20"
+PREVIOUS_UV_EXECUTABLES = {
+    "win32": ("a0d2742d49564a32488753b02e76276e7b5ef1b1ea8cf30bcbf06ee28f60cd73", 42547504),
+    "linux": ("b8299463da6fa7da3b94464444d252d0afca8ac6c96cb229f1baf4012f365246", 50437584),
 }
 # The managed CPython the bootstrap scripts pin, and its minor version.
-MANAGED_PYTHON = "3.14.7"
+MANAGED_PYTHON = "3.14.10"
 MANAGED_PYTHON_MINOR = MANAGED_PYTHON.rpartition(".")[0]
+# The newest supported patch release of the 3.11 minor version.
+MOVED_PYTHON = "3.11.18"
 # The runtime that v1.0.0b7 bootstraps provisioned, which existing installations keep.
 PREVIOUS_PYTHON = "3.11.16"
-LINUX_PYTHON_SHA256 = "bd0d0568ccded07bbf1c87727230dc5dd0187e706a87da23c4de78388a229b78"
-LINUX_PYTHON_SIZE = 36237838
+# A v1.0.0b7 bootstrap installation can be bound to uv-managed CPython 3.10, which uv 0.12.20 provides as
+# this release. A rerun moves it to the pinned runtime.
+END_OF_LIFE_PYTHON = "3.10.21"
+# The runtime the published Site Ops setup installs.
+PUBLISHED_PYTHON = "3.14.7"
+LINUX_PYTHON_SHA256 = "5fb0ad8fb10728de5e0edc7d70b816263cbeed6760cea9d0bcd9846fd2039589"
+LINUX_PYTHON_SIZE = 36872459
+LINUX_MOVED_PYTHON_SHA256 = "7fd4150a294393de06f419a5b4f4b76ade73ca6f8e976efc3363e7fe5a2044b2"
+LINUX_MOVED_PYTHON_SIZE = 30822444
 LINUX_PREVIOUS_PYTHON_SHA256 = "68c6739376b65258dee5058ccf6777232fe38d31a578965ae8bda327ec7da3a8"
 LINUX_PREVIOUS_PYTHON_SIZE = 30778566
-LINUX_UV_ARCHIVE_SHA256 = "6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f"
-LINUX_UV_ARCHIVE_SIZE = 19827214
+LINUX_END_OF_LIFE_PYTHON_SHA256 = "d2aca34b88f07ca8de6b08c65ca87b67cb4f94dbfca55c74aceadbeea1890712"
+LINUX_END_OF_LIFE_PYTHON_SIZE = 29303875
+LINUX_PUBLISHED_PYTHON_SHA256 = "bd0d0568ccded07bbf1c87727230dc5dd0187e706a87da23c4de78388a229b78"
+LINUX_PUBLISHED_PYTHON_SIZE = 36237838
+LINUX_UV_ARCHIVE_SHA256 = "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
+LINUX_UV_ARCHIVE_SIZE = 17687260
+LINUX_PREVIOUS_UV_ARCHIVE_SHA256 = "6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f"
+LINUX_PREVIOUS_UV_ARCHIVE_SIZE = 19827214
 
 
 def _windows_child_names(job: WindowsJob) -> list[str]:
@@ -130,22 +152,25 @@ def _unavailable(message: str) -> None:
     pytest.skip(message)
 
 
-def native_uv() -> Path:
-    selected = os.environ.get("SITEOPS_TEST_UV")
-    if not selected and not _required():
+def native_uv(*, previous: bool = False) -> Path:
+    """Return the pinned native uv, or the uv that v1.0.0b7 bootstraps used."""
+    name = "SITEOPS_TEST_UV_PREVIOUS" if previous else "SITEOPS_TEST_UV"
+    version = PREVIOUS_UV_VERSION if previous else UV_VERSION
+    selected = os.environ.get(name)
+    if not selected and not previous and not _required():
         selected = shutil.which("uv")
     if not selected:
-        _unavailable("SITEOPS_TEST_UV must name the qualified native uv executable.")
+        _unavailable(f"{name} must name the qualified native uv {version} executable.")
     executable = Path(selected)
-    expected = UV_DIGESTS.get(sys.platform)
-    size = 42547504 if os.name == "nt" else 50437584
+    expected, size = (PREVIOUS_UV_EXECUTABLES if previous else UV_EXECUTABLES).get(sys.platform, (None, 0))
     if (not expected or not executable.is_file() or executable.stat().st_size != size
             or hashlib.sha256(executable.read_bytes()).hexdigest() != expected):
-        _unavailable("SITEOPS_TEST_UV differs from the qualified native uv 0.12.20 build.")
+        _unavailable(f"{name} differs from the qualified native uv {version} build.")
     return executable.resolve()
 
 
 def linux_archives() -> tuple[Path, Path]:
+    """Return the uv and CPython archives the published Site Ops setup pins."""
     if sys.platform != "linux":
         pytest.skip("Native published-action coverage requires Linux.")
     for tool in ("bash", "tar"):
@@ -153,8 +178,8 @@ def linux_archives() -> tuple[Path, Path]:
             _unavailable(f"Native published-action coverage requires {tool}.")
     selected = []
     for name, size, digest in (
-        ("SITEOPS_TEST_UV_ARCHIVE", LINUX_UV_ARCHIVE_SIZE, LINUX_UV_ARCHIVE_SHA256),
-        ("SITEOPS_TEST_UV_PYTHON_ARCHIVE", LINUX_PYTHON_SIZE, LINUX_PYTHON_SHA256),
+        ("SITEOPS_TEST_UV_PREVIOUS_ARCHIVE", LINUX_PREVIOUS_UV_ARCHIVE_SIZE, LINUX_PREVIOUS_UV_ARCHIVE_SHA256),
+        ("SITEOPS_TEST_UV_PUBLISHED_PYTHON_ARCHIVE", LINUX_PUBLISHED_PYTHON_SIZE, LINUX_PUBLISHED_PYTHON_SHA256),
     ):
         value = os.environ.get(name)
         archive = Path(value) if value else None

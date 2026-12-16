@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -18,12 +19,6 @@ from siteops import __version__
 from tests import installed_runtime
 from tests.installed_runtime import build_engine_wheel, install_engine, isolated_environment
 from tests.yaml_documents import cached_safe_load
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10, supplied by pytest's dependencies.
-    import tomli as tomllib
-
 
 ROOT = Path(__file__).resolve().parent.parent
 pytest_plugins = ("pytester",)
@@ -105,7 +100,7 @@ def test_wheel_preserves_metadata_and_entry_point(built_wheel):
         entry_points.read_string(wheel.read(prefix + "entry_points.txt").decode("utf-8"))
     assert metadata["Name"] == "siteops"
     assert metadata["Version"] == __version__
-    assert metadata["Requires-Python"] == ">=3.10"
+    assert metadata["Requires-Python"] == ">=3.11"
     assert metadata["License-Expression"] == "MIT"
     runtime = {
         Requirement(value).name.lower()

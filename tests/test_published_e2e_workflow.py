@@ -30,7 +30,7 @@ from tests.acceptance_helpers import calls, double_environment, install_doubles
 from tests.actions_expressions import dispatch_inputs, evaluate, job_runs, truthy
 from tests.native_bundle import NETWORK_BLOCK, publish_assets
 from tests.native_bundle import bundle_factory as bundle_factory
-from tests.native_uv_consumers import MANAGED_PYTHON, linux_archives
+from tests.native_uv_consumers import PUBLISHED_PYTHON, linux_archives
 from tests.shell_helpers import run_script, write_executable
 from tests.yaml_documents import cached_safe_load
 
@@ -1103,7 +1103,7 @@ def test_published_setup_uses_a_pinned_uv_and_fresh_packaged_helper():
     )
     assert parsed.returncode == 0, parsed.stderr
     assert "6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f" in action
-    assert f'"$STATE/uv" python install {MANAGED_PYTHON}' in action
+    assert f'"$STATE/uv" python install {PUBLISHED_PYTHON}' in action
     assert "UV_TOOL_DIR" in action and "UV_TOOL_BIN_DIR" in action
     assert '"$app_python" -I -S -B "$STATE/helper/siteops-install.py" install' in action
     assert "siteops-install.zip" in action
@@ -1180,7 +1180,9 @@ def published_native_archives():
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="The published action uses native Linux uv.")
-@pytest.mark.parametrize("missing", ["SITEOPS_TEST_UV_ARCHIVE", "SITEOPS_TEST_UV_PYTHON_ARCHIVE"])
+@pytest.mark.parametrize(
+    "missing", ["SITEOPS_TEST_UV_PREVIOUS_ARCHIVE", "SITEOPS_TEST_UV_PUBLISHED_PYTHON_ARCHIVE"],
+)
 def test_native_published_setup_required_archives_fail_closed(
     published_native_archives, monkeypatch, missing,
 ):
@@ -1330,7 +1332,7 @@ fi
         "TEST_PROOF": str(proof),
         "TEST_UV_ARCHIVE": str(uv_archive),
         "TEST_PYTHON_ARCHIVE": str(python_archive),
-        "TEST_MANAGED_PYTHON": MANAGED_PYTHON,
+        "TEST_MANAGED_PYTHON": PUBLISHED_PYTHON,
         "TEST_ESCAPE": str(tmp_path / "foreign-executed"),
         "TEST_FOREIGN_COMMAND": "1" if foreign_command else "0",
     })
@@ -1356,7 +1358,7 @@ fi
             "version": manifest.version,
             "wheel": manifest.application_wheel,
         }
-        assert f"version_info = {MANAGED_PYTHON}" in (
+        assert f"version_info = {PUBLISHED_PYTHON}" in (
             state / "tools/siteops/pyvenv.cfg"
         ).read_text(encoding="utf-8")
         assert (tmp_path / "github-path").read_text(encoding="utf-8") == str(state / "bin") + "\n"

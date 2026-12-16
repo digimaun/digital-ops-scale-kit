@@ -21,7 +21,13 @@ from tests.bootstrap_discovery_helpers import (
     reference,
     run_bootstrap,
 )
-from tests.native_uv_consumers import MANAGED_PYTHON, PREVIOUS_PYTHON
+from tests.native_uv_consumers import (
+    END_OF_LIFE_PYTHON,
+    MANAGED_PYTHON,
+    MOVED_PYTHON,
+    PREVIOUS_PYTHON,
+    PUBLISHED_PYTHON,
+)
 from tests.shell_helpers import bash_path, required_bash
 from tests.verification_helpers import verified_observation
 from tests.yaml_documents import cached_safe_load
@@ -745,28 +751,72 @@ def test_windows_bootstrap_saves_the_command_directory_after_consent_and_verific
     assert "Invoke-Uv $Uv @('tool', 'update-shell')" in saver
 
 
-def test_windows_bootstrap_creates_retained_bundle_as_user_before_helper_extraction():
+def test_windows_bootstrap_creates_bundle_staging_as_user_before_helper_extraction():
     powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
     lines = [line.strip() for line in powershell.splitlines()]
     declared = lines.index("$bundle = Join-Path $root $bundleId")
     helper = next(index for index, line in enumerate(lines) if line.startswith("$installed = Check-Payload @("))
-    # The helper would otherwise create the bundle with the elevated token's default owner.
-    assert "Require-PrivateDataRoot $bundle" in lines[declared + 1:helper]
-    assert not any("Test-Path -LiteralPath $bundle" in line for line in lines)
+    # The helper would otherwise create the bundle with the elevated token's default owner. It extracts a
+    # missing bundle into this staging, and never creates or moves the bundle directory itself.
+    assert "Require-PrivateDataRoot $bundleStaging" in lines[declared + 1:helper]
+    assert lines[helper + 1].endswith("$earlier, $bundleStaging)")
+    confirm = powershell.split("function Confirm-Selection(", 1)[1].split("\n}\n", 1)[0]
+    assert "$Tools,\n        $bundleStaging)" in confirm
+
+
+def test_both_bootstraps_refuse_an_earlier_engine_before_the_installation_changes():
+    # An engine published before v1.0.0b8 is refused once its verified helper is read, before the bundle store, the
+    # maintenance uv, a runtime move or the tool changes.
+    bash = (SCRIPTS / "siteops-bootstrap.sh").read_text(encoding="utf-8")
+    flow = bash.split('installer_helper="$(extract_installer_helper)" ||\n', 1)[1]
+    refusal = flow.index("(( helper_interface > 1 )) || earlier_engine\n")
+    for later in ("expose_uv\n", 'admit_directory "$data/bundles" private', "select_move\n", 'check_payload "$mode"'):
+        assert refusal < flow.index(later), later
+    assert "  expose_uv\n" not in bash.split("prepare_runtime() {", 1)[1].split("\n}\n", 1)[0]
+    powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
+    flow = powershell.split("    $installerHelper = Get-InstallerHelper $archive $download $engineVersion\n", 1)[1]
+    refusal = flow.index("    if ((Get-HelperInterface $installerHelper) -lt 2) { Fail-EarlierEngine }\n")
+    for later in ("Require-PrivateDataRoot $root", "$uv = Select-Uv", "Expose-MaintenanceUv $uv", "Check-Payload @("):
+        assert refusal < flow.index(later), later
+
+
+def test_both_bootstraps_admit_retained_storage_before_reading_or_removing_it():
+    # A retained directory is admitted, even when it is empty, before anything reads, removes or replaces it.
+    powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
+    helper = powershell.split("function Test-RetainedDirectory(", 1)[1].split("\n}\n", 1)[0]
+    assert helper.index("Require-PrivateDataRoot $Path") < helper.index("Remove-EmptyDirectory $Path")
+    # The other removals are of a target admitted when this run began, and of the staging the run created.
+    assert sorted(re.findall(r"Remove-EmptyDirectory \$(\w+)", powershell)) == ["Path", "Target", "bundleStaging"]
+    assert powershell.count("if (Test-RetainedDirectory $cache) {") == 2
+    assert powershell.count("if (Test-RetainedDirectory $referenceCache) {") == 1
+    assert powershell.index("Require-PrivateDataRoot $bundles -NoCreate") < powershell.index(
+        "Get-ChildItem -LiteralPath $bundles",
+    )
+    bash = (SCRIPTS / "siteops-bootstrap.sh").read_text(encoding="utf-8")
+    helper = bash.split("retained_directory() {", 1)[1].split("\n}\n", 1)[0]
+    assert helper.index('admit_directory "$1" private existing') < helper.index('empty_directory "$1"')
+    assert re.findall(r"empty_directory \"\$(\w+)\"", bash) == ["1"]
+    for directory in ("tooling", "reference_cache", "cache"):
+        assert f'if retained_directory "${directory}" ' in bash, directory
+    assert bash.index('admit_directory "$data/bundles" private check') < bash.index('find "$data/bundles"')
+
 
 def test_windows_bootstrap_checks_managed_executables_before_running_them():
     powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
     assert powershell.index("Require-PrivateExecutablePath $available (Split-Path -Parent $available) -Optional") < (
         powershell.index("Stage 'Keep: the other uv installation unchanged.")
     )
-    runtime = powershell.split("function Select-ManagedPython(", 1)[1].split("\n}\n", 1)[0]
-    assert runtime.index("Require-PrivateRuntimeTree (Split-Path -Parent $python) $Directory $python") < (
-        runtime.index("Read-PythonIdentity $python")
+    admission = powershell.split("function Require-ManagedRuntime(", 1)[1].split("\n}\n", 1)[0]
+    assert admission.index("Require-PrivateRuntimeTree (Split-Path -Parent $Python) $Directory $Python") < (
+        admission.index("Read-PythonIdentity $Python")
     )
-    assert "python', 'list'" not in runtime
-    assert powershell.index("Require-PrivateRuntimeTree $toolHome $toolDirectory") < powershell.index(
-        "$installed = Check-Payload @($mode",
-    )
+    assert "python', 'list'" not in powershell
+    flow = powershell.split("    $uv = Select-Uv $data $download $curl\n", 1)[1]
+    steps = [
+        "$bound = Select-BoundRuntime", "Require-PrivateRuntimeTree $toolHome $toolDirectory",
+        "Confirm-Selection $bound.Python", "$python = Select-ManagedPython", "$installed = Check-Payload @($mode",
+    ]
+    assert [flow.index(step) for step in steps] == sorted(flow.index(step) for step in steps)
     assert "Join-Path $toolHome 'Scripts\\siteops.exe'" in powershell
     assert "$validatedTarget" not in powershell
     # The admitted command runs by its exact path, never through a PATH lookup.
@@ -774,20 +824,34 @@ def test_windows_bootstrap_checks_managed_executables_before_running_them():
     assert powershell.index("Require-PrivateExecutablePath $expectedCommand $commandDirectory") < (
         powershell.index("& $expectedCommand --version")
     )
+    # The installed tool is walked again after the helper and before its command runs.
+    installed = flow.index("$installed = Check-Payload @($mode")
+    assert installed < flow.index("Require-PrivateRuntimeTree $toolHome $toolDirectory", installed) < flow.index(
+        "& $expectedCommand --version",
+    )
 
 
-# Each surface that names the managed CPython the bootstraps provision. Test fixtures
-# also name the runtime that existing v1.0.0b7 installations keep.
+# The patch release a rerun moves each supported CPython minor version to. 3.10 has none.
+# Site Ops needs Python 3.11 or newer, so 3.10 moves to the pinned runtime.
+RUNTIME_PATCHES = {
+    "3.10": MANAGED_PYTHON, "3.11": MOVED_PYTHON, "3.12": "3.12.16", "3.13": "3.13.18",
+    "3.14": MANAGED_PYTHON, "3.15": "3.15.2",
+}
+# The managed CPython releases each surface names. The bootstraps provision the pinned one.
+# Test fixtures also name the patch release a rerun moves to and the runtime of existing
+# v1.0.0b7 installations. The published setup action keeps the runtime of its uv pin.
 RUNTIME_SURFACES = {
-    "scripts/bootstrap/siteops-bootstrap.sh": set(),
-    "scripts/bootstrap/siteops-bootstrap.ps1": set(),
-    "scripts/render-siteops-release.py": set(),
-    ".github/workflows/ci.yaml": {PREVIOUS_PYTHON},
-    ".github/actions/setup-published-siteops/action.yaml": set(),
-    "docs/install-siteops.md": set(),
-    "docs/e2e-testing.md": set(),
-    "tests/fixtures/prepare-native-uv.sh": {PREVIOUS_PYTHON},
-    "tests/fixtures/bootstrap-harness.sh": {PREVIOUS_PYTHON},
+    "scripts/bootstrap/siteops-bootstrap.sh": set(RUNTIME_PATCHES.values()),
+    "scripts/bootstrap/siteops-bootstrap.ps1": set(RUNTIME_PATCHES.values()),
+    "scripts/render-siteops-release.py": {MANAGED_PYTHON},
+    ".github/workflows/ci.yaml": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON, END_OF_LIFE_PYTHON},
+    ".github/actions/setup-published-siteops/action.yaml": {PUBLISHED_PYTHON},
+    "docs/install-siteops.md": {MANAGED_PYTHON, PREVIOUS_PYTHON},
+    "docs/e2e-testing.md": {PUBLISHED_PYTHON},
+    "tests/fixtures/prepare-native-uv.sh": {
+        MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON, PUBLISHED_PYTHON, END_OF_LIFE_PYTHON,
+    },
+    "tests/fixtures/bootstrap-harness.sh": {MANAGED_PYTHON, MOVED_PYTHON, PREVIOUS_PYTHON, END_OF_LIFE_PYTHON},
 }
 
 
@@ -795,7 +859,7 @@ RUNTIME_SURFACES = {
 def test_every_runtime_surface_names_the_bootstrap_python(surface):
     text = (ROOT / surface).read_text(encoding="utf-8")
     found = set(re.findall(r"(?<![0-9.])3\.1[0-9]\.[0-9]+(?![0-9.])", text))
-    assert found == {MANAGED_PYTHON} | RUNTIME_SURFACES[surface]
+    assert found == RUNTIME_SURFACES[surface]
 
 
 def test_windows_bootstrap_compares_names_ordinally():
@@ -959,7 +1023,7 @@ def test_windows_bootstrap_rejects_untrusted_selected_executable_path(tmp_path, 
 
     if kind == "uv":
         shared = root / "tools"
-        executable = shared / "uv" / "0.12.20" / "uv.exe"
+        executable = shared / "uv" / "0.13.14" / "uv.exe"
         executable.parent.mkdir(parents=True)
         rights = "(OI)(CI)M"
     else:
@@ -998,7 +1062,7 @@ def test_windows_bootstrap_accepts_private_selected_executable_path(tmp_path, ki
     initial = _windows_tool_probe(_windows_private_root_wrapper(tmp_path), root, local_appdata)
     assert initial.returncode == 0, initial.stdout + initial.stderr
     if kind == "uv":
-        executable = root / "tools" / "uv" / "0.12.20" / "uv.exe"
+        executable = root / "tools" / "uv" / "0.13.14" / "uv.exe"
         private_root = root
     else:
         private_root = local_appdata / "uv" / "python"
@@ -1396,7 +1460,10 @@ def test_windows_prerequisites_are_checked_not_installed_and_enrollment_is_deleg
         "& $path version",
     )
     assert "& $gh attestation verify" in powershell
-    assert 'Invoke-Tool { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }' in lines
+    assert (
+        'Invoke-Tool -Set $bytecode { & $expectedCommand source enroll $EnrollSource --source "github:$Repository" }'
+        in lines
+    )
     assert "Stage 'Azure CLI was not found. Install it before deploying: https://aka.ms/installazurecli'" in lines
 
 
@@ -1781,3 +1848,54 @@ def test_powershell_preview_requires_github_cli_without_installing_it(tmp_path):
     assert "".join(message.split()) in "".join(result.stderr.split())
     assert "Preview only" not in result.stdout
     assert not (tmp_path / "state").exists()
+
+
+def test_both_bootstraps_move_each_minor_version_to_the_same_patch_release():
+    powershell = (SCRIPTS / "siteops-bootstrap.ps1").read_text(encoding="utf-8")
+    bash = (SCRIPTS / "siteops-bootstrap.sh").read_text(encoding="utf-8")
+    windows = powershell.split("function Get-RuntimePatch(", 1)[1].split("\n}\n", 1)[0]
+    linux = bash.split("runtime_patch() {", 1)[1].split("\n}\n", 1)[0]
+    assert dict(re.findall(r"'(3\.\d+)' \{ return '(3\.\d+\.\d+)' \}", windows)) == RUNTIME_PATCHES
+    assert dict(re.findall(r"(3\.\d+)\) printf '(3\.\d+\.\d+)\\n' ;;", linux)) == RUNTIME_PATCHES
+    # A new installation uses the patch release that a rerun moves its minor version to.
+    assert RUNTIME_PATCHES[MANAGED_PYTHON.rpartition(".")[0]] == MANAGED_PYTHON
+    for message in (
+        "Keep: CPython ", " for the existing Site Ops installation.",
+        "Moving the existing Site Ops installation from CPython ",
+        "Site Ops needs Python 3.11 or newer, so the existing Site Ops installation must move to CPython ",
+        ". It stays unchanged until then. ",
+        "The Site Ops tool in ", " is incomplete. Close every running siteops command, run ",
+        ", then run this command again.", ". Review it, then run ", " and run this command again.",
+        "has Python startup files that its uv release does not write",
+        "uses a runtime that is not an available uv-managed Python", "uses a runtime other than the selected one",
+        " was built by a uv release that this installer does not recognize. Run ",
+        "Site Ops release ", " was published before v1.0.0b8, and this bootstrap cannot install it. Use the "
+        "bootstrap script from that release, or select a release with Site Ops v1.0.0b8 or newer. If Site Ops "
+        "v1.0.0b8 or newer is installed, that script cannot replace it, so first run the removal command that its "
+        "installation printed.",
+        "Uses the installed GitHub CLI, checksum-pinned uv 0.13.14, and uv-managed Python.",
+        # --replace and -Replace rebuild a complete tool, and an incomplete one needs its removal first.
+        "The selected build will explicitly replace an existing Site Ops installation or repair its package files. "
+        "An incomplete tool needs the removal command first.",
+        "has a runtime configuration that this installer cannot read safely",
+        "Retained files: install-downloads, engine-references, bundles and tools in ", ", reused by the next run.",
+        "To remove Site Ops, run: ",
+        "The release download was not retained, so the next run downloads it again.",
+        " is installed, but source ", " was not enrolled. To retry, run: ",
+        "An existing Site Ops installation moves to the newest supported patch release of its CPython minor "
+        "version, and keeps its runtime if that release cannot be installed. An installation on CPython 3.10 "
+        "moves to CPython 3.14.10 instead, and stays unchanged if that cannot be installed.",
+        "Keep: the other uv installation unchanged. Site Ops installs with the pinned uv 0.13.14 copy, and no action "
+        "is needed.",
+        "Maintenance uv: ", " is not uv 0.13.14 and stays unchanged. No action is needed.",
+        " stays unchanged, and this installation never runs it, because it is not a plain file that only you or "
+        "administrators can change.",
+        ", which this installation did not run, ",
+        "The maintenance uv could not be added.", "The pinned uv copy could not be retained.",
+        "Add: the pinned uv copy in private storage, and the maintenance uv in the command directory if nothing is "
+        "there.",
+    ):
+        assert message in powershell and message in bash, message
+    # Site Ops is installed when only enrollment fails, so that outcome carries no failure prefix.
+    assert 'Fail "Site Ops $version is installed' not in powershell
+    assert 'fail "Site Ops $version is installed' not in bash

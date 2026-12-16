@@ -25,6 +25,7 @@ from tests.native_uv_consumers import (
     PREVIOUS_PYTHON,
 )
 from tests.shell_helpers import run_script
+from tests.test_consumer_compatibility import BASELINE
 from tests.yaml_documents import cached_safe_load
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,8 +105,11 @@ def test_linux_unit_gate_requires_native_archives_on_the_supported_host(job_name
 
 
 def test_every_curl_call_in_workflows_and_fixtures_ignores_curl_configuration_files():
-    # A curl configuration file on a runner, such as ~/.curlrc, must not change a download or a request.
-    calls = []
+    # A curl configuration file on a runner, such as ~/.curlrc, must not change a download or a request. The
+    # bootstraps that v1.0.0b7 published predate curl -q and must keep the bytes of that tag, which the compatibility
+    # test checks, and only their uv selection runs in a test, so only those two files are exempt.
+    released = {BASELINE / "siteops-bootstrap.sh", BASELINE / "siteops-bootstrap.ps1"}
+    calls, exempt = [], set()
     for root in (ROOT / ".github", ROOT / ".pipelines", ROOT / "tests" / "fixtures"):
         for path in sorted(root.rglob("*")):
             if path.suffix not in {".yaml", ".yml", ".sh", ".ps1"}:
@@ -114,9 +118,14 @@ def test_every_curl_call_in_workflows_and_fixtures_ignores_curl_configuration_fi
                 if line.lstrip().startswith("#"):
                     continue
                 for first in re.findall(r"(?:^|(?<=[\s(;&|!]))curl(?:\.exe)?\s+(\S+)", line):
+                    if path in released:
+                        exempt.add(path)
+                        continue
                     calls.append((f"{path.relative_to(ROOT).as_posix()}:{number}", first))
     assert len(calls) >= 11
     assert [call for call in calls if call[1] not in ("-q", "--disable")] == []
+    # The exemption names files that still need it, so it cannot outlive them.
+    assert exempt == released
 
 
 def test_windows_gate_runs_native_consumers_and_generated_entries():

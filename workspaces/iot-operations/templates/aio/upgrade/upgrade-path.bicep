@@ -197,7 +197,9 @@ func decideFromInstalled(installed string, installedTrain string, target string,
                 : refusePath(installed, rowsFor(rows, target, targetTrain)[0], nextHop(installed, rows, hopsTo(rows, rowsFor(rows, target, targetTrain)[0].name)))
 
 func isBelowOldestSource(installed string, paths object) bool =>
-  contains(paths, 'oldestSource') && !isPreviewVersion(installed) && compareVersions(installed, paths.oldestSource.version) < 0
+  contains(paths, 'oldestSource')
+    ? !isPreviewVersion(installed) && compareVersions(installed, paths.oldestSource.version) < 0
+    : false
 
 // The release that upgrades an older source runs its migrations only through
 // the AIO CLI version that oldestSource names, and only from a version that

@@ -1304,6 +1304,14 @@ class TestOldestSource:
         decisions = _decide(templates, "oldest-1.2", list(cases), raw=True)
         assert [decision["status"] for decision in decisions] == list(cases.values())
 
+    def test_a_table_without_an_oldest_source_sets_no_floor(self, templates):
+        """Custom content can pass a table with no oldestSource, which sets no floor, so an AIO 1.1 source that
+        the target lists is supported rather than failing on the missing field."""
+        table = {key: value for key, value in _table().items() if key != "oldestSource"}
+        target = _table()["releases"]["2606"]["version"]
+        decisions = _decide(templates, "oldest-absent", [("1.1.69", "stable", target, "stable")], table)
+        assert [decision["status"] for decision in decisions] == ["supported"]
+
     def test_a_preview_source_keeps_the_preview_rules(self, templates):
         """The floor applies to GA versions. A preview build is never upgraded to GA in place."""
         decisions = _decide(templates, "oldest-preview", [("1.1.0-preview.5", "preview", "1.4.112", "stable")])
@@ -1405,6 +1413,16 @@ class TestSettle:
         else:
             result = _snapshot(templates, "settle-unnamed-updating", CHECK, parameters)
             assert result.returncode != 0 and _unsettled(state) in result.stderr, result.stderr
+
+    @pytest.mark.parametrize("name", ["", "  "], ids=["empty", "whitespace"])
+    def test_a_snapshot_with_an_empty_name_is_named_by_the_extension_that_identity_names(self, templates, name):
+        """An empty name names no extension, so the refusal takes the name from identity.extensionId as it does
+        when the snapshot has none."""
+        aio = {**_writer("1.4.73", state="Updating")["aio"], "name": name}
+        result = _snapshot(templates, f"settle-empty-name-{len(name)}", CHECK, {
+            "aio": aio, "identity": IDENTITY, "broker": REPLICATED, "aioVersion": "1.4.112", "aioTrain": "stable",
+        })
+        assert result.returncode != 0 and _unsettled("Updating") in result.stderr, result.stderr
 
     @pytest.mark.parametrize("guide", [
         "docs/migrating.md", "docs/aio-releases.md", "workspaces/iot-operations/manifests/aio-upgrade/README.md",

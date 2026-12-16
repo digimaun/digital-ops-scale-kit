@@ -1,7 +1,6 @@
 // arc-readiness.bicep
 // -------------------------------------------------------------------------------------
-// Import-only library: decides whether an Arc cluster is ready for AIO writes,
-// as the AIO CLI checks before it installs or upgrades.
+// Import-only library: decides whether an Arc cluster is ready for AIO writes.
 //
 // A cluster is ready when its connectivityStatus is Connected and its
 // provisioningState is Succeeded, compared without regard to case. Either

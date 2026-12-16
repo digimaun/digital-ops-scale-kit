@@ -769,6 +769,29 @@ before reading it.
 `az iot ops`, or your own templates. See
 [instance resources in the Site's resource group](migrating.md#instance-resources-in-the-sites-resource-group).
 
+### "among its cluster extensions"
+
+**Cause**: The instance's custom location does not list the AIO extension
+that `aio-upgrade` read among its cluster extensions. `aio-upgrade` stopped
+before any change.
+
+**Solution**: Add the AIO extension's ID to the custom location's cluster
+extensions, or install AIO again. See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "which is not ... in the Site's subscription and resource group", "is not an extension of the cluster" or "not microsoft.iotoperations"
+
+**Cause**: `aio-upgrade` read the instance's custom location, its Arc
+cluster and the AIO extension, and one of them is not the instance's own:
+the custom location names another Arc cluster, the extension belongs to
+another cluster, or it has another type. `aio-upgrade` stopped before any
+change.
+
+**Solution**: `aio-upgrade` does not support this layout. Manage that
+instance with the Azure CLI, such as `az iot ops`, or your own templates.
+See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
 ### "does not have the form" or "is not a Key Vault resource ID"
 
 **Cause**: A custom location, Arc cluster, Key Vault or Secret Provider

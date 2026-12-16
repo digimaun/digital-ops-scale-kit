@@ -213,6 +213,8 @@ CHECK_STEP_REFUSALS = (
     "Microsoft's supported upgrade list for AIO release", "Switching between preview and GA",
     "does not support a downgrade", "is outside the Site's subscription and resource group",
     "does not have the form", "is not a Key Vault resource ID", "and keyVaultName is", "Secret Sync needs",
+    # The identity refusals that the official upgrade route can reach, which the plugin reference also explains.
+    "among its cluster extensions", "which is not", "is not an extension of the cluster", "not microsoft.iotoperations",
 )
 
 

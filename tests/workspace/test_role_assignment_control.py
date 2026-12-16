@@ -9,8 +9,9 @@ What this module guarantees:
 2. The parameters that each grant's conditions and loop counts read, and its role definition IDs, are traced
    through a closed ARM expression grammar and function allowlist (`tests/workspace/arm_grants.py`). Anything
    else fails closed: a function outside the allowlist, a dynamic `parameters()` or `variables()` name or
-   resource type, a linked template, a module evaluated in its parent's scope, a Key Vault reference or a gate
-   parameter that is neither pinned nor listed in `NON_SKIP_GATE_PARAMETERS`.
+   resource type, a linked template, a module evaluated in its parent's scope or with a property loop, a Key
+   Vault reference, a role definition ID that a deployment parameter chooses, a value or user defined function
+   that refers to itself, or a gate parameter that is neither pinned nor listed in `NON_SKIP_GATE_PARAMETERS`.
 3. `az bicep snapshot` shows that each pinned setting removes exactly its pinned grants, that
    `skipAllRoleAssignments: true` removes all of them, and that the Key Vault rename handles both names, an
    explicit null and a disagreement.
@@ -82,7 +83,7 @@ SUBSCRIPTION = "00000000-0000-0000-0000-000000000001"
 # Every role assignment that a workspace Manifest deploys, by the template that holds it, with the Site
 # settings that leave it to the operator. Each per grant setting covers exactly its rows here and never
 # widens: a new grant gets its own setting, named for the identity that receives it and then its target, in a
-# new content interface feature. skipAllRoleAssignments covers every grant.
+# new content feature. skipAllRoleAssignments covers every grant.
 PINNED_GRANTS = {
     "samples/opc-ua-solution/template.bicep": ((DATA_SENDER, (ALL, SAMPLE_OPTION)),),
     "templates/deps/schema-registry-role.bicep": ((ADMINISTRATOR, (ALL, REGISTRY_SKIP)),),
@@ -370,7 +371,7 @@ def _check_pins(found: dict[str, tuple], pinned_grants: dict = PINNED_GRANTS,
         assert found_coverage.get(name) == pinned_coverage.get(name), (
             f"{name} leaves {found_coverage.get(name)} to the operator, pinned {pinned_coverage.get(name)}. A per "
             "grant setting never widens: give a new grant its own setting, named for the identity that receives "
-            "it and then its target, in a new content interface feature."
+            "it and then its target, in a new content feature."
         )
     assert found == pinned, (
         "Pin each grant in PINNED_GRANTS with the settings that skip it, and its row in the CI/CD setup guide. A "
@@ -487,27 +488,67 @@ def test_the_grant_walk_reads_each_form_that_arm_holds(resources, expected):
                              "count": "[if(parameters('x'), 0, 2)]"}, "resources": [
         {"type": "providers/roleAssignments", "name": "Microsoft.Authorization/grant", "properties": _STORAGE_GRANT},
     ]}]), "cannot hold child resources", id="loop-with-children"),
+    pytest.param({**_document([_grant(roleDefinitionId="[subscriptionResourceId("
+                                      "'Microsoft.Authorization/roleDefinitions', parameters('role'))]")]),
+                  "parameters": {ALL: {"type": "bool"}, "role": {"type": "string", "defaultValue": STORAGE}}},
+                 r"reads the parameters \['role'\]", id="role-from-a-parameter"),
+    pytest.param(_document([_module({"parameters": {"role": {"type": "string"}}, "resources": [_grant(
+        roleDefinitionId="[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', parameters('role'))]",
+    )]}, parameters={"role": {"value": "[parameters('x')]"}})]), r"reads the parameters \['x'\]",
+                 id="role-passed-to-a-module"),
+    pytest.param(_document([_module({"resources": [_grant()]}, copy=[
+        {"name": "parameters", "count": 1, "input": {}},
+    ])]), "property loop in a module's properties", id="module-property-loop"),
 ])
 def test_a_form_the_reader_does_not_model_fails_closed(document, message):
     with pytest.raises(AssertionError, match=message):
         arm_grants.grants(document)
 
 
-def _functions(body: str) -> list:
-    return [{"namespace": "__bicep", "members": {"f": {
-        "parameters": [{"name": "a", "type": "bool"}], "output": {"type": "bool", "value": body},
-    }}}]
+def _functions(**members: tuple[tuple[str, ...], str]) -> list:
+    return [{"namespace": "__bicep", "members": {
+        name: {"parameters": [{"name": item, "type": "bool"} for item in parameters],
+               "output": {"type": "bool", "value": body}}
+        for name, (parameters, body) in members.items()
+    }}]
 
 
-@pytest.mark.parametrize("body,condition", [
-    pytest.param("[not(parameters('a'))]", "[__bicep.f(__bicep.f(parameters('x')))]", id="nested-call"),
-    pytest.param("[or(parameters('a'), __bicep.f(parameters('a')))]", "[__bicep.f(parameters('x'))]", id="recursive"),
+@pytest.mark.parametrize("members,condition,expected", [
+    pytest.param({"f": (("a",), "[not(parameters('a'))]")}, "[__bicep.f(__bicep.f(parameters('x')))]", {"x"},
+                 id="nested-call"),
+    pytest.param({"f": (("a",), "[__bicep.g(parameters('a'))]"), "g": (("a",), "[not(parameters('a'))]")},
+                 "[__bicep.f(__bicep.f(parameters('x')))]", {"x"}, id="nested-call-through-a-helper"),
+    pytest.param({"relay": (("a",), "[parameters('a')]"), "outer": (("a",), "[__bicep.relay(parameters('a'))]"),
+                  "entry": (("a",), "[__bicep.outer(__bicep.relay(parameters('a')))]")},
+                 "[and(not(parameters('x')), __bicep.entry(parameters('y')))]", {"x", "y"}, id="three-forwarding"),
 ])
-def test_a_user_defined_function_is_read_through_nesting_and_recursion(body, condition):
-    """A nested call of the same function reads its argument, and a recursive call, which Bicep cannot write but
-    a template can, ends rather than recursing without end."""
-    document = {**_document([_grant(condition)]), "functions": _functions(body)}
-    assert arm_grants.grants(document) == [(STORAGE, {"x"})]
+def test_a_user_defined_function_is_read_through_nesting_and_forwarding(members, condition, expected):
+    """An argument is read in the scope of its call, so the same function nested in its own argument, or the
+    same helper reached again through another function, reads every parameter that its argument reads."""
+    document = {**_document([_grant(condition)], parameters=(ALL, "x", "y")), "functions": _functions(**members)}
+    assert arm_grants.grants(document) == [(STORAGE, set(expected))]
+
+
+@pytest.mark.parametrize("document,message", [
+    pytest.param({**_document([_grant("[__bicep.f(parameters('x'))]")]), "functions": _functions(
+        f=(("a",), "[or(parameters('a'), __bicep.f(parameters('a')))]"),
+    )}, r"__bicep\.f\(\) calls itself through __bicep\.f -> __bicep\.f\.", id="direct"),
+    pytest.param({**_document([_grant("[__bicep.f(parameters('x'))]")]), "functions": _functions(
+        f=(("a",), "[__bicep.g(parameters('a'))]"), g=(("a",), "[or(parameters('a'), __bicep.f(parameters('a')))]"),
+    )}, r"__bicep\.f\(\) calls itself through __bicep\.f -> __bicep\.g -> __bicep\.f\.", id="mutual"),
+    pytest.param({**_document([_grant("[__bicep.f(parameters('x'), parameters('y'), parameters('z'))]")],
+                              parameters=(ALL, "x", "y", "z")), "functions": _functions(
+        f=(("a", "b", "c"), "[or(parameters('a'), __bicep.f(parameters('b'), parameters('c'), parameters('a')))]"),
+    )}, r"__bicep\.f\(\) calls itself", id="rotation"),
+    pytest.param(_document([_grant("[not(variables('a'))]")],
+                           variables={"a": "[variables('b')]", "b": "[variables('a')]"}),
+                 "The variable 'a' refers to itself", id="variables"),
+])
+def test_a_value_that_refers_to_itself_fails_closed(document, message):
+    """Bicep refuses a function that calls itself and ARM refuses a variable that does, so the reader names the
+    cycle rather than read the parameters it found before the cycle as all that the gate reads."""
+    with pytest.raises(AssertionError, match=message):
+        arm_grants.grants(document)
 
 
 _PRINCIPAL = "00000000-0000-0000-0000-0000000000aa"
@@ -562,6 +603,11 @@ GRANT_FORMS = {
         "  }\n"
         "}\n"
     ),
+    "forwarding-functions.bicep": _FLAGS + "param flag bool = true\n" + (
+        "func relay(a bool) bool => a\n"
+        "func outer(a bool) bool => relay(a)\n"
+        "func entry(a bool) bool => outer(relay(a))\n"
+    ) + _bicep_grant(STORAGE, "!skipAllRoleAssignments && !skipNarrow && entry(flag)"),
     "object-variable.bicep": (
         "param skipAllRoleAssignments bool = false\nparam skipA bool = false\nparam skipB bool = false\n"
         "var flags = {\n  a: skipA\n  b: skipB\n}\n"
@@ -603,6 +649,7 @@ def grant_forms(tmp_path_factory) -> tuple[Path, dict[str, dict]]:
     ("variable-loop.bicep", [(STORAGE, (ALL, "skipNarrow"))]),
     ("role-from-a-variable-loop.bicep", [(READER, (ALL,))]),
     ("function.bicep", [(SECRETS_USER, (ALL, "skipNarrow"))]),
+    ("forwarding-functions.bicep", [(STORAGE, (ALL, "flag", "skipNarrow"))]),
     ("object-variable.bicep", [(STORAGE, (ALL, "skipA"))]),
     ("conditional-module.bicep", [(STORAGE, (ALL, "principalId", "skipNarrow"))]),
     ("modules/child-grant.bicep", [(STORAGE, (ALL, "skipNarrow"))]),

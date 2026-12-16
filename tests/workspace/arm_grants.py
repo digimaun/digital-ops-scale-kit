@@ -2,9 +2,9 @@
 
 Each reader here fails closed. A form it does not model, such as an ARM
 function outside `ALLOWED_FUNCTIONS`, a dynamic `parameters()` name, a linked
-template or an outer evaluation scope, raises AssertionError naming it,
-rather than reading as no dependency. Extending the grammar or the allowlist
-is a reviewed change.
+template, an outer evaluation scope or a value that refers to itself, raises
+AssertionError naming it, rather than reading as no dependency. Extending the
+grammar or the allowlist is a reviewed change.
 """
 
 from __future__ import annotations
@@ -181,12 +181,17 @@ class _Reader:
 @dataclass(frozen=True)
 class Scope:
     """One template in a compiled document: the deployed one, a module's inline template with the values its
-    parent passes, or a user defined function's body with the arguments of its call."""
+    parent passes, or a user defined function's body with the arguments of its call.
+
+    `calls` names the user defined functions whose bodies hold this scope, outermost first. An argument is read
+    in the scope of its call, with that scope's own `calls`.
+    """
 
     template: dict
     bindings: Mapping[str, Any] | None = None
     parent: Scope | None = None
     arguments: Mapping[str, tuple[tuple, Scope]] | None = None
+    calls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -308,15 +313,21 @@ class Tracer:
         definition = definitions[0]
         names = [item["name"] for item in definition.get("parameters") or []]
         assert len(names) == len(arguments), f"{name}() takes {len(names)} arguments, not {len(arguments)}"
-        body = Scope(scope.template, arguments={item: (argument, scope) for item, argument in zip(names, arguments)})
-        # Each call has its own body scope, so a recursive call is found by the template, the function and the
-        # argument expressions, which a recursive call repeats and a nested call such as f(f(x)) does not.
-        return self._guarded(("function", id(scope.template), name, arguments),
-                             lambda: self.value(definition["output"]["value"], body))
+        # A call inside a function's body, directly or through the functions it calls, is a cycle. A call in an
+        # argument, such as the inner call of f(f(x)), is read in its caller's scope and is not.
+        assert name not in scope.calls, (
+            f"{name}() calls itself through {' -> '.join((*scope.calls, name))}. A user defined function cannot "
+            "recurse, and the reader does not model the cycle."
+        )
+        body = Scope(scope.template, arguments={item: (argument, scope) for item, argument in zip(names, arguments)},
+                     calls=(*scope.calls, name))
+        return self.value(definition["output"]["value"], body)
 
     def _guarded(self, key: tuple, read) -> Trace:
-        if key in self.active:
-            return Trace()
+        assert key not in self.active, (
+            f"The {'parameter' if key[0] == 'parameter' else 'variable'} {key[2]!r} refers to itself. ARM refuses "
+            "the cycle, and the reader does not model it."
+        )
         self.active.add(key)
         try:
             return read()
@@ -361,14 +372,22 @@ def grants(document: dict) -> list[tuple[str, frozenset[str]]]:
                 assert isinstance(properties, dict) and "roleDefinitionId" in properties, (
                     f"A role assignment needs properties.roleDefinitionId: {resource.get('name')!r}"
                 )
-                literals = tracer.value(properties["roleDefinitionId"], scope).literals
-                roles = sorted({guid.lower() for literal in literals for guid in GUID.findall(literal)})
+                role = tracer.value(properties["roleDefinitionId"], scope)
+                # A role that a deployment parameter chooses could differ from the one pinned for the grant.
+                assert not role.parameters, (
+                    f"The role of {resource.get('name')!r} reads the parameters {sorted(role.parameters)}, so a "
+                    "deployment could assign another role than the one pinned."
+                )
+                roles = sorted({guid.lower() for literal in role.literals for guid in GUID.findall(literal)})
                 assert roles, f"No role definition ID found in {resource.get('name')!r}"
                 parameters = frozenset().union(*(tracer.value(gate, owner).parameters for gate, owner in gates))
                 found.extend((role, parameters) for role in roles)
             elif not existing and kind.lower() == "microsoft.resources/deployments":
                 assert isinstance(properties, dict), f"A deployment needs properties: {resource.get('name')!r}"
                 assert "templateLink" not in properties, f"A linked template hides its grants: {resource.get('name')!r}"
+                assert "copy" not in properties, (
+                    f"A property loop in a module's properties is not modeled: {resource.get('name')!r}"
+                )
                 options = properties.get("expressionEvaluationOptions")
                 assert isinstance(options, dict) and options.get("scope") == "inner", (
                     f"A module that evaluates in its parent's scope is not modeled: {resource.get('name')!r}"

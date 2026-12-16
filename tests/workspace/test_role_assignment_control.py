@@ -1,11 +1,13 @@
 """Role assignment control: every grant the content creates, and the Site settings that skip it."""
 
 import dataclasses
+import functools
 import itertools
 import json
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -30,8 +32,13 @@ from tests.workspace.test_aio_extension_settings import _session
 from tests.workspace.test_aio_upgrade_paths import _bicep, _snapshot, _snapshot_document
 
 FEATURE = "aio.role-assignment-control/v1"
-SKIPS = ("skipAllRoleAssignments", "skipSchemaRegistryStorageRoleAssignments",
-         "skipAioSchemaRegistryRoleAssignments", "skipSecretSyncKeyVaultRoleAssignments")
+ALL = "skipAllRoleAssignments"
+STORAGE_SKIP = "skipSchemaRegistryStorageRoleAssignments"
+REGISTRY_SKIP = "skipAioSchemaRegistryRoleAssignments"
+VAULT_SKIP = "skipSecretSyncKeyVaultRoleAssignments"
+OLD_VAULT_SKIP = "skipRoleAssignments"
+SAMPLE_OPTION = "createRoleAssignment"
+SKIPS = (ALL, STORAGE_SKIP, REGISTRY_SKIP, VAULT_SKIP)
 STORAGE = "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
 ADMINISTRATOR = "12675fd7-7f59-493f-9201-f7944860a2f1"
 SECRETS_USER = "4633458b-17de-408a-b874-0445c86b69e6"
@@ -40,6 +47,21 @@ DATA_SENDER = "2b629674-e913-4c01-ae53-ef4638d8f975"
 GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CONFLICT = "Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments, not both with different values."
 SUBSCRIPTION = "00000000-0000-0000-0000-000000000001"
+
+# Every role assignment that a workspace Manifest deploys, by the template that holds it, with the Site
+# settings that leave it to the operator. Each per grant setting covers exactly its rows here and never
+# widens: a new grant gets its own setting, named for its feature and then its target, in a new feature.
+# skipAllRoleAssignments covers every grant.
+PINNED_GRANTS = {
+    "samples/opc-ua-solution/template.bicep": ((DATA_SENDER, (ALL, SAMPLE_OPTION)),),
+    "templates/deps/schema-registry-role.bicep": ((ADMINISTRATOR, (ALL, REGISTRY_SKIP)),),
+    "templates/deps/schema-registry.bicep": ((STORAGE, (ALL, STORAGE_SKIP)),),
+    "templates/secretsync/enable-secretsync.bicep": (
+        (READER, (ALL, VAULT_SKIP, OLD_VAULT_SKIP)), (SECRETS_USER, (ALL, VAULT_SKIP, OLD_VAULT_SKIP)),
+    ),
+}
+# The value of each setting that leaves its grants to the operator. Every other setting skips with true.
+SKIP_VALUES = {SAMPLE_OPTION: False}
 
 
 @pytest.fixture(scope="module")
@@ -65,24 +87,6 @@ def _skips(**values):
     return {name: value for name, value in values.items() if value is not None}
 
 
-@pytest.mark.parametrize("skip_all,skip_storage", itertools.product([False, True], [False, True]))
-def test_the_storage_grant_follows_its_skips(templates, skip_all, skip_storage):
-    roles = _roles(templates, f"storage-{skip_all}-{skip_storage}", "templates/deps/schema-registry.bicep", {
-        "schemaRegistryName": "plant-registry",
-        **_skips(skipAllRoleAssignments=skip_all, skipSchemaRegistryStorageRoleAssignments=skip_storage),
-    })
-    assert roles == ([] if skip_all or skip_storage else [STORAGE])
-
-
-@pytest.mark.parametrize("skip_all,skip_registry", itertools.product([False, True], [False, True]))
-def test_the_schema_registry_grant_follows_its_skips(templates, skip_all, skip_registry):
-    roles = _roles(templates, f"registry-{skip_all}-{skip_registry}", "templates/deps/schema-registry-role.bicep", {
-        "schemaRegistryName": "plant-registry", "aioExtensionPrincipalId": "00000000-0000-0000-0000-0000000000aa",
-        **_skips(skipAllRoleAssignments=skip_all, skipAioSchemaRegistryRoleAssignments=skip_registry),
-    })
-    assert roles == ([] if skip_all or skip_registry else [ADMINISTRATOR])
-
-
 VAULT = {
     "aioInstanceName": "aio", "customLocationName": "cl", "customLocationNamespace": "azure-iot-operations",
     "customLocationId": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg/providers/"
@@ -92,6 +96,32 @@ VAULT = {
                                 "Microsoft.DeviceRegistry/schemaRegistries/sr",
     "aioApiVersion": "2025-10-01",
 }
+SAMPLE = {"clusterName": "arc", "customLocationName": "cl", "aioInstanceName": "aio", "adrNamespaceName": "ns"}
+# The parameters each pinned template needs for a snapshot.
+TEMPLATE_PARAMETERS = {
+    "samples/opc-ua-solution/template.bicep": SAMPLE,
+    "templates/deps/schema-registry-role.bicep": {
+        "schemaRegistryName": "plant-registry", "aioExtensionPrincipalId": "00000000-0000-0000-0000-0000000000aa",
+    },
+    "templates/deps/schema-registry.bicep": {"schemaRegistryName": "plant-registry"},
+    "templates/secretsync/enable-secretsync.bicep": VAULT,
+}
+_EACH_SETTING = [
+    (template, setting) for template, grants in PINNED_GRANTS.items()
+    for setting in (None, *sorted({name for _, names in grants for name in names}))
+]
+
+
+@pytest.mark.parametrize("template,setting", _EACH_SETTING,
+                         ids=[f"{Path(template).stem}-{setting or 'none'}" for template, setting in _EACH_SETTING])
+def test_each_grant_follows_exactly_its_pinned_settings(templates, template, setting):
+    """A snapshot shows which grants a setting leaves out, so a setting that reads inverted or skips another
+    grant fails here, as the compiled map below cannot tell."""
+    parameters = dict(TEMPLATE_PARAMETERS[template])
+    if setting:
+        parameters[setting] = SKIP_VALUES.get(setting, True)
+    expected = sorted(role for role, names in PINNED_GRANTS[template] if setting not in names)
+    assert _roles(templates, f"pinned-{Path(template).stem}-{setting}", template, parameters) == expected
 
 
 @pytest.mark.parametrize("skip_all,new,old", itertools.product([None, True], [None, True, False], [None, True, False]))
@@ -107,15 +137,6 @@ def test_the_vault_grants_follow_both_names_and_refuse_a_disagreement(templates,
     skipped = skip_all or (new if new is not None else old if old is not None else False)
     roles = _roles(templates, name, "templates/secretsync/enable-secretsync.bicep", parameters)
     assert roles == ([] if skipped else sorted([SECRETS_USER, READER]))
-
-
-@pytest.mark.parametrize("create,skip_all", itertools.product([True, False], [False, True]))
-def test_the_sample_grant_follows_its_option_and_the_global_skip(templates, create, skip_all):
-    roles = _roles(templates, f"sample-{create}-{skip_all}", "samples/opc-ua-solution/template.bicep", {
-        "clusterName": "arc", "customLocationName": "cl", "aioInstanceName": "aio", "adrNamespaceName": "ns",
-        **_skips(createRoleAssignment=create, skipAllRoleAssignments=skip_all),
-    })
-    assert roles == ([DATA_SENDER] if create and not skip_all else [])
 
 
 # A Site that writes the old name as null reaches the vault template as an explicit null under the new name.
@@ -201,39 +222,198 @@ def test_each_listed_and_renamed_setting_is_a_parameter_of_a_deployed_template(w
         assert container == "parameters" and name in declared, path
 
 
-_ROLE_RESOURCE = re.compile(r"^resource \w+ 'Microsoft\.Authorization/roleAssignments@[^']+' = (.*)$", re.MULTILINE)
-_MODULE = re.compile(r"^module \w+ '([^']+)' = (?:if \((.+?)\) )?\{", re.MULTILINE)
+_MODULE = re.compile(r"^module \w+ '([^']+)'", re.MULTILINE)
+_ROLE_DECLARATION = re.compile(r"^resource \w+ 'Microsoft\.Authorization/roleAssignments@", re.MULTILINE)
+_PARAMETER = re.compile(r"parameters\('(\w+)'\)")
+_VARIABLE = re.compile(r"variables\('(\w+)'\)")
+ROLE_ASSIGNMENT = "microsoft.authorization/roleassignments"
 
 
-def _variable(text: str, name: str) -> str:
-    """Return a variable's definition, which continues on indented lines."""
-    match = re.search(rf"^var {name} =(.*(?:\n[ \t]+.*)*)", text, re.MULTILINE)
-    return match.group(1) if match else ""
+def _compile(path: Path) -> dict:
+    if path.suffix == ".json":
+        return json.loads(path.read_text(encoding="utf-8"))
+    result = subprocess.run(
+        [az_path(), "bicep", "build", "--file", str(path), "--stdout"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    assert result.returncode == 0, (path, result.stderr)
+    return json.loads(result.stdout)
 
 
-def test_every_role_assignment_in_the_workspace_follows_the_global_skip(workspace):
-    files = {path: path.read_text(encoding="utf-8") for path in workspace.rglob("*.bicep")}
-    callers: dict[Path, list[tuple[Path, str | None]]] = {}
-    for path, text in files.items():
-        for module, condition in _MODULE.findall(text):
-            callers.setdefault((path.parent / module).resolve(), []).append((path, condition or None))
-    checked = 0
-    for path, text in files.items():
-        for declaration in _ROLE_RESOURCE.findall(text):
-            checked += 1
-            if declaration.startswith("if ("):
-                assert "skipAllRoleAssignments" in declaration, (path, declaration)
+@pytest.fixture(scope="module")
+def deployed() -> dict[str, dict]:
+    """Each template that a workspace Manifest deploys, compiled to ARM, so modules and loops are expanded."""
+    paths = sorted(_run_templates(WORKSPACE_PATH))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        documents = list(pool.map(_compile, paths))
+    return {path.relative_to(WORKSPACE_PATH).as_posix(): document for path, document in zip(paths, documents)}
+
+
+@dataclasses.dataclass(frozen=True)
+class _Scope:
+    """One template in a compiled document: its own, or a module's inline template with the values its
+    parent passes for each parameter."""
+
+    template: dict
+    bindings: dict
+    parent: "_Scope | None" = None
+
+
+def _text(value) -> str:
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def _root_parameters(expression: str, scope: _Scope, seen: frozenset = frozenset()) -> set[str]:
+    """The parameters of the deployed template that an ARM expression reads, through variables and the values
+    each module receives."""
+    found = set()
+    for name in _VARIABLE.findall(expression):
+        if (id(scope), name) not in seen:
+            value = (scope.template.get("variables") or {}).get(name, "")
+            found |= _root_parameters(_text(value), scope, seen | {(id(scope), name)})
+    for name in _PARAMETER.findall(expression):
+        if scope.parent is None:
+            found.add(name)
+        elif name in scope.bindings:
+            found |= _root_parameters(scope.bindings[name], scope.parent, seen)
+    return found
+
+
+def _role_ids(expression: str, scope: _Scope, seen: frozenset = frozenset()) -> list[str]:
+    """The role definition IDs that an expression names, through variables, module values and defaults."""
+    found = GUID.findall(expression)
+    for name in _VARIABLE.findall(expression):
+        if (id(scope), name) not in seen:
+            value = (scope.template.get("variables") or {}).get(name, "")
+            found += _role_ids(_text(value), scope, seen | {(id(scope), name)})
+    for name in _PARAMETER.findall(expression):
+        if scope.parent is not None and name in scope.bindings:
+            found += _role_ids(scope.bindings[name], scope.parent, seen)
+        else:
+            found += GUID.findall(_text(((scope.template.get("parameters") or {}).get(name) or {}).get("defaultValue", "")))
+    return list(dict.fromkeys(found))
+
+
+def _grants(document: dict) -> list[tuple[str, set[str]]]:
+    """Every role assignment that a compiled template creates, off by default or not, with the deployed
+    template's parameters that its conditions read, its own and every enclosing module's."""
+    found = []
+
+    def walk(scope: _Scope, chain: list[tuple[str, _Scope]]) -> None:
+        resources = scope.template.get("resources") or []
+        for resource in resources.values() if isinstance(resources, dict) else resources:
+            if resource.get("existing"):
                 continue
-            # A role assignment without its own condition sits in a module that every caller deploys only
-            # when the global skip is false.
-            assert callers.get(path.resolve()), path
-            for caller, condition in callers[path.resolve()]:
-                assert condition, (caller, path)
-                names = re.findall(r"\w+", condition)
-                assert "skipAllRoleAssignments" in names or any(
-                    "skipAllRoleAssignments" in _variable(files[caller], name) for name in names
-                ), (caller, condition)
-    assert checked == 5
+            conditions = [*chain, *([(_text(resource["condition"]), scope)] if "condition" in resource else [])]
+            kind = str(resource.get("type", "")).lower()
+            properties = resource.get("properties") or {}
+            if kind == ROLE_ASSIGNMENT:
+                roles = _role_ids(_text(properties.get("roleDefinitionId", "")), scope)
+                assert roles, f"No role definition ID found in {resource}"
+                names = set().union(*(_root_parameters(condition, owner) for condition, owner in conditions))
+                found.extend((role, names) for role in roles)
+            elif kind == "microsoft.resources/deployments":
+                assert "templateLink" not in properties, f"A linked template hides its grants: {resource.get('name')}"
+                if "template" in properties:
+                    passed = properties.get("parameters") or {}
+                    if isinstance(passed, dict):
+                        bindings = {
+                            name: _text(value.get("value", "") if isinstance(value, dict) else value)
+                            for name, value in passed.items()
+                        }
+                    else:
+                        # One expression passes every parameter, so each reads whatever that expression reads.
+                        bindings = dict.fromkeys(properties["template"].get("parameters") or {}, _text(passed))
+                    walk(_Scope(properties["template"], bindings, scope), conditions)
+
+    walk(_Scope(document, {}), [])
+    return found
+
+
+@functools.cache
+def _settings() -> frozenset[str]:
+    """The Site settings that the content interface lists or renamed."""
+    interface = read_content_interface(local_interface_path(WORKSPACE_PATH))
+    return frozenset(
+        path.split(".", 1)[1] for path in (*interface.listed_paths, *(item.path for item in interface.renamed))
+    )
+
+
+def _skip_settings(names: set[str]) -> tuple[str, ...]:
+    """The names that skip a grant: each setting the interface lists or renamed, and any parameter whose name
+    says it controls role assignments, such as the OPC UA sample's createRoleAssignment."""
+    return tuple(sorted(name for name in names if name in _settings() or "RoleAssignment" in name))
+
+
+def _coverage(table: dict) -> dict[str, list[tuple[str, str]]]:
+    """For each setting, the grants it leaves to the operator, as template and role."""
+    covered: dict[str, list[tuple[str, str]]] = {}
+    for template, grants in table.items():
+        for role, names in grants:
+            for name in names:
+                covered.setdefault(name, []).append((template, role))
+    return {name: sorted(grants) for name, grants in covered.items()}
+
+
+def test_every_grant_the_workspace_deploys_is_pinned_to_the_settings_that_skip_it(deployed):
+    """Compiled ARM shows every grant, behind any flag or loop, so a grant that no row names, a setting that
+    starts to cover another grant, or a grant that skipAllRoleAssignments does not skip fails here."""
+    found = {}
+    for template, document in deployed.items():
+        grants = sorted((role, _skip_settings(names)) for role, names in _grants(document))
+        if grants:
+            found[template] = tuple(grants)
+    pinned = {
+        template: tuple(sorted((role, tuple(sorted(names))) for role, names in grants))
+        for template, grants in PINNED_GRANTS.items()
+    }
+    unskipped = [(template, role) for template, grants in found.items() for role, names in grants if ALL not in names]
+    assert not unskipped, f"skipAllRoleAssignments must skip every grant: {unskipped}"
+    found_coverage, pinned_coverage = _coverage(found), _coverage(pinned)
+    for name in sorted(set(found_coverage) | set(pinned_coverage) - {ALL}):
+        assert found_coverage.get(name) == pinned_coverage.get(name), (
+            f"{name} leaves {found_coverage.get(name)} to the operator, pinned {pinned_coverage.get(name)}. A per "
+            "grant setting never widens: give a new grant its own setting, named for its feature and then its "
+            "target, in a new content interface feature."
+        )
+    assert found == pinned
+    assert _settings() <= set(found_coverage), "Each listed and renamed setting skips a grant."
+    for template, document in deployed.items():
+        declared = set(_skip_settings(set(document.get("parameters") or {})))
+        allowed = {name for _, names in pinned.get(template, ()) for name in names}
+        assert declared <= allowed, f"{template} declares {sorted(declared - allowed)}, which skip none of its grants."
+
+
+def _reachable(templates: set[Path]) -> set[Path]:
+    """The deployed templates and every local module they deploy, directly or through another module."""
+    reached: set[Path] = set()
+    pending = [path.resolve() for path in templates]
+    while pending:
+        path = pending.pop()
+        if path in reached:
+            continue
+        reached.add(path)
+        if path.suffix == ".bicep" and path.is_file():
+            pending.extend(
+                (path.parent / module).resolve() for module in _MODULE.findall(path.read_text(encoding="utf-8"))
+                if ":" not in module
+            )
+    return reached
+
+
+def test_no_workspace_file_holds_a_grant_that_no_manifest_deploys(workspace):
+    """A grant in a file that no Manifest deploys would escape the pinned map until a Manifest picks it up."""
+    holders = set()
+    for path in workspace.rglob("*"):
+        if path.suffix == ".bicep" and _ROLE_DECLARATION.search(path.read_text(encoding="utf-8")):
+            holders.add(path.resolve())
+        elif path.suffix == ".json":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if "deploymentTemplate" in text and '"Microsoft.Authorization/roleAssignments"' in text:
+                holders.add(path.resolve())
+    orphans = holders - _reachable(_run_templates(workspace))
+    assert not orphans, sorted(path.relative_to(workspace).as_posix() for path in orphans)
+    assert holders, "No workspace file declares a role assignment, so the scan read nothing."
 
 
 def _setup_section() -> str:
@@ -244,7 +424,8 @@ def _setup_section() -> str:
 
 def test_the_setup_guide_lists_exactly_the_roles_the_content_assigns(templates):
     """The guide's table names the roles that the core templates and the OPC UA sample assign with no skip
-    set, the sample's row by the sample, and both role lists of its example condition name the core roles."""
+    set, the sample's row by the sample, and for each the settings that the pinned map says leave it to the
+    operator. Both role lists of its example condition name the core roles."""
     core = {
         *_roles(templates, "guide-storage", "templates/deps/schema-registry.bicep",
                 {"schemaRegistryName": "plant-registry"}),
@@ -252,14 +433,22 @@ def test_the_setup_guide_lists_exactly_the_roles_the_content_assigns(templates):
                 {"schemaRegistryName": "plant-registry", "aioExtensionPrincipalId": "00000000-0000-0000-0000-0000000000aa"}),
         *_roles(templates, "guide-vault", "templates/secretsync/enable-secretsync.bicep", VAULT),
     }
-    sample = set(_roles(templates, "guide-sample", "samples/opc-ua-solution/template.bicep", {
-        "clusterName": "arc", "customLocationName": "cl", "aioInstanceName": "aio", "adrNamespaceName": "ns",
-    }))
+    sample = set(_roles(templates, "guide-sample", "samples/opc-ua-solution/template.bicep", SAMPLE))
     section = _setup_section()
-    rows = re.findall(r"^\| [^|]+ \| `([0-9a-f-]{36})` \| ([^|]+) \|", section, re.MULTILINE)
-    assert {role for role, _ in rows} == core | sample
-    assert {role for role, writer in rows if writer.startswith("The OPC UA solution sample")} == sample
+    rows = re.findall(r"^\| [^|]+ \| `([0-9a-f-]{36})` \| ([^|]+) \| ([^|]+) \|$", section, re.MULTILINE)
+    assert {role for role, _, _ in rows} == core | sample
+    assert {role for role, writer, _ in rows if writer.startswith("The OPC UA solution sample")} == sample
     assert core == {STORAGE, ADMINISTRATOR, SECRETS_USER, READER} and sample == {DATA_SENDER}
+    # The global setting covers every row and the earlier vault name has its own section, so each row names
+    # the settings that leave only its own grants.
+    expected = {}
+    for grants in PINNED_GRANTS.values():
+        for role, names in grants:
+            expected.setdefault(role, set()).update(
+                (name, "false" if SKIP_VALUES.get(name, True) is False else "true")
+                for name in names if name not in {ALL, OLD_VAULT_SKIP}
+            )
+    assert {role: set(re.findall(r"`(\w+): (true|false)`", setting)) for role, _, setting in rows} == expected
     conditions = re.findall(r"GuidEquals \{([^}]*)\}", section)
     assert len(conditions) == 2
     assert all({item.strip() for item in condition.split(",")} == core for condition in conditions)

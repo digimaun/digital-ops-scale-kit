@@ -81,6 +81,8 @@ def test_a_feature_list_in_the_other_shapes_place_is_a_placement_error(root):
 
 @pytest.mark.parametrize("overlay,features", [
     ({"metadata": {"labels": {"tier": "gold"}}, "requiredFeatures": [CONTENT_FEATURE]}, None),
+    # Read as the overlay's own list, a later engine's feature would be refused before the placement.
+    ({"metadata": {"labels": {"tier": "gold"}}, "requiredFeatures": ["later-engine/v1"]}, None),
     ({"requiredFeatures": [CONTENT_FEATURE]}, (CONTENT_FEATURE,)),
 ])
 def test_an_overlay_with_metadata_alone_is_read_in_the_nested_shape(root, overlay, features):

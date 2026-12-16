@@ -7,7 +7,8 @@ import re
 from pathlib import Path
 
 from siteops.compilation import TemplateCompilationSession
-from tests.test_orchestrator_planning import _arm_template, _RecordingToolRunner
+from siteops.planning import DeploymentOperation, LiteralValue, PlanDisposition
+from tests.planning_helpers import _arm_template, _RecordingToolRunner
 
 
 def _session(tmp_path: Path) -> TemplateCompilationSession:
@@ -39,3 +40,14 @@ def _session(tmp_path: Path) -> TemplateCompilationSession:
     return TemplateCompilationSession(
         command_runner=compile_locally, tool_resolver=lambda name: str(tmp_path / name),
     )
+
+
+def _parameters(plan, step: str) -> dict:
+    """The literal parameters of a step's deployment in the plan's first Site, which the plan must execute."""
+    operation = next(op for op in plan.targets[0].operations if op.identity.step == step)
+    assert operation.disposition is PlanDisposition.EXECUTE
+    assert isinstance(operation.details, DeploymentOperation)
+    return {
+        entry.key.value: entry.value for entry in operation.details.parameters.entries
+        if isinstance(entry.key, LiteralValue)
+    }

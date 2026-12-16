@@ -19,15 +19,13 @@ from siteops.command_context import CommandContext
 from siteops.guided_inputs import GuidedInputError, load_contract
 from siteops.orchestrator import Orchestrator
 from siteops.planning import (
-    DeploymentOperation,
     LiteralValue,
-    PlanDisposition,
     PlanIntent,
     PlanStatus,
     resolve_plan_value,
 )
 from siteops.results import RunResult
-from tests.workspace.plan_helpers import _session
+from tests.workspace.plan_helpers import _parameters, _session
 
 MAPS = {
     "aioExtensionSettings": "aioConfigurationOverrides",
@@ -59,15 +57,6 @@ def _plan(workspace: Path, tmp_path: Path, manifest: str, monkeypatch, **selecti
     assert result.status is PlanStatus.PLANNED, result.diagnostics
     return result.plan
 
-
-def _parameters(plan, step: str) -> dict:
-    operation = next(op for op in plan.targets[0].operations if op.identity.step == step)
-    assert operation.disposition is PlanDisposition.EXECUTE
-    assert isinstance(operation.details, DeploymentOperation)
-    return {
-        entry.key.value: entry.value for entry in operation.details.parameters.entries
-        if isinstance(entry.key, LiteralValue)
-    }
 
 
 def _reader():

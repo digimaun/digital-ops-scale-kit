@@ -1673,7 +1673,7 @@ def _plan(workspace: Path, tmp_path: Path, monkeypatch, *, release: str = "2609"
 
 
 def _parameters(plan, step: str) -> dict:
-    from tests.workspace.test_aio_extension_settings import _parameters as parameters
+    from tests.workspace.plan_helpers import _parameters as parameters
 
     return parameters(plan, step)
 

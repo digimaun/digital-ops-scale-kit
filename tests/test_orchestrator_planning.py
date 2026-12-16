@@ -53,18 +53,7 @@ from siteops.planning import (
     serialize_plan,
 )
 from siteops.results import OperationStatus, RunStatus, SiteStatus
-
-
-def _arm_template(parameters=None):
-    return {
-        "$schema": (
-            "https://schema.management.azure.com/schemas/2019-04-01/"
-            "deploymentTemplate.json#"
-        ),
-        "contentVersion": "1.0.0.0",
-        "parameters": parameters or {},
-        "resources": [],
-    }
+from tests.planning_helpers import _arm_template, _RecordingToolRunner
 
 
 def _workspace(tmp_path: Path) -> Path:
@@ -119,51 +108,6 @@ def _write_manifest(
         encoding="utf-8",
     )
     return path
-
-
-class _RecordingToolRunner:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, ...]] = []
-        self.compile_count = 0
-        self.compile_returncode = 0
-        self.compile_stderr = ""
-        self.bicep_version_returncode = 0
-
-    def __call__(
-        self,
-        argv: tuple[str, ...],
-        timeout: int,
-    ) -> subprocess.CompletedProcess[str]:
-        self.calls.append(argv)
-        if argv[1:] == ("version", "--output", "json"):
-            return subprocess.CompletedProcess(
-                argv,
-                0,
-                stdout=json.dumps({"azure-cli": "2.87.0"}),
-                stderr="",
-            )
-        if argv[1:] == ("bicep", "version"):
-            return subprocess.CompletedProcess(
-                argv,
-                self.bicep_version_returncode,
-                stdout="Bicep CLI version 0.45.15 (commit)",
-                stderr="",
-            )
-        if argv[1:3] != ("bicep", "build"):
-            raise AssertionError(f"Unexpected local tool invocation: {argv}")
-        self.compile_count += 1
-        output_path = Path(argv[argv.index("--outfile") + 1])
-        if self.compile_returncode == 0:
-            output_path.write_text(
-                json.dumps(_arm_template()),
-                encoding="utf-8",
-            )
-        return subprocess.CompletedProcess(
-            argv,
-            self.compile_returncode,
-            stdout="",
-            stderr=self.compile_stderr,
-        )
 
 
 @pytest.fixture(autouse=True)

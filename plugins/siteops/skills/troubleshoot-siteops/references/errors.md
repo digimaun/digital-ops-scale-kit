@@ -358,7 +358,7 @@ Fix: Show the message to the user and follow its remedy. This read only
 command shows both states:
 
 ```text
-az connectedk8s show --name <cluster> --resource-group <resource-group> --subscription <subscription-ID> --query "[connectivityStatus, provisioningState]"
+az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv
 ```
 
 Prepare the plan again once the cluster shows `Connected` and `Succeeded`.

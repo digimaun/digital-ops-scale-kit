@@ -121,6 +121,19 @@ def test_every_installation_guide_states_the_cluster_state_that_the_check_requir
     ), guide
 
 
+@pytest.mark.parametrize("guide", [
+    "docs/getting-started.md", "docs/migrating.md", "docs/troubleshooting.md",
+    "workspaces/iot-operations/manifests/aio-install/README.md",
+])
+def test_every_guide_reads_the_cluster_state_without_an_azure_cli_extension(guide):
+    """The guides that tell the operator to check the cluster's state give one read only command that needs no
+    Azure CLI extension and takes the subscription from the cluster's ID."""
+    text = (WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8")
+    assert ('az resource show --ids <cluster-ID> --query '
+            '"[properties.connectivityStatus, properties.provisioningState]" --output tsv') in text, guide
+    assert '--query "[connectivityStatus, provisioningState]"' not in text, guide
+
+
 @pytest.mark.parametrize("composition", INSTALL_COMPOSITIONS)
 def test_every_installation_checks_the_cluster_before_any_aio_write(workspace, composition):
     """check-aio-prerequisites follows the subscription step and any host bootstrap, and precedes every step that

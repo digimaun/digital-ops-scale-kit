@@ -707,7 +707,7 @@ and provisioning state `Succeeded`. The installation stopped before any AIO
 write, and `aio-upgrade` before any change.
 
 **Solution**: Check both states with
-`az connectedk8s show --name <cluster> --resource-group <resource-group> --query "[connectivityStatus, provisioningState]"`,
+`az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv`,
 then deploy again once the cluster shows both. Connecting an `Expired`
 cluster to Azure Arc again deletes its Arc extensions, AIO included, so
 after an `aio-upgrade` refusal the instance needs a new installation. See

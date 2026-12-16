@@ -242,7 +242,7 @@ any change. Both stop when the cluster does not report connectivity status
 `Connected` and provisioning state `Succeeded`, and the message names the
 state and what to do. Steps at subscription scope and a host bootstrap run
 before the check. Wait until the cluster shows both, for example with
-`az connectedk8s show --name <cluster> --resource-group <resource-group> --query "[connectivityStatus, provisioningState]"`,
+`az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv`,
 then deploy again.
 
 The check is one more operation for each Site that installs AIO. If your

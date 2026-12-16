@@ -37,8 +37,15 @@ labels are not invented. The manual route retains explicit Site fields.
 Confirm the Site's subscription, resource group, location and
 `parameters.clusterName`. The cluster and resource group must already exist,
 and the cluster must report connectivity status `Connected` and provisioning
-state `Succeeded`. The `check-aio-prerequisites` step reads both and stops the Site before
-any AIO write otherwise, with the state and what to do.
+state `Succeeded`. The `check-aio-prerequisites` step reads both and stops
+the Site before any AIO write otherwise, with the state and what to do. To
+check them before you deploy, run this read only command, which needs no
+Azure CLI extension:
+
+```text
+az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv
+```
+
 Confirm the inherited `properties.aioRelease` and that the cluster meets its
 [AIO prerequisites](https://learn.microsoft.com/azure/iot-operations/).
 When the selected AIO release is

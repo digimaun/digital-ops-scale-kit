@@ -367,10 +367,28 @@ def test_upgrade_skill_states_the_cluster_readiness_and_one_writer_before_the_up
     assert "nobody should change the cluster's extensions" in plan.split("Executable: yes", 1)[1]
 
 
+# Reads the cluster's readiness without an Azure CLI extension. The ID carries the subscription.
+READINESS_COMMAND = ('az resource show --ids <cluster-ID> --query '
+                     '"[properties.connectivityStatus, properties.provisioningState]" --output tsv')
+
+
+@pytest.mark.parametrize(("skill", "qualification"), [
+    ("deploy-aio", "With v1.0.0b7, no step checks this, so read both states with this read only command before "
+                   "you plan"),
+    ("upgrade-aio", "With v1.0.0b7, aio-upgrade checks neither the cluster nor the extension, so before you show "
+                    "the plan, read the cluster's states with this read only command"),
+])
+def test_each_skill_qualifies_the_readiness_check_for_the_release_without_it(skill, qualification):
+    """Both skills also run against v1.0.0b7, whose content checks neither readiness nor settle, so each says
+    so and reads the cluster itself there."""
+    text = (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert qualification in " ".join(text.replace("`", "").split()), skill
+    assert READINESS_COMMAND in text, skill
+
+
 def test_the_error_reference_reads_the_cluster_and_extension_states_without_changing_them():
     errors = (PLUGIN / "skills" / "troubleshoot-siteops" / "references" / "errors.md").read_text(encoding="utf-8")
-    assert ('az connectedk8s show --name <cluster> --resource-group <resource-group> --subscription '
-            '<subscription-ID> --query "[connectivityStatus, provisioningState]"') in errors
+    assert READINESS_COMMAND in errors
     assert ("az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> --resource-group "
             "<resource-group> --subscription <subscription-ID> --name <extension> --query provisioningState") in errors
     entry = " ".join(errors.split("### \"The AIO extension '...' reports\"", 1)[1].split("\n### ", 1)[0].split())

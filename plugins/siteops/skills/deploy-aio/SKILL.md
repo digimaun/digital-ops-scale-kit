@@ -189,8 +189,14 @@ confirmation. With several, show them and ask which one. With none, ask the
 user which subscription holds the cluster, then look it up again with
 `--subscription <subscription-ID>`. Do not change the default subscription.
 The cluster must report connectivity status `Connected` and provisioning
-state `Succeeded`. Otherwise the `check-aio-prerequisites` step stops the deployment
-before any AIO write, and its message names the state and what to do.
+state `Succeeded`. Otherwise the `check-aio-prerequisites` step stops the
+deployment before any AIO write, and its message names the state and what
+to do. With v1.0.0b7, no step checks this, so read both states with this
+read only command before you plan, and stop until the cluster shows both:
+
+```text
+az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv
+```
 
 Then check that the cluster's resource group has no AIO instance yet. Take
 the subscription ID and resource group from the cluster's resource ID

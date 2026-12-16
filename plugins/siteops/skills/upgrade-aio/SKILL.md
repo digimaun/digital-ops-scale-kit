@@ -247,7 +247,16 @@ connectivity status `Connected` and provisioning state `Succeeded`, and
 while the AIO extension reports a change in progress. The check and the
 extension update decide on the same snapshot of the extension, taken before
 any change, so the upgrade cannot see a change that another tool starts
-later.
+later. With v1.0.0b7, `aio-upgrade` checks neither the cluster nor the
+extension, so before you show the plan, read the cluster's states with this
+read only command, and continue only when it shows both:
+
+```text
+az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv
+```
+
+Also ask the user to confirm in the Azure portal that the AIO extension
+reports no change in progress.
 
 Continue only when the plan prints `Executable: yes`. Summarize the plan
 with one line for each Site (name, resource group, region, current and

@@ -131,8 +131,12 @@ Under each Site, `Required features:` lists the Site's `requiredFeatures`.
 the content's [content interface](content-interface.md) that the admitted
 Site, from its files or typed answers, sets to a value other than its neutral
 one, such as `parameters.skipAllRoleAssignments: true`. A value is shown in
-JSON form, so a string is quoted. Neither line appears when the Site has
-nothing to list.
+JSON form, so a string is quoted. A mapping key that is not text, such as a
+date, shows as its text, and so does a number that JSON cannot hold, such as
+`.inf`. A setting that you set and that this line does not list takes its
+default: a key that differs from a setting by a word, such as
+`skipSchemaRegistryRoleAssignments`, is ignored without a warning. Neither
+line appears when the Site has nothing to list.
 
 A plan without `--describe` replaces the `Plan shape only.` lines with `Status:`,
 `Executable:` and `Submission:` lines. Problems found while planning are

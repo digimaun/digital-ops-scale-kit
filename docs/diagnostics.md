@@ -248,11 +248,15 @@ Each selected Site warns once for each renamed setting it uses, on
 `validate`, `plan` and `deploy`, and a JSON result counts each Site. Sites
 that share the warning's text, such as Sites that inherit the setting from
 one template, print it once, and a plain plan labels it with the number of
-Sites. Use the new name in the file that the local
-output names. For a label, rename it in your selectors first, since a selector
-that names the old label stops matching a Site once its file uses the new
-name. When the local output also names a feature, add it to the
-Site's `requiredFeatures`, since the new name with that value needs it. Run
+Sites. Content from before the rename reads only the old name, so once every
+pipeline that reads the file that the local output names uses content with
+the new name, use the new name in that file. A run that selects Sites with
+`-l` reads every Site file in its Site directories, so that includes
+pipelines that do not deploy the Site. For a label, rename it in your
+selectors first, since a selector that names the old label stops matching a
+Site once its file uses the new name. When the local output also names a
+feature, add it to that file's `requiredFeatures`, since the new name with
+that value needs it. Run
 `validate` locally, with the options that chose the content and Sites, to see
 the Site file in the command log on stderr. A file
 that sets both names is refused with
@@ -271,8 +275,9 @@ in its [content interface](content-interface.md): a different case, a trailing
 `s`, or typing errors that keep every word of the name, at most one in a word
 of 4 to 7 letters, two in a longer word, and only a swap of two letters in a
 3 letter word. A key that leaves out, adds or rewords a word, or changes a
-number, does not warn, since it can mean another setting. When two to four
-settings are equally close, the warning names them all. A misspelled setting
+number, does not warn, since it can mean another setting, so check that the
+plan lists each setting you set under `Settings changed from their defaults:`.
+When two to four settings are equally close, the warning names them all. A misspelled setting
 is ignored, so correct the name. `plan` and `deploy` check once templates
 compile, and warn once for each Site and key. A top level parameter warns
 only when a deployment step runs for the Site and none of its templates

@@ -422,8 +422,9 @@ are equally close. A shortened or reworded name, such as
 out can name a broader input. Redacted output omits the name and the
 suggestion.
 
-**Solution**: Use the suggested name, or run `siteops inputs MANIFEST` to list
-the declared inputs and what each one does.
+**Solution**: Use the suggested name, or run the `siteops inputs` command
+that the message names, with the options that chose the content, to list the
+declared inputs and what each one does.
 
 ### "Missing required input" or "so Site Ops can read the cluster's"
 
@@ -618,7 +619,11 @@ after a Site dropped a skip.
 **Solution**: Keep the existing assignment, and leave that grant to it: set
 the failing step's setting on the Site, then review a new plan and deploy
 again. A skip set to `true` also needs `aio.role-assignment-control/v1` in
-the Site's `requiredFeatures`, which the typed `--input` adds.
+the Site's `requiredFeatures`, which the typed `--input` adds. Check that the
+new plan lists the setting under the Site's
+`Settings changed from their defaults:`. A Site key that differs from it by a
+word, such as `skipSchemaRegistryRoleAssignments`, is ignored without a
+warning, and the grant is attempted again.
 
 | Failing step | Role it writes | Setting |
 |---|---|---|

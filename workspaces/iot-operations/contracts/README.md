@@ -35,7 +35,7 @@ writes. A module that holds grants, such as
 setting when the template that deploys it skips the whole module.
 `skipAllRoleAssignments` keeps its meaning, every grant the content writes,
 so it covers the samples' grants and every later one. A skip for one grant is named
-`skip<Feature><Target>RoleAssignments`, plural, where `<Feature>` names the
+`skip<Identity><Target>RoleAssignments`, plural, where `<Identity>` names the
 identity that receives the grant, such as `Aio` for the AIO extension,
 `SchemaRegistry` for the schema registry or `SecretSync` for the Secret Sync
 managed identity, and `<Target>` names the resource that the grant is on.
@@ -45,16 +45,16 @@ existing skip's, add the role's short name before `RoleAssignments`, such as
 name. Each per grant skip covers exactly the grants that
 [Azure roles](../../../docs/ci-cd-setup.md#assign-azure-roles) lists for it,
 and those never change: a new grant gets its own skip in a new content
-interface feature, since a published content interface feature's settings
-never change, and every later release keeps providing each published
-feature. The OPC UA solution sample's `createRoleAssignment` setting
-predates these skips and keeps its name.
+feature, since a published content feature's settings never change, and
+every later release keeps providing each published feature. The OPC UA
+solution sample's `createRoleAssignment` setting predates these skips and
+keeps its name.
 
 A new grant needs each of these, and
 `tests/workspace/test_role_assignment_control.py` pins the grant to the
 settings that skip it and checks each table against it:
 
-- the skip in a new content interface feature in `content-interface.yaml`,
+- the skip in a new content feature in `content-interface.yaml`,
   with its row in `entry.yaml`, and a typed input in the input contract of
   each Manifest under `manifests` that deploys the grant, its `inputs.yaml`
   or, beside a Manifest file of another name, `<name>.inputs.yaml`

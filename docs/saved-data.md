@@ -29,7 +29,9 @@ bootstrap keeps its own [installation storage](#installation-storage).
 
 A saved Site lists `requiredFeatures` only when an answer sets a setting that
 needs a content feature. v1.0.0b7 and earlier engines refuse a Site that
-lists it.
+lists it, and a v1.0.0b7 run that selects Sites with `-l` stops when any Site
+in its Site directories does. Save such a Site where only v1.0.0b8 pipelines
+read.
 
 ## Installation storage
 

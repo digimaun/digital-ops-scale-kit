@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from enum import Enum
@@ -1599,7 +1600,30 @@ def _warning_lines(warnings: tuple[tuple[str, int], ...], *, indent: str, width:
 
 def _setting_text(value: Any) -> str:
     """Show a setting's value in JSON form, so the string "true" never reads as the boolean."""
-    return json.dumps(value, ensure_ascii=False, default=str)
+    return json.dumps(_json_value(value), ensure_ascii=False, default=str, allow_nan=False)
+
+
+def _json_value(value: Any) -> Any:
+    """Return a setting's value in a form JSON holds.
+
+    A renamed setting keeps any value YAML can hold, so a mapping key that is
+    not text, such as a date, becomes its text, and a number that JSON cannot
+    hold, `.nan`, `.inf` or `-.inf`, becomes its YAML text.
+    """
+    if isinstance(value, Mapping):
+        return {_json_key(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return ".nan" if math.isnan(value) else ".inf" if value > 0 else "-.inf"
+    return value
+
+
+def _json_key(key: Any) -> str:
+    key = _json_value(key)
+    if isinstance(key, str):
+        return key
+    return json.dumps(key) if key is None or isinstance(key, (bool, int, float)) else str(key)
 
 
 def _distinct_local_diagnostics(diagnostics: tuple[PlanDiagnostic, ...]) -> tuple[PlanDiagnostic, ...]:

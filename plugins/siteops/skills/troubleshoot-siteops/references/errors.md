@@ -320,7 +320,9 @@ Fix: Find the failing step, and with the user's agreement set its setting
 on the Site. A skip set to `true` also needs
 `aio.role-assignment-control/v1` in the Site's `requiredFeatures`, which the
 typed `--input` adds. Keep the existing assignment, and show a new plan
-before deploying again.
+before deploying again. Check that the plan lists the skip under
+`Settings changed from their defaults:`, since a Site key that differs from
+it by a word is ignored without a warning.
 
 | Failing step | Skip |
 |---|---|

@@ -1,5 +1,7 @@
 """Typed answers for the role assignment skips: optional, without defaults, and adding the feature they need."""
 
+import shutil
+
 import pytest
 import yaml
 
@@ -47,7 +49,7 @@ def test_the_vault_skip_is_asked_only_with_secret_sync(workspace):
         contract.resolve(inline=[*MANUAL, "skipSecretSyncKeyVaultRoleAssignments=true"])
 
 
-LIST = "Run `siteops inputs MANIFEST` to list the declared inputs."
+LIST = "Run `siteops inputs MANIFEST` with the options that chose the content to list the declared inputs."
 
 
 def test_the_earlier_vault_skip_name_suggests_only_the_vault_input(workspace):
@@ -75,7 +77,7 @@ def test_the_earlier_vault_skip_name_suggests_only_the_vault_input(workspace):
 
 
 @pytest.mark.parametrize("guess,hint", [
-    # Sol's probes: a misspelled distinguishing word.
+    # A misspelled word that tells one grant from another.
     ("skipValutRoleAssignments", LIST),
     ("skipStoragRoleAssignments", LIST),
     ("skipAoiRoleAssignments", LIST),
@@ -129,6 +131,41 @@ def test_an_input_that_site_ops_derives_is_never_suggested(workspace, guess):
     derived = guess.replace("Locaton", "Location").replace("clster", "cluster")
     with pytest.raises(GuidedInputError, match=f"Input '{derived}' is derived from 'instance' and cannot be supplied."):
         contract.bind(inline=[f"{derived}=x"])
+
+
+def test_a_renamed_setting_never_suggests_an_input_that_site_ops_derives(workspace, tmp_path):
+    """The old name of a renamed setting points to the input that sets its replacement only when an operator can
+    supply that input. Secret Sync derives cluster from the instance, so the old name gets the list instead."""
+    manifest = tmp_path / "secretsync"
+    shutil.copytree(workspace / "manifests" / "secretsync", manifest)
+    document = yaml.safe_load((manifest / "inputs.yaml").read_text(encoding="utf-8"))
+    next(row for row in document["inputs"] if row["name"] == "cluster")["sitePath"] = "parameters.clusterResourceId"
+    (manifest / "inputs.yaml").write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    contract = load_contract(manifest / "manifest.yaml")
+    renamed = {"parameters.previousClusterResourceId": "parameters.clusterResourceId"}
+    with pytest.raises(GuidedInputError) as raised:
+        contract.bind(inline=["previousClusterResourceId=x"], renamed=renamed)
+    assert raised.value.private_message == (
+        f"Inline inputs contain an unknown input 'previousClusterResourceId'. {LIST}"
+    )
+
+
+@pytest.mark.parametrize("manifest,shown", [
+    ("aio-install", "aio-install"),
+    ("manifests/aio-install/manifest.yaml", "manifests/aio-install/manifest.yaml"),
+])
+def test_the_list_command_names_the_manifest_the_command_received(workspace, monkeypatch, capsys, manifest, shown):
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "0")
+    for name in ("GITHUB_ACTIONS", "TF_BUILD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(workspace)
+    arguments = [argument for answer in [*MANUAL, "skipVaultRoleAssignments=true"] for argument in ("--input", answer)]
+    monkeypatch.setattr("sys.argv", ["siteops", "-w", str(workspace), "inputs", manifest, *arguments])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code != 0
+    assert (f"unknown input 'skipVaultRoleAssignments'. Run `siteops inputs {shown}` with the options that chose "
+            "the content to list the declared inputs.") in capsys.readouterr().err
 
 
 def test_typed_answers_with_the_earlier_vault_skip_name_point_to_the_vault_input(workspace, monkeypatch, capsys):

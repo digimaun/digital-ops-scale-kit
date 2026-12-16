@@ -27,7 +27,7 @@
     "templates/host-bootstrap/aksee/_partial.yaml",
     "templates/host-ops/aksee-upgrade/_partial.yaml"
   ],
-  "indexDigest": "1b415b108628426f0c60e4c4748037dc407af1bc5bc9334794788dea72252735",
+  "indexDigest": "22421969c38ff843a5367dd655acfb040e211ad72622b7536376450b153dcbdf",
   "inputs": [
     {
       "digests": {
@@ -135,9 +135,9 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "8ac2e1a6e5067513e8f16b6cacceaec5c2df7c4c",
-        "git-blob-sha1-crlf": "8e72fbd5e8536c8369771c5d8ed8a1110ae8a235",
-        "sha256": "8022d92d9768ac51091995980129c6fddf6247cb590ed2c48f9b3a6dd77d6c7d"
+        "git-blob-sha1": "9d2b230724ec035cc3aa1a8a3cec5874f3ec1f66",
+        "git-blob-sha1-crlf": "94720841f9c7e0e0acaf93f96a8cfe711630a916",
+        "sha256": "2592993ed312ac2448c7b9cb94fa52e5fc1234d21864caf544d097f8b94ae66f"
       },
       "path": "manifests/aio-install/entry.yaml"
     },

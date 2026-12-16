@@ -304,18 +304,40 @@ def test_an_invalid_interface_is_the_only_diagnostic_for_an_explicit_site(root, 
     extra = ["--describe"] if command == "plan" else ["--yes"] if command == "deploy" else []
     assert _cli(monkeypatch, "-w", str(root), command, "manifests/widget.yaml", *extra,
                 *(ANSWERS if explicit == "answers" else site), "--output", "json") == 1
-    document = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
     assert [(item["code"], item.get("subject")) for item in document["diagnostics"]] == [
         ("content.invalid-type", "workspace"),
     ]
+    assert "is invalid" not in captured.err
 
 
-def test_deploy_reports_a_package_interface_failure_as_a_run_result_for_typed_answers(root, monkeypatch, capsys):
+@pytest.mark.parametrize("command", ["plan", "deploy"])
+@pytest.mark.parametrize("redacted", [False, True])
+def test_an_invalid_interface_keeps_its_diagnostic_in_plain_output_for_an_explicit_site(
+    root, monkeypatch, capsys, command, redacted,
+):
+    """Plain output names the problem as it does for a configured Site, and redacted output keeps the code's
+    guidance and link rather than a bare preparation failure."""
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1" if redacted else "0")
+    (root / "contracts" / "content-interface.yaml").write_text("features: 7\n", encoding="utf-8")
+    extra = ["--describe"] if command == "plan" else ["--yes"]
+    assert _cli(monkeypatch, "-w", str(root), command, "manifests/widget.yaml", *extra, *ANSWERS) == 1
+    captured = capsys.readouterr()
+    text = " ".join((captured.out + captured.err).split())
+    assert "Command preparation failed" not in text
+    assert ("diagnostics.md#contentinvalid-type" if redacted
+            else "The content interface contracts/content-interface.yaml is invalid") in text
+
+
+@pytest.mark.parametrize("command", ["plan", "deploy"])
+def test_a_package_interface_failure_is_reported_as_a_result_for_typed_answers(root, monkeypatch, capsys, command):
     def refuse(self):
         raise ArtifactError("The package's content interface could not be read.", code="workspace.invalid")
 
     monkeypatch.setattr(Orchestrator, "content_interface", refuse)
-    assert _cli(monkeypatch, "-w", str(root), "deploy", "manifests/widget.yaml", "--yes", *ANSWERS) == 1
+    extra = ["--describe"] if command == "plan" else ["--yes"]
+    assert _cli(monkeypatch, "-w", str(root), command, "manifests/widget.yaml", *extra, *ANSWERS) == 1
     captured = capsys.readouterr()
     assert "The package's content interface could not be read." in captured.out
     assert "Error:" not in captured.err

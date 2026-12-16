@@ -445,8 +445,9 @@ _WARNINGS = (
      "Rename siteSelector to selector on the Manifest. Both spellings select the same Sites.\n"
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest file on stderr."),
     (SITE_PATH_RENAMED, "site", "A Site uses a setting name that the selected content has renamed.",
-     "The old name still works. Use the new name in the file that the local output names, and add any feature "
-     "that output names to the Site's requiredFeatures.\n"
+     "The old name still works, and content from before the rename reads only it. Once every pipeline that reads "
+     "the file that the local output names uses content with the new name, use the new name in that file, and add "
+     "any feature that output names to its requiredFeatures.\n"
      "Run `siteops validate <manifest>` locally to see the Site file on stderr. " + _SAME_SELECTION
      + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
     ("warning.manifest-site-repeated", "manifest", "A Manifest lists the same Site more than once.",

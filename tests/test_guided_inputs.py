@@ -1457,7 +1457,7 @@ def test_inline_answers_are_typed_and_unique(tmp_path, inline, error):
 @pytest.mark.parametrize(("answer", "private"), [
     ("locaton=eastus", "Inline inputs contain an unknown input 'locaton'. Did you mean 'location'?"),
     ("zzz=1", "Inline inputs contain an unknown input 'zzz'. Run `siteops inputs MANIFEST` "
-              "to list the declared inputs."),
+              "with the options that chose the content to list the declared inputs."),
 ])
 def test_unknown_input_is_named_only_in_its_private_detail(tmp_path, answer, private):
     manifest, _ = _manifest_and_contract(tmp_path)
@@ -1472,7 +1472,8 @@ def test_a_name_that_shares_no_word_with_the_only_input_is_not_offered_it(tmp_pa
     with pytest.raises(GuidedInputError) as rejected:
         load_contract(manifest).resolve(inline=["zzz=1"])
     assert rejected.value.private_message == (
-        "Inline inputs contain an unknown input 'zzz'. Run `siteops inputs MANIFEST` to list the declared inputs."
+        "Inline inputs contain an unknown input 'zzz'. Run `siteops inputs MANIFEST` with the options that "
+        "chose the content to list the declared inputs."
     )
 
 
@@ -1489,7 +1490,8 @@ def test_a_name_that_leaves_out_a_word_of_the_only_input_is_not_offered_it(tmp_p
     with pytest.raises(GuidedInputError) as rejected:
         load_contract(manifest).resolve(inline=[f"{typed}=true"])
     assert rejected.value.private_message == (
-        f"Inline inputs contain an unknown input '{typed}'. Run `siteops inputs MANIFEST` to list the declared inputs."
+        f"Inline inputs contain an unknown input '{typed}'. Run `siteops inputs MANIFEST` with the options "
+        "that chose the content to list the declared inputs."
     )
 
 

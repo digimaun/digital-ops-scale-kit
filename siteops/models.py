@@ -358,7 +358,9 @@ def read_site_features(
     """
     if not isinstance(data, dict):
         return ()
-    container = data.get("spec") if "spec" in data else data
+    # A file carries `spec` or `metadata` only in the nested shape, as `site_admission._containers` reads it.
+    nested = "spec" in data or "metadata" in data
+    container = data.get("spec") if nested else data
     if not isinstance(container, dict) or "requiredFeatures" not in container:
         return ()
     features = container["requiredFeatures"]
@@ -1433,7 +1435,7 @@ def without_site_features(data: Any) -> Any:
     """Return a Site document without the `requiredFeatures` its shape reads, leaving the input unchanged."""
     if not isinstance(data, dict):
         return data
-    if "spec" in data:
+    if "spec" in data or "metadata" in data:
         spec = data.get("spec")
         if isinstance(spec, dict) and "requiredFeatures" in spec:
             return {**data, "spec": {key: value for key, value in spec.items() if key != "requiredFeatures"}}

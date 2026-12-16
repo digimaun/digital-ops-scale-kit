@@ -56,7 +56,7 @@ az role assignment create \
 | Key Vault Reader | `21090545-7ca7-4776-b22c-e363652d74d2` | Secret Sync, to its managed identity on the Key Vault | `skipSecretSyncKeyVaultRoleAssignments: true` |
 | Azure Event Hubs Data Sender | `2b629674-e913-4c01-ae53-ef4638d8f975` | The OPC UA solution sample, to the AIO extension on its Event Hubs namespace | `createRoleAssignment: false` |
 
-`skipAllRoleAssignments: true` leaves every role in the table to you, and any grant that later content adds. Each other setting leaves only the rows that name it, and a later grant always gets its own setting, so that coverage never changes. A Site that sets one of these to `true` lists the content interface feature `aio.role-assignment-control/v1`, as [Deploy without role assignment rights](#deploy-without-role-assignment-rights) shows, and you grant the roles it leaves to you, before the operation when the principal and scope exist or after the deployment creates them.
+`skipAllRoleAssignments: true` leaves every role in the table to you, and any grant that later content adds. Each other setting leaves only the rows that name it, and a later grant always gets its own setting, so that coverage never changes. A Site that sets one of these to `true` lists the content feature `aio.role-assignment-control/v1`, as [Deploy without role assignment rights](#deploy-without-role-assignment-rights) shows, and you grant the roles it leaves to you, before the operation when the principal and scope exist or after the deployment creates them.
 
 The example allows the four roles that `aio-install` with Secret Sync writes, at the Site's resource group, which holds the schema registry and, unless you name an existing vault, the Key Vault. Keep only the IDs of the roles your operations write, in both lists, and delegate at the narrowest scope that holds the resources they write on:
 
@@ -77,7 +77,7 @@ With v1.0.0b7, `aio-install` assigns Contributor (`b24988ac-6180-42a0-ab88-20f73
 
 ### Deploy without role assignment rights
 
-A deployment identity with Contributor alone can install AIO and enable Secret Sync when the Site skips every role assignment. Set `skipAllRoleAssignments: true` in the Site's parameters, and list the content interface feature that the skip needs:
+A deployment identity with Contributor alone can install AIO and enable Secret Sync when the Site skips every role assignment. Set `skipAllRoleAssignments: true` in the Site's parameters, and list the content feature that the skip needs:
 
 ```yaml
 requiredFeatures: [aio.role-assignment-control/v1]
@@ -85,11 +85,11 @@ parameters:
   skipAllRoleAssignments: true
 ```
 
-With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs --save-site` then writes the Site with the feature. Content without the new skips, such as v1.0.0b7, which has only the earlier Key Vault skip, refuses a Site that lists the feature instead of creating the grants. Validation refuses a Site that sets a skip to `true` without the feature, with [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
+With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs --save-site` then writes the Site with the feature. Content without the new skips, such as v1.0.0b7, which has only the earlier Key Vault skip, refuses a Site that lists the feature instead of creating the grants. A v1.0.0b7 run that selects Sites with `-l` reads every Site in its Site directories, so it stops when any of them lists the feature: move every pipeline that reads the directory to v1.0.0b8 before a Site there, or one that `--save-site` writes there, lists it. Validation refuses a Site that sets a skip to `true` without the feature, with [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
 
-The plan confirms the skip under the Site's `Settings changed from their defaults:`, such as `parameters.skipAllRoleAssignments: true`. It still marks the `schema-registry-role` step with `+`, since that step runs, but with `skipAllRoleAssignments` or `skipAioSchemaRegistryRoleAssignments` its deployment writes no role assignment.
+The plan confirms the skip under the Site's `Settings changed from their defaults:`, such as `parameters.skipAllRoleAssignments: true`. A skip that this line does not list takes its default, so the grant is attempted: a Site key that differs from a skip by a word, such as `skipSchemaRegistryRoleAssignments`, is ignored without a warning. It still marks the `schema-registry-role` step with `+`, since that step runs, but with `skipAllRoleAssignments` or `skipAioSchemaRegistryRoleAssignments` its deployment writes no role assignment.
 
-To skip one grant, such as one that already exists under another name, set its own skip instead: `skipSchemaRegistryStorageRoleAssignments`, `skipAioSchemaRegistryRoleAssignments` or `skipSecretSyncKeyVaultRoleAssignments`. Each needs the same content interface feature. `skipRoleAssignments`, the earlier name of `skipSecretSyncKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
+To skip one grant, such as one that already exists under another name, set its own skip instead: `skipSchemaRegistryStorageRoleAssignments`, `skipAioSchemaRegistryRoleAssignments` or `skipSecretSyncKeyVaultRoleAssignments`. Each needs the same content feature. `skipRoleAssignments`, the earlier name of `skipSecretSyncKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
 
 Installation does not wait for the grants. They are used only when AIO writes schemas and Secret Sync reads secrets, so an administrator grants each role after the deployment and before you add a workload:
 
@@ -107,7 +107,7 @@ Look up each principal and scope:
 az resource show --resource-type Microsoft.DeviceRegistry/schemaRegistries --resource-group "<resource-group>" --name "<schema-registry>" --query "{principalId: identity.principalId, registry: id, container: properties.storageAccountContainerUrl}"
 # The storage account named in that container URL
 az storage account show --resource-group "<resource-group>" --name "<storage-account>" --query id -o tsv
-# The AIO extension's identity
+# The AIO extension's identity, with the k8s-extension Azure CLI extension (az extension add --name k8s-extension)
 az k8s-extension list --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --query "[?extensionType=='microsoft.iotoperations'].identity.principalId" -o tsv
 # The Secret Sync managed identity, named mi-aio-... unless the Site sets managedIdentityName
 az identity list --resource-group "<resource-group>" --query "[?starts_with(name, 'mi-aio-')].{name: name, principalId: principalId}"

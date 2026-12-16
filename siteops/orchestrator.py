@@ -3779,9 +3779,10 @@ class Orchestrator:
         for message in admission.renamed:
             warn(
                 logger, SITE_PATH_RENAMED,
-                "A Site uses a setting name that the selected content renamed. The old name still works. Use the "
-                "new name, and run `siteops validate` locally without redaction to see the file and any feature "
-                "to add."
+                "A Site uses a setting name that the selected content renamed. The old name still works, and "
+                "content from before the rename reads only it. Once every pipeline that reads the Site uses content "
+                "with the new name, use the new name, and run `siteops validate` locally without redaction to see "
+                "the file and any feature to add."
                 if is_redaction_enabled() else message,
                 site=written.name,
             )

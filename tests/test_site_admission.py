@@ -40,6 +40,8 @@ ALL, VAULT, OLD = "skipAllWidgetGrants", "skipVaultWidgetGrant", "skipWidgetGran
 INTERFACE = parse_content_interface(
     yaml.safe_load((FIXTURE / "contracts" / "content-interface.yaml").read_text(encoding="utf-8"))
 )
+STILL = "The old name still works, and content from before the rename reads only it."
+WHEN = "Once every pipeline that reads that file uses content with the new name"
 
 
 def _site(name="plant-a", **fields):
@@ -326,9 +328,11 @@ def test_an_explicit_and_a_python_site_are_admitted_once(root, caplog):
         assert _parameters(result.plan) == {VAULT: True}
         warnings = [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()]
         origin = str(path) if candidate is not site else "Site 'python-site'"
+        where = "that file" if candidate is not site else "that Site"
         assert warnings == [
-            f"{origin} sets parameters.{OLD}, renamed parameters.{VAULT}. The old name still works. Use the new "
-            f"name, and add {FEATURE} to the Site's requiredFeatures.",
+            f"{origin} sets parameters.{OLD}, renamed parameters.{VAULT}. {STILL} Once every pipeline that reads "
+            f"{where} uses content with the new name, use the new name in {where}, and add {FEATURE} to its "
+            "requiredFeatures.",
         ]
 
 
@@ -655,9 +659,10 @@ def test_published_admission_output_carries_registry_text_only(root, monkeypatch
     assert (record["severity"] == "warning") is (case == "renamed")
 
 
-REDACTED_RENAMED = ("A Site uses a setting name that the selected content renamed. The old name still works. Use the "
-                    "new name, and run `siteops validate` locally without redaction to see the file and any feature "
-                    "to add.")
+REDACTED_RENAMED = ("A Site uses a setting name that the selected content renamed. The old name still works, and "
+                    "content from before the rename reads only it. Once every pipeline that reads the Site uses "
+                    "content with the new name, use the new name, and run `siteops validate` locally without "
+                    "redaction to see the file and any feature to add.")
 
 
 def test_a_redacted_renamed_warning_says_what_to_do_next(root, monkeypatch, caplog):
@@ -923,17 +928,19 @@ def test_the_renamed_warning_names_every_file_with_the_old_name(root, caplog):
         assert _codes(_validate(root)) == []
     assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == [
         f"sites/fleet.yaml, sites/plant-a.yaml and sites.local/plant-a.yaml set parameters.{OLD}, renamed "
-        f"parameters.{VAULT}. The old name still works. Use the new name.",
+        f"parameters.{VAULT}. {STILL} Once every pipeline that reads those files uses content with the new name, "
+        "use the new name in those files.",
     ]
 
 
 @pytest.mark.parametrize("value,features,advice", [
-    (True, [], f"Use the new name, and add {FEATURE} to the Site's requiredFeatures."),
-    (True, [FEATURE], "Use the new name."),
-    (False, [], "Use the new name."),
-    (None, [], "The new name takes true or false, so set true or false or remove the setting when you rename it."),
-    ("yes", [FEATURE], "The new name takes true or false, so set true or false or remove the setting when you "
-                       "rename it."),
+    (True, [], f"{WHEN}, use the new name in that file, and add {FEATURE} to its requiredFeatures."),
+    (True, [FEATURE], f"{WHEN}, use the new name in that file."),
+    (False, [], f"{WHEN}, use the new name in that file."),
+    (None, [], f"The new name takes true or false. {WHEN}, set true or false under the new name in that file, or "
+               "remove the setting."),
+    ("yes", [FEATURE], f"The new name takes true or false. {WHEN}, set true or false under the new name in that "
+                       "file, or remove the setting."),
 ])
 def test_the_renamed_warning_says_what_renaming_the_value_takes(root, caplog, value, features, advice):
     """Following the advice gives a Site that validation admits, as the old one was."""
@@ -942,7 +949,7 @@ def test_the_renamed_warning_says_what_renaming_the_value_takes(root, caplog, va
     with caplog.at_level(logging.WARNING, logger="siteops"):
         assert _codes(_validate(root)) == []
     assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == [
-        f"sites/plant-a.yaml sets parameters.{OLD}, renamed parameters.{VAULT}. The old name still works. {advice}",
+        f"sites/plant-a.yaml sets parameters.{OLD}, renamed parameters.{VAULT}. {STILL} {advice}",
     ]
     if value is True:
         # Either way the renamed Site lists the feature: the advice adds it, or the Site already did.
@@ -951,8 +958,8 @@ def test_the_renamed_warning_says_what_renaming_the_value_takes(root, caplog, va
 
 
 @pytest.mark.parametrize("tier,advice", [
-    ("gold", f"Use the new name in selectors, then in the Site, and add {FEATURE} to the Site's requiredFeatures."),
-    ("basic", "Use the new name in selectors, then in the Site."),
+    ("gold", f"{WHEN}, use the new name in selectors, then in that file, and add {FEATURE} to its requiredFeatures."),
+    ("basic", f"{WHEN}, use the new name in selectors, then in that file."),
 ])
 def test_the_renamed_label_warning_says_to_rename_it_in_selectors_first(root, caplog, tier, advice):
     """A selector on the old name stops selecting a Site once its file uses the new name."""
@@ -961,7 +968,7 @@ def test_the_renamed_label_warning_says_to_rename_it_in_selectors_first(root, ca
     with caplog.at_level(logging.WARNING, logger="siteops"):
         Orchestrator(root).validate(manifest, "name=plant-a")
     assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == [
-        f"sites/plant-a.yaml sets labels.tier, renamed labels.widgetTier. The old name still works. {advice}",
+        f"sites/plant-a.yaml sets labels.tier, renamed labels.widgetTier. {STILL} {advice}",
     ]
 
 
@@ -1598,8 +1605,7 @@ def _fleet_of_three(root):
                                                   parameters={ALL: False}))
 
 
-SHARED = (f"sites/fleet.yaml sets parameters.{OLD}, renamed parameters.{VAULT}. The old name still works. "
-          "Use the new name.")
+SHARED = f"sites/fleet.yaml sets parameters.{OLD}, renamed parameters.{VAULT}. {STILL} {WHEN}, use the new name in that file."
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
@@ -1670,6 +1676,38 @@ def test_the_local_plan_json_lists_a_setting_that_typed_answers_set_without_a_si
     assert (target["requiredFeatures"], target["changedSettings"]) == (
         [FEATURE], [{"path": f"parameters.{ALL}", "value": True}],
     )
+
+
+def _strict_json(text: str):
+    def refuse(constant):
+        raise ValueError(f"{constant} is not JSON")
+
+    return json.loads(text, parse_constant=refuse)
+
+
+@pytest.mark.parametrize("value,shown", [
+    ("{2026-01-01: a}", {"2026-01-01": "a"}),
+    ("{2: a, true: b, null: c, 1.5: d}", {"2": "a", "true": "b", "null": "c", "1.5": "d"}),
+    (".inf", ".inf"),
+    ("-.inf", "-.inf"),
+    (".nan", ".nan"),
+    ("[.nan, {2026-01-01: .inf}]", [".nan", {"2026-01-01": ".inf"}]),
+])
+def test_a_renamed_setting_shows_any_value_yaml_holds_in_valid_json(root, monkeypatch, capsys, value, shown):
+    """A renamed setting keeps any value, so a key that is not text or a number that JSON cannot hold is shown
+    as its text in the plain plan and in valid local plan JSON, rather than stopping the plan."""
+    (root / "sites").mkdir(exist_ok=True)
+    (root / "sites" / "plant-a.yaml").write_text(
+        "apiVersion: siteops/v1\nkind: Site\nname: plant-a\nsubscription: 00000000-0000-0000-0000-000000000001\n"
+        f"resourceGroup: rg-plant-a\nlocation: eastus\nlabels: {{environment: dev}}\nparameters:\n  {OLD}: {value}\n",
+        encoding="utf-8",
+    )
+    assert _inputs(monkeypatch, "-w", str(root), "plan", "manifests/widget.yaml", "--describe") == 0
+    assert f"parameters.{VAULT}: {json.dumps(shown)}" in capsys.readouterr().out
+    assert _inputs(monkeypatch, "-w", str(root), "plan", "manifests/widget.yaml", "--describe",
+                   "--output", "json", "--projection", "local-private") == 0
+    (target,) = _strict_json(capsys.readouterr().out)["plan"]["targets"]
+    assert target["changedSettings"] == [{"path": f"parameters.{VAULT}", "value": shown}]
 
 
 def test_setup_logging_filters_its_stderr_handler(monkeypatch):

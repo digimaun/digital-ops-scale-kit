@@ -374,31 +374,39 @@ def _files(origins: list[str]) -> str:
 
 
 def _renamed_warning(
-    files: list[str], item: RenamedSitePath, value: Any, listing: tuple[str, Any] | None,
+    layers: list[SiteLayer], item: RenamedSitePath, value: Any, listing: tuple[str, Any] | None,
     features: tuple[str, ...],
 ) -> str:
-    """The local warning for a renamed setting, with what the rename itself takes.
+    """The local warning for a renamed setting, with when to rename it and what the rename takes.
 
     The old name keeps its released meaning for any value, while the new name
     takes the listed type and, for a value other than its neutral one, the
-    feature. Advice that renames the value as it stands would lead to a refusal.
+    feature. Content from before the rename reads only the old name, and an
+    engine from before the feature refuses a Site that lists it, so the advice
+    waits for every pipeline that reads the file, or the Site when it has no
+    file. Advice that renames the value as it stands would lead to a refusal.
     """
+    several = len(layers) > 1
     text = (
-        f"{_files(files)} {'sets' if len(files) == 1 else 'set'} {item.path}, renamed {item.replacement}. "
-        "The old name still works."
+        f"{_files([layer.origin for layer in layers])} {'set' if several else 'sets'} {item.path}, renamed "
+        f"{item.replacement}. The old name still works, and content from before the rename reads only it."
     )
+    where = "that Site" if any(layer.path is None for layer in layers) else "those files" if several else "that file"
+    when = f"Once every pipeline that reads {where} uses content with the new name"
     # A selector on the new name already selects both, while one on the old name
     # stops selecting a Site once its file uses the new name.
-    rename = "Use the new name in selectors, then in the Site" if item.path.startswith("labels.") else "Use the new name"
+    rename = (f"use the new name in selectors, then in {where}" if item.path.startswith("labels.")
+              else f"use the new name in {where}")
     if listing is None:
-        return f"{text} {rename}."
+        return f"{text} {when}, {rename}."
     feature, neutral = listing
     if type(value) is not type(neutral):
         phrase = _KINDS[type(neutral)][1]
-        return f"{text} The new name takes {phrase}, so set {phrase} or remove the setting when you rename it."
+        return (f"{text} The new name takes {phrase}. {when}, set {phrase} under the new name in {where}, or "
+                "remove the setting.")
     if _same(value, neutral) or feature in features:
-        return f"{text} {rename}."
-    return f"{text} {rename}, and add {feature} to the Site's requiredFeatures."
+        return f"{text} {when}, {rename}."
+    return f"{text} {when}, {rename}, and add {feature} to {'their' if where == 'those files' else 'its'} requiredFeatures."
 
 
 def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]) -> Admission:
@@ -515,12 +523,12 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
     warnings = []
     for item in used:
         old = segments[item.path]
-        old_files = [
-            layer.origin for layer, containers in zip(layers, files)
+        old_layers = [
+            layer for layer, containers in zip(layers, files)
             if read_site_value(containers, old) is not SITE_VALUE_ABSENT
         ]
         warnings.append(_renamed_warning(
-            old_files, item, read_site_value(merged, old), listed.get(item.replacement), site.required_features,
+            old_layers, item, read_site_value(merged, old), listed.get(item.replacement), site.required_features,
         ))
 
     replaced = {item.replacement: item.path for item in interface.renamed}

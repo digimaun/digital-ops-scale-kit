@@ -79,6 +79,23 @@ def test_a_feature_list_in_the_other_shapes_place_is_a_placement_error(root):
     assert caught.value.diagnostic.code == "content.field-placement-invalid"
 
 
+@pytest.mark.parametrize("overlay,features", [
+    ({"metadata": {"labels": {"tier": "gold"}}, "requiredFeatures": [CONTENT_FEATURE]}, None),
+    ({"requiredFeatures": [CONTENT_FEATURE]}, (CONTENT_FEATURE,)),
+])
+def test_an_overlay_with_metadata_alone_is_read_in_the_nested_shape(root, overlay, features):
+    """An overlay that sets only metadata is in the nested shape, as the labels it sets are read, so a list at
+    its top level is misplaced, while a flat overlay's list adds to the Site's."""
+    _write(root / "sites" / "plant-a.yaml", _nested())
+    _write(root / "sites.local" / "plant-a.yaml", overlay)
+    if features is not None:
+        assert Orchestrator(root).load_site("plant-a").required_features == features
+        return
+    with pytest.raises(ContentError) as caught:
+        Orchestrator(root).load_site("plant-a")
+    assert caught.value.diagnostic.code == "content.field-placement-invalid"
+
+
 def test_every_file_adds_to_the_list_in_merge_order(root, tmp_path):
     extra = tmp_path / "extra"
     _write(root / "sites" / "shared" / "base.yaml", _template(requiredFeatures=["base.one/v1", "shared.two/v1"]))

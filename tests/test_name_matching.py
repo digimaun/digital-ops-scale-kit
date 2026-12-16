@@ -82,8 +82,8 @@ def test_a_length_difference_beyond_two_edits_is_refused_without_a_search(monkey
 
 def test_matching_stays_fast_at_the_contract_limits():
     """A contract declares at most 64 inputs, and a name over 256 characters never matches. 64 such names that
-    share a prefix of 4 letter words are the slowest case, since a name that matches none of them leaves every
-    alignment within two edits to try. Matching them stays well under a second."""
+    share a prefix of 4 letter words, against a name that matches none of them, are the case that once took
+    20 seconds, since every alignment within two edits is tried. Matching them stays well under a second."""
     declared = [("Abcd" * 63) + f"{index:02d}Zz" for index in range(64)]
     start = time.perf_counter()
     found = matches(("Abcd" * 63) + "99Zz", declared)

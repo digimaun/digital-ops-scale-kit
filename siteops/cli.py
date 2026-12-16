@@ -1276,7 +1276,9 @@ def _resolve_typed_site(
     requirement: dict[str, list[str]] | None = None,
 ) -> tuple[Site, dict[str, Any] | None]:
     renamed = {item.path: item.replacement for item in orchestrator.content_interface().renamed}
-    bound = contract.bind(values_file=args.input_file, inline=args.input_values, renamed=renamed)
+    manifest = getattr(args, "manifest", None)
+    bound = contract.bind(values_file=args.input_file, inline=args.input_values, renamed=renamed,
+                          manifest=manifest if isinstance(manifest, str) else None)
     if not bound.resources:
         if getattr(args, "read_resources", False):
             raise ResourceReadError("nothing-to-read", "No active resource ID input was supplied.")
@@ -1591,7 +1593,14 @@ def _plan_manifest(
     selector = getattr(args, "selector", None)
     if _names_explicit_site(args):
         # Read first, so an invalid interface is refused as validation refuses it, not as an input failure.
-        orchestrator.content_interface()
+        try:
+            orchestrator.content_interface()
+        except (ContentError, ArtifactError) as error:
+            if json_output and not _diagnosed(error):
+                raise
+            _write_plan_result(_failure_plan(error, intent), json_output=json_output, projection=projection,
+                               warnings=warnings)
+            return 1
     try:
         explicit_site = _explicit_site(args, manifest_path, orchestrator)
     except (OSError, ValueError, yaml.YAMLError) as error:
@@ -1935,7 +1944,7 @@ def cmd_deploy(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
         # Read first, so an invalid interface is refused as validation refuses it, not as an input failure.
         try:
             orchestrator.content_interface()
-        except ArtifactError as error:
+        except (ContentError, ArtifactError) as error:
             if json_output and not _diagnosed(error):
                 raise
             result = preparation_failure_result(_failure_plan(error, PlanIntent.EXECUTABLE))

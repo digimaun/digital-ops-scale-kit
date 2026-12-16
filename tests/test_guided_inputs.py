@@ -1467,6 +1467,15 @@ def test_unknown_input_is_named_only_in_its_private_detail(tmp_path, answer, pri
     assert rejected.value.private_message == private
 
 
+def test_a_name_that_shares_no_word_with_the_only_input_is_not_offered_it(tmp_path):
+    manifest, _ = _manifest_and_contract(tmp_path, fields=[_field("location", "location")])
+    with pytest.raises(GuidedInputError) as rejected:
+        load_contract(manifest).resolve(inline=["zzz=1"])
+    assert rejected.value.private_message == (
+        "Inline inputs contain an unknown input 'zzz'. Run `siteops inputs MANIFEST` to list the declared inputs."
+    )
+
+
 @pytest.mark.parametrize(
     ("contents", "error"),
     [

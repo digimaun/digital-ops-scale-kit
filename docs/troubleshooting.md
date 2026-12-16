@@ -672,8 +672,8 @@ target. See [run-output.md](run-output.md).
 ## Check step refusals
 
 AIO content checks the Arc cluster, the instance and the IDs it reads before
-it relies on them. A refusal names what it found, where the Site stopped and what to
-do next. Site Ops reports it in category
+it relies on them. A refusal names what it found, where the Site stopped and
+what to do next. Site Ops reports it in category
 [`provider.other`](diagnostics.md#providerother) or
 [`provider.template-invalid`](diagnostics.md#providertemplate-invalid). The
 category records how Azure reported the error. The operation's status
@@ -683,12 +683,22 @@ an `unknown` operation in Azure, as
 before another deployment.
 
 Local plain output prints the refusal. Redacted output, as in pipelines,
-and both JSON projections withhold it, so read it in Azure: in the failed
-deployment's error, with `az deployment group show` or in the Azure portal,
-or in the Azure activity log when Azure rejected the deployment as it
-validated it. A local run with `SITEOPS_REDACT_OUTPUT=0` also prints the
-refusal, but it repeats the steps before the check, so run it only where
-repeating those writes is safe.
+and both JSON projections withhold it, with the Site, step and deployment
+names, so read it in Azure: in the failed deployment's error. List the
+newest failed deployments in the Site's resource group, then show the error
+of the one for the step that failed:
+
+```bash
+az deployment group list --resource-group <resource-group> --subscription <subscription> --query "reverse(sort_by([?properties.provisioningState=='Failed'], &properties.timestamp))[:5].{name: name, time: properties.timestamp}" --output table
+az deployment group show --name <deployment> --resource-group <resource-group> --subscription <subscription> --query properties.error
+```
+
+A deployment name starts with the Manifest, Site and step names when they
+fit in 40 characters, and ends with the run's UTC start time. If Azure
+rejected the deployment as it validated it, read the error in the Azure
+activity log instead. A local run with `SITEOPS_REDACT_OUTPUT=0` also
+prints the refusal, but it repeats the steps before the check, so run it
+only where repeating those writes is safe.
 
 ### "Arc cluster '...' reports"
 

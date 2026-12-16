@@ -289,6 +289,14 @@ def test_the_check_step_section_reads_the_refusal_in_azure_and_retries_only_wher
     # The category and the operation's status are separate facts.
     assert "The category records how Azure reported the error. The operation's status records whether" in intro
     assert "read it in Azure: in the failed deployment's error" in intro
+    # A pipeline withholds the deployment name, so the section lists the newest failed deployments first,
+    # bounded, and says how to recognize the step's own.
+    assert ("az deployment group list --resource-group <resource-group> --subscription <subscription> --query "
+            "\"reverse(sort_by([?properties.provisioningState=='Failed'], &properties.timestamp))[:5]"
+            ".{name: name, time: properties.timestamp}\" --output table") in intro
+    assert ("az deployment group show --name <deployment> --resource-group <resource-group> --subscription "
+            "<subscription> --query properties.error") in intro
+    assert "A deployment name starts with the Manifest, Site and step names" in intro
     assert ("A local run with `SITEOPS_REDACT_OUTPUT=0` also prints the refusal, but it repeats the steps before "
             "the check, so run it only where repeating those writes is safe.") in intro
     assert "local run of the same command" not in intro

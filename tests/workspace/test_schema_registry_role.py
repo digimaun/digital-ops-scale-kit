@@ -10,6 +10,7 @@ import yaml
 from siteops.guided_inputs import load_contract
 from siteops.orchestrator import Orchestrator
 from siteops.planning import resolve_plan_value
+from tests.workspace.arm_grants import is_role_assignment
 from tests.workspace.conftest import WORKSPACE_PATH
 from tests.workspace.test_aio_extension_settings import MANUAL, _parameters, _plan
 from tests.workspace.test_aio_upgrade_paths import _snapshot_document
@@ -36,7 +37,7 @@ def _assigned_roles(root: Path, name: str, parameters: dict) -> list[str]:
     return [
         GUID.findall(resource["properties"]["roleDefinitionId"])[-1]
         for resource in document["predictedResources"]
-        if resource["type"] == "Microsoft.Authorization/roleAssignments"
+        if is_role_assignment(resource["type"])
     ]
 
 

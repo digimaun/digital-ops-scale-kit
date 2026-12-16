@@ -5,9 +5,7 @@
 // snapshots that update-extensions consumes. In aio-upgrade it runs after
 // check-upgrade-path, which decides on the AIO extension that
 // resolve-aio-extension read, and update-extensions writes that one. There it
-// reads the cluster that the check verified, and stops before any extension
-// is written when the custom location that resolve-aio read at the target AIO
-// release's API version is not the one the check verified.
+// reads the cluster that the check verified.
 //
 // Discovery: direct `existing` lookups by names sourced from
 // `templates/common/extension-names.bicep`, the same module the install path
@@ -50,28 +48,12 @@ param connectedClusterResourceId string
 @description('Whether scalekit owns cert-manager on this cluster. Sourced from `site.properties.deployOptions.enableCertManager`. False skips cert-manager resolution entirely so externally-managed cert-manager installs are never read by this template.')
 param enableCertManager bool
 
-@description('Full ID of the custom location that resolve-aio read, from resolve-aio.outputs.customLocationId. Compared with checkedCustomLocationId.')
-param resolvedCustomLocationId string = ''
-
-@description('Full ID of the custom location that check-upgrade-path verified, from resolve-aio-extension.outputs.identity.customLocationId. When set, this step fails before any read if resolvedCustomLocationId names another custom location, compared without regard to case. Empty when no check ran.')
-param checkedCustomLocationId string = ''
-
-// resolve-aio reads the instance again, at the target AIO release's API
-// version, and deploy-release-resources writes through the custom location it
-// read. Another custom location than the checked one stops the upgrade here,
-// before update-extensions writes anything. The writers take the cluster from
-// resolve-aio-extension, and the checked custom location names its host.
-var resolvedLocation = empty(resolvedCustomLocationId) ? 'no custom location' : 'the custom location ${resolvedCustomLocationId}'
-var bindingRefusal = !empty(checkedCustomLocationId) && toLower(resolvedCustomLocationId) != toLower(checkedCustomLocationId)
-  ? 'When aio-upgrade read the instance again at the target AIO release\'s API version, it named ${resolvedLocation}, not the custom location ${checkedCustomLocationId} that the upgrade checked, so aio-upgrade stopped before any change. Run aio-upgrade again, and if it stops here again, inspect the instance\'s custom location in Azure.'
-  : ''
-
 // =====================================================================================
 // Direct existing lookups via shared source-of-truth names.
 // =====================================================================================
 
 resource cluster 'Microsoft.Kubernetes/connectedClusters@2024-07-15-preview' existing = {
-  name: empty(bindingRefusal) ? connectedClusterName : fail(bindingRefusal)
+  name: connectedClusterName
 }
 
 resource aioExtension 'Microsoft.KubernetesConfiguration/extensions@2023-05-01' existing = {

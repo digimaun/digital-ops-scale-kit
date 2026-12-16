@@ -417,17 +417,7 @@ These need action only in uncommon cases.
   999999999, and `deploy` checks the ones it needs before it submits
   anything. For the old meaning of zero or less in
   `SITEOPS_WAIT_MAX_CONSECUTIVE_ERRORS`, use `1`.
-- `When aio-upgrade read the instance again` or
-  `but check-upgrade-path checked`: `aio-upgrade` now writes only through
-  the custom location that its check verified. It stops before any change
-  when the instance names another custom location as it reads the instance
-  again at the target AIO release's API version. Run `aio-upgrade` again,
-  and if it stops there again, inspect the instance's custom location in
-  Azure. `deploy-release-resources` stops before it writes a release
-  resource when a parameter file of that step sets another
-  `customLocationId`. Remove any custom `customLocationId` override from
-  your own parameter files so the step uses the custom location that
-  `check-upgrade-path` checked, then run `aio-upgrade` again.
+
 - `update-extensions would apply AIO`: every AIO version change that
   `aio-upgrade` makes now passes its upgrade path check, so custom content
   that sets `aioVersion` or
@@ -1190,7 +1180,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `must be a whole number`, `update-extensions would apply AIO`, `When aio-upgrade read the instance again`, `but check-upgrade-path checked`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID` or `and keyVaultName is` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID` or `and keyVaultName is` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

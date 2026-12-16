@@ -212,9 +212,7 @@ PREFLIGHT_REFUSALS = (
     "Arc cluster '...' reports", "The AIO extension '...' reports", "supports AIO 1.2 and later",
     "Microsoft's supported upgrade list for AIO release", "Switching between preview and GA",
     "does not support a downgrade", "is outside the Site's subscription and resource group",
-    "When aio-upgrade read the instance again", "deploy-release-resources would write through",
-    "has no custom location to write through", "does not have the form", "is not a Key Vault resource ID",
-    "and keyVaultName is", "Secret Sync needs",
+    "does not have the form", "is not a Key Vault resource ID", "and keyVaultName is", "Secret Sync needs",
 )
 
 

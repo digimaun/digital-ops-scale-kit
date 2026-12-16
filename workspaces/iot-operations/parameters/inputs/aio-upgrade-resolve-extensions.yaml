@@ -8,12 +8,6 @@
 connectedClusterName: "{{ steps.resolve-aio-extension.outputs.connectedClusterName }}"
 connectedClusterResourceId: "{{ steps.resolve-aio-extension.outputs.connectedClusterResourceId }}"
 
-# The custom location that resolve-aio read at the target AIO release's API
-# version, and the one that check-upgrade-path verified. When resolve-aio read
-# another one, this step stops before any extension is written.
-resolvedCustomLocationId: "{{ steps.resolve-aio.outputs.customLocationId }}"
-checkedCustomLocationId: "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"
-
 # cert-manager ownership flag from Site config. False skips cert-manager
 # resolution so cert-manager installs managed elsewhere are never touched.
 enableCertManager: "{{ site.properties.deployOptions.enableCertManager }}"

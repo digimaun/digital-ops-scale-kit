@@ -136,17 +136,8 @@ extension, not for one that starts later, so until `aio-upgrade` finishes,
 make no other change to the cluster's extensions, such as with
 `az iot ops upgrade` or the Azure portal.
 
-If the instance names another custom location when the upgrade reads it
-again at the target AIO release's API version, the upgrade stops before it
-updates any extension:
-
-```text
-When aio-upgrade read the instance again at the target AIO release's API version, it named the custom location /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl-2, not the custom location /subscriptions/<subscription>/resourceGroups/rg-iot-munich-dev/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl that the upgrade checked, so aio-upgrade stopped before any change. Run aio-upgrade again, and if it stops here again, inspect the instance's custom location in Azure.
-```
-
-Run `aio-upgrade` again, and it checks the instance as it is then. If it stops
-here again, the two reads still name different custom locations, so inspect
-the instance's custom location in Azure.
+The extension updates use the Arc cluster that the check verified, and the
+release resources use its custom location.
 
 The check compares full resource IDs as ARM does, so IDs that differ only in
 letter case name the same resource. A resource URL, or an ID with a query

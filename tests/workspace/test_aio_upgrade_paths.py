@@ -866,18 +866,14 @@ class TestPlacement:
                              ("checkedAioVersion", "targetVersion"), ("checkedAioTrain", "targetTrain")):
             assert writer[name] == f"{{{{ steps.check-upgrade-path.outputs.{output} }}}}", name
         assert writer["pathCheckWarnings"] == "{{ steps.check-upgrade-path.outputs.warnings }}"
-        # The dependency extensions are read at the cluster that the check verified, and that read
-        # stops before any write when resolve-aio read another custom location than the checked one.
+        # The dependency extensions are read at the cluster that the check verified, and the release resources
+        # are written through the custom location that it verified.
         dependencies = yaml.safe_load((inputs / "aio-upgrade-resolve-extensions.yaml").read_text(encoding="utf-8"))
         for name in ("connectedClusterName", "connectedClusterResourceId"):
             assert dependencies[name] == f"{{{{ steps.resolve-aio-extension.outputs.{name} }}}}", name
-        assert dependencies["resolvedCustomLocationId"] == "{{ steps.resolve-aio.outputs.customLocationId }}"
         assert "resolvedClusterResourceId" not in dependencies
-        checked = "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"
-        assert dependencies["checkedCustomLocationId"] == checked
         release = yaml.safe_load((inputs / "aio-upgrade-deploy-release-resources.yaml").read_text(encoding="utf-8"))
-        assert release["customLocationId"] == "{{ steps.resolve-aio.outputs.customLocationId }}"
-        assert release["checkedCustomLocationId"] == checked
+        assert release["customLocationId"] == "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"
         manifest = yaml.safe_load((workspace / "manifests" / "aio-upgrade" / "manifest.yaml").read_text(encoding="utf-8"))
         assert next(step for step in manifest["steps"] if step.get("name") == "update-extensions")["reports"] == {
             "warnings": "warnings",
@@ -1586,128 +1582,17 @@ class TestReadiness:
             assert f"`{field}`" in section, field
 
 
-RESOLVE_EXTENSIONS = (UPGRADE / "resolve-extensions.bicep").as_posix()
 RELEASE_RESOURCES = (UPGRADE / "deploy-release-resources.bicep").as_posix()
 OTHER_LOCATION = f"{OTHER_SCOPE}/Microsoft.ExtendedLocation/customLocations/plant-location"
 
 
-class TestCustomLocationBinding:
-    """resolve-aio reads the instance again at the target's API version. When the custom location it read is
-    not the one the check verified, resolve-extensions stops before any extension write, and
-    deploy-release-resources stops before it writes through another custom location."""
-
-    def test_another_custom_location_stops_the_dependency_read(self, templates):
-        name = "binding-read"
-        result = _snapshot(templates, name, RESOLVE_EXTENSIONS, {
-            "connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER, "enableCertManager": True,
-            "checkedCustomLocationId": LOCATION, "resolvedCustomLocationId": OTHER_LOCATION,
-        })
-        assert result.returncode != 0
-        # The refusal says what happened in the operator's terms, and what to do if it repeats.
-        assert (f"When aio-upgrade read the instance again at the target AIO release's API version, it named the "
-                f"custom location {OTHER_LOCATION}, not the custom location {LOCATION} that the upgrade checked, so "
-                "aio-upgrade stopped before any change. Run aio-upgrade again, and if it stops here again, inspect "
-                "the instance's custom location in Azure.") in " ".join(result.stderr.split())
-        assert not (templates / f"{name}.snapshot.json").exists()
-
-    def test_the_guide_quotes_the_refusal_when_the_custom_location_ids_differ(self, templates, workspace):
-        """The operation guide names the trigger, a custom location ID that differs from the checked one,
-        and quotes the refusal as this step words it."""
-        guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
-        quoted = re.search(r"```text\n(When aio-upgrade read the instance again .*?)\n```", guide.replace("\r\n", "\n"))
-        assert quoted, "The guide does not quote the custom location binding refusal."
-        read, checked = re.search(r"it named the custom location (\S+), not the custom location (\S+) that the "
-                                  r"upgrade checked", quoted[1]).groups()
-        result = _snapshot(templates, "binding-guide", RESOLVE_EXTENSIONS, {
-            "connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER, "enableCertManager": True,
-            "checkedCustomLocationId": checked, "resolvedCustomLocationId": read,
-        })
-        assert quoted[1] in " ".join(result.stderr.split())
-        prose = " ".join(guide.split())
-        assert ("If the instance names another custom location when the upgrade reads it again at the target AIO "
-                "release's API version, the upgrade stops before it updates any extension") in prose
-        assert "changes after the check" not in prose
-
-    def test_a_repeated_binding_refusal_is_described_as_two_reads_that_disagree(self, workspace):
-        """The check compares the IDs of two reads at different API versions, not one location over time, so the
-        guides say that the reads still disagree rather than that the custom location is changing."""
-        guide = " ".join((workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8").split())
-        assert ("If it stops here again, the two reads still name different custom locations, so inspect the "
-                "instance's custom location in Azure.") in guide
-        errors = (WORKSPACE_PATH.parents[1] / "plugins" / "siteops" / "skills" / "troubleshoot-siteops" / "references"
-                  / "errors.md").read_text(encoding="utf-8")
-        entry = " ".join(errors.split('### "When aio-upgrade read the instance again"', 1)[1].split("\n### ", 1)[0]
-                         .split())
-        assert ("If the message repeats, the two reads still name different custom locations, and the user inspects "
-                "the instance's custom location in Azure.") in entry
-        for text in (guide, entry):
-            assert "custom location is changing" not in text
-
-    def test_the_dependency_read_takes_no_second_cluster(self, workspace):
-        """The writers take the cluster from resolve-aio-extension. resolve-aio's cluster hosts the custom
-        location that the binding above ties to the checked one, so this step takes no cluster from it."""
-        parameters = _compiled(workspace / RESOLVE_EXTENSIONS)["parameters"]
-        assert "resolvedClusterResourceId" not in parameters
-
-    @pytest.mark.parametrize("binding", [
-        pytest.param({"resolvedCustomLocationId": LOCATION.upper(), "checkedCustomLocationId": LOCATION},
-                     id="same-ids-in-another-case"),
-        pytest.param({"resolvedCustomLocationId": OTHER_LOCATION}, id="no-check"),
-    ])
-    def test_the_checked_or_an_unchecked_binding_reads_the_dependencies(self, templates, binding):
-        document = _snapshot_document(templates, f"binding-read-ok-{len(binding)}", RESOLVE_EXTENSIONS, {
-            "connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER, "enableCertManager": True,
-            **binding,
-        })
-        assert document["predictedResources"] == []
-
-    def test_a_release_resource_step_with_another_custom_location_writes_nothing(self, templates):
-        name = "binding-write"
-        result = _snapshot(templates, name, RELEASE_RESOURCES, {
-            "aioInstanceName": "plant-aio", "aioApiVersion": "2026-07-01", "customLocationId": OTHER_LOCATION,
-            "checkedCustomLocationId": LOCATION,
-        })
-        assert result.returncode != 0
-        # The step's own parameter file chains customLocationId, so the remedy names only a custom override.
-        assert (f"deploy-release-resources would write through the custom location {OTHER_LOCATION}, but "
-                f"check-upgrade-path checked {LOCATION}, so it stopped before it wrote any release resource. "
-                "Earlier steps may have updated the AIO extensions. Remove any custom customLocationId override from "
-                "your own parameter files so the step uses the custom location that check-upgrade-path checked, then "
-                "run aio-upgrade again.") in " ".join(result.stderr.split())
-        assert not (templates / f"{name}.snapshot.json").exists()
-
-    @pytest.mark.parametrize(("template", "parameters", "message"), [
-        pytest.param(RESOLVE_EXTENSIONS, {"connectedClusterName": "plant-arc", "connectedClusterResourceId": CLUSTER,
-                                          "enableCertManager": True, "resolvedCustomLocationId": ""},
-                     "When aio-upgrade read the instance again at the target AIO release's API version, it named no "
-                     f"custom location, not the custom location {LOCATION} that the upgrade checked, so aio-upgrade "
-                     "stopped before any change.", id="dependency-read"),
-        pytest.param(RELEASE_RESOURCES, {"aioInstanceName": "plant-aio", "aioApiVersion": "2026-07-01",
-                                         "customLocationId": ""},
-                     f"deploy-release-resources has no custom location to write through, but check-upgrade-path "
-                     f"checked {LOCATION}, so it stopped before it wrote any release resource.", id="release-write"),
-    ])
-    def test_a_binding_refusal_without_a_custom_location_says_so_and_is_indexed(self, templates, template, parameters,
-                                                                               message):
-        from tests.test_diagnostic_documentation import _index_rows
-
-        result = _snapshot(templates, f"binding-empty-{len(message)}", template,
-                           {**parameters, "checkedCustomLocationId": LOCATION})
-        assert result.returncode != 0 and message in " ".join(result.stderr.split()), result.stderr
-        guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").replace("\r\n", "\n")
-        sections = {section for fragments, section in _index_rows(guide, "v1.0.0b8")
-                    if any(fragment in message for fragment in fragments)}
-        assert sections == {"other-changes-in-v100b8"}, sections
-
-    @pytest.mark.parametrize("checked", [LOCATION.lower(), ""], ids=["checked", "no-check"])
-    def test_a_release_resource_step_writes_through_the_checked_or_an_unchecked_custom_location(self, templates,
-                                                                                              checked):
-        document = _snapshot_document(templates, f"binding-write-{len(checked)}", RELEASE_RESOURCES, {
-            "aioInstanceName": "plant-aio", "aioApiVersion": "2026-07-01", "customLocationId": LOCATION,
-            "checkedCustomLocationId": checked,
-            "aioReleaseConfiguration": {"resources": {"opcUaConnector": {"version": "1.4.0"}}},
-        })
-        assert [resource["extendedLocation"]["name"] for resource in document["predictedResources"]] == [LOCATION]
+def test_a_release_resource_step_writes_through_its_custom_location(templates):
+    """aio-upgrade chains the custom location that check-upgrade-path verified, and the step writes through it."""
+    document = _snapshot_document(templates, "release-write", RELEASE_RESOURCES, {
+        "aioInstanceName": "plant-aio", "aioApiVersion": "2026-07-01", "customLocationId": LOCATION,
+        "aioReleaseConfiguration": {"resources": {"opcUaConnector": {"version": "1.4.0"}}},
+    })
+    assert [resource["extendedLocation"]["name"] for resource in document["predictedResources"]] == [LOCATION]
 
 
 def test_the_early_check_and_the_writer_decide_from_the_same_versions(templates, workspace):
@@ -1821,11 +1706,12 @@ def test_the_cluster_name_on_the_site_cannot_change_the_checked_extension(worksp
     resolve = _parameters(plan, "resolve-extensions")
     check = _parameters(plan, "check-upgrade-path")
     writer = _parameters(plan, "update-extensions")
+    release = _parameters(plan, "deploy-release-resources")
     assert set(identity) == {"aioInstanceName"}
     for name in ("connectedClusterName", "connectedClusterResourceId"):
         assert _reference(resolve[name]) == ("resolve-aio-extension", (name,)), name
-    assert _reference(resolve["checkedCustomLocationId"]) == ("resolve-aio-extension", ("identity", "customLocationId"))
-    assert _reference(resolve["resolvedCustomLocationId"]) == ("resolve-aio", ("customLocationId",))
+    # The release resources are written through the custom location that the check verified.
+    assert _reference(release["customLocationId"]) == ("resolve-aio-extension", ("identity", "customLocationId"))
     assert "resolvedClusterResourceId" not in resolve
     assert _reference(writer["connectedClusterName"]) == ("resolve-aio-extension", ("connectedClusterName",))
     assert "clusterName" not in check
@@ -1985,17 +1871,6 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
          f"among its cluster extensions. {SUPPORTED_IDENTITY}"): "among its cluster extensions",
         (f"The custom location's Arc cluster is {other_cluster}, which is not {CLUSTER} in the Site's subscription and "
          f"resource group. {SUPPORTED_IDENTITY}"): "which is not",
-        # The early binding, before any change, and the late one, after the extension update.
-        (f"When aio-upgrade read the instance again at the target AIO release's API version, it named the custom "
-         f"location {OTHER_LOCATION}, not the custom location {LOCATION} that the upgrade checked, so aio-upgrade "
-         "stopped before any change. Run aio-upgrade again, and if it stops here again, inspect the instance's "
-         "custom location in Azure."): "When aio-upgrade read the instance again",
-        (f"deploy-release-resources would write through the custom location {OTHER_LOCATION}, but check-upgrade-path "
-         f"checked {LOCATION}, so it stopped before it wrote any release resource. Earlier steps may have updated the "
-         "AIO extensions. Remove any custom customLocationId override from your own parameter files so the step uses "
-         "the custom location that check-upgrade-path checked, then run aio-upgrade again."): "deploy-release-resources",
-        (f"deploy-release-resources has no custom location to write through, but check-upgrade-path checked "
-         f"{LOCATION}, so it stopped before it wrote any release resource."): "deploy-release-resources",
     }
     for message, entry in refusals.items():
         found = [heading for heading, patterns in entries.items() if any(p.search(message) for p in patterns)]

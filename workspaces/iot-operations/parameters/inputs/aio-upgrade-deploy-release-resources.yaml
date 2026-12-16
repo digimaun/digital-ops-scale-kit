@@ -2,9 +2,7 @@
 # See docs/parameter-resolution.md for the inputs/outputs convention.
 # aioInstanceName comes from the common parameter file attached at manifest level.
 
-customLocationId: "{{ steps.resolve-aio.outputs.customLocationId }}"
+# Release resources are written through the custom location that the instance
+# names and that check-upgrade-path verified, as resolve-aio-extension read it.
+customLocationId: "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"
 features: "{{ steps.resolve-aio.outputs.features }}"
-
-# The custom location that check-upgrade-path verified. A parameter file on
-# this step that sets another customLocationId stops it before any write.
-checkedCustomLocationId: "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"

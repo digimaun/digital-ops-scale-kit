@@ -759,30 +759,6 @@ before reading it.
 `az iot ops`, or your own templates. See
 [instance resources in the Site's resource group](migrating.md#instance-resources-in-the-sites-resource-group).
 
-### "When aio-upgrade read the instance again"
-
-**Cause**: `aio-upgrade` writes only through the custom location that its
-check verified. Read again at the target AIO release's API version, the
-instance named another custom location, or none, so `aio-upgrade` stopped
-before any change.
-
-**Solution**: Run `aio-upgrade` again. If it stops here again, the two reads
-still name different custom locations, so inspect the instance's custom
-location in Azure. See
-[other changes in v1.0.0b8](migrating.md#other-changes-in-v100b8).
-
-### "deploy-release-resources would write through" or "has no custom location to write through"
-
-**Cause**: A parameter file of `deploy-release-resources` sets another
-`customLocationId` than the one that the check verified, or an empty one.
-The step stopped before it wrote any release resource, and earlier steps
-may have updated the AIO extensions.
-
-**Solution**: Remove any custom `customLocationId` override from your own
-parameter files, so the step uses the custom location that
-`check-upgrade-path` checked, then run `aio-upgrade` again. See
-[other changes in v1.0.0b8](migrating.md#other-changes-in-v100b8).
-
 ### "does not have the form" or "is not a Key Vault resource ID"
 
 **Cause**: A custom location, Arc cluster, Key Vault or Secret Provider

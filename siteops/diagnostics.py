@@ -161,7 +161,7 @@ _CONTENT = (
     ("site-too-large", "A Site, or a file it merges, holds more values than Site Ops reads, counting each use "
      "of a YAML alias, or a value that contains itself.",
      "Site Ops checks each Site file as it loads, so the Site fails to load, and a command that loads every "
-     "Site, such as one that selects Sites with `-l`, reports it even when it does not select that Site. Write "
+     "Site, such as one that selects Sites by label with `-l`, reports it even when it does not select that Site. Write "
      "repeated values with fewer YAML aliases, and remove any alias that refers back to the value that holds it."),
     ("step-type-unsupported", "A step names a type that this engine does not support.",
      "Use a supported step type, or omit type for a deployment step. Content written for a newer "
@@ -447,8 +447,9 @@ _WARNINGS = (
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest file on stderr."),
     (SITE_PATH_RENAMED, "site", "A Site uses a setting name that the selected content has renamed.",
      "The old name still works, and content from before the rename reads only it. Once every pipeline that reads "
-     "the file that the local output names uses content with the new name, use the new name in that file, and add "
-     "any feature that output names to its requiredFeatures.\n"
+     "the file that the local output names uses content with the new name, and Site Ops v1.0.0b8 or later when "
+     "that output names a feature, use the new name in that file, and add any feature that output names to its "
+     "requiredFeatures.\n"
      "Run `siteops validate <manifest>` locally to see the Site file on stderr. " + _SAME_SELECTION
      + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
     ("warning.manifest-site-repeated", "manifest", "A Manifest lists the same Site more than once.",

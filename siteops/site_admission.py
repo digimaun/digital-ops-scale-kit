@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import hmac
+import json
 import secrets
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -298,7 +299,7 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
                 f"holds more than {_MAX_SITE_VALUES:,} values, counting each use of a YAML alias. Write "
                 "repeated values with fewer aliases."
             )
-        if not isinstance(node, (dict, list)):
+        if not isinstance(node, (dict, list, tuple)):
             return copy.deepcopy(node)
         if id(node) in above:
             raise refused(
@@ -307,7 +308,9 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
         above = above | {id(node)}
         if isinstance(node, dict):
             return {key: copied(item, above) for key, item in node.items()}
-        return [copied(item, above) for item in node]
+        # A tuple, as YAML's !!pairs loads or Python builds, is read as a list is, keeping its type.
+        items = [copied(item, above) for item in node]
+        return tuple(items) if isinstance(node, tuple) else items
 
     return copied(value, frozenset())
 
@@ -392,22 +395,26 @@ def _renamed_warning(
         f"{item.replacement}. The old name still works, and content from before the rename reads only it."
     )
     where = "that Site" if any(layer.path is None for layer in layers) else "those files" if several else "that file"
-    when = f"Once every pipeline that reads {where} uses content with the new name"
+    its = "their" if where == "those files" else "its"
+    content = f"Once every pipeline that reads {where} uses content with the new name"
+    # An engine from before Site features refuses a Site that lists one, whatever its content.
+    engine = f"{content} and Site Ops v1.0.0b8 or later"
     # A selector on the new name already selects both, while one on the old name
     # stops selecting a Site once its file uses the new name.
-    rename = (f"use the new name in selectors, then in {where}" if item.path.startswith("labels.")
-              else f"use the new name in {where}")
+    place = f"in selectors, then in {where}" if item.path.startswith("labels.") else f"in {where}"
     if listing is None:
-        return f"{text} {when}, {rename}."
+        return f"{text} {content}, use the new name {place}."
     feature, neutral = listing
+    adds = feature not in features
+    # Labels are text, and a label's neutral value is too, so only a parameter or property can differ in type.
     if type(value) is not type(neutral):
         phrase = _KINDS[type(neutral)][1]
-        return (f"{text} The new name takes {phrase}. {when}, set {phrase} under the new name in {where}, or "
-                "remove the setting.")
-    if _same(value, neutral) or feature in features:
-        return f"{text} {when}, {rename}."
-    return f"{text} {when}, {rename}, and add {feature} to {'their' if where == 'those files' else 'its'} requiredFeatures."
-
+        needs = f", adding {feature} to {its} requiredFeatures for any value but {json.dumps(neutral)}" if adds else ""
+        return (f"{text} The new name takes {phrase}. {engine if adds else content}, set {phrase} under the new "
+                f"name in {where}{needs}, or remove the setting.")
+    if _same(value, neutral) or not adds:
+        return f"{text} {content}, use the new name {place}."
+    return f"{text} {engine}, use the new name {place}, and add {feature} to {its} requiredFeatures."
 
 def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]) -> Admission:
     """Apply the content interface to one Site, in the order the rules depend on.

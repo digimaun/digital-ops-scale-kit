@@ -78,7 +78,7 @@ match how you use Scale Kit.
 | If you... | Do this |
 |---|---|
 | Use Site Ops in any way | Install the v1.0.0b8 engine, and take workspace content, Azure Pipelines templates and helper scripts from the same release. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
-| Keep a v1.0.0b7 pipeline, or return to v1.0.0b7, where a Site lists `requiredFeatures` | So that v1.0.0b7 never creates the grants a Site skips, it refuses every Site that lists the field, and a run that selects Sites with `-l` stops when any Site in its directory lists it. Move every pipeline that reads the Site directory to v1.0.0b8 first. To return to v1.0.0b7, remove each feature only together with the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
+| Keep a v1.0.0b7 pipeline, or return to v1.0.0b7, where a Site lists `requiredFeatures` | So that v1.0.0b7 never creates the grants a Site skips, it refuses every Site that lists the field, and a run that selects Sites by label with `-l` stops when any Site in its directory lists it. Move every pipeline that reads the Site directory to v1.0.0b8 first. To return to v1.0.0b7, remove each feature only together with the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
 | Set `skipRoleAssignments` | Once every pipeline that reads the Site directory uses v1.0.0b8, rename it `skipSecretSyncKeyVaultRoleAssignments`. Until then the old name still works. Add `aio.role-assignment-control/v1` to the Site's `requiredFeatures` when the new name is `true`, and also when it overrides a different value that another of the Site's files sets under the old name. See [Key Vault role skip](#key-vault-role-skip). |
 | Use a template in a parameter name at the top level of a Site's `parameters` | Write the name without a template. See [templated parameter names](#templated-parameter-names). |
@@ -119,7 +119,7 @@ and none of the new ones, so its refusal is what keeps it from creating the
 role assignments that a v1.0.0b8 Site skips. The v1.0.0b7 engine
 refuses such a Site with the first message above, or with
 `has unknown spec key(s)` for a Site in the `metadata` and `spec` shape. A
-v1.0.0b7 run that selects Sites with `-l` loads every Site in its Site
+v1.0.0b7 run that selects Sites by label with `-l` loads every Site in its Site
 directories, so one Site that lists the field stops the run with the second
 message, even when the selector does not match that Site. A run that names
 its Sites, such as `-l name=plant-b`, still loads only those. With redacted
@@ -162,7 +162,7 @@ engine.
 ### Key Vault role skip
 
 ```text
-sites/plant-a.yaml sets parameters.skipRoleAssignments, renamed parameters.skipSecretSyncKeyVaultRoleAssignments. The old name still works, and content from before the rename reads only it. Once every pipeline that reads that file uses content with the new name, use the new name in that file, and add aio.role-assignment-control/v1 to its requiredFeatures.
+sites/plant-a.yaml sets parameters.skipRoleAssignments, renamed parameters.skipSecretSyncKeyVaultRoleAssignments. The old name still works, and content from before the rename reads only it. Once every pipeline that reads that file uses content with the new name and Site Ops v1.0.0b8 or later, use the new name in that file, and add aio.role-assignment-control/v1 to its requiredFeatures.
 Site 'plant-a' sets parameters.skipSecretSyncKeyVaultRoleAssignments, which needs aio.role-assignment-control/v1. Add aio.role-assignment-control/v1 to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site.
 Site 'plant-a' sets parameters.skipSecretSyncKeyVaultRoleAssignments, which overrides parameters.skipRoleAssignments from sites/fleet.yaml and needs aio.role-assignment-control/v1. Add aio.role-assignment-control/v1 to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site.
 Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments, not both with different values.
@@ -190,7 +190,7 @@ old name, such as `false` in a Site whose parent template sets
 the same code and the third message, which names the file that sets the old
 name. With the feature, v1.0.0b7 refuses the Site, so keep the old name
 while any pipeline that reads the Site directory still uses v1.0.0b7. A
-v1.0.0b7 run that selects Sites with `-l` reads every Site there, including
+v1.0.0b7 run that selects Sites by label with `-l` reads every Site there, including
 Sites it does not deploy. A file that sets both names is
 refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict). If
@@ -434,7 +434,7 @@ These need action only in uncommon cases.
   value that contains itself, fails to load with
   [`content.site-too-large`](diagnostics.md#contentsite-too-large), as does
   every Site that inherits it. Like any Site file that fails to load, it
-  stops a command that selects Sites with `-l`, even when the Site is not
+  stops a command that selects Sites by label with `-l`, even when the Site is not
   selected. Write repeated values with fewer YAML aliases, and remove any
   alias that refers back to the value that holds it.
 - `SITEOPS_ARC_PROXY_WAIT must be a whole number of seconds from 1 to 999999999.`:

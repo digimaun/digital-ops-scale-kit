@@ -622,8 +622,8 @@ again. A skip set to `true` also needs `aio.role-assignment-control/v1` in
 the Site's `requiredFeatures`, which the typed `--input` adds. Check that the
 new plan lists the setting under the Site's
 `Settings changed from their defaults:`. A Site key that differs from it by a
-word, such as `skipSchemaRegistryRoleAssignments`, is ignored without a
-warning, and the grant is attempted again.
+word, such as `skipSchemaRegistryRoleAssignments`, is not that setting and
+is ignored without a warning.
 
 | Failing step | Role it writes | Setting |
 |---|---|---|

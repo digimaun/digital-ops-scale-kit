@@ -43,6 +43,7 @@ INTERFACE = parse_content_interface(
 )
 STILL = "The old name still works, and content from before the rename reads only it."
 WHEN = "Once every pipeline that reads that file uses content with the new name"
+ENGINE = "Site Ops v1.0.0b8 or later"
 
 
 def _site(name="plant-a", **fields):
@@ -332,8 +333,8 @@ def test_an_explicit_and_a_python_site_are_admitted_once(root, caplog):
         where = "that file" if candidate is not site else "that Site"
         assert warnings == [
             f"{origin} sets parameters.{OLD}, renamed parameters.{VAULT}. {STILL} Once every pipeline that reads "
-            f"{where} uses content with the new name, use the new name in {where}, and add {FEATURE} to its "
-            "requiredFeatures.",
+            f"{where} uses content with the new name and Site Ops v1.0.0b8 or later, use the new name in {where}, "
+            f"and add {FEATURE} to its requiredFeatures.",
         ]
 
 
@@ -662,8 +663,9 @@ def test_published_admission_output_carries_registry_text_only(root, monkeypatch
 
 REDACTED_RENAMED = ("A Site uses a setting name that the selected content renamed. The old name still works, and "
                     "content from before the rename reads only it. Once every pipeline that reads the Site uses "
-                    "content with the new name, use the new name, and run `siteops validate` locally without "
-                    "redaction to see the file and any feature to add.")
+                    "content with the new name, and Site Ops v1.0.0b8 or later when local output names a feature, "
+                    "use the new name, and run `siteops validate` locally without redaction to see the file and any "
+                    "feature to add.")
 
 
 def test_a_redacted_renamed_warning_says_what_to_do_next(root, monkeypatch, caplog):
@@ -935,11 +937,11 @@ def test_the_renamed_warning_names_every_file_with_the_old_name(root, caplog):
 
 
 @pytest.mark.parametrize("value,features,advice", [
-    (True, [], f"{WHEN}, use the new name in that file, and add {FEATURE} to its requiredFeatures."),
+    (True, [], f"{WHEN} and {ENGINE}, use the new name in that file, and add {FEATURE} to its requiredFeatures."),
     (True, [FEATURE], f"{WHEN}, use the new name in that file."),
     (False, [], f"{WHEN}, use the new name in that file."),
-    (None, [], f"The new name takes true or false. {WHEN}, set true or false under the new name in that file, or "
-               "remove the setting."),
+    (None, [], f"The new name takes true or false. {WHEN} and {ENGINE}, set true or false under the new name in "
+               f"that file, adding {FEATURE} to its requiredFeatures for any value but false, or remove the setting."),
     ("yes", [FEATURE], f"The new name takes true or false. {WHEN}, set true or false under the new name in that "
                        "file, or remove the setting."),
 ])
@@ -959,7 +961,8 @@ def test_the_renamed_warning_says_what_renaming_the_value_takes(root, caplog, va
 
 
 @pytest.mark.parametrize("tier,advice", [
-    ("gold", f"{WHEN}, use the new name in selectors, then in that file, and add {FEATURE} to its requiredFeatures."),
+    ("gold", f"{WHEN} and {ENGINE}, use the new name in selectors, then in that file, and add {FEATURE} to its "
+             "requiredFeatures."),
     ("basic", f"{WHEN}, use the new name in selectors, then in that file."),
 ])
 def test_the_renamed_label_warning_says_to_rename_it_in_selectors_first(root, caplog, tier, advice):
@@ -1254,6 +1257,33 @@ def test_validate_writes_a_json_document_for_a_site_past_the_value_limit(root, m
     document = json.loads(capsys.readouterr().out)
     assert (code, [item["code"] for item in document["diagnostics"]]) == (
         1, ["content.site-too-large", "plan.target-set-incomplete"])
+
+
+def test_a_list_that_a_tuple_in_it_holds_is_refused_as_containing_itself(root):
+    """A Site built in Python can hold a tuple, so the walk reads into each tuple as into a list. A list that
+    holds a tuple holding that list is refused, rather than reaching the admission digest, which would recurse
+    without end."""
+    box: list = []
+    box.append(("self", box))
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", properties={"box": box})
+    with pytest.raises(ContentError, match="contains itself") as refused:
+        Orchestrator(root).admitted_site(site)
+    assert refused.value.diagnostic.code == "content.site-too-large"
+
+
+def test_yaml_pairs_count_toward_the_value_limit(root):
+    """!!pairs loads as a list of tuples, so aliases inside it count each use, as they do in a mapping."""
+    levels = "".join(f"  v{n}: &v{n} !!pairs [left: *v{n - 1}, right: *v{n - 1}]\n" for n in range(1, 18))
+    (root / "sites").mkdir(exist_ok=True)
+    (root / "sites" / "plant-b.yaml").write_text(
+        "apiVersion: siteops/v1\nkind: Site\nname: plant-b\nsubscription: 00000000-0000-0000-0000-000000000001\n"
+        "resourceGroup: rg-plant-b\nlocation: eastus\nlabels: {environment: dev}\nproperties:\n"
+        "  v0: &v0 {k: v}\n" + levels,
+        encoding="utf-8",
+    )
+    with pytest.raises(ContentError, match="holds more than 100,000 values") as refused:
+        Orchestrator(root).load_site("plant-b")
+    assert refused.value.diagnostic.code == "content.site-too-large"
 
 
 def test_the_value_limit_guidance_says_each_site_file_is_checked_as_it_loads():
@@ -1712,6 +1742,12 @@ def _strict_json(text: str):
     ("-.inf", "-.inf"),
     (".nan", ".nan"),
     ("[.nan, {2026-01-01: .inf}]", [".nan", {"2026-01-01": ".inf"}]),
+    # Keys that read the same as text keep each entry, as a key and value pair.
+    ('{2: a, "2": b}', [[2, "a"], ["2", "b"]]),
+    ('{true: a, "true": b}', [[True, "a"], ["true", "b"]]),
+    ('{2026-01-01: a, "2026-01-01": b}', [["2026-01-01", "a"], ["2026-01-01", "b"]]),
+    ('{.inf: a, ".inf": b}', [[".inf", "a"], [".inf", "b"]]),
+    ('[{box: {2: a, "2": {null: c, "null": d}}}]', [{"box": [[2, "a"], ["2", [[None, "c"], ["null", "d"]]]]}]),
 ])
 def test_a_renamed_setting_shows_any_value_yaml_holds_in_valid_json(root, monkeypatch, capsys, value, shown):
     """A renamed setting keeps any value, so a key that is not text or a number that JSON cannot hold is shown

@@ -133,10 +133,12 @@ Site, from its files or typed answers, sets to a value other than its neutral
 one, such as `parameters.skipAllRoleAssignments: true`. A value is shown in
 JSON form, so a string is quoted. A mapping key that is not text, such as a
 date, shows as its text, and so does a number that JSON cannot hold, such as
-`.inf`. A setting that you set and that this line does not list takes its
-default: a key that differs from a setting by a word, such as
-`skipSchemaRegistryRoleAssignments`, is ignored without a warning. Neither
-line appears when the Site has nothing to list.
+`.inf`. A mapping whose keys then read the same, such as `2` and `"2"`, shows
+as a list of key and value pairs, so no entry is lost. Check that the line
+lists each setting you meant to change, with its value. A key that differs
+from a declared setting by a word, such as
+`skipSchemaRegistryRoleAssignments`, is not that setting and is ignored
+without a warning. Neither line appears when the Site has nothing to list.
 
 A plan without `--describe` replaces the `Plan shape only.` lines with `Status:`,
 `Executable:` and `Submission:` lines. Problems found while planning are

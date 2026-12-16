@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import json
 import re
-import shlex
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -76,6 +75,11 @@ class GuidedInputError(ContentError):
     private_message: str | None = None
 
 
+# A manifest argument that Bash, PowerShell and cmd each read as one word without quotes. Quoting differs between
+# them, so a name that needs it, or a backslash that Bash reads as an escape, is shown as the placeholder.
+_PLAIN_ARGUMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:+-]*")
+
+
 def _unknown_input(
     name: str, declared: list[str], source: str, replacements: Mapping[str, str | None] | None = None,
     manifest: str | None = None,
@@ -101,8 +105,8 @@ def _unknown_input(
         listed = ", ".join(f"'{item}'" for item in found)
         hint = f"Did you mean one of: {listed}?"
     else:
-        command = f"siteops inputs {shlex.quote(manifest) if manifest else 'MANIFEST'}"
-        hint = f"Run `{command}` with the options that chose the content to list the declared inputs."
+        shown = manifest if manifest and _PLAIN_ARGUMENT.fullmatch(manifest) else "MANIFEST"
+        hint = f"Run `siteops inputs {shown}` with the options that chose the content to list the declared inputs."
     error.private_message = f"{source} contain an unknown input '{name}'. {hint}"
     return error
 

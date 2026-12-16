@@ -168,6 +168,26 @@ def test_the_list_command_names_the_manifest_the_command_received(workspace, mon
             "the content to list the declared inputs.") in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("manifest,shown", [
+    ("aio-install", "aio-install"),
+    ("C:/content/manifests/aio-install.yaml", "C:/content/manifests/aio-install.yaml"),
+    ("manifests\\aio-install\\manifest.yaml", "MANIFEST"),
+    ("plant's/aio-install.yaml", "MANIFEST"),
+    ("my content/aio-install.yaml", "MANIFEST"),
+    ("$(touch x).yaml", "MANIFEST"),
+    ("-aio-install", "MANIFEST"),
+])
+def test_the_list_command_names_the_manifest_only_where_every_shell_reads_it_unquoted(workspace, manifest, shown):
+    """Bash, PowerShell and cmd quote differently, so a name that needs quotes, or a backslash that Bash reads as
+    an escape, gets the placeholder rather than a command that one of them would split."""
+    contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
+    with pytest.raises(GuidedInputError) as raised:
+        contract.bind(inline=[*MANUAL, "skipVaultRoleAssignments=true"], manifest=manifest)
+    assert raised.value.private_message.endswith(
+        f"Run `siteops inputs {shown}` with the options that chose the content to list the declared inputs."
+    )
+
+
 def test_typed_answers_with_the_earlier_vault_skip_name_point_to_the_vault_input(workspace, monkeypatch, capsys):
     monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "0")
     for name in ("GITHUB_ACTIONS", "TF_BUILD"):

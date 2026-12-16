@@ -447,10 +447,12 @@ its parent lists. Across all of a Site's files, the list holds at most 64
 unique names. `siteops sites` shows the list and, with `--show-sources`, the
 files that contribute to it.
 
-A Site lists a setting's feature whenever it sets the setting to a value
-other than its default, such as a skip set to `true`, or sets it under the new
-name to override a different value that another of its files sets under the
-old name. Validation refuses the Site otherwise.
+A Site lists a setting's feature whenever it gives the setting a value other
+than the one it compares with: the value that the Site's files set under the
+setting's old name, when one does, or else the setting's default. So a skip
+set to `true` needs the feature, and so does `false` under the new name over
+an old `true`, while `true` over an old `true` does not. Validation refuses
+the Site otherwise.
 A Site saved with `siteops inputs <manifest> --save-site FILE`
 lists the features its answers need. The
 [content interface](content-interface.md) describes these settings and the

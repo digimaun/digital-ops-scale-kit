@@ -1604,14 +1604,19 @@ def _setting_text(value: Any) -> str:
 
 
 def _json_value(value: Any) -> Any:
-    """Return a setting's value in a form JSON holds.
+    """Return a setting's value in a form JSON holds, keeping every entry.
 
     A renamed setting keeps any value YAML can hold, so a mapping key that is
     not text, such as a date, becomes its text, and a number that JSON cannot
-    hold, `.nan`, `.inf` or `-.inf`, becomes its YAML text.
+    hold, `.nan`, `.inf` or `-.inf`, becomes its YAML text. A mapping whose
+    keys then read the same, such as `2` and `"2"`, becomes a list of key and
+    value pairs, where JSON tells a number from text, so no entry is lost.
     """
     if isinstance(value, Mapping):
-        return {_json_key(key): _json_value(item) for key, item in value.items()}
+        entries = [(_json_key(key), key, item) for key, item in value.items()]
+        if len({text for text, _, _ in entries}) == len(entries):
+            return {text: _json_value(item) for text, _, item in entries}
+        return [[_json_scalar(key), _json_value(item)] for _, key, item in entries]
     if isinstance(value, (list, tuple)):
         return [_json_value(item) for item in value]
     if isinstance(value, float) and not math.isfinite(value):
@@ -1619,11 +1624,17 @@ def _json_value(value: Any) -> Any:
     return value
 
 
-def _json_key(key: Any) -> str:
+def _json_scalar(key: Any) -> Any:
+    """A mapping key as JSON holds it: text, a number, a boolean or null as itself, and anything else as its text."""
     key = _json_value(key)
+    return key if key is None or isinstance(key, (str, bool, int, float)) else str(key)
+
+
+def _json_key(key: Any) -> str:
+    key = _json_scalar(key)
     if isinstance(key, str):
         return key
-    return json.dumps(key) if key is None or isinstance(key, (bool, int, float)) else str(key)
+    return json.dumps(key)
 
 
 def _distinct_local_diagnostics(diagnostics: tuple[PlanDiagnostic, ...]) -> tuple[PlanDiagnostic, ...]:

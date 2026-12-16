@@ -43,7 +43,7 @@ When a new grant goes to the same identity on the same resource as an
 existing skip's, add the role's short name before `RoleAssignments`, such as
 `skipSecretSyncKeyVaultCertificatesRoleAssignments`. Never reuse a published
 name. Each per grant skip covers exactly the grants that
-[Azure roles](../../../docs/ci-cd-setup.md#assign-azure-roles) lists for it,
+[Assign Azure roles](../../../docs/ci-cd-setup.md#assign-azure-roles) lists for it,
 and those never change: a new grant gets its own skip in a new content
 feature, since a published content feature's settings never change, and
 every later release keeps providing each published feature. The OPC UA

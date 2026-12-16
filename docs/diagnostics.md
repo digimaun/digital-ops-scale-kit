@@ -155,7 +155,7 @@ feature.
   with `siteops project pin` or `--source`, or update a local `-w` workspace.
 - An engine feature has no dot. Install the Site Ops engine that the content
   release names. A Site that needs a newer engine fails to load, so a command
-  that loads every Site, such as one that selects Sites with `-l`, also
+  that loads every Site, such as one that selects Sites by label with `-l`, also
   reports it when the Site is not selected. A content feature written
   without its namespace reads as an engine feature, so local output then
   reminds you of the dot.
@@ -207,7 +207,7 @@ use of a YAML alias, or a mapping or list that contains itself. Site Ops
 reads each Site file in bounded memory and time as it loads, before it
 merges the file with its parents and overlays or lists its values, so the
 Site fails to load. A command that loads every Site, such as one that
-selects Sites with `-l`, also reports it when the Site is not selected.
+selects Sites by label with `-l`, also reports it when the Site is not selected.
 Validation refuses a Site built in Python past the limit the same way.
 Local output names the file, or the Site when it has no file. Write repeated
 values with fewer YAML aliases, and remove any alias that refers back to the
@@ -250,7 +250,9 @@ that share the warning's text, such as Sites that inherit the setting from
 one template, print it once, and a plain plan labels it with the number of
 Sites. Content from before the rename reads only the old name, so once every
 pipeline that reads the file that the local output names uses content with
-the new name, use the new name in that file. A run that selects Sites with
+the new name, use the new name in that file. When the local output also names
+a feature, wait as well for Site Ops v1.0.0b8 or later in each of those
+pipelines, since an earlier engine refuses a Site that lists one. A run that selects Sites by label with
 `-l` reads every Site file in its Site directories, so that includes
 pipelines that do not deploy the Site. For a label, rename it in your
 selectors first, since a selector that names the old label stops matching a

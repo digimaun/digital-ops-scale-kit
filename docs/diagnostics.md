@@ -266,12 +266,17 @@ command log on stderr.
 
 ## warning.site-path-near-miss
 
-A Site sets a key close to a setting that the selected content declares in its
-[content interface](content-interface.md): within two edits of its name, or
-different only in case or a trailing `s`. A misspelled setting is ignored, so
-correct the name. `plan` and `deploy` check once templates compile, and warn
-once for each Site and key. A top level parameter warns only when a
-deployment step runs for the Site and none of its templates accepts the key.
+A Site sets a key that misspells a setting that the selected content declares
+in its [content interface](content-interface.md): a different case, a trailing
+`s`, or typing errors that keep every word of the name, at most one in a word
+of 4 to 7 letters, two in a longer word, and only a swap of two letters in a
+3 letter word. A key that leaves out, adds or rewords a word, or changes a
+number, does not warn, since it can mean another setting. When two to four
+settings are equally close, the warning names them all. A misspelled setting
+is ignored, so correct the name. `plan` and `deploy` check once templates
+compile, and warn once for each Site and key. A top level parameter warns
+only when a deployment step runs for the Site and none of its templates
+accepts the key.
 A Site whose preparation or template compilation failed is not checked.
 `validate` and `plan --describe` compile no templates and do not check. Run
 `plan` locally, with the options that chose the content and Sites, to see the

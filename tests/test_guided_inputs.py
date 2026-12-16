@@ -1476,6 +1476,34 @@ def test_a_name_that_shares_no_word_with_the_only_input_is_not_offered_it(tmp_pa
     )
 
 
+@pytest.mark.parametrize("declared,typed", [
+    ("skipAllRoleAssignments", "skipRoleAssignments"),
+    ("forceDeleteCluster", "deleteCluster"),
+    ("deploymentRegion", "region"),
+])
+def test_a_name_that_leaves_out_a_word_of_the_only_input_is_not_offered_it(tmp_path, declared, typed):
+    """The left out word can make the only input broader or more destructive than the one meant."""
+    manifest, _ = _manifest_and_contract(
+        tmp_path, fields=[_field(declared, f"parameters.{declared}", type="boolean", default=False)],
+    )
+    with pytest.raises(GuidedInputError) as rejected:
+        load_contract(manifest).resolve(inline=[f"{typed}=true"])
+    assert rejected.value.private_message == (
+        f"Inline inputs contain an unknown input '{typed}'. Run `siteops inputs MANIFEST` to list the declared inputs."
+    )
+
+
+def test_equally_close_inputs_are_all_offered(tmp_path):
+    manifest, _ = _manifest_and_contract(tmp_path, fields=[
+        _field("tierCold", "parameters.tierCold", default="a"), _field("tierBold", "parameters.tierBold", default="b"),
+    ])
+    with pytest.raises(GuidedInputError) as rejected:
+        load_contract(manifest).resolve(inline=["tierHold=x"])
+    assert rejected.value.private_message == (
+        "Inline inputs contain an unknown input 'tierHold'. Did you mean one of: 'tierCold', 'tierBold'?"
+    )
+
+
 @pytest.mark.parametrize(
     ("contents", "error"),
     [

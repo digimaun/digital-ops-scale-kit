@@ -6,11 +6,10 @@
 from __future__ import annotations
 
 import copy
-import difflib
 import json
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import date
@@ -20,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from siteops import yamlio
+from siteops import name_matching, yamlio
 from siteops.artifacts import open_regular_file
 from siteops.cache_layout import write_new
 from siteops.diagnostics import ContentError, diagnostic_from_error
@@ -79,42 +78,29 @@ class GuidedInputError(ContentError):
 def _unknown_input(
     name: str, declared: list[str], source: str, replacements: Mapping[str, str | None] | None = None,
 ) -> GuidedInputError:
+    """Refuse an unknown input name, suggesting a declared one only for a misspelling of it.
+
+    A renamed setting's old name suggests only the input for its replacement.
+    Otherwise a shortened or reworded name gets the list command, since the
+    words it leaves out can name a broader or more destructive input, and two
+    to four equally close names are all offered.
+    """
     error = GuidedInputError(
         f"{source} contain an unknown input name.", code="content.unknown-field", subject="inputs",
     )
-    # A renamed setting's old name suggests only the input for its replacement, since a merely
-    # similar name can mean a broader setting.
     if replacements is not None and name in replacements:
-        nearest = [replacements[name]] if replacements[name] else []
+        found: Sequence[str] = [replacements[name]] if replacements[name] else []
     else:
-        nearest = _nearest_input(name, declared)
-    hint = (
-        f"Did you mean '{nearest[0]}'?" if nearest
-        else "Run `siteops inputs MANIFEST` to list the declared inputs."
-    )
+        found = name_matching.choices(name_matching.matches(name, declared))
+    if len(found) == 1:
+        hint = f"Did you mean '{found[0]}'?"
+    elif found:
+        listed = ", ".join(f"'{item}'" for item in found)
+        hint = f"Did you mean one of: {listed}?"
+    else:
+        hint = "Run `siteops inputs MANIFEST` to list the declared inputs."
     error.private_message = f"{source} contain an unknown input '{name}'. {hint}"
     return error
-
-
-def _name_words(name: str) -> set[str]:
-    """The lowercase words of a camelCase name, such as skip, vault, role and assignments."""
-    return {word.lower() for word in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)}
-
-
-def _nearest_input(name: str, declared: list[str]) -> list[str]:
-    """Suggest the declared input that keeps every word of an unknown name that some input uses.
-
-    A short guess at a narrow input, such as skipVaultRoleAssignments, is closest by spelling to
-    a broader one, such as skipAllRoleAssignments. So the one input whose name holds all of the
-    typed words is suggested first, and a spelling match that drops a typed word is not suggested.
-    A misspelled word belongs to no input, so a typo still gets its nearest spelling.
-    """
-    vocabulary = set().union(*(_name_words(item) for item in declared)) if declared else set()
-    typed = _name_words(name) & vocabulary
-    holding = [item for item in declared if typed <= _name_words(item)]
-    if typed and len(holding) == 1:
-        return holding
-    return [item for item in difflib.get_close_matches(name, declared, n=1) if typed <= _name_words(item)]
 
 
 def _join_words(items: list[str]) -> str:
@@ -889,6 +875,11 @@ class InputContract:
         replacement.
         """
         fields = {field.name: field for field in self.fields}
+        # A name that Site Ops derives from a resource cannot be supplied, so it is never suggested.
+        supplied = [
+            field.name for field in self.fields
+            if field.resource is None or field.resource.from_resource is None
+        ]
         replacements = self._replacements(renamed or {})
         inline_values: dict[str, Any] = {}
         for answer in inline or []:
@@ -896,7 +887,7 @@ class InputContract:
                 raise GuidedInputError("Inline inputs must use NAME=VALUE format.")
             name, value = answer.split("=", 1)
             if name not in fields:
-                raise _unknown_input(name, list(fields), "Inline inputs", replacements)
+                raise _unknown_input(name, supplied, "Inline inputs", replacements)
             field = fields[name]
             if field.type == "stringMap":
                 if "=" not in value:
@@ -951,7 +942,7 @@ class InputContract:
             file_values = _mapping(document["values"], "Input values")
             for name, value in file_values.items():
                 if name not in fields:
-                    raise _unknown_input(name, list(fields), "Input values", replacements)
+                    raise _unknown_input(name, supplied, "Input values", replacements)
                 field = fields[name]
                 if field.resource is not None and field.resource.from_resource is not None:
                     raise GuidedInputError(
@@ -1334,9 +1325,13 @@ class InputContract:
 
     def resolve(
         self, values_file: Path | None = None, inline: list[str] | None = None,
+        renamed: Mapping[str, str] | None = None,
     ) -> Site:
-        """Build a Site from local file and inline answers."""
-        return self.build_site(self.bind(values_file=values_file, inline=inline))
+        """Build a Site from local file and inline answers.
+
+        `renamed` maps each Site path that the content renamed to its replacement, as for `bind`.
+        """
+        return self.build_site(self.bind(values_file=values_file, inline=inline, renamed=renamed))
 
 
 def _assign(data: dict[str, Any], path: tuple[str, ...], value: Any) -> None:

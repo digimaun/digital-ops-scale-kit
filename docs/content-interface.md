@@ -93,8 +93,9 @@ stays.
 
 Once templates compile, `siteops plan` and `deploy` warn with
 [`warning.site-path-near-miss`](diagnostics.md#warningsite-path-near-miss)
-when a Site key is close to a listed or renamed setting in the same mapping,
-such as `skipAllWidgetGrant`. A top level parameter warns only when no
+when a Site key misspells a listed or renamed setting in the same mapping,
+such as `skipAllWidgetGrant`. A key that leaves out or rewords a word of the
+setting does not warn, since it can mean another setting. A top level parameter warns only when no
 template in the Site's plan accepts it, and only when a deployment step runs
 for the Site. A key close to a renamed setting suggests the new name.
 

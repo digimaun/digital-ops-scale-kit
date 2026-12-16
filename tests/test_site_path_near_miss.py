@@ -54,7 +54,7 @@ def _near_misses(root, caplog, intent=PlanIntent.EXECUTABLE):
 @pytest.mark.usefixtures("deterministic_local_tools")
 @pytest.mark.parametrize("key,suggestion", [
     ("skipAllWidgetGrant", "parameters.skipAllWidgetGrants"),
-    ("skipAlWidgetGrant", "parameters.skipAllWidgetGrants"),
+    ("skipAllWidgtGrant", "parameters.skipAllWidgetGrants"),
     ("SKIPALLWIDGETGRANTS", "parameters.skipAllWidgetGrants"),
     ("skipVaultWidgetGrants", "parameters.skipVaultWidgetGrant"),
     ("skipvaultwidgetgrants", "parameters.skipVaultWidgetGrant"),
@@ -70,6 +70,11 @@ def test_a_close_key_warns_with_the_declared_name(root, caplog, key, suggestion)
 @pytest.mark.usefixtures("deterministic_local_tools")
 @pytest.mark.parametrize("parameters,properties", [
     pytest.param({"skipAlWidgtGrant": True}, {}, id="distance three"),
+    pytest.param({"skipAlWidgetGrant": True}, {}, id="a letter left out of a 3 letter word"),
+    pytest.param({"skipAioWidgetGrants": True}, {}, id="another acronym, two edits"),
+    pytest.param({"skipAclWidgetGrants": True}, {}, id="another acronym, one edit"),
+    pytest.param({"skipArcWidgetGrants": True, "skipAksWidgetGrants": True}, {}, id="more acronyms"),
+    pytest.param({"skipGrants": True}, {}, id="a shortened name"),
     pytest.param({}, {"skipAllWidgetGrant": True}, id="another container"),
     pytest.param({"skipAllWidgetGrants": True, "skipVaultWidgetGrant": False}, {}, id="listed names"),
     pytest.param({"skipWidgetGrant": True}, {}, id="renamed name"),
@@ -179,6 +184,28 @@ def _declare(root, listed):
 def _manifest(root, **fields):
     path = root / "manifests" / "widget.yaml"
     _write(path, {**yaml.safe_load(path.read_text(encoding="utf-8")), **fields})
+
+
+def _rename(root, path, replacement):
+    interface = root / "contracts" / "content-interface.yaml"
+    document = yaml.safe_load(interface.read_text(encoding="utf-8"))
+    document.setdefault("deprecatedSitePaths", []).append({"path": path, "replacement": replacement})
+    _write(interface, document)
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_equally_close_settings_are_all_named_and_each_path_once(root, caplog):
+    """A key as close to two settings names both rather than picking one by spelling, and an old name and its
+    replacement name one path."""
+    _declare(root, {"labels.tierCold": "basic", "labels.tierBold": "basic", "labels.zoneEast": "a"})
+    _rename(root, "labels.zoneWest", "labels.zoneEast")
+    _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "tierHold": "x", "zoneWast": "y"}))
+    assert _near_misses(root, caplog) == [
+        "Site 'plant-a' sets labels.tierHold, which the selected content does not declare. "
+        "Did you mean one of: labels.tierCold, labels.tierBold?",
+        "Site 'plant-a' sets labels.zoneWast, which the selected content does not declare. "
+        "Did you mean labels.zoneEast?",
+    ]
 
 
 CLOSE = {"parameters": {"skipAllWidgetGrant": True}, "properties": {"widget": {"Mode": "pro"}},

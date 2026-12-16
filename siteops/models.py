@@ -23,7 +23,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, TypeVar
 
-from siteops import yamlio
+from siteops import name_matching, yamlio
 from siteops.diagnostics import ContentError, diagnostic_from_error, warn
 from siteops.sanitize import is_redaction_enabled
 from siteops.workspace_compatibility import (
@@ -497,10 +497,8 @@ def _require_envelope_mapping(
 
 
 def _suggest_known_key(unknown: str, known: set[str]) -> str | None:
-    """Return a 'did you mean X?' suggestion for a typo if there is a close match."""
-    import difflib
-    matches = difflib.get_close_matches(unknown, sorted(known), n=1, cutoff=0.7)
-    return matches[0] if matches else None
+    """Return the one known key that a typo misspells, or None, as `siteops.name_matching` defines."""
+    return name_matching.suggestion(unknown, sorted(known))
 
 
 def _validate_known_keys(

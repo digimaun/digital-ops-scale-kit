@@ -199,6 +199,17 @@ def test_a_singular_skip_name_suggests_the_plural_one(workspace):
     )
 
 
+@pytest.mark.parametrize("key", [
+    "skipAioRoleAssignments", "skipAoiRoleAssignments", "skipAdrRoleAssignments", "skipArcRoleAssignments",
+    "skipAksRoleAssignments", "skipAclRoleAssignments", "skipValutRoleAssignments", "skipVaultRoleAssignments",
+])
+def test_a_key_for_another_grant_is_never_offered_the_global_skip(workspace, key):
+    """Each of these names a grant of its own, so offering skipAllRoleAssignments would skip every grant."""
+    interface = read_content_interface(local_interface_path(workspace))
+    site = dataclasses.replace(Orchestrator(workspace).load_site("munich-dev"), parameters={"clusterName": "arc", key: True})
+    assert site_near_misses(site, interface, frozenset({"clusterName"})) == ()
+
+
 def _manifests(workspace: Path) -> dict[str, Manifest]:
     """Each workspace Manifest, by its path from the workspace."""
     found = {}

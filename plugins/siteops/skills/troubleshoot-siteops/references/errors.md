@@ -197,7 +197,8 @@ Fix, by code:
 ### "contain an unknown input"
 
 Cause: An `--input` name is not declared by the manifest. Site Ops suggests
-the closest name.
+a declared name only for a misspelling of it, and names two to four when
+they are equally close. A shortened or reworded name gets no suggestion.
 
 Fix: Use the suggested name, or list the inputs with
 `siteops inputs aio-install --source "<source>@<release>"`, using the

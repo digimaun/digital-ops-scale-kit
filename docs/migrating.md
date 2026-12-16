@@ -530,6 +530,20 @@ These need action only in uncommon cases.
   is shown once, with the number of Sites. With `--output json` or output
   redaction on, the warnings stay on stderr, and the JSON result counts each
   Site.
+- `Did you mean one of:`, or a suggestion that is gone: so that a suggestion
+  never names another setting, input, Manifest, feature version, field or
+  identity than the one you meant, Site Ops now suggests a name only for a
+  misspelling of it. That is a different case, a trailing `s`, or typing
+  errors that keep every word, never a change to a number or a version. A
+  name that leaves out, adds or rewords a word, such as
+  `skipVaultRoleAssignments` or `aio-uninstall`, gets no suggestion, and two
+  to four equally close names are all named. This covers typed inputs,
+  [`warning.site-path-near-miss`](diagnostics.md#warningsite-path-near-miss),
+  Manifest names, `requiredFeatures`, Manifest and Site fields, and
+  composition identities. A typed input that Site Ops reads from a resource,
+  such as `cluster` for `secretsync`, is no longer suggested, since it
+  cannot be supplied. Use the full name: `siteops inputs MANIFEST` lists the
+  inputs and what each one does, and `siteops browse` lists the Manifests.
 
 ## To v1.0.0b7
 
@@ -1189,7 +1203,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `contains itself`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.` or `Warning (<N> Sites):` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `contains itself`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

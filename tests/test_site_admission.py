@@ -1530,6 +1530,8 @@ def test_answers_that_read_a_resource_gain_the_feature_through_the_orchestrator(
     ("example.widget-contrl/v1", " Did you mean example.widget-control/v1?"),
     ("example.widgets-controls/v1", " Did you mean example.widget-control/v1?"),
     ("example.gadget-control/v2", ""),
+    # Another version is another feature, and suggesting v1 would invite a downgrade.
+    ("example.widget-control/v2", ""),
 ])
 def test_a_misspelled_content_feature_suggests_the_provided_one(root, feature, suggestion):
     _write(root / "sites" / "plant-a.yaml", _site(requiredFeatures=[feature]))

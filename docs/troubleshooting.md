@@ -34,8 +34,9 @@ Error: Manifest not found. Did you mean 'aio-install' (manifests/aio-install/man
 ```
 
 **Cause**: No manifest in the selected workspace or release has that name or
-path. When a manifest name is close, Site Ops suggests it. Redacted output
-omits the suggestion.
+path. When the name misspells one manifest's name, Site Ops suggests it. A
+name with another word, such as `aio-uninstall`, gets no suggestion.
+Redacted output omits the suggestion.
 
 **Solution**: Use the suggested name, list the manifests with
 `siteops browse`, or pass an explicit path such as
@@ -414,10 +415,15 @@ Error: Inline inputs contain an unknown input 'clster'. Did you mean 'cluster'?
 
 **Cause**: An `--input NAME=VALUE` name, or a name under `values:` in an
 `--input-file` (reported as `Input values contain ...`), is not declared by
-the manifest. Redacted output omits the name and the suggestion.
+the manifest. Site Ops suggests a declared name only when the typed name
+misspells it and keeps each of its words, and names two to four when they
+are equally close. A shortened or reworded name, such as
+`skipVaultRoleAssignments`, gets no suggestion, since the words it leaves
+out can name a broader input. Redacted output omits the name and the
+suggestion.
 
 **Solution**: Use the suggested name, or run `siteops inputs MANIFEST` to list
-the declared inputs.
+the declared inputs and what each one does.
 
 ### "Missing required input" or "so Site Ops can read the cluster's"
 

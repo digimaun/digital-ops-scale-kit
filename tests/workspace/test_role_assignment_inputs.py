@@ -47,6 +47,9 @@ def test_the_vault_skip_is_asked_only_with_secret_sync(workspace):
         contract.resolve(inline=[*MANUAL, "skipSecretSyncKeyVaultRoleAssignments=true"])
 
 
+LIST = "Run `siteops inputs MANIFEST` to list the declared inputs."
+
+
 def test_the_earlier_vault_skip_name_suggests_only_the_vault_input(workspace):
     contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
     renamed = {item.path: item.replacement for item in Orchestrator(workspace).content_interface().renamed}
@@ -57,30 +60,75 @@ def test_the_earlier_vault_skip_name_suggests_only_the_vault_input(workspace):
         with pytest.raises(GuidedInputError) as raised:
             contract.bind(inline=[*MANUAL, answer], renamed=renamed)
         assert raised.value.private_message.endswith(hint)
-    # A similar name alone would suggest the global skip, which skips every grant, not only the vault's.
+        # resolve() reads the published renames as bind() does.
+        with pytest.raises(GuidedInputError) as raised:
+            contract.resolve(inline=[*MANUAL, answer], renamed=renamed)
+        assert raised.value.private_message.endswith(hint)
+    # Without the rename, the old name leaves out a word of every skip, so it is offered none of them, and
+    # never the global skip, which skips every grant, not only the vault's.
     with pytest.raises(GuidedInputError) as raised:
         contract.bind(inline=[*MANUAL, "skipRoleAssignments=true"])
-    assert raised.value.private_message.endswith("Did you mean 'skipAllRoleAssignments'?")
+    assert raised.value.private_message.endswith(LIST)
     with pytest.raises(GuidedInputError) as raised:
         contract.bind(inline=["skipRoleAssignments=true"], renamed={"parameters.skipRoleAssignments": "parameters.other"})
-    assert raised.value.private_message.endswith("Run `siteops inputs MANIFEST` to list the declared inputs.")
+    assert raised.value.private_message.endswith(LIST)
 
 
 @pytest.mark.parametrize("guess,hint", [
-    ("skipVaultRoleAssignments", "Did you mean 'skipSecretSyncKeyVaultRoleAssignments'?"),
-    ("skipStorageRoleAssignments", "Did you mean 'skipSchemaRegistryStorageRoleAssignments'?"),
-    ("skipAioRoleAssignments", "Did you mean 'skipAioSchemaRegistryRoleAssignments'?"),
-    ("skipAioStorageRoleAssignments", "Run `siteops inputs MANIFEST` to list the declared inputs."),
+    # Sol's probes: a misspelled distinguishing word.
+    ("skipValutRoleAssignments", LIST),
+    ("skipStoragRoleAssignments", LIST),
+    ("skipAoiRoleAssignments", LIST),
+    # Shortened, reworded or extended guesses, which can mean a broader input.
+    ("skipVaultRoleAssignments", LIST),
+    ("skipStorageRoleAssignments", LIST),
+    ("skipAioRoleAssignments", LIST),
+    ("skipRegistryRoleAssignments", LIST),
+    ("skipEventHubsRoleAssignments", LIST),
+    ("skipAioStorageRoleAssignments", LIST),
+    ("skipAioKeyVaultRoleAssignments", LIST),
+    ("skipAdrRoleAssignments", LIST),
+    ("skipArcRoleAssignments", LIST),
+    ("skipaioroleassignments", LIST),
+    ("skipAllxxRoleAssignments", LIST),
+    ("skipAclRoleAssignments", LIST),
+    ("skipAlRoleAssignments", LIST),
+    ("extensionSettings", LIST),
+    ("fooExtensionSettings", LIST),
+    ("fooLocation", LIST),
+    ("zzz", LIST),
+    ("", LIST),
+    ("a" * 300, LIST),
+    # Misspellings that keep every word.
     ("skipAllRoleAsignments", "Did you mean 'skipAllRoleAssignments'?"),
+    ("skipallroleassignments", "Did you mean 'skipAllRoleAssignments'?"),
+    ("skipallroleasignments", "Did you mean 'skipAllRoleAssignments'?"),
+    ("skipLalRoleAssignments", "Did you mean 'skipAllRoleAssignments'?"),
+    ("skipSecretSyncKeyVaultRoleAsignments", "Did you mean 'skipSecretSyncKeyVaultRoleAssignments'?"),
+    ("locaton", "Did you mean 'location'?"),
+    ("clster", "Did you mean 'cluster'?"),
+    ("enableSecertSync", "Did you mean 'enableSecretSync'?"),
 ])
 def test_a_guess_at_one_grant_never_suggests_a_broader_skip(workspace, guess, hint):
-    """By spelling alone, a short guess at one grant's skip is closest to skipAllRoleAssignments, which skips every
-    grant. The suggestion keeps every typed word that an input uses, and a guess that no one input holds gets the
-    list instead. A misspelled word belongs to no input, so a typo still gets its nearest input."""
+    """A suggestion names only an input that the typed name misspells, keeping every word. A guess that leaves
+    out, adds or rewords a word gets the list, since those words can name a broader input, such as
+    skipAllRoleAssignments, which skips every grant, and the list shows what each input does."""
     contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
     with pytest.raises(GuidedInputError) as raised:
         contract.bind(inline=[*MANUAL, f"{guess}=true"])
     assert raised.value.private_message == f"Inline inputs contain an unknown input '{guess}'. {hint}"
+
+
+@pytest.mark.parametrize("guess", ["customLocaton", "clster"])
+def test_an_input_that_site_ops_derives_is_never_suggested(workspace, guess):
+    """Secret Sync derives customLocation and cluster from the instance, so neither can be supplied."""
+    contract = load_contract(workspace / "manifests" / "secretsync" / "manifest.yaml")
+    with pytest.raises(GuidedInputError) as raised:
+        contract.bind(inline=[f"{guess}=x"])
+    assert raised.value.private_message == f"Inline inputs contain an unknown input '{guess}'. {LIST}"
+    derived = guess.replace("Locaton", "Location").replace("clster", "cluster")
+    with pytest.raises(GuidedInputError, match=f"Input '{derived}' is derived from 'instance' and cannot be supplied."):
+        contract.bind(inline=[f"{derived}=x"])
 
 
 def test_typed_answers_with_the_earlier_vault_skip_name_point_to_the_vault_input(workspace, monkeypatch, capsys):

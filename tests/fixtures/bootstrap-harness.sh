@@ -546,7 +546,7 @@ assert all(item["python"] == ["PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"] 
 PY
   [[ ! -e "$root/inject-ran" ]] || die "Inherited Python paths reached the installed command."
   grep -qxF "Site Ops installation: Retained files: install-downloads, engine-references, bundles and tools in $data, reused by the next run." "$logs/install.out" &&
-    grep -qxF "Site Ops installation: To remove Site Ops, run: '$data/tools/uv/0.13.14/uv' tool uninstall siteops" \
+    grep -qxF "Site Ops installation: To remove Site Ops, run: UV_TOOL_DIR='$tools' UV_TOOL_BIN_DIR='$bin' '$data/tools/uv/0.13.14/uv' tool uninstall siteops" \
       "$logs/install.out" || die "The installation did not name its retained files and removal command."
 
   # A tampered .pyc beside a verified source, with that source's size and time, never runs.
@@ -1122,7 +1122,7 @@ PY
   planted "$pydir/cpython-$previous_version-linux-x86_64-gnu/bin/python${previous_version%.*}" "$root/fallback-ran"
   # A mirror that refuses connections stops installation with the download remedies.
   extra=(UV_PYTHON_INSTALL_MIRROR=https://127.0.0.1:9)
-  refuses unreachable-runtime "Site Ops installation failed: CPython $python_version could not be downloaded. Its runtime source, mirror or proxy could not be reached or refused the request. Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime yourself, then retry. To prepare it, run: '$data/tools/uv/0.13.14/uv' python install $python_version --no-bin --no-registry --no-config --system-certs" \
+  refuses unreachable-runtime "Site Ops installation failed: CPython $python_version could not be downloaded. Its runtime source, mirror or proxy could not be reached or refused the request. Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime yourself, then retry. To prepare it, run: UV_PYTHON_INSTALL_DIR='$pydir' '$data/tools/uv/0.13.14/uv' python install $python_version --no-bin --no-registry --no-config --system-certs" \
     "${first[@]}"
   extra=()
   [[ ! -s "$logs/mirror" ]] || die "The unreachable mirror case reached the local mirror."

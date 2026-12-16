@@ -331,6 +331,7 @@ stage() { printf 'STAGE: %s\n' "$1"; }
         + run_uv
         + r"""
 tools="$TEST_ROOT/tools"
+bin="$TEST_ROOT/bin"
 pydir="$TEST_ROOT/python"
 staging="$TEST_ROOT/staging"
 mkdir -p "$pydir"
@@ -423,7 +424,8 @@ def test_linux_other_runtime_provisioning_failures_keep_the_runtime_remedies(tmp
     assert result.stdout.splitlines()[-1] == (
         f"FAIL: CPython {MANAGED_PYTHON} could not be provisioned through uv. Allow uv's runtime source, "
         "set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime yourself, then retry. To prepare "
-        f"it, run: '{tmp_path}/uv' python install {MANAGED_PYTHON} --no-bin --no-registry --no-config --system-certs"
+        f"it, run: UV_PYTHON_INSTALL_DIR='{tmp_path}/python' '{tmp_path}/uv' python install {MANAGED_PYTHON} "
+        "--no-bin --no-registry --no-config --system-certs"
     )
     assert "private-source-detail" not in result.stdout + result.stderr
     assert "SELECTED" not in result.stdout
@@ -658,20 +660,22 @@ def test_linux_move_is_upward_to_the_table_patch_only(tmp_path, bound, moved):
     assert {path.name for path in tmp_path.glob("ran-*")} == {f"ran-{moved}"}
 
 
+def _removal(root: Path) -> str:
+    """The removal command that a run prints, naming the tool and command directories that it resolved."""
+    return f"UV_TOOL_DIR='{root}/tools' UV_TOOL_BIN_DIR='{root}/bin' '{root}/uv' tool uninstall siteops"
+
+
 @linux_only
 @pytest.mark.parametrize(("status", "replace", "expected"), [
     pytest.param(2, False, "FAIL: Another Site Ops selection is installed. Use --replace after review.", id="other"),
     pytest.param(2, True, None, id="other-replace"),
     pytest.param(4, True, "FAIL: The Site Ops tool in {root}/tools/siteops has Python startup files that its uv "
-                 "release does not write. Review it, then run '{root}/uv' tool uninstall siteops and run this command "
-                 "again.", id="startup-replace"),
+                 "release does not write. Review it, then run UV_TOOL_DIR='{root}/tools' UV_TOOL_BIN_DIR='{root}/bin' '{root}/uv' tool uninstall siteops and run this command again.", id="startup-replace"),
     pytest.param(5, True, "FAIL: The Site Ops tool in {root}/tools/siteops is incomplete. Close every running "
-                 "siteops command, run '{root}/uv' tool uninstall siteops, then run this command again.",
-                 id="incomplete-replace"),
+                 "siteops command, run UV_TOOL_DIR='{root}/tools' UV_TOOL_BIN_DIR='{root}/bin' '{root}/uv' tool uninstall siteops, then run this command again.", id="incomplete-replace"),
     # Only a tool that a qualified uv built can be checked, so --replace does not rebuild another.
     pytest.param(7, True, "FAIL: The Site Ops tool in {root}/tools/siteops was built by a uv release that this "
-                 "installer does not recognize. Run '{root}/uv' tool uninstall siteops, then run this command again.",
-                 id="unrecognized-replace"),
+                 "installer does not recognize. Run UV_TOOL_DIR='{root}/tools' UV_TOOL_BIN_DIR='{root}/bin' '{root}/uv' tool uninstall siteops, then run this command again.", id="unrecognized-replace"),
     # An older helper refuses the selection operation, so it never reaches uv.
     pytest.param(1, True, "FAIL: The bundle or installed payload failed validation.", id="older-helper-replace"),
     # The helper's own refusal shows on one line, without its control characters.
@@ -704,7 +708,7 @@ def test_linux_move_refuses_a_tool_without_its_command_before_any_download(tmp_p
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[-1] == (
         f"FAIL: The Site Ops tool in {tmp_path}/tools/siteops is incomplete. Close every running siteops command, "
-        f"run '{tmp_path}/uv' tool uninstall siteops, then run this command again."
+        f"run {_removal(tmp_path)}, then run this command again."
     )
     assert not (tmp_path / "selection.args").exists() and not (tmp_path / "uv.log").exists()
 
@@ -872,7 +876,8 @@ path_steps
         assert messages == ["The command directory contains :, which separates PATH entries.", full_path]
         assert path_advice(messages) == [REFUSAL]
         return
-    prefix = f"UV_TOOL_BIN_DIR={quoted} " if case == "explicit" else ""
+    # uv saves the directory that UV_TOOL_BIN_DIR names, so the command saves this one in any shell.
+    prefix = f"UV_TOOL_BIN_DIR={quoted} "
     assert result.stdout.splitlines() == [
         f'STAGE: To use siteops in this shell, run: export PATH={quoted}:"$PATH"',
         f"STAGE: For new shells, add the directory to your PATH, for example with: {prefix}'{tmp_path}/uv' "
@@ -889,9 +894,8 @@ path_steps
 
 
 @linux_only
-def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path, monkeypatch):
-    # The remedy runs the admitted uv with the runtime directory that this run honored.
-    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", str(tmp_path / "python dir"))
+def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path):
+    # The remedy runs the admitted uv with the runtime directory that this run resolved, also when no setting chose it.
     result = _select_move(tmp_path, PREVIOUS_PYTHON, install="fail")
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.splitlines() == [
@@ -900,7 +904,7 @@ def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path, mo
         f"STAGE: CPython {MOVED_PYTHON} could not be downloaded. Its runtime source, mirror or proxy could not be "
         "reached or refused the request. Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, "
         "or prepare the runtime yourself, then retry. To prepare it, run: "
-        f"UV_PYTHON_INSTALL_DIR='{tmp_path}/python dir' '{tmp_path}/uv' python install {MOVED_PYTHON} "
+        f"UV_PYTHON_INSTALL_DIR='{tmp_path}/python' '{tmp_path}/uv' python install {MOVED_PYTHON} "
         "--no-bin --no-registry --no-config --system-certs",
         "EARLIER -",
         f"PYTHON {tmp_path}/selection",
@@ -915,7 +919,7 @@ def test_linux_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path, mo
                               text=True, timeout=30)
     assert replayed.returncode == 0, replayed.stdout + replayed.stderr
     assert (tmp_path / "uv.record").read_text(encoding="utf-8").splitlines() == [
-        f"ARGS=python install {MOVED_PYTHON} --no-bin --no-registry --no-config --system-certs", f"DIR={tmp_path}/python dir",
+        f"ARGS=python install {MOVED_PYTHON} --no-bin --no-registry --no-config --system-certs", f"DIR={tmp_path}/python",
     ]
     assert "private-source-detail" not in result.stdout + result.stderr
     assert not list(tmp_path.glob("ran-*"))
@@ -1280,7 +1284,7 @@ def test_linux_bound_interpreter_must_be_the_runtime_the_tool_records(tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[-1] == (
         f"FAIL: The Site Ops tool in {tmp_path}/tools/siteops uses an unsafe runtime. Review it, then run "
-        f"'{tmp_path}/uv' tool uninstall siteops and run this command again."
+        f"{_removal(tmp_path)} and run this command again."
     )
     assert not list(tmp_path.glob("ran-*")) and not (tmp_path / "uv.log").exists()
 
@@ -1312,7 +1316,7 @@ def test_linux_tool_refusal_names_the_tool_and_its_removal(tmp_path, change, exp
     result = _select_runtime(tmp_path, 'run_uv() { printf "%s\\n" "$*" >> "$TEST_ROOT/uv.log"; }\n')
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[-1].startswith(
-        f"FAIL: The Site Ops tool in {tool} {expected}'{tmp_path}/uv' tool uninstall siteops",
+        f"FAIL: The Site Ops tool in {tool} {expected}{_removal(tmp_path)}",
     )
     assert not list(tmp_path.glob("ran-*")) and not (tmp_path / "uv.log").exists()
 
@@ -1381,15 +1385,16 @@ def test_linux_tool_tree_is_admitted_to_its_last_file(tmp_path, planted, expecte
 
 @linux_only
 def test_linux_removal_command_runs_as_printed(tmp_path):
-    # Each value stays one single-quoted word, including a quote of its own.
+    # Each value stays one single-quoted word, including a quote of its own. The run had no uv storage settings, so
+    # uv chose both directories, from settings such as XDG_DATA_HOME, and the command still names them.
     uv = tmp_path / "o'uv" / "uv"
     uv.parent.mkdir()
     uv.write_text('#!/usr/bin/env bash\nprintf "%s|%s|%s\\n" "$UV_TOOL_DIR" "$UV_TOOL_BIN_DIR" "$*"\n', encoding="utf-8")
     uv.chmod(0o755)
     tools, commands = tmp_path / "it's tools", tmp_path / "bin dir"
     result = _admission(
-        tmp_path, 'uv="$TEST_UV"\nprintf \'%s\\n\' "$(removal_command)"\n',
-        TEST_UV=str(uv), UV_TOOL_DIR=str(tools), UV_TOOL_BIN_DIR=str(commands),
+        tmp_path, 'uv="$TEST_UV"\ntools="$TEST_TOOLS"\nbin="$TEST_BIN"\nprintf \'%s\\n\' "$(removal_command)"\n',
+        TEST_UV=str(uv), TEST_TOOLS=str(tools), TEST_BIN=str(commands),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     printed = result.stdout.strip()

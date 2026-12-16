@@ -36,25 +36,26 @@ PREVIOUS_KEY = f"cpython-{PREVIOUS_PYTHON}-windows-x86_64-none"
 MOVED_KEY = f"cpython-{MOVED_PYTHON}-windows-x86_64-none"
 END_OF_LIFE_KEY = f"cpython-{END_OF_LIFE_PYTHON}-windows-x86_64-none"
 # The incomplete tool message names the tool, then the command that removes it.
-_INCOMPLETE_TOOL = " is incomplete. Close every running siteops command, run & '"
+_INCOMPLETE_TOOL = " is incomplete. Close every running siteops command, run "
 
 
-def _removal_command(uv, **storage):
-    command = f"& '{uv}' tool uninstall siteops"
-    if not storage:
-        return command
-    # The uv storage settings apply to the command alone, and the terminal keeps its own values.
-    settings = "; ".join(f"$env:{name} = '{value}'" for name, value in storage.items())
-    return (
-        f"& {{ $saved = $env:UV_TOOL_DIR, $env:UV_TOOL_BIN_DIR; {settings}; try {{ {command} }} "
-        "finally { $env:UV_TOOL_DIR, $env:UV_TOOL_BIN_DIR = $saved } }"
-    )
+def _uv_command(uv, arguments, **settings):
+    """A printed uv command, with each setting set to the directory that the run resolved, for the command alone."""
+    def quoted(value):
+        return "'" + str(value).replace("'", "''") + "'"
+    names = ", ".join(f"$env:{name}" for name in settings)
+    assigned = "; ".join(f"$env:{name} = {quoted(value)}" for name, value in settings.items())
+    return f"& {{ $saved = {names}; {assigned}; try {{ & {quoted(uv)} {arguments} }} finally {{ {names} = $saved }} }}"
 
 
-def _incomplete_tool(tool, uv, **storage):
+def _removal_command(uv, tools, commands):
+    return _uv_command(uv, "tool uninstall siteops", UV_TOOL_DIR=tools, UV_TOOL_BIN_DIR=commands)
+
+
+def _incomplete_tool(tool, uv, commands):
     return (
         f"The Site Ops tool in {tool} is incomplete. Close every running siteops command, run "
-        f"{_removal_command(uv, **storage)}, then run this command again."
+        f"{_removal_command(uv, Path(tool).parent, commands)}, then run this command again."
     )
 
 
@@ -326,6 +327,7 @@ function Write-PathSteps { }
 function Find-EarlierSiteOps { $null }
 $expectedCommand = $env:TEST_SITEOPS
 $commandDirectory = Split-Path -Parent $env:TEST_SITEOPS
+$toolDirectory = 'C:\uv\tools'
 $version = '1.2.3'
 $NoModifyPath = $true
 $uv = 'C:\uv\uv.exe'
@@ -402,7 +404,8 @@ Write-Host "PATH_KEPT=$([string]::Equals($env:PATH, $callerPath, [StringComparis
             f"Retained files: install-downloads, engine-references, bundles and tools in {tmp_path / 'data'}, "
             "reused by the next run."
         ) in result.stdout
-        assert "To remove Site Ops, run: & 'C:\\uv\\uv.exe' tool uninstall siteops" in result.stdout
+        removal = _removal_command("C:\\uv\\uv.exe", "C:\\uv\\tools", tmp_path)
+        assert f"To remove Site Ops, run: {removal}" in result.stdout
     # The caller's own session keeps every setting, including after a failure.
     assert [line for line in result.stdout.splitlines() if line.startswith("AFTER ")] == [
         f"AFTER {name}={value}" for name, value in caller.items()
@@ -910,9 +913,11 @@ def test_windows_install_admits_storage_and_runtime_before_execution():
         "$installed = Check-Payload",
     ]
     assert [flow.index(step) for step in steps] == sorted(flow.index(step) for step in steps)
-    # The command is spelled only in the remedy that a provisioning failure names, with the admitted uv.
+    # The command is spelled only in the remedy that a provisioning failure names, with the admitted uv and the
+    # runtime directory that the run resolved.
     assert source.count("python install $Version") == source.count(
-        '$prepare = Get-UvCommand $Uv "python install $Version --no-bin --no-registry --no-config --system-certs" @('
+        '$prepare = Get-UvCommand $Uv "python install $Version --no-bin --no-registry --no-config --system-certs" (\n'
+        "        [ordered]@{ UV_PYTHON_INSTALL_DIR = $pythonDirectory })"
     ) == 1
     assert "then retry. To prepare it, run: $prepare\"" in source
     assert "'--no-bin', '--no-registry'" in source
@@ -1423,10 +1428,10 @@ if ($python -cne $env:TEST_CONCRETE) { throw 'The minor alias was selected.' }
         (0, "HELPER_INSTALLED"),
         (2, "Use -Replace"),
         (3, "exposed command belongs"),
-        (4, " has Python startup files that its uv release does not write. Review it, then run & '"),
+        (4, " has Python startup files that its uv release does not write. Review it, then run "),
         (5, _INCOMPLETE_TOOL),
-        (7, " was built by a uv release that this installer does not recognize. Run & '"),
-        (8, " uses a runtime other than the selected one. Review it, then run & '"),
+        (7, " was built by a uv release that this installer does not recognize. Run "),
+        (8, " uses a runtime other than the selected one. Review it, then run "),
         (1, "FAIL: The installed runtime differs. Inspect the tool."),
         (9, "FAIL: The bundle or installed payload failed validation."),
         ("long", "FAIL: " + "x" * 1024 + "\n"),
@@ -1461,7 +1466,9 @@ def test_native_fresh_archive_helper_runs_with_isolated_python_and_maps_exit(
         + """
 $python = $env:TEST_PYTHON
 $download = $env:TEST_HOME
-$toolHome = Join-Path $env:TEST_HOME 'tools\\siteops'
+$toolDirectory = Join-Path $env:TEST_HOME 'tools'
+$commandDirectory = Join-Path $env:TEST_HOME 'bin'
+$toolHome = Join-Path $toolDirectory 'siteops'
 $uv = $env:TEST_UV
 $installerHelper = Get-InstallerHelper $env:TEST_ARCHIVE $env:TEST_HOME
 Require-PrivateExecutablePath $installerHelper $env:TEST_HOME
@@ -1488,7 +1495,10 @@ if ($installed.version -cne '1.0.0') { throw 'Wrong helper result.' }
     )
     assert (result.returncode == 0) is (exit_code == 0), result.stdout + result.stderr
     if exit_code == 5:
-        expected = _incomplete_tool(tmp_path / "tools" / "siteops", tmp_path / "uv.exe")
+        expected = _incomplete_tool(tmp_path / "tools" / "siteops", tmp_path / "uv.exe", tmp_path / "bin")
+    elif exit_code in (4, 7, 8):
+        # Each refusal names the command that removes this installation from the storage that the run resolved.
+        expected += _removal_command(tmp_path / "uv.exe", tmp_path / "tools", tmp_path / "bin")
     assert expected in result.stdout
     assert not (tmp_path / "__pycache__").exists() and not (tmp_path / "pycache").exists()
     assert json.loads(invocation.read_text(encoding="utf-8"))[0] == "replace"
@@ -2150,7 +2160,8 @@ def test_native_runtime_provisioning_failure_names_its_cause(tmp_path, shell, re
         + "\n"
         + _REPORTED_FAIL
         + "function Stage([string]$message) { }\n"
-        + "Select-ManagedPython $env:TEST_UV $env:TEST_PYTHON_DIR $null $null\n'PROVISIONED'\n",
+        + "$pythonDirectory = $env:TEST_PYTHON_DIR\n"
+        + "Select-ManagedPython $env:TEST_UV $pythonDirectory $null $null\n'PROVISIONED'\n",
         encoding="utf-8",
     )
     result = _run(
@@ -2165,14 +2176,14 @@ def test_native_runtime_provisioning_failure_names_its_cause(tmp_path, shell, re
     )
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    # The remedy runs the uv that this run admitted, not whichever uv PATH finds, as this run did.
-    expected = expected.replace("{command}", f"& '{uv}' python install {MANAGED_PYTHON} --no-bin --no-registry --no-config --system-certs")
+    # The remedy runs the uv that this run admitted, not whichever uv PATH finds, as this run did, and names the
+    # runtime directory that the run resolved, which a terminal without the run's settings would not choose.
+    arguments = f"python install {MANAGED_PYTHON} --no-bin --no-registry --no-config --system-certs"
+    expected = expected.replace("{command}", _uv_command(uv, arguments, UV_PYTHON_INSTALL_DIR=directory))
     shown = " ".join(result.stdout.split())
     assert f"FAIL: {expected}" in shown
     if "To prepare it, run: " in expected:
-        assert _replay_runtime_command(program, expected, uv, tmp_path) == [
-            f"ARGS=python install {MANAGED_PYTHON} --no-bin --no-registry --no-config --system-certs", "DIR=",
-        ]
+        assert _replay_runtime_command(program, expected, uv, tmp_path) == [f"ARGS={arguments}", f"DIR={directory}"]
     # uv's report selects the message and is never shown.
     for detail in ("private.example.invalid", "b" * 64, "cause:", "os error"):
         assert detail not in output
@@ -4059,6 +4070,7 @@ if ($env:TEST_COMPILER -ceq 'blocked') {
     Add-Type -TypeDefinition 'public static class SiteOpsFileIdentity { }'
 }
 $uv = 'C:\uv\uv.exe'
+$toolDirectory = 'C:\uv\tools'
 $commandDirectory = $env:TEST_DIRECTORY
 foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
     Write-Host "CASE $($case.name)"
@@ -4101,9 +4113,10 @@ foreach ($case in ($env:TEST_CASES | ConvertFrom-Json)) {
         "To use siteops in this terminal, run: ",
         "For new terminals, add the directory to your user PATH",
     )
+    removal = _removal_command("C:\\uv\\uv.exe", "C:\\uv\\tools", directory)
     outcome = [
         "Retained files: install-downloads, engine-references, bundles and tools in C:\\data, reused by the next run.",
-        "To remove Site Ops, run: & 'C:\\uv\\uv.exe' tool uninstall siteops",
+        f"To remove Site Ops, run: {removal}",
         "CONTINUED",
     ]
     for name, (_, _, _, expected) in cases.items():
@@ -4575,10 +4588,22 @@ if ($env:Path.Split(';')[0] -cne $env:TEST_DIRECTORY) { throw 'The session comma
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($env:TEST_SAVED, [ref]$null, [ref]$errors)
 if ($errors) { throw 'The saved PATH command does not parse.' }
-$command = $ast.EndBlock.Statements[0].PipelineElements[0]
-$words = @($command.CommandElements | ForEach-Object { $_.Value })
-if ($command.InvocationOperator -ne 'Ampersand' -or ($words -join '|') -cne ($env:TEST_UV + '|tool|update-shell')) {
+# It runs the admitted uv once, with the printed directory as UV_TOOL_BIN_DIR, which uv saves.
+$calls = @($ast.FindAll({
+    $args[0] -is [Management.Automation.Language.CommandAst] -and $args[0].InvocationOperator -eq 'Ampersand' -and
+        $args[0].CommandElements[0] -is [Management.Automation.Language.StringConstantExpressionAst]
+}, $true))
+$words = @($calls | ForEach-Object { $_.CommandElements | ForEach-Object { $_.Value } })
+if ($calls.Count -ne 1 -or ($words -join '|') -cne ($env:TEST_UV + '|tool|update-shell')) {
     throw 'The saved PATH command runs something else.'
+}
+$bin = @($ast.FindAll({
+    $args[0] -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $args[0].Left.Extent.Text -ceq '$env:UV_TOOL_BIN_DIR' -and
+        $args[0].Right.Expression -is [Management.Automation.Language.StringConstantExpressionAst]
+}, $true))
+if ($bin.Count -ne 1 -or $bin[0].Right.Expression.Value -cne $env:TEST_DIRECTORY) {
+    throw 'The saved PATH command saves another directory.'
 }
 'STEPS_RUN'
 """
@@ -4630,7 +4655,9 @@ $installerHelper = $env:TEST_HELPER
 $archive = $env:TEST_ARCHIVE
 $bundle = $env:TEST_BUNDLE
 $bundleStaging = $env:TEST_BUNDLE_STAGING
-$toolHome = Join-Path $env:TEST_TOOLS 'siteops'
+$toolDirectory = $env:TEST_TOOLS
+$commandDirectory = 'C:\\uv\\bin'
+$toolHome = Join-Path $toolDirectory 'siteops'
 $uv = 'C:\\uv\\uv.exe'
 $download = $env:TEST_DOWNLOAD
 $Repository = 'example/publisher'
@@ -4652,15 +4679,15 @@ Confirm-Selection $env:TEST_PYTHON $env:TEST_TOOLS -Replace:($env:TEST_REPLACE -
     pytest.param(2, False, "Another Site Ops selection is installed. Use -Replace after review.", id="other"),
     pytest.param(2, True, None, id="other-replace"),
     pytest.param(4, False, "The Site Ops tool in {tools}\\siteops has Python startup files that its uv release does "
-                 "not write. Review it, then run & 'C:\\uv\\uv.exe' tool uninstall siteops and run this command again.",
+                 "not write. Review it, then run {removal} and run this command again.",
                  id="startup"),
     pytest.param(4, True, "The Site Ops tool in {tools}\\siteops has Python startup files that its uv release does "
                  "not write.", id="startup-replace"),
     pytest.param(5, True, "The Site Ops tool in {tools}\\siteops is incomplete. Close every running siteops command, "
-                 "run & 'C:\\uv\\uv.exe' tool uninstall siteops, then run this command again.", id="incomplete-replace"),
+                 "run {removal}, then run this command again.", id="incomplete-replace"),
     # Only a tool that a qualified uv built can be checked, so -Replace does not rebuild another.
     pytest.param(7, True, "The Site Ops tool in {tools}\\siteops was built by a uv release that this installer does "
-                 "not recognize. Run & 'C:\\uv\\uv.exe' tool uninstall siteops, then run this command again.",
+                 "not recognize. Run {removal}, then run this command again.",
                  id="unrecognized-replace"),
     # An older helper refuses the selection operation, so it never reaches uv.
     pytest.param(1, True, "The bundle or installed payload failed validation.", id="older-helper-replace"),
@@ -4689,7 +4716,8 @@ def test_windows_selection_gate_reads_the_tool_before_any_download(tmp_path, she
     )
     assert "HELPER_STDOUT" not in result.stdout + result.stderr
     if expected:
-        expected = expected.format(tools=tmp_path / "tools")
+        removal = _removal_command("C:\\uv\\uv.exe", tmp_path / "tools", "C:\\uv\\bin")
+        expected = expected.format(tools=tmp_path / "tools", removal=removal)
     if expected is None:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "GATE_PASSED" in result.stdout
@@ -4737,7 +4765,7 @@ foreach ($version in $env:TEST_VERSIONS.Split(',')) {
     assert result.stdout.splitlines() == [f"{version} {outcome}" for version, outcome in cases.items()]
 
 
-_REMOVAL = "& 'C:\\uv\\uv.exe' tool uninstall siteops"
+_REMOVAL = "{removal}"
 _TOOL_REVIEW = "Review it, then run " + _REMOVAL + " and run this command again."
 
 
@@ -4787,6 +4815,8 @@ function Require-ManagedRuntime([string]$Directory, [string]$Version, [string]$P
     [IO.File]::WriteAllText($env:TEST_MARKER, 'admitted')
 }
 $uv = 'C:\\uv\\uv.exe'
+$toolDirectory = $env:TEST_TOOLS
+$commandDirectory = 'C:\\uv\\bin'
 $bound = Select-BoundRuntime $env:TEST_MANAGED $env:TEST_TOOLS
 if (-not $bound) { 'NO_TOOL' }
 """,
@@ -4803,7 +4833,8 @@ if (-not $bound) { 'NO_TOOL' }
         assert "NO_TOOL" in result.stdout
         return
     assert result.returncode != 0
-    assert expected.format(tool=tool) in result.stdout + result.stderr
+    removal = _removal_command("C:\\uv\\uv.exe", tools, "C:\\uv\\bin")
+    assert expected.format(tool=tool, removal=removal) in result.stdout + result.stderr
     assert "NO_TOOL" not in result.stdout
     assert not marker.exists()
 
@@ -4827,7 +4858,8 @@ $bound = [pscustomobject]@{
     Version = $env:TEST_BOUND; Minor = ($env:TEST_BOUND.Split('.')[0..1] -join '.'); Home = $env:TEST_BOUND_HOME
     Python = (Join-Path $env:TEST_BOUND_HOME 'python.exe')
 }
-$python = Select-ManagedPython $env:TEST_UV $env:TEST_PYTHON_DIR $bound $env:TEST_TARGET
+$pythonDirectory = $env:TEST_PYTHON_DIR
+$python = Select-ManagedPython $env:TEST_UV $pythonDirectory $bound $env:TEST_TARGET
 Write-Host "SELECTED $python"
 """,
         encoding="utf-8",
@@ -4878,15 +4910,15 @@ def test_windows_move_keeps_the_bound_runtime_when_provisioning_fails(tmp_path, 
         _move_wrapper(tmp_path), tmp_path, program=program, TEST_UV=uv, TEST_UV_CALLED=tmp_path / "called",
         TEST_REPORT=tmp_path / "report.txt", TEST_PYTHON_DIR=directory, TEST_BOUND=PREVIOUS_PYTHON,
         TEST_BOUND_HOME=bound_home, TEST_TARGET=MOVED_PYTHON,
-        UV_PYTHON_INSTALL_MIRROR="https://private.example.invalid/python", UV_PYTHON_INSTALL_DIR=directory,
+        UV_PYTHON_INSTALL_MIRROR="https://private.example.invalid/python",
     )
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    # The remedy runs the admitted uv with the runtime directory that this run honored, for that command alone.
-    expected = expected.replace("{command}", (
-        f"& {{ $saved = $env:UV_PYTHON_INSTALL_DIR; $env:UV_PYTHON_INSTALL_DIR = '{directory}'; "
-        f"try {{ & '{uv}' python install {MOVED_PYTHON} --no-bin --no-registry --no-config --system-certs }} "
-        "finally { $env:UV_PYTHON_INSTALL_DIR = $saved } }"
+    # The remedy runs the admitted uv with the runtime directory that this run resolved, for that command alone, also
+    # when no setting chose it.
+    expected = expected.replace("{command}", _uv_command(
+        uv, f"python install {MOVED_PYTHON} --no-bin --no-registry --no-config --system-certs",
+        UV_PYTHON_INSTALL_DIR=directory,
     ))
     lines = [" ".join(line.split()) for line in result.stdout.splitlines()]
     assert lines == [
@@ -5161,7 +5193,8 @@ Require-PrivateDataRoot $toolHome
 # A rebuild that did not finish can remove the interpreter and leave the configuration.
 if ($env:TEST_INTERPRETER) { [IO.File]::WriteAllText((Join-Path $toolHome 'Scripts\python.exe'), 'inert') }
 $pythonDirectory = Join-Path $env:TEST_HOME 'python'
-$expectedCommand = Join-Path $env:TEST_HOME 'bin\siteops.exe'
+$commandDirectory = Join-Path $env:TEST_HOME 'bin'
+$expectedCommand = Join-Path $commandDirectory 'siteops.exe'
 $uv = 'C:\uv\uv.exe'
 """
         + block
@@ -5174,25 +5207,28 @@ $uv = 'C:\uv\uv.exe'
         assert "TOOL_ADMITTED" in result.stdout
     else:
         assert result.returncode != 0
-        expected = _incomplete_tool(tmp_path / "tools" / "siteops", "C:\\uv\\uv.exe")
+        expected = _incomplete_tool(tmp_path / "tools" / "siteops", "C:\\uv\\uv.exe", tmp_path / "bin")
         assert "".join(expected.split()) in "".join((result.stdout + result.stderr).split())
 
 
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh"])
 def test_native_removal_command_runs_as_printed(tmp_path, shell):
-    # Each value stays one single-quoted word, including a quote of its own.
+    # Each value stays one single-quoted word, including a quote of its own. The run had no uv storage settings, so
+    # uv chose both directories, which the command still names.
     tools = tmp_path / "it's tools"
     commands = tmp_path / "bin dir"
     wrapper = tmp_path / "removal.ps1"
     wrapper.write_text(
         _functions()
         + r"""
+$toolDirectory = $env:TEST_TOOLS
+$commandDirectory = $env:TEST_COMMANDS
 $printed = Get-RemovalCommand $env:TEST_UV
 Write-Host "PRINTED $printed"
 function TestUv { Write-Host "RAN $args TOOLS=$env:UV_TOOL_DIR BIN=$env:UV_TOOL_BIN_DIR" }
 # The terminal that runs the command has its own value for one setting and none for the other.
 $env:UV_TOOL_DIR = 'terminal-value'
-Remove-Item Env:UV_TOOL_BIN_DIR
+Remove-Item Env:UV_TOOL_BIN_DIR -ErrorAction SilentlyContinue
 Invoke-Expression ($printed -replace "& '(?:[^']|'')*'", 'TestUv')
 Write-Host "AFTER TOOLS=$env:UV_TOOL_DIR BIN=$([string]::IsNullOrEmpty($env:UV_TOOL_BIN_DIR))"
 """,
@@ -5200,7 +5236,7 @@ Write-Host "AFTER TOOLS=$env:UV_TOOL_DIR BIN=$([string]::IsNullOrEmpty($env:UV_T
     )
     result = _run(
         wrapper, tmp_path, program=_shell(shell), TEST_UV="C:\\Program Files\\o'uv\\uv.exe",
-        UV_TOOL_DIR=tools, UV_TOOL_BIN_DIR=commands,
+        TEST_TOOLS=tools, TEST_COMMANDS=commands,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     quoted = str(tools).replace("'", "''")

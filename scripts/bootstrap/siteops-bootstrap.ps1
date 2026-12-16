@@ -352,23 +352,21 @@ function Invoke-Helper([string]$Python, [string[]]$Arguments) {
     if (-not $failure) { $failure = 'The bundle or installed payload failed validation.' }
     return [pscustomobject]@{ Code = $codeExit; Output = $output; Failure = $failure }
 }
-# A command that runs the uv this run admitted with the uv settings it honored among -Names. Those settings apply to
-# the command alone, and the terminal keeps its own.
-function Get-UvCommand([string]$Uv, [string]$Arguments, [string[]]$Names) {
+# A command that runs the uv this run admitted with each uv setting in -Settings set to the directory that this run
+# resolved. A default comes from the environment, such as APPDATA, which another terminal can lack, so the command
+# names each directory itself. Those settings apply to the command alone, and the terminal keeps its own.
+function Get-UvCommand([string]$Uv, [string]$Arguments, [Collections.IDictionary]$Settings) {
     $command = "& '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Uv))' $Arguments"
-    $settings = @(foreach ($name in $Names) {
-        $value = [Environment]::GetEnvironmentVariable($name)
-        if ($value) {
-            "`$env:$name = '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($value))'"
-        }
+    $assigned = @(foreach ($name in $Settings.Keys) {
+        "`$env:$name = '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Settings[$name]))'"
     })
-    if (-not $settings) { return $command }
-    $saved = @($Names | ForEach-Object { "`$env:$_" }) -join ', '
-    return "& { `$saved = $saved; $($settings -join '; '); try { $command } finally { $saved = `$saved } }"
+    $saved = @($Settings.Keys | ForEach-Object { "`$env:$_" }) -join ', '
+    return "& { `$saved = $saved; $($assigned -join '; '); try { $command } finally { $saved = `$saved } }"
 }
-# The command that removes this installation, with the uv storage settings that this run honored.
+# The command that removes this installation, with the tool and command directories that this run resolved.
 function Get-RemovalCommand([string]$Uv) {
-    return Get-UvCommand $Uv 'tool uninstall siteops' @('UV_TOOL_DIR', 'UV_TOOL_BIN_DIR')
+    return Get-UvCommand $Uv 'tool uninstall siteops' ([ordered]@{
+        UV_TOOL_DIR = $toolDirectory; UV_TOOL_BIN_DIR = $commandDirectory })
 }
 function Fail-IncompleteTool([string]$Tool = $toolHome) {
     Fail "The Site Ops tool in $Tool is incomplete. Close every running siteops command, run $(Get-RemovalCommand $uv), then run this command again."
@@ -571,8 +569,8 @@ function Ensure-UvStorage([string]$Path) {
 function Get-RuntimeFailure([string[]]$Report, [string]$Version, [string]$Uv) {
     # As Invoke-Uv runs it: no uv configuration and the system certificates. A mirror stays in the caller's own
     # environment.
-    $prepare = Get-UvCommand $Uv "python install $Version --no-bin --no-registry --no-config --system-certs" @(
-        'UV_PYTHON_INSTALL_DIR')
+    $prepare = Get-UvCommand $Uv "python install $Version --no-bin --no-registry --no-config --system-certs" (
+        [ordered]@{ UV_PYTHON_INSTALL_DIR = $pythonDirectory })
     $remedy = "Allow uv's runtime source, set an approved HTTPS UV_PYTHON_INSTALL_MIRROR, or prepare the runtime yourself, then retry. To prepare it, run: $prepare"
     $mismatch = "Hash mismatch for ``cpython-$Version-windows-x86_64-none``"
     foreach ($line in $Report) {
@@ -1441,12 +1439,12 @@ function Find-ShadowedCommand([string]$Directory) {
 function Write-PathSteps([string]$Uv, [string]$Directory, [switch]$WithoutUv) {
     # PowerShell also ends a single quoted string at the typographic quotes U+2018 to U+201B.
     $folder = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Directory)
-    $tool = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Uv)
     Stage "To use siteops in this terminal, run: `$env:Path = '$folder;' + `$env:Path"
     if ($WithoutUv) {
         Stage 'For new terminals, add the directory to your user PATH yourself, for example in Edit environment variables for your account.'
     } else {
-        Stage "For new terminals, add the directory to your user PATH, for example with: & '$tool' tool update-shell"
+        # uv saves the directory that UV_TOOL_BIN_DIR names, so the command saves this one in any terminal.
+        Stage "For new terminals, add the directory to your user PATH, for example with: $(Get-UvCommand $Uv 'tool update-shell' ([ordered]@{ UV_TOOL_BIN_DIR = $Directory }))"
     }
 }
 

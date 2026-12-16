@@ -497,9 +497,12 @@ The script verifies `siteops` inside its child shell and prints its
 `Retained files: install-downloads, engine-references, bundles and tools in <data root>, reused by the next run.`
 and the exact command
 that removes this installation, after `To remove Site Ops, run:`. That
-command names the uv that the bootstrap used and any `UV_TOOL_DIR` or
-`UV_TOOL_BIN_DIR` that it honored, which on Windows apply to that command
-alone. The bootstrap keeps the retained release
+command names the uv that the bootstrap used, and the tool and command
+directories that the installation used as `UV_TOOL_DIR` and
+`UV_TOOL_BIN_DIR`, also when uv chose them, so it removes this installation
+from any terminal. On Windows those settings apply to that command alone.
+The runtime remedies name the runtime directory as `UV_PYTHON_INSTALL_DIR`
+in the same way. The bootstrap keeps the retained release
 files before it enrolls a source. When it cannot keep them, it says
 `The release download was not retained, so the next run downloads it again.`
 and the installation still succeeds. When enrollment fails, the installation
@@ -569,8 +572,9 @@ shell:
 export PATH='<printed command directory>':"$PATH"
 ```
 
-For new shells, run the second, which runs the uv that the bootstrap used, by
-its full path, as `uv tool update-shell`, then open a new terminal. The
+For new shells, run the second, which runs `uv tool update-shell` with the uv
+that the bootstrap used, by its full path, and the printed command directory
+as `UV_TOOL_BIN_DIR`, then open a new terminal. The
 bootstrap never edits shell profiles itself. A command directory that
 contains `:` cannot be a PATH entry, so the bootstrap then prints the full
 `siteops` path to run instead.

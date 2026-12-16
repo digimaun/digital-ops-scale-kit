@@ -94,20 +94,18 @@ quoted() {
   local quote="'" escaped="'\\''"
   printf "'%s'" "${1//$quote/$escaped}"
 }
-# The command that removes this installation, with the uv this run admitted and the uv storage
-# settings it honored.
+# The command that removes this installation, with the uv this run admitted and the tool and command
+# directories it resolved. A default comes from settings such as XDG_DATA_HOME, which another terminal can
+# lack, so the command names each directory itself.
 removal_command() {
-  local name prefix=""
-  for name in UV_TOOL_DIR UV_TOOL_BIN_DIR; do
-    [[ -z "${!name:-}" ]] || prefix+="$name=$(quoted "${!name}") "
-  done
-  printf '%s%s tool uninstall siteops\n' "$prefix" "$(quoted "$uv")"
+  printf 'UV_TOOL_DIR=%s UV_TOOL_BIN_DIR=%s %s tool uninstall siteops\n' "$(quoted "$tools")" "$(quoted "$bin")" \
+    "$(quoted "$uv")"
 }
 # When the caller's PATH lacks the command directory, the commands that add it, as the Windows bootstrap
 # prints them: one for this shell, and the admitted uv's, with the command directory it honored, for new
 # shells. Shell profiles change only when the user runs that one.
 path_steps() {
-  local entry entries prefix=""
+  local entry entries
   # A directory that contains : cannot be one PATH entry, so siteops runs by its full path. That advice is a line of
   # its own, so it begins with fixed words, as on Windows, and no printed directory can make another line look like it.
   if [[ "$bin" == *:* ]]; then
@@ -125,9 +123,8 @@ path_steps() {
   for entry in "${entries[@]}"; do
     [[ "$entry" != "$bin" ]] || return 0
   done
-  [[ -z "${UV_TOOL_BIN_DIR:-}" ]] || prefix="UV_TOOL_BIN_DIR=$(quoted "$UV_TOOL_BIN_DIR") "
   stage "To use siteops in this shell, run: export PATH=$(quoted "$bin"):\"\$PATH\""
-  stage "For new shells, add the directory to your PATH, for example with: $prefix$(quoted "$uv") tool update-shell"
+  stage "For new shells, add the directory to your PATH, for example with: UV_TOOL_BIN_DIR=$(quoted "$bin") $(quoted "$uv") tool update-shell"
 }
 incomplete_tool() {
   fail "The Site Ops tool in $tools/siteops is incomplete. Close every running siteops command, run $(removal_command), then run this command again."
@@ -450,12 +447,11 @@ install_runtime() {
     { head -c 65536 > "$staging/python-install"; cat > /dev/null; }
 }
 # The command that provisions a runtime as run_uv does, with the uv this run admitted, the runtime directory it
-# honored, no uv configuration and the system certificates. Another uv on PATH, such as the uv 0.12.20 that
+# resolved, no uv configuration and the system certificates. Another uv on PATH, such as the uv 0.12.20 that
 # v1.0.0b7 placed, may not know the runtime. A mirror stays in the caller's own environment.
 runtime_command() {
-  local prefix=""
-  [[ -z "${UV_PYTHON_INSTALL_DIR:-}" ]] || prefix="UV_PYTHON_INSTALL_DIR=$(quoted "$UV_PYTHON_INSTALL_DIR") "
-  printf '%s%s python install %s --no-bin --no-registry --no-config --system-certs\n' "$prefix" "$(quoted "$uv")" "$1"
+  printf 'UV_PYTHON_INSTALL_DIR=%s %s python install %s --no-bin --no-registry --no-config --system-certs\n' \
+    "$(quoted "$pydir")" "$(quoted "$uv")" "$1"
 }
 # uv's report can name the runtime source, so it only selects one of these messages.
 runtime_failure() {

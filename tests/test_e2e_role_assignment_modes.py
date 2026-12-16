@@ -1176,3 +1176,97 @@ def test_the_storage_existing_checks_need_one_assignment_under_another_name():
     for check in (live.test_the_redeploy_with_the_skip_succeeds, live.test_only_the_assignment_under_another_name_remains):
         with pytest.raises(AssertionError, match="granted under another name"):
             check(refused)
+
+
+_PRIVATE_SCOPE = ("/subscriptions/private-subscription/resourceGroups/private-group/providers/Microsoft.Storage/"
+                  "storageAccounts/privateaccount/blobServices/default/containers/private-container")
+PRIVATE = ("private-subscription", "private-group", "privateaccount", "private-principal", "private-name",
+           "private-content", "private-detail")
+
+
+class _Private:
+    """A fake run, Site or step whose repr holds a private value, as a real result's repr holds its outputs."""
+
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+
+    def __repr__(self) -> str:
+        return f"Result(detail='private-detail', fields={self.__dict__!r})"
+
+
+def _private_redeploy(run: str, step: str):
+    from siteops.results import OperationStatus, RunStatus
+
+    operation = _Private(identity=_Private(step="schema-registry"), status=OperationStatus(step))
+    return _Private(status=RunStatus(run), sites=(_Private(target="plant-a", operations=(operation,)),))
+
+
+def _fail_role_check(case: str, monkeypatch, tmp_path) -> None:
+    module = _live_module()
+    grant = roles.Grant("storage", "Storage Blob Data Contributor on the schema registry's storage container",
+                        _PRIVATE_SCOPE, "private-principal", roles.STORAGE_BLOB_DATA_CONTRIBUTOR, "private-content")
+    row = {"name": "private-name", "principalId": "private-principal", "scope": _PRIVATE_SCOPE,
+           "id": f"{_PRIVATE_SCOPE}/providers/Microsoft.Authorization/roleAssignments/private-name"}
+    for owner in (module, roles):
+        monkeypatch.setattr(owner, "wait_for_assignment", lambda grant: [row])
+    skip_all, storage = module.TestSkipAllRoleAssignments(), module.TestStorageExistingRoleAssignment()
+    observed = {"plant-a": (grant, [], "private-granted")}
+    if case == "saved Site":
+        monkeypatch.setenv(roles.MODE_ENV, "skip-all")
+        monkeypatch.setenv("SITEOPS_EXTRA_SITES_DIRS", str(tmp_path))
+        (tmp_path / "plant-a.yaml").write_text(yaml.safe_dump({
+            "subscription": "private-subscription", "resourceGroup": "private-group",
+            "parameters": {"skipAllRoleAssignments": True}, "properties": {"deployOptions": {"enableSecretSync": True}},
+        }), encoding="utf-8")
+        result = _Private(sites=(_Private(target="plant-a"),))
+        skip_all.test_the_saved_site_lists_the_feature_beside_the_skip(_Request({"aio_install_result": result}))
+    elif case == "assigned before the grant stage":
+        skip_all.test_no_role_is_assigned_at_any_scope({"plant-a": ([grant], {grant.scope: [row]}, {})})
+    elif case == "another assignment after the grant stage":
+        skip_all.test_the_grant_stage_assigns_every_role({"plant-a": ([grant], {}, {grant: "private-granted"})})
+    elif case == "assigned by the skipped install":
+        storage.test_the_skipped_install_assigned_no_storage_role(({"plant-a": (grant, [row], "x")}, None, {}))
+    elif case == "failed redeploy":
+        storage.test_the_redeploy_with_the_skip_succeeds((observed, _private_redeploy("failed", "failed"), {}))
+    elif case == "failed redeploy step":
+        storage.test_the_redeploy_with_the_skip_succeeds((observed, _private_redeploy("succeeded", "failed"), {}))
+    elif case == "another assignment after the redeploy":
+        storage.test_only_the_assignment_under_another_name_remains((observed, None, {"plant-a": [row]}))
+    else:
+        roles.assert_content_names([grant], "plant-a")
+
+
+@pytest.mark.parametrize("case", [
+    "saved Site", "assigned before the grant stage", "another assignment after the grant stage",
+    "assigned by the skipped install", "failed redeploy", "failed redeploy step",
+    "another assignment after the redeploy", "content names",
+])
+def test_a_failed_role_check_shows_no_assignment_principal_scope_or_account(monkeypatch, tmp_path, case):
+    """pytest explains a failed assert with the values it compared and the repr of each object it read, and the
+    live test output is public, so a role check fails with its message alone."""
+    with pytest.raises(AssertionError) as raised:
+        _fail_role_check(case, monkeypatch, tmp_path)
+    text = str(raised.value)
+    assert text.startswith(("Site 'plant-a'", "The schema registry redeploy ended failed."))
+    assert [item for item in PRIVATE if item in text] == []
+
+
+def test_each_live_role_check_fails_through_require():
+    """A bare assert in a live role check would print what it compared, so each check calls require instead."""
+    integration = ROOT / "tests" / "integration"
+    owners = {
+        "test_role_assignment_modes.py": None, "helpers/roles.py": None,
+        "test_aio_install_manifest.py": "TestAioInstallRoleAssignments",
+        "test_enable_secretsync_manifest.py": "TestSecretSyncRoleAssignments",
+        "test_opc_ua_solution_manifest.py": "TestOpcUaSolutionRoleAssignment",
+    }
+    found = []
+    for relative, owner in owners.items():
+        tree = ast.parse((integration / relative).read_text(encoding="utf-8"))
+        scopes = [tree] if owner is None else [
+            node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == owner
+        ]
+        assert scopes, f"{relative} has no class {owner}"
+        found += [f"{relative}:{node.lineno}" for scope in scopes for node in ast.walk(scope)
+                  if isinstance(node, ast.Assert)]
+    assert found == []

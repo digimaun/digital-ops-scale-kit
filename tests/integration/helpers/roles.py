@@ -8,6 +8,7 @@ other names, as an administrator would.
 
 Standard output from `run_az` stays private here, as in `azure.py`, and every
 resource ID, principal ID and assignment name is redacted from Azure CLI errors.
+Each check fails through `require`, so a failure prints its message alone.
 """
 
 import json
@@ -56,6 +57,20 @@ def role_assignment_mode() -> str:
     if mode not in MODES:
         raise ValueError(f"{MODE_ENV} must be one of: {', '.join(MODES)}.")
     return mode
+
+
+def require(condition: bool, message: str) -> None:
+    """Fail the check with `message` alone when `condition` is false.
+
+    pytest explains a failed `assert` statement with both sides of its
+    comparison and the repr of each object the expression reads, which can hold
+    role assignment rows, principal IDs, scopes and account names, and test
+    output reaches public logs. So each check computes its result first, and
+    its message names only the Site, the role and counts.
+    """
+    __tracebackhide__ = True
+    if not condition:
+        raise AssertionError(message)
 
 
 @dataclass(frozen=True)
@@ -176,10 +191,10 @@ def assert_content_names(grants: list[Grant], site_name: str) -> None:
     for grant in grants:
         rows = wait_for_assignment(grant)
         named = [row for row in rows if str(row.get("name", "")).casefold() == grant.content_name]
-        assert len(rows) == 1 and len(named) == 1, (
+        require(len(rows) == 1 and len(named) == 1, (
             f"Site '{site_name_for_output(site_name)}': {grant.label} has {len(rows)} assignments, "
             f"{len(named)} under the name the content gives it. Expected exactly one, under that name."
-        )
+        ))
 
 
 def assignments_at(scope: str, *, timeout: float = 120) -> list[dict]:

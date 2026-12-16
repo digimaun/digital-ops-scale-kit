@@ -1235,6 +1235,14 @@ def test_a_failed_role_check_shows_no_assignment_principal_scope_or_account(monk
     assert [item for item in PRIVATE if item in text] == []
 
 
+def test_a_grant_shows_only_its_kind_and_role():
+    """A grant can reach output inside any value that pytest renders, and its scope, principal and assignment
+    name are private."""
+    grant = roles.Grant("storage", "Storage Blob Data Contributor", "/subscriptions/private-subscription",
+                        "private-principal", roles.STORAGE_BLOB_DATA_CONTRIBUTOR, "private-name")
+    assert repr(grant) == "Grant('storage', 'Storage Blob Data Contributor')"
+
+
 def test_each_live_role_check_fails_through_require():
     """A bare assert in a live role check would print what it compared, so each check calls require instead."""
     integration = ROOT / "tests" / "integration"
@@ -1375,6 +1383,8 @@ def test_a_failed_live_role_check_publishes_no_private_value_under_the_workflow_
     published = {"log": result.stdout + result.stderr, "junit": report.read_text(encoding="utf-8")}
     assert result.returncode == 1 and "8 failed, 1 error" in published["log"], published["log"][-2000:]
     assert published["log"].count("Site 'plant-a'") >= 5
+    # A YAML parse error quotes the line it stopped at, so the saved Site check fails with fixed text.
+    assert "Site 'plant-a': the saved Site file could not be read as YAML." in published["log"]
     leaks = {channel: [value for value in PLANTED_VALUES if value in text] for channel, text in published.items()}
     assert leaks == {"log": [], "junit": []}
     # The grant's private names reach the maskers too, which hide them wherever else they appear.

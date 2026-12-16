@@ -248,14 +248,24 @@ while the AIO extension reports a change in progress. The check and the
 extension update decide on the same snapshot of the extension, taken before
 any change, so the upgrade cannot see a change that another tool starts
 later. With v1.0.0b7, `aio-upgrade` checks neither the cluster nor the
-extension, so before you show the plan, read the cluster's states with this
-read only command, and continue only when it shows both:
+extension, so before you show the plan, read each Site's Arc cluster and its
+states, and continue only when every cluster shows both. For the route that
+saves a Site, use the cluster resource ID from step 2. For configured Sites,
+find each Site's instance first: its name is the Site's
+`parameters.aioInstanceName` when `siteops sites <site-name> --output yaml`
+shows one, and otherwise the Site name with `-aio` added. Take the
+subscription and resource group from that output too. Then read the
+instance's custom location and the Arc cluster that the custom location
+names, as step 2 does. Do not take the cluster from the Site's
+`clusterName`, which need not name the cluster that the instance runs on:
 
 ```text
+az resource show --resource-group <resource-group> --subscription <subscription-ID> --resource-type Microsoft.IoTOperations/instances --name <instance-name> --query extendedLocation.name --output tsv
+az resource show --ids <custom-location-resource-ID> --query properties.hostResourceId --output tsv
 az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv
 ```
 
-Also ask the user to confirm in the Azure portal that the AIO extension
+Also ask the user to confirm in the Azure portal that each AIO extension
 reports no change in progress.
 
 Continue only when the plan prints `Executable: yes`. Summarize the plan

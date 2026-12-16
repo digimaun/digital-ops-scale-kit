@@ -376,7 +376,7 @@ READINESS_COMMAND = ('az resource show --ids <cluster-ID> --query '
     ("deploy-aio", "With v1.0.0b7, no step checks this, so read both states with this read only command before "
                    "you plan"),
     ("upgrade-aio", "With v1.0.0b7, aio-upgrade checks neither the cluster nor the extension, so before you show "
-                    "the plan, read the cluster's states with this read only command"),
+                    "the plan, read each Site's Arc cluster and its states"),
 ])
 def test_each_skill_qualifies_the_readiness_check_for_the_release_without_it(skill, qualification):
     """Both skills also run against v1.0.0b7, whose content checks neither readiness nor settle, so each says
@@ -384,6 +384,22 @@ def test_each_skill_qualifies_the_readiness_check_for_the_release_without_it(ski
     text = (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
     assert qualification in " ".join(text.replace("`", "").split()), skill
     assert READINESS_COMMAND in text, skill
+
+
+def test_upgrade_skill_reads_each_configured_sites_cluster_through_its_instance_on_v1_0_0b7():
+    """A configured Site names its instance, not the cluster that instance runs on, so on v1.0.0b7 the skill
+    finds each instance and reads its cluster through its custom location before it reads readiness."""
+    skill = UPGRADE_SKILL.read_text(encoding="utf-8")
+    note = " ".join(skill.split("With v1.0.0b7, `aio-upgrade` checks neither", 1)[1].split("Continue only when", 1)[0]
+                    .replace("`", "").split())
+    assert ("its name is the Site's parameters.aioInstanceName when siteops sites <site-name> --output yaml shows "
+            "one, and otherwise the Site name with -aio added") in note
+    assert "Do not take the cluster from the Site's clusterName" in note
+    for command in ("--resource-type Microsoft.IoTOperations/instances --name <instance-name> --query "
+                    "extendedLocation.name --output tsv",
+                    "az resource show --ids <custom-location-resource-ID> --query properties.hostResourceId --output tsv",
+                    READINESS_COMMAND.replace("`", "")):
+        assert command in note, command
 
 
 def test_the_error_reference_reads_the_cluster_and_extension_states_without_changing_them():

@@ -55,8 +55,9 @@ A new grant needs each of these, and
 settings that skip it and checks each table against it:
 
 - the skip in a new content interface feature in `content-interface.yaml`,
-  with its row in `entry.yaml`, and a typed input in the `inputs.yaml` of
-  each Manifest under `manifests` that deploys the grant
+  with its row in `entry.yaml`, and a typed input in the input contract of
+  each Manifest under `manifests` that deploys the grant, its `inputs.yaml`
+  or, beside a Manifest file of another name, `<name>.inputs.yaml`
 - its row in the role table of
   [Assign Azure roles](../../../docs/ci-cd-setup.md#assign-azure-roles), and
   its principal, scope and lookup command in

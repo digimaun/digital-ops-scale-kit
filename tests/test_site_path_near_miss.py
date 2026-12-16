@@ -208,6 +208,14 @@ def test_equally_close_settings_are_all_named_and_each_path_once(root, caplog):
     ]
 
 
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_key_as_close_to_more_than_four_settings_names_none(root, caplog):
+    """Five equally close names are too many to choose between in a warning, so the key warns about none."""
+    _declare(root, {f"labels.tier{initial}old": "basic" for initial in "BCFGM"})
+    _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "tierHold": "x"}))
+    assert _near_misses(root, caplog) == []
+
+
 CLOSE = {"parameters": {"skipAllWidgetGrant": True}, "properties": {"widget": {"Mode": "pro"}},
          "labels": {"environment": "dev", "widgetTiers": "gold"}}
 CLOSE_WARNINGS = [

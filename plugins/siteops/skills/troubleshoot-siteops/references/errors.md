@@ -19,7 +19,8 @@ Fix: Move those options before the command, for example
 ### "Manifest not found"
 
 Cause: No manifest in the selected release or workspace has that name or
-path. Site Ops suggests a close name when there is one.
+path. Site Ops suggests a name only when the one given misspells it. A name
+with another word, such as `aio-uninstall`, gets no suggestion.
 
 Fix: Use the suggested name, or list the manifests with
 `siteops browse --source "<source>@<release>"`.

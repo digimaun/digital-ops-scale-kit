@@ -18,9 +18,9 @@ when it differs from a declared name by typing errors that keep every word:
   smaller allowance, or to both when they allow the same, and a letter added
   next to a punctuation mark is charged to the word beside it.
 
-Only names of ASCII letters, digits and punctuation are matched by edits.
-Other names match only when they differ in case. Names longer than 256
-characters never match.
+Only names of printable ASCII characters are matched by edits or a trailing
+`s`. Other names, such as one with a tab or a letter outside ASCII, match
+only when they differ in case. Names longer than 256 characters never match.
 """
 
 from __future__ import annotations
@@ -83,12 +83,13 @@ def distance(typed: str, declared: str) -> int | None:
     folded, target = typed.casefold(), declared.casefold()
     if folded == target:
         return 0
+    if not all(name.isascii() and name.isprintable() for name in (typed, declared)):
+        return None
     if len(declared) >= 3 and (folded + "s" == target or target + "s" == folded):
         return 1
-    if not (typed.isascii() and declared.isascii()):
-        return None
     limit = min(2, max(len(typed), len(declared)) // 3)
-    if limit == 0:
+    # Each edit changes the length by at most one.
+    if limit == 0 or abs(len(folded) - len(target)) > limit:
         return None
     owners = _words(declared)
     start = (0, 0, ())
@@ -117,13 +118,14 @@ def distance(typed: str, declared: str) -> int | None:
             if row < len(folded):
                 steps.append((row + 1, column, _insertion(owners, column)))
         for next_row, next_column, charge in steps:
-            if not charge:
-                next_state, next_cost = (next_row, next_column, charges), cost
-            else:
+            if charge:
                 combined = tuple(sorted(charges + charge))
                 if not _fits(combined):
                     continue
-                next_state, next_cost = (next_row, next_column, combined), cost + 1
+                next_cost = cost + 1
+            else:
+                combined, next_cost = charges, cost
+            next_state = (next_row, next_column, _active(combined, owners, next_column))
             if next_cost < seen.get(next_state, limit + 1):
                 seen[next_state] = next_cost
                 if next_cost == cost:
@@ -131,6 +133,20 @@ def distance(typed: str, declared: str) -> int | None:
                 else:
                     queue.append((next_cost, next_state))
     return None
+
+
+def _active(charges: tuple[tuple[int, str, str], ...], owners: list[tuple[str, int]],
+            column: int) -> tuple[tuple[int, str, str], ...]:
+    """The charges that a later step can still add to.
+
+    A step at `column` charges the word there or, for a letter added before
+    it, the word just before, so the charges of earlier words are final.
+    Leaving them out of the search state keeps it to the words in play.
+    """
+    if column == 0:
+        return charges
+    floor = owners[column - 1][1]
+    return tuple(charge for charge in charges if charge[0] >= floor)
 
 
 def _insertion(owners: list[tuple[str, int]], column: int) -> tuple[tuple[int, str, str], ...]:

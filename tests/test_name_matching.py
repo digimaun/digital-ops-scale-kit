@@ -1,7 +1,10 @@
 """A declared name is suggested only for a misspelling of it, at every site that suggests one."""
 
+import time
+
 import pytest
 
+from siteops import name_matching
 from siteops.manifest_selection import nearest_manifest
 from siteops.models import _suggest_known_key
 from siteops.name_matching import choices, distance, matches, suggestion
@@ -56,9 +59,38 @@ def test_a_misspelling_that_keeps_every_word_matches(typed, declared):
     # Too long, or not ASCII and not the same in another case.
     ("a" * 300, "a" * 300),
     ("lokätion", "location"),
+    # Edits and the trailing s apply only to printable ASCII names.
+    ("café", "cafés"),
+    ("ß", "sss"),
+    ("locat\tion", "location"),
+    ("locat\x00ion", "location"),
 ])
 def test_anything_else_does_not_match(typed, declared):
     assert distance(typed, declared) is None
+
+
+def test_names_that_differ_only_in_case_match_whatever_their_characters():
+    assert distance("Café", "café") == 0 and distance("loc\tation", "LOC\tATION") == 0
+
+
+def test_a_length_difference_beyond_two_edits_is_refused_without_a_search(monkeypatch):
+    """Each edit changes the length by at most one, so such names cannot match, and searching them costs 64
+    candidates a quarter of a second."""
+    monkeypatch.setattr(name_matching, "_words", lambda name: pytest.fail("searched"))
+    assert distance("Abcd" * 63, "Abcd" * 61) is None
+
+
+def test_matching_stays_fast_at_the_contract_limits():
+    """A contract declares at most 64 inputs, and a name over 256 characters never matches. 64 such names that
+    share a prefix of 4 letter words are the slowest case, since a name that matches none of them leaves every
+    alignment within two edits to try. Matching them stays well under a second."""
+    declared = [("Abcd" * 63) + f"{index:02d}Zz" for index in range(64)]
+    start = time.perf_counter()
+    found = matches(("Abcd" * 63) + "99Zz", declared)
+    elapsed = time.perf_counter() - start
+    assert found == () and elapsed < 3, f"{elapsed:.2f} s"
+    typed = declared[7][:5] + declared[7][6] + declared[7][5] + declared[7][7:120] + declared[7][121:]
+    assert matches(typed, declared) == (declared[7],)
 
 
 def test_the_nearest_names_are_all_returned_in_the_order_given():

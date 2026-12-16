@@ -540,7 +540,7 @@ These need action only in uncommon cases.
   to four equally close names are all named. This covers typed inputs,
   [`warning.site-path-near-miss`](diagnostics.md#warningsite-path-near-miss),
   Manifest names, `requiredFeatures`, Manifest and Site fields, and
-  composition identities. A typed input that Site Ops reads from a resource,
+  composition identities. A typed input that Site Ops fills from another input's resource,
   such as `cluster` for `secretsync`, is no longer suggested, since it
   cannot be supplied. Use the full name: `siteops inputs MANIFEST` lists the
   inputs and what each one does, and `siteops browse` lists the Manifests.

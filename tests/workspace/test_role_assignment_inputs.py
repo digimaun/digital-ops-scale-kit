@@ -25,33 +25,33 @@ def test_an_omitted_guided_skip_keeps_a_fleet_template_skip(workspace, tmp_path,
 
 
 def test_typed_skips_reach_the_site_and_need_the_feature(workspace):
-    answers = ["skipAllRoleAssignments=true", "skipStorageRoleAssignments=true", "skipSchemaRegistryRoleAssignments=false"]
+    answers = ["skipAllRoleAssignments=true", "skipSchemaRegistryStorageRoleAssignments=true", "skipAioSchemaRegistryRoleAssignments=false"]
     site = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml").resolve(inline=[*MANUAL, *answers])
     assert {name: site.parameters[name] for name in SKIPS if name in site.parameters} == {
-        "skipAllRoleAssignments": True, "skipStorageRoleAssignments": True, "skipSchemaRegistryRoleAssignments": False,
+        "skipAllRoleAssignments": True, "skipSchemaRegistryStorageRoleAssignments": True, "skipAioSchemaRegistryRoleAssignments": False,
     }
     assert Orchestrator(workspace).declare_needed_features(site).required_features == (FEATURE,)
 
 
 def test_the_vault_skip_is_asked_only_with_secret_sync(workspace):
     document = yaml.safe_load((workspace / "manifests" / "aio-install" / "inputs.yaml").read_text(encoding="utf-8"))
-    field = next(field for field in document["inputs"] if field["name"] == "skipKeyVaultRoleAssignments")
+    field = next(field for field in document["inputs"] if field["name"] == "skipSecretSyncKeyVaultRoleAssignments")
     assert (field["sitePath"], field["when"]) == (
-        "parameters.skipKeyVaultRoleAssignments", {"input": "enableSecretSync", "equals": True},
+        "parameters.skipSecretSyncKeyVaultRoleAssignments", {"input": "enableSecretSync", "equals": True},
     )
     contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
     with pytest.raises(GuidedInputError, match=(
-        "Input 'skipKeyVaultRoleAssignments' applies only when 'enableSecretSync' is true. Remove it, or set "
+        "Input 'skipSecretSyncKeyVaultRoleAssignments' applies only when 'enableSecretSync' is true. Remove it, or set "
         "'enableSecretSync' to true."
     )):
-        contract.resolve(inline=[*MANUAL, "skipKeyVaultRoleAssignments=true"])
+        contract.resolve(inline=[*MANUAL, "skipSecretSyncKeyVaultRoleAssignments=true"])
 
 
 def test_the_earlier_vault_skip_name_suggests_only_the_vault_input(workspace):
     contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
     renamed = {item.path: item.replacement for item in Orchestrator(workspace).content_interface().renamed}
     for answer, hint in (
-        ("skipRoleAssignments=true", "Did you mean 'skipKeyVaultRoleAssignments'?"),
+        ("skipRoleAssignments=true", "Did you mean 'skipSecretSyncKeyVaultRoleAssignments'?"),
         ("skipAllRoleAssignment=true", "Did you mean 'skipAllRoleAssignments'?"),
     ):
         with pytest.raises(GuidedInputError) as raised:
@@ -75,7 +75,7 @@ def test_typed_answers_with_the_earlier_vault_skip_name_point_to_the_vault_input
     with pytest.raises(SystemExit) as stopped:
         cli.main()
     assert stopped.value.code != 0
-    assert "unknown input 'skipRoleAssignments'. Did you mean 'skipKeyVaultRoleAssignments'?" in capsys.readouterr().err
+    assert "unknown input 'skipRoleAssignments'. Did you mean 'skipSecretSyncKeyVaultRoleAssignments'?" in capsys.readouterr().err
 
 
 def test_secret_sync_asks_for_the_global_and_vault_skips(workspace):
@@ -84,7 +84,7 @@ def test_secret_sync_asks_for_the_global_and_vault_skips(workspace):
             (workspace / "manifests" / "secretsync" / "inputs.yaml").read_text(encoding="utf-8"),
         )["inputs"]
     }
-    for name in ("skipAllRoleAssignments", "skipKeyVaultRoleAssignments"):
+    for name in ("skipAllRoleAssignments", "skipSecretSyncKeyVaultRoleAssignments"):
         assert inputs[name]["sitePath"] == f"parameters.{name}"
         assert inputs[name]["type"] == "boolean" and inputs[name]["required"] is False and "default" not in inputs[name]
 

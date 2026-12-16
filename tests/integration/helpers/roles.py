@@ -35,9 +35,9 @@ EVENT_HUBS_DATA_SENDER = "2b629674-e913-4c01-ae53-ef4638d8f975"
 
 # The Site parameter that skips each kind of grant, besides `skipAllRoleAssignments`.
 _SKIPS = {
-    "storage": "skipStorageRoleAssignments",
-    "registry": "skipSchemaRegistryRoleAssignments",
-    "vault": "skipKeyVaultRoleAssignments",
+    "storage": "skipSchemaRegistryStorageRoleAssignments",
+    "registry": "skipAioSchemaRegistryRoleAssignments",
+    "vault": "skipSecretSyncKeyVaultRoleAssignments",
 }
 
 # Azure Resource Manager's guid() is a version 5 UUID in this namespace over its

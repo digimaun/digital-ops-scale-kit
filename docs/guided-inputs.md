@@ -206,13 +206,18 @@ siteops deploy aio-install --source "official@<release>" --input "cluster=<Arc-c
 
 Site Ops then adds `aio.role-assignment-control/v1` to the Site's
 `requiredFeatures`, so content without the new skips, such as v1.0.0b7,
-refuses the Site instead of creating the grants. The plan lists the skip under the
-Site's `Settings changed from their defaults:`. To skip one grant that
-already exists under another name, use `skipStorageRoleAssignments`,
-`skipSchemaRegistryRoleAssignments` or, with Secret Sync,
-`skipKeyVaultRoleAssignments` instead. A skip you leave out writes nothing,
-so a saved Site that later inherits a fleet template keeps the template's
-skip.
+refuses the Site instead of creating the grants. The plan lists the skip
+under the Site's `Settings changed from their defaults:`.
+`skipAllRoleAssignments` skips every grant, the samples' and any that later
+content adds. To skip one grant that already exists under another name, use
+its own skip instead, which skips exactly the grants that
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists for it and no
+other: `skipSchemaRegistryStorageRoleAssignments` for the schema registry's
+grant on its storage, `skipAioSchemaRegistryRoleAssignments` for the AIO
+extension's grant on the schema registry or, with Secret Sync,
+`skipSecretSyncKeyVaultRoleAssignments` for Secret Sync's two grants on the
+Key Vault. A skip you leave out writes nothing, so a saved Site that later
+inherits a fleet template keeps the template's skip.
 
 AIO health, schema writes and Secret Sync need the skipped roles, so an
 administrator grants them after the deployment, as
@@ -330,7 +335,7 @@ name. Optional `environment` and `country` values label enablement resources.
 Add `existingVault` to use your existing Key Vault, including one in another
 resource group of the same subscription. Otherwise enablement uses its
 default vault. Review that choice before updating an existing Secret Sync
-configuration. Add `skipAllRoleAssignments` or `skipKeyVaultRoleAssignments`
+configuration. Add `skipAllRoleAssignments` or `skipSecretSyncKeyVaultRoleAssignments`
 when your identity cannot assign roles, or when the Secret Sync identity
 already has the vault roles.
 

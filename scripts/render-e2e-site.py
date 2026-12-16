@@ -21,7 +21,7 @@ Auto-computed when unset for local development. CI sets these explicitly:
     E2E_ROLE_ASSIGNMENT_MODE
                          Defaults to `managed`, which adds no role skip. `skip-all` sets
                          `skipAllRoleAssignments` and `storage-existing` sets
-                         `skipStorageRoleAssignments`, each with the feature it needs.
+                         `skipSchemaRegistryStorageRoleAssignments`, each with the feature it needs.
 
 Usage:
     python scripts/render-e2e-site.py \
@@ -58,7 +58,7 @@ ALL_VARS = REQUIRED_VARS + OPTIONAL_VARS
 ROLE_SKIPS = {
     "managed": None,
     "skip-all": "skipAllRoleAssignments",
-    "storage-existing": "skipStorageRoleAssignments",
+    "storage-existing": "skipSchemaRegistryStorageRoleAssignments",
 }
 ROLE_FEATURE = "aio.role-assignment-control/v1"
 

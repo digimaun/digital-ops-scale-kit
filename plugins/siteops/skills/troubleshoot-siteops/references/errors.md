@@ -318,9 +318,9 @@ before deploying again.
 
 | Failing step | Skip |
 |---|---|
-| `schema-registry` | `skipStorageRoleAssignments: true` |
-| `schema-registry-role` | `skipSchemaRegistryRoleAssignments: true` |
-| `secretsync` | `skipKeyVaultRoleAssignments: true` |
+| `schema-registry` | `skipSchemaRegistryStorageRoleAssignments: true` |
+| `schema-registry-role` | `skipAioSchemaRegistryRoleAssignments: true` |
+| `secretsync` | `skipSecretSyncKeyVaultRoleAssignments: true` |
 | `opc-ua-solution` | `createRoleAssignment: false` |
 
 The Key Vault skip leaves out both Key Vault grants, and a refused

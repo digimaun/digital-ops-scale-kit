@@ -612,19 +612,25 @@ the Site's `requiredFeatures`, which the typed `--input` adds.
 
 | Failing step | Role it writes | Setting |
 |---|---|---|
-| `schema-registry` | Storage Blob Data Contributor, to the schema registry on its storage container | `skipStorageRoleAssignments: true` |
-| `schema-registry-role` | Azure Device Registry Administrator, to the AIO extension on the schema registry | `skipSchemaRegistryRoleAssignments: true` |
-| `secretsync` | Key Vault Secrets User and Key Vault Reader, to the Secret Sync managed identity on the Key Vault | `skipKeyVaultRoleAssignments: true` |
+| `schema-registry` | Storage Blob Data Contributor, to the schema registry on its storage container | `skipSchemaRegistryStorageRoleAssignments: true` |
+| `schema-registry-role` | Azure Device Registry Administrator, to the AIO extension on the schema registry | `skipAioSchemaRegistryRoleAssignments: true` |
+| `secretsync` | Key Vault Secrets User and Key Vault Reader, to the Secret Sync managed identity on the Key Vault | `skipSecretSyncKeyVaultRoleAssignments: true` |
 | `opc-ua-solution` | Azure Event Hubs Data Sender, to the AIO extension on the sample's Event Hubs namespace | `createRoleAssignment: false` |
 
-`skipAllRoleAssignments: true` skips all of them.
-[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists the role IDs.
+`skipAllRoleAssignments: true` skips all of them, and any grant that later
+content adds. Each other setting skips only the grants in its own row, never
+another grant on the same kind of resource, as
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) states with the role
+IDs. A step's name matches the start of its own setting after `skip`: the
+`schema-registry` step's grant is `skipSchemaRegistryStorageRoleAssignments`,
+not `skipAioSchemaRegistryRoleAssignments`, which is the
+`schema-registry-role` step's.
 
-`skipKeyVaultRoleAssignments` skips both Key Vault grants, and a refused
-assignment proves only that one of them exists. Before you rely on it, check
-that the Secret Sync managed identity holds both Key Vault Secrets User and
-Key Vault Reader on the vault, and have an administrator grant whichever is
-missing.
+`skipSecretSyncKeyVaultRoleAssignments` skips both Key Vault grants, and a
+refused assignment proves only that one of them exists. Before you rely on
+it, check that the Secret Sync managed identity holds both Key Vault Secrets
+User and Key Vault Reader on the vault, and have an administrator grant
+whichever is missing.
 [Deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
 shows how to find the principal and scope and confirm the grants.
 

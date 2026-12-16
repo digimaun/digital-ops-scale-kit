@@ -80,7 +80,7 @@ match how you use Scale Kit.
 | Use Site Ops in any way | Install the v1.0.0b8 engine, and take workspace content, Azure Pipelines templates and helper scripts from the same release. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Return to v1.0.0b7 with a Site that lists `requiredFeatures` | Use the v1.0.0b8 engine and content, or remove the field and the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
-| Set `skipRoleAssignments` | Rename it `skipKeyVaultRoleAssignments`, and when it is `true`, add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`. The old name still works. See [Key Vault role skip](#key-vault-role-skip). |
+| Set `skipRoleAssignments` | Rename it `skipSecretSyncKeyVaultRoleAssignments`, and when it is `true`, add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`. The old name still works. See [Key Vault role skip](#key-vault-role-skip). |
 | Use a template in a parameter name at the top level of a Site's `parameters` | Write the name without a template. See [templated parameter names](#templated-parameter-names). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
@@ -153,17 +153,18 @@ engine.
 ### Key Vault role skip
 
 ```text
-sites/plant-a.yaml sets parameters.skipRoleAssignments, renamed parameters.skipKeyVaultRoleAssignments. The old name still works. Use the new name, and add aio.role-assignment-control/v1 to the Site's requiredFeatures.
-Site 'plant-a' sets parameters.skipKeyVaultRoleAssignments, which needs aio.role-assignment-control/v1. Add aio.role-assignment-control/v1 to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site.
-Set skipKeyVaultRoleAssignments or skipRoleAssignments, not both with different values.
+sites/plant-a.yaml sets parameters.skipRoleAssignments, renamed parameters.skipSecretSyncKeyVaultRoleAssignments. The old name still works. Use the new name, and add aio.role-assignment-control/v1 to the Site's requiredFeatures.
+Site 'plant-a' sets parameters.skipSecretSyncKeyVaultRoleAssignments, which needs aio.role-assignment-control/v1. Add aio.role-assignment-control/v1 to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site.
+Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments, not both with different values.
 ```
 
-The new name says which grants the setting skips, the Key Vault's, apart
-from `skipAllRoleAssignments`, which skips every grant. Deprecated, with the
-old name still working: `skipRoleAssignments` is now
-`skipKeyVaultRoleAssignments`. A Site that sets the old name keeps its
-meaning, and each selected Site warns once on `validate`, `plan` and
-`deploy` with
+The new name says whose grants the setting skips and on what, Secret Sync's
+on the Key Vault, so it reads apart from `skipAllRoleAssignments`, which
+skips every grant, and from any grant that later content adds on a vault,
+which gets its own setting. Deprecated, with the old name still working:
+`skipRoleAssignments` is now `skipSecretSyncKeyVaultRoleAssignments`. A
+Site that sets the old name keeps its meaning, and each selected Site warns
+once on `validate`, `plan` and `deploy` with
 [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed),
 without changing the status or exit code.
 
@@ -209,9 +210,9 @@ condition limits the roles your deployment identity can assign, allow this
 role, as [Assign Azure roles](ci-cd-setup.md#assign-azure-roles) shows.
 
 To manage the role yourself, set
-`parameters.skipSchemaRegistryRoleAssignments: true` on the Site and add
+`parameters.skipAioSchemaRegistryRoleAssignments: true` on the Site and add
 `aio.role-assignment-control/v1` to its `requiredFeatures`, or pass
-`--input skipSchemaRegistryRoleAssignments=true`, which adds the feature.
+`--input skipAioSchemaRegistryRoleAssignments=true`, which adds the feature.
 Without the feature, validation refuses the Site with
 [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
 When `aio-install` fails with `RoleAssignmentExists`, the principal already
@@ -1144,7 +1145,7 @@ Find text from the message in the first column, then follow the link.
 | `This package requires unsupported Site Ops features.`, `has unknown top-level key(s)` or `has unknown spec key(s)` naming `requiredFeatures`, `type must be string, boolean or azureResourceId`, `which the selected content does not provide`, or `content.unknown-field` from a v1.0.0b7 pipeline | v1.0.0b8 | [Install the v1.0.0b8 engine](#install-the-v100b8-engine) |
 | `has unknown step`, `has unsupported type` or `to text, one of:` | v1.0.0b8 | [Unknown step fields and types](#unknown-step-fields-and-types) |
 | `RoleAssignmentExists` from `aio-install` | v1.0.0b8 | [RoleAssignmentExists](troubleshooting.md#roleassignmentexists) |
-| `renamed parameters.skipKeyVaultRoleAssignments`, `which needs aio.role-assignment-control/v1` or `Set skipKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Key Vault role skip](#key-vault-role-skip) |
+| `renamed parameters.skipSecretSyncKeyVaultRoleAssignments`, `which needs aio.role-assignment-control/v1` or `Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Key Vault role skip](#key-vault-role-skip) |
 | `with a template, under` or `content.site-path-templated` | v1.0.0b8 | [Templated parameter names](#templated-parameter-names) |
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |
 | `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |

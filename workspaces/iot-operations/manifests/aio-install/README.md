@@ -225,9 +225,9 @@ differently named existing instance.
 
 Installation gives the AIO extension the Azure Device Registry Administrator
 role (`12675fd7-7f59-493f-9201-f7944860a2f1`) on the schema registry. Set
-`parameters.skipSchemaRegistryRoleAssignments: true`, with
+`parameters.skipAioSchemaRegistryRoleAssignments: true`, with
 `aio.role-assignment-control/v1` in the Site's `requiredFeatures`, or the
-typed `skipSchemaRegistryRoleAssignments` input, which adds the feature, only
+typed `skipAioSchemaRegistryRoleAssignments` input, which adds the feature, only
 when the AIO extension identity already has Azure Device Registry
 Administrator, or an equivalent role, on the schema registry, such as when
 installation fails with `RoleAssignmentExists`. The content then assigns the
@@ -236,7 +236,7 @@ AIO extension no role on the schema registry. The plan still marks the
 under the Site's `Settings changed from their defaults:`. The step's
 deployment then writes no role assignment. The schema registry's own
 Storage Blob Data Contributor grant on its storage container is still
-assigned, unless `skipStorageRoleAssignments` is also set. To assign no role
+assigned, unless `skipSchemaRegistryStorageRoleAssignments` is also set. To assign no role
 at all, set `skipAllRoleAssignments`, as
 [deploy without role assignment rights](../../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
 shows.

@@ -57,14 +57,14 @@ condition that allows only those two roles: at the vault for an existing
 vault, or at the Site's resource group when enablement creates the vault.
 For an existing vault in another resource group, a nested deployment there
 writes the assignments, so the identity also needs permission to deploy in
-that resource group. With `skipKeyVaultRoleAssignments: true` or
+that resource group. With `skipSecretSyncKeyVaultRoleAssignments: true` or
 `skipAllRoleAssignments: true`, and `aio.role-assignment-control/v1` in the
 Site's `requiredFeatures`, enablement writes no role assignments and needs no
 role assignment rights. Grant both roles yourself, before enablement when
 the vault and the identity already exist, or after it, as
 [deploy without role assignment rights](../../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
 shows. `skipRoleAssignments`, the earlier name of
-`skipKeyVaultRoleAssignments`, still works.
+`skipSecretSyncKeyVaultRoleAssignments`, still works.
 [Assign Azure roles](../../../../docs/ci-cd-setup.md#assign-azure-roles)
 shows the condition.
 Resource creation can incur Azure charges. Planning does not establish

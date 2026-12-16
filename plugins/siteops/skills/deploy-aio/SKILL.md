@@ -297,9 +297,9 @@ as skipped when one of its settings is `true` under
 
 | Step | Grant | Settings that skip it |
 |---|---|---|
-| `schema-registry` | Storage Blob Data Contributor, to the schema registry on its storage container | `skipStorageRoleAssignments`, `skipAllRoleAssignments` |
-| `schema-registry-role` | Azure Device Registry Administrator, to the AIO extension on the schema registry | `skipSchemaRegistryRoleAssignments`, `skipAllRoleAssignments` |
-| `secretsync` | Key Vault Secrets User and Key Vault Reader, to the Secret Sync managed identity on the Key Vault | `skipKeyVaultRoleAssignments`, `skipAllRoleAssignments` |
+| `schema-registry` | Storage Blob Data Contributor, to the schema registry on its storage container | `skipSchemaRegistryStorageRoleAssignments`, `skipAllRoleAssignments` |
+| `schema-registry-role` | Azure Device Registry Administrator, to the AIO extension on the schema registry | `skipAioSchemaRegistryRoleAssignments`, `skipAllRoleAssignments` |
+| `secretsync` | Key Vault Secrets User and Key Vault Reader, to the Secret Sync managed identity on the Key Vault | `skipSecretSyncKeyVaultRoleAssignments`, `skipAllRoleAssignments` |
 
 ```text
 Source: <source> @ <release>

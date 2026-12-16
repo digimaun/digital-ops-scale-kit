@@ -30,15 +30,15 @@ from tests.workspace.test_aio_extension_settings import _session
 from tests.workspace.test_aio_upgrade_paths import _bicep, _snapshot, _snapshot_document
 
 FEATURE = "aio.role-assignment-control/v1"
-SKIPS = ("skipAllRoleAssignments", "skipStorageRoleAssignments", "skipSchemaRegistryRoleAssignments",
-         "skipKeyVaultRoleAssignments")
+SKIPS = ("skipAllRoleAssignments", "skipSchemaRegistryStorageRoleAssignments",
+         "skipAioSchemaRegistryRoleAssignments", "skipSecretSyncKeyVaultRoleAssignments")
 STORAGE = "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
 ADMINISTRATOR = "12675fd7-7f59-493f-9201-f7944860a2f1"
 SECRETS_USER = "4633458b-17de-408a-b874-0445c86b69e6"
 READER = "21090545-7ca7-4776-b22c-e363652d74d2"
 DATA_SENDER = "2b629674-e913-4c01-ae53-ef4638d8f975"
 GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-CONFLICT = "Set skipKeyVaultRoleAssignments or skipRoleAssignments, not both with different values."
+CONFLICT = "Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments, not both with different values."
 SUBSCRIPTION = "00000000-0000-0000-0000-000000000001"
 
 
@@ -69,7 +69,7 @@ def _skips(**values):
 def test_the_storage_grant_follows_its_skips(templates, skip_all, skip_storage):
     roles = _roles(templates, f"storage-{skip_all}-{skip_storage}", "templates/deps/schema-registry.bicep", {
         "schemaRegistryName": "plant-registry",
-        **_skips(skipAllRoleAssignments=skip_all, skipStorageRoleAssignments=skip_storage),
+        **_skips(skipAllRoleAssignments=skip_all, skipSchemaRegistryStorageRoleAssignments=skip_storage),
     })
     assert roles == ([] if skip_all or skip_storage else [STORAGE])
 
@@ -78,7 +78,7 @@ def test_the_storage_grant_follows_its_skips(templates, skip_all, skip_storage):
 def test_the_schema_registry_grant_follows_its_skips(templates, skip_all, skip_registry):
     roles = _roles(templates, f"registry-{skip_all}-{skip_registry}", "templates/deps/schema-registry-role.bicep", {
         "schemaRegistryName": "plant-registry", "aioExtensionPrincipalId": "00000000-0000-0000-0000-0000000000aa",
-        **_skips(skipAllRoleAssignments=skip_all, skipSchemaRegistryRoleAssignments=skip_registry),
+        **_skips(skipAllRoleAssignments=skip_all, skipAioSchemaRegistryRoleAssignments=skip_registry),
     })
     assert roles == ([] if skip_all or skip_registry else [ADMINISTRATOR])
 
@@ -97,7 +97,7 @@ VAULT = {
 @pytest.mark.parametrize("skip_all,new,old", itertools.product([None, True], [None, True, False], [None, True, False]))
 def test_the_vault_grants_follow_both_names_and_refuse_a_disagreement(templates, skip_all, new, old):
     name = f"vault-{skip_all}-{new}-{old}"
-    parameters = {**VAULT, **_skips(skipAllRoleAssignments=skip_all, skipKeyVaultRoleAssignments=new,
+    parameters = {**VAULT, **_skips(skipAllRoleAssignments=skip_all, skipSecretSyncKeyVaultRoleAssignments=new,
                                     skipRoleAssignments=old)}
     if new is not None and old is not None and new != old:
         # The disagreement fails even when the global skip would skip the grants anyway.
@@ -128,7 +128,7 @@ EXPLICIT_NULL = "explicit null"
 ])
 def test_an_explicit_null_reads_as_unset_on_the_vault(templates, new, old, skipped):
     parameters = dict(VAULT)
-    for name, value in (("skipKeyVaultRoleAssignments", new), ("skipRoleAssignments", old)):
+    for name, value in (("skipSecretSyncKeyVaultRoleAssignments", new), ("skipRoleAssignments", old)):
         if value is not None:
             parameters[name] = None if value == EXPLICIT_NULL else value
     roles = _roles(templates, f"vault-null-{new}-{old}".replace(" ", "-"),
@@ -140,7 +140,7 @@ def test_the_interface_lists_each_skip_and_the_renamed_vault_skip(workspace):
     interface = read_content_interface(local_interface_path(workspace))
     assert interface.listed_paths == {f"parameters.{name}": (FEATURE, False) for name in SKIPS}
     assert [(item.path, item.replacement) for item in interface.renamed] == [
-        ("parameters.skipRoleAssignments", "parameters.skipKeyVaultRoleAssignments"),
+        ("parameters.skipRoleAssignments", "parameters.skipSecretSyncKeyVaultRoleAssignments"),
     ]
 
 
@@ -305,8 +305,8 @@ def test_the_earlier_vault_skip_keeps_working_without_the_feature(workspace, tmp
     result = orchestrator.validate(workspace / "manifests" / "aio-install" / "manifest.yaml", "name=plant")
     assert result.diagnostics == ()
     admitted = orchestrator.admitted_site(orchestrator.load_site("plant"))
-    assert admitted.parameters == {"clusterName": "existing-arc", "skipKeyVaultRoleAssignments": True}
-    assert "sites/plant.yaml sets parameters.skipRoleAssignments, renamed parameters.skipKeyVaultRoleAssignments." in (
+    assert admitted.parameters == {"clusterName": "existing-arc", "skipSecretSyncKeyVaultRoleAssignments": True}
+    assert "sites/plant.yaml sets parameters.skipRoleAssignments, renamed parameters.skipSecretSyncKeyVaultRoleAssignments." in (
         caplog.text
     )
 
@@ -346,21 +346,21 @@ def _planned_skips(workspace, tmp_path, monkeypatch, manifest: str, parameters: 
 
 @pytest.mark.parametrize("manifest,parameters,secret_sync,features,expected", [
     pytest.param("manifests/aio-install/manifest.yaml",
-                 {"skipAllRoleAssignments": True, "skipStorageRoleAssignments": True,
-                  "skipKeyVaultRoleAssignments": True}, True, (FEATURE,),
-                 {"schema-registry": {"skipAllRoleAssignments": True, "skipStorageRoleAssignments": True},
+                 {"skipAllRoleAssignments": True, "skipSchemaRegistryStorageRoleAssignments": True,
+                  "skipSecretSyncKeyVaultRoleAssignments": True}, True, (FEATURE,),
+                 {"schema-registry": {"skipAllRoleAssignments": True, "skipSchemaRegistryStorageRoleAssignments": True},
                   "schema-registry-role": {"skipAllRoleAssignments": True},
-                  "secretsync": {"skipAllRoleAssignments": True, "skipKeyVaultRoleAssignments": True}},
+                  "secretsync": {"skipAllRoleAssignments": True, "skipSecretSyncKeyVaultRoleAssignments": True}},
                  id="install with Secret Sync"),
-    pytest.param("manifests/aio-install/manifest.yaml", {"skipSchemaRegistryRoleAssignments": True}, False,
-                 (FEATURE,), {"schema-registry-role": {"skipSchemaRegistryRoleAssignments": True}},
+    pytest.param("manifests/aio-install/manifest.yaml", {"skipAioSchemaRegistryRoleAssignments": True}, False,
+                 (FEATURE,), {"schema-registry-role": {"skipAioSchemaRegistryRoleAssignments": True}},
                  id="install, registry skip"),
     pytest.param("manifests/secretsync/manifest.yaml", {"skipAllRoleAssignments": True}, True, (FEATURE,),
                  {"secretsync": {"skipAllRoleAssignments": True}}, id="secretsync, global skip"),
     pytest.param("manifests/secretsync/manifest.yaml", {"skipRoleAssignments": True}, True, (),
-                 {"secretsync": {"skipKeyVaultRoleAssignments": True}}, id="secretsync, earlier name"),
+                 {"secretsync": {"skipSecretSyncKeyVaultRoleAssignments": True}}, id="secretsync, earlier name"),
     pytest.param("manifests/secretsync/manifest.yaml", {"skipRoleAssignments": None}, True, (),
-                 {"secretsync": {"skipKeyVaultRoleAssignments": None}}, id="secretsync, earlier name null"),
+                 {"secretsync": {"skipSecretSyncKeyVaultRoleAssignments": None}}, id="secretsync, earlier name null"),
     pytest.param("samples/opc-ua-solution/manifest.yaml", {"skipAllRoleAssignments": True}, False, (FEATURE,),
                  {"opc-ua-solution": {"skipAllRoleAssignments": True}}, id="OPC UA sample, global skip"),
 ])

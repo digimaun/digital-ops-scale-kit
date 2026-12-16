@@ -309,7 +309,9 @@ class Tracer:
         names = [item["name"] for item in definition.get("parameters") or []]
         assert len(names) == len(arguments), f"{name}() takes {len(names)} arguments, not {len(arguments)}"
         body = Scope(scope.template, arguments={item: (argument, scope) for item, argument in zip(names, arguments)})
-        return self._guarded(("function", id(scope), name, arguments),
+        # Each call has its own body scope, so a recursive call is found by the template, the function and the
+        # argument expressions, which a recursive call repeats and a nested call such as f(f(x)) does not.
+        return self._guarded(("function", id(scope.template), name, arguments),
                              lambda: self.value(definition["output"]["value"], body))
 
     def _guarded(self, key: tuple, read) -> Trace:
@@ -351,6 +353,8 @@ def grants(document: dict) -> list[tuple[str, frozenset[str]]]:
                 assert isinstance(copy, dict) and "count" in copy and set(copy) <= _COPY_KEYS, (
                     f"A resource loop must have a count and no other fields than {sorted(_COPY_KEYS)}: {copy!r}"
                 )
+                # ARM refuses a loop over a resource with children, and a child here would miss the count.
+                assert not resource.get("resources"), f"A resource loop cannot hold child resources: {copy!r}"
                 gates.append((copy["count"], scope))
             properties = resource.get("properties")
             if not existing and is_role_assignment(kind):

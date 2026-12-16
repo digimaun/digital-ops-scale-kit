@@ -483,10 +483,31 @@ def test_the_grant_walk_reads_each_form_that_arm_holds(resources, expected):
     )]), "Key Vault reference", id="key-vault-reference"),
     pytest.param(_document([_grant("[not(lambdaVariables('x'))]")]), r"lambdaVariables\(\) is not modeled",
                  id="lambda"),
+    pytest.param(_document([{"type": "Microsoft.Storage/storageAccounts", "name": "sa", "copy": {"name": "accounts",
+                             "count": "[if(parameters('x'), 0, 2)]"}, "resources": [
+        {"type": "providers/roleAssignments", "name": "Microsoft.Authorization/grant", "properties": _STORAGE_GRANT},
+    ]}]), "cannot hold child resources", id="loop-with-children"),
 ])
 def test_a_form_the_reader_does_not_model_fails_closed(document, message):
     with pytest.raises(AssertionError, match=message):
         arm_grants.grants(document)
+
+
+def _functions(body: str) -> list:
+    return [{"namespace": "__bicep", "members": {"f": {
+        "parameters": [{"name": "a", "type": "bool"}], "output": {"type": "bool", "value": body},
+    }}}]
+
+
+@pytest.mark.parametrize("body,condition", [
+    pytest.param("[not(parameters('a'))]", "[__bicep.f(__bicep.f(parameters('x')))]", id="nested-call"),
+    pytest.param("[or(parameters('a'), __bicep.f(parameters('a')))]", "[__bicep.f(parameters('x'))]", id="recursive"),
+])
+def test_a_user_defined_function_is_read_through_nesting_and_recursion(body, condition):
+    """A nested call of the same function reads its argument, and a recursive call, which Bicep cannot write but
+    a template can, ends rather than recursing without end."""
+    document = {**_document([_grant(condition)]), "functions": _functions(body)}
+    assert arm_grants.grants(document) == [(STORAGE, {"x"})]
 
 
 _PRINCIPAL = "00000000-0000-0000-0000-0000000000aa"

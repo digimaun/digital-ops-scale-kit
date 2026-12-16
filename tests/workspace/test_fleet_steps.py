@@ -27,7 +27,7 @@ def _script(name: str):
 
 
 def test_the_fleet_expects_the_plan_of_its_own_answers(workspace, orchestrator, monkeypatch, tmp_path):
-    from tests.workspace.test_aio_extension_settings import _session
+    from tests.workspace.plan_helpers import _session
 
     deploy, probe = _script("deploy-release-fleet"), _script("probe-fleet-plan")
     manifest = workspace / "manifests" / "aio-install" / "manifest.yaml"

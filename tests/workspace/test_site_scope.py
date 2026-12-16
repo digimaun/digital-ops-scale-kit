@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
-from tests.workspace.test_aio_upgrade_paths import _bicep
+from tests.workspace.snapshot_helpers import _bicep
 
 LIBRARY = "templates/common/site-scope.bicep"
 # Letters in the Site's subscription let a test change the case of every segment that is compared.

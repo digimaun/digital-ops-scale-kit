@@ -21,6 +21,11 @@ from tests.integration.helpers.extension_settings import (
     release_and_site_settings,
 )
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
+from tests.workspace.readiness_helpers import _readiness
+from tests.workspace.snapshot_helpers import (
+    _bicep as _bicep,  # re-exported for the tests that import it here
+)
+from tests.workspace.snapshot_helpers import _snapshot, _snapshot_document
 
 UPGRADE = Path("templates") / "aio" / "upgrade"
 LIBRARY = UPGRADE / "upgrade-path.bicep"
@@ -217,39 +222,6 @@ def _expected(rows: dict, source: str, source_train: str, name: str, oldest: dic
     fewest = min((hops[key] for key in firsts), default=None)
     return "refused", max((key for key in firsts if hops[key] == fewest),
                           key=lambda key: _version_key(rows[key]["version"]), default="")
-
-
-def _bicep(value) -> str:
-    """Write a JSON value as a Bicep literal."""
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, str):
-        escaped = value.replace("\\", "\\\\").replace("'", "\\'").replace("${", "\\${")
-        return "'" + escaped.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "'"
-    if isinstance(value, list):
-        return "[" + ", ".join(_bicep(item) for item in value) + "]"
-    assert isinstance(value, dict), value
-    return "{" + ", ".join(f"{_bicep(key)}: {_bicep(item)}" for key, item in value.items()) + "}"
-
-
-def _snapshot(folder: Path, name: str, template: str, parameters: dict) -> subprocess.CompletedProcess:
-    lines = [f"using '{template}'"]
-    lines += [f"param {key} = {_bicep(value)}" for key, value in parameters.items()]
-    (folder / f"{name}.bicepparam").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return subprocess.run(
-        [az_path(), "bicep", "snapshot", "--file", str(folder / f"{name}.bicepparam")],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, cwd=folder,
-    )
-
-
-def _snapshot_document(folder: Path, name: str, template: str, parameters: dict) -> dict:
-    result = _snapshot(folder, name, template, parameters)
-    assert result.returncode == 0, result.stderr
-    return json.loads((folder / f"{name}.snapshot.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="module")
@@ -1658,7 +1630,7 @@ def _plan(workspace: Path, tmp_path: Path, monkeypatch, *, release: str = "2609"
     from siteops.models import Manifest
     from siteops.orchestrator import Orchestrator
     from siteops.planning import PlanIntent, PlanStatus
-    from tests.workspace.test_aio_extension_settings import _session
+    from tests.workspace.plan_helpers import _session
 
     project = tmp_path / "project"
     (project / "sites").mkdir(parents=True)
@@ -1822,7 +1794,6 @@ def test_the_broker_is_read_with_the_extension_before_any_write(workspace, tmp_p
 def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
     """An agent that follows the troubleshooting reference finds exactly one entry for each refusal that
     aio-install and aio-upgrade can now show, and the entry it finds is the one for that refusal."""
-    from tests.workspace.test_arc_readiness import _readiness
 
     reference = (WORKSPACE_PATH.parents[1] / "plugins" / "siteops" / "skills" / "troubleshoot-siteops" / "references"
                  / "errors.md").read_text(encoding="utf-8")

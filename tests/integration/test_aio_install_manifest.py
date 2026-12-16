@@ -8,7 +8,6 @@ import pytest
 import yaml
 
 from siteops.results import RunStatus, SiteStatus
-from siteops.sanitize import site_name_for_output
 from siteops.step_reports import step_warnings
 from tests.integration.conftest import WORKSPACE_PATH
 from tests.integration.helpers.assertions import (
@@ -22,6 +21,7 @@ from tests.integration.helpers.assertions import (
 )
 from tests.integration.helpers.azure import run_az
 from tests.integration.helpers.kube import is_pod_ready, list_opcua_connector_templates, list_pods
+from tests.integration.helpers.readiness import check_install_readiness_output
 from tests.integration.helpers.releases import (
     EXTENSION_API_VERSION,
     installed_aio_version,
@@ -84,17 +84,7 @@ class TestAioInstallDeployment:
     def test_arc_cluster_readiness_check_passes(self, aio_install_result):
         """check-aio-prerequisites reads the Arc cluster before any AIO write and returns its ID
         only when the cluster is connected and provisioned."""
-        for name in site_names(aio_install_result):
-            step = assert_step_succeeded(aio_install_result, name, "check-aio-prerequisites")
-            cluster_id = assert_output_exists(step, "clusterId")
-            # Raised rather than asserted, so pytest prints neither the ID nor the Site in a public log.
-            if not isinstance(cluster_id, str) or (
-                "/providers/microsoft.kubernetes/connectedclusters/" not in cluster_id.lower()
-            ):
-                raise AssertionError(
-                    f"Site '{site_name_for_output(name)}': check-aio-prerequisites output clusterId is not an "
-                    "Arc cluster resource ID."
-                )
+        check_install_readiness_output(aio_install_result)
 
     def test_schema_registry_outputs(self, aio_install_result):
         for name in site_names(aio_install_result):

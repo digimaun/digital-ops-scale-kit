@@ -15,7 +15,6 @@ import yaml
 
 from siteops.models import Manifest
 from siteops.results import OperationStatus, RunStatus, SiteStatus
-from siteops.sanitize import site_name_for_output
 from siteops.step_reports import step_warnings
 from tests.integration.conftest import (
     TEST_OVERRIDE_AIO_KEY,
@@ -39,6 +38,11 @@ from tests.integration.helpers.extension_settings import (
     release_and_site_settings,
 )
 from tests.integration.helpers.kube import list_opcua_connector_templates
+from tests.integration.helpers.readiness import (
+    check_aio_extension_settled,
+    check_aio_snapshot_fields,
+    check_arc_cluster_ready,
+)
 from tests.integration.helpers.releases import (
     SECRET_STORE_EXTENSION_TYPE,
     installed_aio_version,
@@ -119,53 +123,13 @@ class TestAioUpgradeResolveAioExtension:
     """resolve-aio-extension outputs the states that check-upgrade-path and
     update-extensions refuse on, so a passing upgrade read them settled."""
 
-    # A failure is raised from the test itself, so pytest's long report shows no helper's arguments and
-    # no compared value. It names the Site as the output destination allows, and a state only by its
-    # label from the closed list of states that Azure documents for it.
+    # The checks print only fixed text, as tests/integration/helpers/readiness.py states.
 
     def test_aio_extension_is_settled(self, aio_upgrade_result):
-        for name in site_names(aio_upgrade_result):
-            step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
-            problem = _state_problem(assert_output_exists(step, "aio"), "provisioningState", EXTENSION_SETTLED,
-                                     EXTENSION_PROVISIONING, "the AIO extension's provisioning state", trim=True)
-            if problem:
-                raise AssertionError(f"Site '{site_name_for_output(name)}': {problem}")
+        check_aio_extension_settled(aio_upgrade_result)
 
     def test_arc_cluster_is_ready(self, aio_upgrade_result):
-        for name in site_names(aio_upgrade_result):
-            step = assert_step_succeeded(aio_upgrade_result, name, "resolve-aio-extension")
-            identity = assert_output_exists(step, "identity")
-            problem = _state_problem(identity, "clusterConnectivityStatus", ("Connected",), CLUSTER_CONNECTIVITY,
-                                     "the Arc cluster's connectivity status") or _state_problem(
-                identity, "clusterProvisioningState", ("Succeeded",), CLUSTER_PROVISIONING,
-                "the Arc cluster's provisioning state")
-            if problem:
-                raise AssertionError(f"Site '{site_name_for_output(name)}': {problem}")
-
-
-EXTENSION_PROVISIONING = ("Succeeded", "Failed", "Canceled", "Creating", "Updating", "Deleting")
-# The states in which aio-upgrade decides on the AIO extension, as settleProblem in upgrade-path.bicep
-# accepts them. A supported repair can start from a change that failed or was canceled.
-EXTENSION_SETTLED = ("Succeeded", "Failed", "Canceled")
-CLUSTER_CONNECTIVITY = ("Connected", "Connecting", "Offline", "Expired", "AgentNotInstalled")
-CLUSTER_PROVISIONING = ("Succeeded", "Failed", "Canceled", "Provisioning", "Updating", "Deleting", "Accepted")
-
-
-def _state_problem(snapshot, key: str, accepted: tuple[str, ...], states: tuple[str, ...], subject: str,
-                   *, trim: bool = False) -> str:
-    """Why a reported state is not an accepted one, or empty when it is, printing only a label from
-    states. Any other value prints as a fixed category, since it could name something. With trim,
-    surrounding whitespace is not part of the state, as settleProblem in upgrade-path.bicep reads it."""
-    state = snapshot.get(key) if isinstance(snapshot, dict) else None
-    if trim and isinstance(state, str):
-        state = state.strip()
-    label = next((known for known in states if isinstance(state, str) and state.lower() == known.lower()), None)
-    if label in accepted:
-        return ""
-    expected = accepted[0] if len(accepted) == 1 else f"{', '.join(accepted[:-1])} or {accepted[-1]}"
-    if label is None:
-        return f"{subject} is missing or is not a state Azure documents, so it is not {expected}."
-    return f"{subject} is {label}, not {expected}."
+        check_arc_cluster_ready(aio_upgrade_result)
 
 
 class TestAioUpgradeOidcOptionality:
@@ -204,26 +168,7 @@ class TestAioUpgradeResolveExtensions:
     """Validate the snapshot outputs from resolve-extensions."""
 
     def test_aio_snapshot_fields(self, aio_upgrade_result):
-        for name in site_names(aio_upgrade_result):
-            step = assert_step_succeeded(aio_upgrade_result, name, "resolve-extensions")
-            aio = assert_output_exists(step, "aio")
-            # Raised with field names only, so a failure prints no snapshot value.
-            missing = [key for key in ("id", "name", "extensionType", "version", "currentVersion", "releaseTrain",
-                                       "provisioningState", "configurationSettings", "identity", "releaseNamespace")
-                       if not isinstance(aio, dict) or key not in aio]
-            if missing:
-                raise AssertionError(
-                    f"Site '{site_name_for_output(name)}': the aio snapshot is missing {', '.join(missing)}."
-                )
-            if not str(aio["id"]).startswith("/subscriptions/"):
-                raise AssertionError(f"Site '{site_name_for_output(name)}': the aio snapshot id is not a resource ID.")
-            # configurationSettings must be non-empty: union(empty, overrides)
-            # would silently wipe operator-applied config on the upgrade PUT.
-            if not aio["configurationSettings"]:
-                raise AssertionError(
-                    f"Site '{site_name_for_output(name)}': aio.configurationSettings is empty. "
-                    "upgrade would wipe operator config"
-                )
+        check_aio_snapshot_fields(aio_upgrade_result)
 
     def test_aio_release_namespace_non_empty(self, aio_upgrade_result):
         """Snapshot must populate releaseNamespace. Empty risks destructive PUT."""

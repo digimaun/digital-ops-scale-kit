@@ -16,7 +16,6 @@ import yaml
 from siteops.arm_resources import ArmResourceObservation
 from siteops.cli import main
 from siteops.command_context import CommandContext
-from siteops.compilation import TemplateCompilationSession
 from siteops.guided_inputs import GuidedInputError, load_contract
 from siteops.orchestrator import Orchestrator
 from siteops.planning import (
@@ -28,7 +27,7 @@ from siteops.planning import (
     resolve_plan_value,
 )
 from siteops.results import RunResult
-from tests.test_orchestrator_planning import _arm_template, _RecordingToolRunner
+from tests.workspace.plan_helpers import _session
 
 MAPS = {
     "aioExtensionSettings": "aioConfigurationOverrides",
@@ -47,35 +46,6 @@ MANUAL = [
 
 def _release(workspace: Path, release: str) -> dict:
     return yaml.safe_load((workspace / "parameters" / "aio-releases" / f"{release}.yaml").read_text(encoding="utf-8"))
-
-
-def _session(tmp_path: Path) -> TemplateCompilationSession:
-    runner = _RecordingToolRunner()
-
-    def compile_locally(argv, timeout):
-        result = runner(argv, timeout)
-        if argv[1:3] == ("bicep", "build"):
-            source = Path(argv[argv.index("--file") + 1]).read_text(encoding="utf-8")
-            parameters = {
-                name: {
-                    "type": kind if kind in {"string", "bool", "int", "object", "array"} else "object",
-                    "defaultValue": None,
-                }
-                for name, kind in re.findall(r"^param\s+(\w+)\s+(\w+)", source, re.MULTILINE)
-            }
-            template = _arm_template(parameters)
-            template["outputs"] = {
-                name: {"type": kind, "value": None}
-                for name, kind in re.findall(r"^output\s+(\w+)\s+(\w+)", source, re.MULTILINE)
-            }
-            Path(argv[argv.index("--outfile") + 1]).write_text(
-                json.dumps(template), encoding="utf-8",
-            )
-        return result
-
-    return TemplateCompilationSession(
-        command_runner=compile_locally, tool_resolver=lambda name: str(tmp_path / name),
-    )
 
 
 def _plan(workspace: Path, tmp_path: Path, manifest: str, monkeypatch, **selection):

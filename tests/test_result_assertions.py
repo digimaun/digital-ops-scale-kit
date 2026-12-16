@@ -20,7 +20,9 @@ from siteops.results import (
     SiteResult,
 )
 from tests.integration.conftest import _assert_deployed
+from tests.integration.helpers import readiness
 from tests.integration.helpers.assertions import assert_same_resource_id, assert_step_succeeded
+from tests.result_publication_helpers import CLUSTER, MARKED_CASES, MARKER, _step_run
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -107,37 +109,18 @@ def test_a_redeployed_resource_id_compares_without_case_and_fails_without_printi
     # The message names the output, never either ID.
     assert str(caught.value) == "Site 'munich': aio resource ID changed on redeploy."
 
-CLUSTER = ("/subscriptions/0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e/resourceGroups/rg-private-marker/providers/"
-           "Microsoft.Kubernetes/connectedClusters/private-arc")
-
-
-def _step_run(step, outputs):
-    operation = OperationResult(
-        identity=OperationIdentity("private-site", step), kind=OperationKind.DEPLOYMENT,
-        status=OperationStatus.SUCCEEDED, elapsed=0.0, _private_outputs=outputs,
-    )
-    site = SiteResult.from_operations(
-        target="private-site", kind=TargetKind.RESOURCE_GROUP, operations=(operation,), elapsed=0.0,
-    )
-    return RunResult.from_sites((site,), elapsed=0.0)
-
-
 def _live_checks():
-    from tests.integration.test_aio_install_manifest import TestAioInstallDeployment
-    from tests.integration.test_aio_upgrade_manifest import TestAioUpgradeResolveAioExtension
-
-    upgrade = TestAioUpgradeResolveAioExtension()
     ready = {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Succeeded"}
     return {
-        "check-aio-prerequisites": (TestAioInstallDeployment().test_arc_cluster_readiness_check_passes, "check-aio-prerequisites", {
+        "check-aio-prerequisites": (readiness.check_install_readiness_output, "check-aio-prerequisites", {
             "clusterId": CLUSTER.lower()}, [
             {"clusterId": CLUSTER.replace("connectedClusters", "provisionedClusters")}, {"clusterId": ["private-arc"]},
         ]),
-        "settled": (upgrade.test_aio_extension_is_settled, "resolve-aio-extension", {
+        "settled": (readiness.check_aio_extension_settled, "resolve-aio-extension", {
             "aio": {"provisioningState": "Succeeded"}}, [
             {"aio": {"provisioningState": "Updating", "id": CLUSTER}}, {"aio": CLUSTER},
         ]),
-        "ready": (upgrade.test_arc_cluster_is_ready, "resolve-aio-extension", {"identity": ready}, [
+        "ready": (readiness.check_arc_cluster_ready, "resolve-aio-extension", {"identity": ready}, [
             {"identity": {"clusterConnectivityStatus": "Offline", "clusterId": CLUSTER}},
             {"identity": {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Updating",
                           "clusterId": CLUSTER}},
@@ -166,17 +149,12 @@ def test_live_settle_check_accepts_the_states_that_the_upgrade_accepts():
     """aio-upgrade decides on an AIO extension in each state that settleProblem lists, so a repair can
     start from a change that failed or was canceled. The live check accepts those labels and refuses the
     others, and like settleProblem it ignores surrounding whitespace and letter case."""
-    from tests.integration.test_aio_upgrade_manifest import (
-        EXTENSION_PROVISIONING,
-        TestAioUpgradeResolveAioExtension,
-    )
-
     source = (ROOT / "workspaces" / "iot-operations" / "templates" / "aio" / "upgrade" / "upgrade-path.bicep")
     settled = re.findall(r"'(\w+)'", re.search(r"func settledProblem\(.*?contains\(\[([^\]]*)\]",
                                                source.read_text(encoding="utf-8"), re.S)[1])
-    assert {state.lower() for state in settled} <= {state.lower() for state in EXTENSION_PROVISIONING}, settled
-    check = TestAioUpgradeResolveAioExtension().test_aio_extension_is_settled
-    for state in EXTENSION_PROVISIONING:
+    assert {state.lower() for state in settled} <= {state.lower() for state in readiness.EXTENSION_PROVISIONING}, settled
+    check = readiness.check_aio_extension_settled
+    for state in readiness.EXTENSION_PROVISIONING:
         run = _step_run("resolve-aio-extension", {"aio": {"provisioningState": state}})
         if state.lower() in settled:
             check(run)
@@ -189,21 +167,6 @@ def test_live_settle_check_accepts_the_states_that_the_upgrade_accepts():
         check(_step_run("resolve-aio-extension", {"aio": {"provisioningState": "\u00a0uPdAtInG\t"}}))
     assert "uPdAtInG" not in str(error.value)
 
-MARKER = "plantmarkerqz"
-# Each published check with a step output that holds an unconfigured name, and the fixed text its failure
-# prints instead of that name.
-MARKED_CASES = [
-    ("check-aio-prerequisites", "check-aio-prerequisites", {"clusterId": MARKER}, "is not an Arc cluster resource ID"),
-    ("settled", "resolve-aio-extension", {"aio": {"provisioningState": MARKER}}, "is not a state Azure documents"),
-    ("ready", "resolve-aio-extension",
-     {"identity": {"clusterConnectivityStatus": MARKER, "clusterProvisioningState": "Succeeded"}},
-     "connectivity status is missing or is not a state Azure documents"),
-    ("ready", "resolve-aio-extension",
-     {"identity": {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": MARKER}},
-     "provisioning state is missing or is not a state Azure documents"),
-    ("fields", "resolve-extensions", {"aio": {"id": MARKER}}, "the aio snapshot is missing"),
-]
-
 
 def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
     """An unexpected value in a readiness output can be a name that no masker knows. Each published check
@@ -214,16 +177,14 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
     script.write_text(textwrap.dedent(f"""
         import pytest
 
-        import tests.integration.test_aio_install_manifest as install
-        import tests.integration.test_aio_upgrade_manifest as upgrade
-        from tests.test_result_assertions import MARKED_CASES, _step_run
+        from tests.integration.helpers import readiness
+        from tests.result_publication_helpers import MARKED_CASES, _step_run
 
-        # Module attributes rather than imported names, so this module collects no live test class.
         CHECKS = {{
-            "check-aio-prerequisites": install.TestAioInstallDeployment().test_arc_cluster_readiness_check_passes,
-            "settled": upgrade.TestAioUpgradeResolveAioExtension().test_aio_extension_is_settled,
-            "ready": upgrade.TestAioUpgradeResolveAioExtension().test_arc_cluster_is_ready,
-            "fields": upgrade.TestAioUpgradeResolveExtensions().test_aio_snapshot_fields,
+            "check-aio-prerequisites": readiness.check_install_readiness_output,
+            "settled": readiness.check_aio_extension_settled,
+            "ready": readiness.check_arc_cluster_ready,
+            "fields": readiness.check_aio_snapshot_fields,
         }}
 
         @pytest.mark.parametrize("case", range({len(MARKED_CASES)}))

@@ -291,17 +291,35 @@ def test_the_check_step_section_reads_the_refusal_in_azure_and_retries_only_wher
     # The category and the operation's status are separate facts.
     assert "The category records how Azure reported the error. The operation's status records whether" in intro
     assert "read it in Azure: in the failed deployment's error" in intro
-    # A pipeline withholds the deployment name, so the section lists the newest failed deployments first,
-    # bounded, and says how to recognize the step's own.
+    # The local-private projection names the deployment. Without it, the section lists the newest failed
+    # deployments first, bounded, says how to see more, and how a name maps to its step.
+    assert "The `local-private` JSON projection names each operation's deployment in `deploymentName`" in intro
     assert ("az deployment group list --resource-group <resource-group> --subscription <subscription> --query "
             "\"reverse(sort_by([?properties.provisioningState=='Failed'], &properties.timestamp))[:5]"
             ".{name: name, time: properties.timestamp}\" --output table") in intro
     assert ("az deployment group show --name <deployment> --resource-group <resource-group> --subscription "
-            "<subscription> --query properties.error") in intro
-    assert "A deployment name starts with the Manifest, Site and step names" in intro
+            "<subscription> --query properties.error --output json") in intro
+    assert "To see more, raise the 5 in `[:5]`." in intro
+    assert ("followed by the run's UTC start time and the first eight characters of its run ID") in intro
+    assert ("A prefix longer than 40 characters is cut to 29 characters and followed by a 10 character SHA-256 "
+            "suffix") in intro
     assert ("A local run with `SITEOPS_REDACT_OUTPUT=0` also prints the refusal, but it repeats the steps before "
             "the check, so run it only where repeating those writes is safe.") in intro
     assert "local run of the same command" not in intro
+
+
+def test_the_documented_deployment_name_is_the_one_the_engine_builds():
+    """The guides give the example name and the rule for a long prefix, so a reader can map a deployment to its
+    step. Both come from the engine's naming."""
+    stamp = "20261204120000-0a1b2c3d"
+    name = Orchestrator._prepared_deployment_name("aio-install", "munich", "aio-instance", stamp)
+    assert name == "aio-install-munich-aio-instance-20261204120000-0a1b2c3d"
+    for guide in ("troubleshooting.md", "run-output.md"):
+        assert f"`{name}`" in (DOCS / guide).read_text(encoding="utf-8"), guide
+    long = Orchestrator._prepared_deployment_name("aio-install", "munich-plant-floor-one", "check-aio-prerequisites",
+                                                  stamp)
+    prefix = long.removesuffix(f"-{stamp}")
+    assert len(prefix) == 40 and prefix[29] == "-" and len(prefix[30:]) == 10, long
 
 
 def test_an_identity_refusal_does_not_lead_to_the_layout_section():

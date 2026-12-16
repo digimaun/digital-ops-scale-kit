@@ -683,18 +683,25 @@ an `unknown` operation in Azure, as
 before another deployment.
 
 Local plain output prints the refusal. Redacted output, as in pipelines,
-and both JSON projections withhold it, with the Site, step and deployment
-names, so read it in Azure: in the failed deployment's error. List the
-newest failed deployments in the Site's resource group, then show the error
-of the one for the step that failed:
+and both JSON projections withhold it, so read it in Azure: in the failed
+deployment's error. The `local-private` JSON projection names each
+operation's deployment in `deploymentName`, so show that deployment's error
+directly. Redacted output and the `publishable` projection omit the
+deployment name, so list the newest failed deployments in the Site's
+resource group first, then show the error of the one for the step that
+failed:
 
 ```bash
 az deployment group list --resource-group <resource-group> --subscription <subscription> --query "reverse(sort_by([?properties.provisioningState=='Failed'], &properties.timestamp))[:5].{name: name, time: properties.timestamp}" --output table
-az deployment group show --name <deployment> --resource-group <resource-group> --subscription <subscription> --query properties.error
+az deployment group show --name <deployment> --resource-group <resource-group> --subscription <subscription> --query properties.error --output json
 ```
 
-A deployment name starts with the Manifest, Site and step names when they
-fit in 40 characters, and ends with the run's UTC start time. If Azure
+The list shows the five newest failed deployments. To see more, raise the
+5 in `[:5]`. A deployment name is `<manifest>-<Site>-<step>` followed by the
+run's UTC start time and the first eight characters of its run ID, such as
+`aio-install-munich-aio-instance-20261204120000-0a1b2c3d`. A prefix longer
+than 40 characters is cut to 29 characters and followed by a 10 character
+SHA-256 suffix, so the name may not show the whole step name. If Azure
 rejected the deployment as it validated it, read the error in the Azure
 activity log instead. A local run with `SITEOPS_REDACT_OUTPUT=0` also
 prints the refusal, but it repeats the steps before the check, so run it

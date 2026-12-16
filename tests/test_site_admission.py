@@ -1271,6 +1271,12 @@ def test_a_list_that_a_tuple_in_it_holds_is_refused_as_containing_itself(root):
     assert refused.value.diagnostic.code == "content.site-too-large"
 
 
+def test_a_tuple_in_a_site_keeps_its_value_through_admission(root):
+    """The walk reads into a tuple and gives it back as a tuple, as admission did before it read tuples."""
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", properties={"box": ("a", ["b"])})
+    assert Orchestrator(root).admitted_site(site).properties["box"] == ("a", ["b"])
+
+
 def test_yaml_pairs_count_toward_the_value_limit(root):
     """!!pairs loads as a list of tuples, so aliases inside it count each use, as they do in a mapping."""
     levels = "".join(f"  v{n}: &v{n} !!pairs [left: *v{n - 1}, right: *v{n - 1}]\n" for n in range(1, 18))
@@ -1292,6 +1298,13 @@ def test_the_value_limit_guidance_says_each_site_file_is_checked_as_it_loads():
     entry = public_entry(REGISTRY["content.site-too-large"].member, "site")
     assert "validation" not in entry.summary
     assert entry.guidance.startswith("Site Ops checks each Site file as it loads, so the Site fails to load")
+
+
+def test_the_published_rename_guidance_names_the_engine_a_feature_needs():
+    """An engine from before Site features refuses a Site that lists one, so when the rename adds a feature, the
+    published guidance says to wait for an engine that reads it too."""
+    entry = public_entry(REGISTRY["deprecation.site-path-renamed"].member, "site")
+    assert "and Site Ops v1.0.0b8 or later when that output names a feature" in entry.guidance
 
 
 def test_a_file_that_a_site_merged_is_read_under_the_value_limit_too(root):

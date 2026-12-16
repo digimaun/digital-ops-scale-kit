@@ -91,6 +91,9 @@ def test_the_readiness_entry_names_what_the_check_reads_and_the_extra_operation(
     section = " ".join(guide.split("### Arc cluster readiness\n", 1)[1].split("\n### ", 1)[0].replace("`", "").split())
     assert ("passes its own identity to check-upgrade-path must include clusterConnectivityStatus and "
             "clusterProvisioningState") in section
+    # Automation that asserts operation counts reads the readiness entry, not the duplicate step bullet.
+    assert ("The check is one more operation for each Site that installs AIO. If your automation asserts the "
+            "operation count of a plan or a run, add one for each such Site.") in section
     assert "runs it as one more operation for each Site" in " ".join(guide.split())
 
 

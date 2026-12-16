@@ -245,6 +245,10 @@ before the check. Wait until the cluster shows both, for example with
 `az connectedk8s show --name <cluster> --resource-group <resource-group> --query "[connectivityStatus, provisioningState]"`,
 then deploy again.
 
+The check is one more operation for each Site that installs AIO. If your
+automation asserts the operation count of a plan or a run, add one for each
+such Site.
+
 An `Expired` cluster must connect to Azure Arc again, and reconnecting
 deletes the cluster's Arc extensions. Before an installation, check which
 extensions the cluster runs. For `aio-upgrade`, AIO is one of them, so the

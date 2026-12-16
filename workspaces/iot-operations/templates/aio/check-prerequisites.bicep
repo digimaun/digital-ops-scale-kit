@@ -1,4 +1,4 @@
-// check-aio-install.bicep
+// check-prerequisites.bicep
 // -------------------------------------------------------------------------------------
 // Checks the Arc cluster that an AIO installation writes through, before any
 // AIO write for the Site. It refuses a cluster that does not report

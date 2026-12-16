@@ -26,7 +26,7 @@ def test_every_workspace_text_file_ends_with_a_line_break(workspace):
 
 
 @pytest.mark.parametrize("template", [
-    "templates/aio/check-aio-install.bicep", "templates/common/arc-readiness.bicep",
+    "templates/aio/check-prerequisites.bicep", "templates/common/arc-readiness.bicep",
     "templates/common/site-scope.bicep", "templates/common/modules/resolve-cluster.bicep",
     "templates/aio/upgrade/resolve-extensions.bicep", "templates/aio/upgrade/resolve-aio-extension.bicep",
     "templates/aio/upgrade/modules/read-aio-extension.bicep",

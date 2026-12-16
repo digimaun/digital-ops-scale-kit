@@ -47,9 +47,9 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "997013ddcbf7ad173fd16dbc8e8f461bb6a898a8",
-        "git-blob-sha1-crlf": "1b45da4944031423525f94d7d21d0fa9b092b037",
-        "sha256": "4ede65ab541657bc5e11912f61ca3f704dc5b73565116eef7e04f683bcd80417"
+        "git-blob-sha1": "ce405ce225b9ebf9f123774ff8f592be406f8d53",
+        "git-blob-sha1-crlf": "52c015dd2136537acfd20849e92db1d7dfa54d54",
+        "sha256": "1627ac79ed9bfa89832e7de065c2c309ca35026d1f4dffa024e7e8aacd46e507"
       },
       "path": "manifests/_partials/_aio-fundamentals.yaml"
     },

@@ -15,7 +15,7 @@ from tests.workspace.conftest import WORKSPACE_PATH, az_path
 from tests.workspace.test_aio_upgrade_paths import _snapshot_document
 
 LIBRARY = "templates/common/arc-readiness.bicep"
-CHECK = Path("templates") / "aio" / "check-aio-install.bicep"
+CHECK = Path("templates") / "aio" / "check-prerequisites.bicep"
 INSTALL_COMPOSITIONS = (
     "manifests/aio-install/manifest.yaml",
     "samples/aio-with-opc-ua/manifest.yaml",

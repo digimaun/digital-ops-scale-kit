@@ -36,7 +36,7 @@ steps:
   # Reads the Site's Arc cluster and stops the Site before any AIO write
   # unless the cluster is Connected and Succeeded.
   - name: check-aio-prerequisites
-    template: templates/aio/check-aio-install.bicep
+    template: templates/aio/check-prerequisites.bicep
     scope: resourceGroup
 
   # Edge Site for each resource group, deployed once per resource group.

@@ -150,7 +150,7 @@ _CONTENT = (
      "content release names. Remove a feature only together with the settings that need it."),
     ("site-feature-undeclared", "A Site uses a setting whose feature it does not declare.",
      "Add the feature to the Site's `requiredFeatures`, so content that cannot honor the setting refuses the "
-     "Site. With the shipped AIO content, a role skip set to `true` needs `aio.role-assignment-control/v1`. "
+     "Site. Local output names the setting and the feature. "
      "`siteops inputs <manifest> --save-site FILE` writes it into a new Site file."),
     ("site-path-conflict", "A Site file sets one setting under both its old and new names.",
      "Keep the new name and remove the old one in that file."),

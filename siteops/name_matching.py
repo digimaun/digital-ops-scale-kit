@@ -2,9 +2,9 @@
 
 A suggestion that names a different setting, manifest or feature than the
 one meant is worse than none. Names in one family differ by a word, such as
-skipAllRoleAssignments and skipSecretSyncKeyVaultRoleAssignments, or by an
-action, such as aio-install and aio-uninstall, or by a version, such as v1 and
-v2. A guess that leaves out or rewords a word can mean a broader or more
+deleteCluster and forceDeleteCluster, or by an action, such as
+widget-install and widget-uninstall, or by a version, such as v1 and v2. A
+guess that leaves out or rewords a word can mean a broader or more
 destructive name, and the engine cannot tell which. So a name matches only
 when it differs from a declared name by typing errors that keep every word:
 
@@ -31,7 +31,7 @@ from collections.abc import Iterable, Sequence
 
 _MAX_LENGTH = 256
 # A version (v2), a number, a run of capitals before a capital and a lowercase
-# letter (the AIO in AIOInstall), a word, or one other character.
+# letter (the HTTP in HTTPServer), a word, or one other character.
 _TOKEN = re.compile(r"[vV]\d+(?![A-Za-z])|\d+|[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[^A-Za-z\d]")
 _RIGID, _SWAP, _PUNCTUATION = "rigid", "swap", "punctuation"
 

@@ -39,8 +39,8 @@ def explicit_manifest_reference(path: str) -> str:
 def nearest_manifest(selection: str, candidates: Iterable[tuple[str, str]]) -> tuple[str, str] | None:
     """Return the one manifest name that a selection misspells, with its canonical path, if any.
 
-    A misspelling keeps every word, as `siteops.name_matching` defines, so `aio-uninstall` is not
-    offered `aio-install`. Equally close names suggest none.
+    A misspelling keeps every word, as `siteops.name_matching` defines, so `widget-uninstall` is not
+    offered `widget-install`. Equally close names suggest none.
     """
     paths: dict[str, str] = {}
     for name, path in candidates:

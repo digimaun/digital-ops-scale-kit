@@ -66,6 +66,23 @@ def test_the_earlier_vault_skip_name_suggests_only_the_vault_input(workspace):
     assert raised.value.private_message.endswith("Run `siteops inputs MANIFEST` to list the declared inputs.")
 
 
+@pytest.mark.parametrize("guess,hint", [
+    ("skipVaultRoleAssignments", "Did you mean 'skipSecretSyncKeyVaultRoleAssignments'?"),
+    ("skipStorageRoleAssignments", "Did you mean 'skipSchemaRegistryStorageRoleAssignments'?"),
+    ("skipAioRoleAssignments", "Did you mean 'skipAioSchemaRegistryRoleAssignments'?"),
+    ("skipAioStorageRoleAssignments", "Run `siteops inputs MANIFEST` to list the declared inputs."),
+    ("skipAllRoleAsignments", "Did you mean 'skipAllRoleAssignments'?"),
+])
+def test_a_guess_at_one_grant_never_suggests_a_broader_skip(workspace, guess, hint):
+    """By spelling alone, a short guess at one grant's skip is closest to skipAllRoleAssignments, which skips every
+    grant. The suggestion keeps every typed word that an input uses, and a guess that no one input holds gets the
+    list instead. A misspelled word belongs to no input, so a typo still gets its nearest input."""
+    contract = load_contract(workspace / "manifests" / "aio-install" / "manifest.yaml")
+    with pytest.raises(GuidedInputError) as raised:
+        contract.bind(inline=[*MANUAL, f"{guess}=true"])
+    assert raised.value.private_message == f"Inline inputs contain an unknown input '{guess}'. {hint}"
+
+
 def test_typed_answers_with_the_earlier_vault_skip_name_point_to_the_vault_input(workspace, monkeypatch, capsys):
     monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "0")
     for name in ("GITHUB_ACTIONS", "TF_BUILD"):

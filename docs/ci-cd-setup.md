@@ -56,7 +56,9 @@ az role assignment create \
 | Key Vault Reader | `21090545-7ca7-4776-b22c-e363652d74d2` | Secret Sync, to its managed identity on the Key Vault | `skipSecretSyncKeyVaultRoleAssignments: true` |
 | Azure Event Hubs Data Sender | `2b629674-e913-4c01-ae53-ef4638d8f975` | The OPC UA solution sample, to the AIO extension on its Event Hubs namespace | `createRoleAssignment: false` |
 
-`skipAllRoleAssignments: true` leaves every role in the table to you. Each other setting leaves exactly the rows that name it, and that coverage never changes: the names say whose grant and on what, `skipSchemaRegistryStorageRoleAssignments` the schema registry's on its storage, `skipAioSchemaRegistryRoleAssignments` the AIO extension's on the schema registry, and `skipSecretSyncKeyVaultRoleAssignments` Secret Sync's on the Key Vault. A grant that later content adds, even on the same kind of resource, gets its own setting, named the same way for its feature and then its target, and never joins an existing one, while `skipAllRoleAssignments` covers it, the samples' grants included. A Site that sets one of the skip settings to `true` lists the feature it needs, as [Deploy without role assignment rights](#deploy-without-role-assignment-rights) shows. With one of these settings, grant that role yourself: before the operation runs when its principal and scope already exist, or after the deployment creates them, as that section describes. The example allows the four roles that `aio-install` with Secret Sync writes, at the Site's resource group, which holds the schema registry and, unless you name an existing vault, the Key Vault. Keep only the IDs of the roles your operations write, in both lists, and delegate at the narrowest scope that holds the resources they write on:
+`skipAllRoleAssignments: true` leaves every role in the table to you, and any grant that later content adds. Each other setting leaves only the rows that name it, and a later grant always gets its own setting, so that coverage never changes. A Site that sets one of these to `true` lists the content interface feature `aio.role-assignment-control/v1`, as [Deploy without role assignment rights](#deploy-without-role-assignment-rights) shows, and you grant the roles it leaves to you, before the operation when the principal and scope exist or after the deployment creates them.
+
+The example allows the four roles that `aio-install` with Secret Sync writes, at the Site's resource group, which holds the schema registry and, unless you name an existing vault, the Key Vault. Keep only the IDs of the roles your operations write, in both lists, and delegate at the narrowest scope that holds the resources they write on:
 
 ```bash
 az role assignment create \
@@ -75,7 +77,7 @@ With v1.0.0b7, `aio-install` assigns Contributor (`b24988ac-6180-42a0-ab88-20f73
 
 ### Deploy without role assignment rights
 
-A deployment identity with Contributor alone can install AIO and enable Secret Sync when the Site skips every role assignment. Set `skipAllRoleAssignments: true` in the Site's parameters, and list the feature that the skip needs:
+A deployment identity with Contributor alone can install AIO and enable Secret Sync when the Site skips every role assignment. Set `skipAllRoleAssignments: true` in the Site's parameters, and list the content interface feature that the skip needs:
 
 ```yaml
 requiredFeatures: [aio.role-assignment-control/v1]
@@ -87,7 +89,7 @@ With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs 
 
 The plan confirms the skip under the Site's `Settings changed from their defaults:`, such as `parameters.skipAllRoleAssignments: true`. It still marks the `schema-registry-role` step with `+`, since that step runs, but with `skipAllRoleAssignments` or `skipAioSchemaRegistryRoleAssignments` its deployment writes no role assignment.
 
-To skip one grant, such as one that already exists under another name, set its own skip instead: `skipSchemaRegistryStorageRoleAssignments`, `skipAioSchemaRegistryRoleAssignments` or `skipSecretSyncKeyVaultRoleAssignments`. Each needs the same feature. `skipRoleAssignments`, the earlier name of `skipSecretSyncKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
+To skip one grant, such as one that already exists under another name, set its own skip instead: `skipSchemaRegistryStorageRoleAssignments`, `skipAioSchemaRegistryRoleAssignments` or `skipSecretSyncKeyVaultRoleAssignments`. Each needs the same content interface feature. `skipRoleAssignments`, the earlier name of `skipSecretSyncKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
 
 Installation does not wait for the grants. They are used only when AIO writes schemas and Secret Sync reads secrets, so an administrator grants each role after the deployment and before you add a workload:
 

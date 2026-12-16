@@ -87,13 +87,34 @@ def _unknown_input(
     if replacements is not None and name in replacements:
         nearest = [replacements[name]] if replacements[name] else []
     else:
-        nearest = difflib.get_close_matches(name, declared, n=1)
+        nearest = _nearest_input(name, declared)
     hint = (
         f"Did you mean '{nearest[0]}'?" if nearest
         else "Run `siteops inputs MANIFEST` to list the declared inputs."
     )
     error.private_message = f"{source} contain an unknown input '{name}'. {hint}"
     return error
+
+
+def _name_words(name: str) -> set[str]:
+    """The lowercase words of a camelCase name, such as skip, vault, role and assignments."""
+    return {word.lower() for word in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)}
+
+
+def _nearest_input(name: str, declared: list[str]) -> list[str]:
+    """Suggest the declared input that keeps every word of an unknown name that some input uses.
+
+    A short guess at a narrow input, such as skipVaultRoleAssignments, is closest by spelling to
+    a broader one, such as skipAllRoleAssignments. So the one input whose name holds all of the
+    typed words is suggested first, and a spelling match that drops a typed word is not suggested.
+    A misspelled word belongs to no input, so a typo still gets its nearest spelling.
+    """
+    vocabulary = set().union(*(_name_words(item) for item in declared)) if declared else set()
+    typed = _name_words(name) & vocabulary
+    holding = [item for item in declared if typed <= _name_words(item)]
+    if typed and len(holding) == 1:
+        return holding
+    return [item for item in difflib.get_close_matches(name, declared, n=1) if typed <= _name_words(item)]
 
 
 def _join_words(items: list[str]) -> str:

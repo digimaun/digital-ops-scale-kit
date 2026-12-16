@@ -80,7 +80,7 @@ match how you use Scale Kit.
 | Use Site Ops in any way | Install the v1.0.0b8 engine, and take workspace content, Azure Pipelines templates and helper scripts from the same release. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Return to v1.0.0b7 with a Site that lists `requiredFeatures` | Use the v1.0.0b8 engine and content, or remove the field and the settings that need it. See [the v1.0.0b8 engine](#install-the-v100b8-engine). |
 | Write a step field or `type` that Site Ops does not define, such as a misspelled one | Correct or remove it. See [unknown step fields and types](#unknown-step-fields-and-types). |
-| Set `skipRoleAssignments` | Rename it `skipSecretSyncKeyVaultRoleAssignments`, and when it is `true`, add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`. The old name still works. See [Key Vault role skip](#key-vault-role-skip). |
+| Set `skipRoleAssignments` | Once every pipeline that deploys the Site uses v1.0.0b8, rename it `skipSecretSyncKeyVaultRoleAssignments`, and when it is `true`, add `aio.role-assignment-control/v1` to the Site's `requiredFeatures`. Until then the old name still works. See [Key Vault role skip](#key-vault-role-skip). |
 | Use a template in a parameter name at the top level of a Site's `parameters` | Write the name without a template. See [templated parameter names](#templated-parameter-names). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |

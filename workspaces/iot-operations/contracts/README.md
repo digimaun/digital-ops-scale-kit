@@ -29,16 +29,35 @@ and `skipRoleAssignments` as the earlier name of
 
 A template in this workspace that creates a role assignment declares
 `skipAllRoleAssignments` and creates no role assignment when it is `true`.
-That setting covers every grant the content writes, the samples' and later
-ones included. A skip for one grant is named
-`skip<Feature><Target>RoleAssignments`, plural, by the feature whose identity
-uses the access and then the resource that the grant is on, such as
-`skipAioSchemaRegistryRoleAssignments` for the AIO extension's grant on the
-schema registry. Each such skip covers exactly the grants that
-[Azure roles](../../../docs/ci-cd-setup.md#assign-azure-roles) lists for it
-and never widens: a new grant gets its own skip, named the same way, in a new
-feature, since a published feature's settings and the grants each covers
-never change, and every later release keeps providing each published feature.
-`tests/workspace/test_role_assignment_control.py` pins every grant to the
-settings that skip it. The OPC UA solution sample's `createRoleAssignment`
-setting predates these skips and keeps its name.
+That setting keeps its meaning, every grant the content writes, so it covers
+the samples' grants and every later one. A skip for one grant is named
+`skip<Feature><Target>RoleAssignments`, plural, where `<Feature>` names the
+identity that receives the grant, such as `Aio` for the AIO extension,
+`SchemaRegistry` for the schema registry or `SecretSync` for the Secret Sync
+managed identity, and `<Target>` names the resource that the grant is on.
+When a new grant goes to the same identity on the same resource as an
+existing skip's, add the role's short name before `RoleAssignments`, such as
+`skipSecretSyncKeyVaultCertificatesRoleAssignments`. Never reuse a published
+name. Each per grant skip covers exactly the grants that
+[Azure roles](../../../docs/ci-cd-setup.md#assign-azure-roles) lists for it,
+and those never change: a new grant gets its own skip in a new content
+interface feature, since a published content interface feature's settings
+never change, and every later release keeps providing each published
+feature. The OPC UA solution sample's `createRoleAssignment` setting
+predates these skips and keeps its name.
+
+A new grant needs each of these, and
+`tests/workspace/test_role_assignment_control.py` pins the grant to the
+settings that skip it and checks each table against it:
+
+- the skip in a new content interface feature in `content-interface.yaml`,
+  with its row in `entry.yaml`, and a typed input in the `inputs.yaml` of
+  each Manifest under `manifests` that deploys the grant
+- its row in the role table of
+  [Assign Azure roles](../../../docs/ci-cd-setup.md#assign-azure-roles), and
+  its principal, scope and lookup command in
+  [Deploy without role assignment rights](../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+- a row in each table that maps a step to its skip: "RoleAssignmentExists"
+  in [troubleshooting](../../../docs/troubleshooting.md#roleassignmentexists),
+  and the plugin's `troubleshoot-siteops/references/errors.md` and
+  `deploy-aio/SKILL.md`

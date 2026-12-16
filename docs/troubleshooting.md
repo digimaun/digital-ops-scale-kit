@@ -621,10 +621,12 @@ the Site's `requiredFeatures`, which the typed `--input` adds.
 content adds. Each other setting skips only the grants in its own row, never
 another grant on the same kind of resource, as
 [Assign Azure roles](ci-cd-setup.md#assign-azure-roles) states with the role
-IDs. A step's name matches the start of its own setting after `skip`: the
-`schema-registry` step's grant is `skipSchemaRegistryStorageRoleAssignments`,
-not `skipAioSchemaRegistryRoleAssignments`, which is the
-`schema-registry-role` step's.
+IDs. Each `skip` setting names the identity that receives the grant and then
+the resource the grant is on, in the order the "Role it writes" column reads:
+the `schema-registry` step's grant, to the schema registry on its storage
+container, is `skipSchemaRegistryStorageRoleAssignments`, and the
+`schema-registry-role` step's grant, to the AIO extension on the schema
+registry, is `skipAioSchemaRegistryRoleAssignments`.
 
 `skipSecretSyncKeyVaultRoleAssignments` skips both Key Vault grants, and a
 refused assignment proves only that one of them exists. Before you rely on

@@ -1295,7 +1295,7 @@ class TemplateCompilationSession:
             return False, None
         try:
             body = json.loads(result.stdout)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return True, None
         version = body.get("azure-cli") if isinstance(body, dict) else None
         return (
@@ -1360,7 +1360,9 @@ class TemplateCompilationSession:
             arm_json = json.loads(source.content.decode("utf-8-sig"))
             validate_arm_template(arm_json)
             parameters = extract_template_parameters(arm_json)
-        except (UnicodeDecodeError, json.JSONDecodeError, TemplateOutputError) as error:
+        # Undecodable bytes, malformed JSON, an integer longer than Python converts and
+        # TemplateOutputError are all ValueErrors. Deep nesting is a RecursionError.
+        except (ValueError, RecursionError) as error:
             return CompilationFailure(
                 code=CompilationFailureCode.OUTPUT_INVALID,
                 summary="ARM template output is invalid.",
@@ -1499,12 +1501,9 @@ class TemplateCompilationSession:
                 arm_json = json.loads(output.decode("utf-8-sig"))
                 validate_arm_template(arm_json)
                 parameters = extract_template_parameters(arm_json)
-            except (
-                OSError,
-                UnicodeDecodeError,
-                json.JSONDecodeError,
-                TemplateOutputError,
-            ) as error:
+            # Undecodable bytes, malformed JSON, an integer longer than Python converts and
+            # TemplateOutputError are all ValueErrors. Deep nesting is a RecursionError.
+            except (OSError, ValueError, RecursionError) as error:
                 return CompilationFailure(
                     code=CompilationFailureCode.OUTPUT_INVALID,
                     summary="Compiled template output is invalid.",

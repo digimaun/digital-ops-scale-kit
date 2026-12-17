@@ -779,9 +779,9 @@ class TestDeployResourceGroup:
 
         not_found = ToolCallResult(False, "", "ERROR: (DeploymentNotFound) Deployment 'test-deploy' could not be found.")
         responses = [
-            ToolCallResult(False, "", "status code: 503 ServiceUnavailable"),
+            ToolCallResult(False, "", 'ERROR: {"error": {"code": "ServiceUnavailable", "message": "Retry later."}}\n'),
             not_found,
-            ToolCallResult(False, "", "status code: 503 ServiceUnavailable"),
+            ToolCallResult(False, "", 'ERROR: {"error": {"code": "ServiceUnavailable", "message": "Retry later."}}\n'),
             not_found,
             _SUBMIT_OK,
             _show_result("Succeeded", outputs={}),
@@ -829,14 +829,15 @@ class TestDeployResourceGroup:
 
         assert result.success is True
 
-    @pytest.mark.parametrize("failure", [
-        process_supervision.OutputLimitError("Azure CLI", "standard output", 64 * 1024 * 1024),
-        process_supervision.ProcessSupervisionError(
+    @pytest.mark.parametrize(("failure", "lead"), [
+        (process_supervision.OutputLimitError("Azure CLI", "standard output", 64 * 1024 * 1024),
+         "Deployment 'test-deploy' may have reached Azure: the output limit stopped Azure CLI before Site Ops"),
+        (process_supervision.ProcessSupervisionError(
             "Site Ops could not confirm that Azure CLI and every process it started stopped."
-        ),
+        ), "Site Ops could not supervise Azure CLI through the submission of deployment 'test-deploy'"),
     ], ids=["output-limit", "unconfirmed-stop"])
     def test_a_submission_whose_result_was_not_read_stays_unknown(
-        self, tmp_workspace, sample_bicep_template, failure,
+        self, tmp_workspace, sample_bicep_template, failure, lead,
     ):
         """The request may have reached Azure, so it is neither failed nor submitted again."""
         executor = AzCliExecutor(workspace=tmp_workspace)
@@ -861,7 +862,8 @@ class TestDeployResourceGroup:
         assert verbs == ["create"]
         assert result.success is False
         assert result.unconfirmed is UnconfirmedCompletion.SUBMIT_UNCLASSIFIED
-        assert result.error == str(failure)
+        assert result.error.startswith(lead)
+        assert "Check the deployment by name and its operations in Azure before you deploy again." in result.error and result.error.endswith(str(failure))
         assert result.failure == OTHER_FAILURE
 
     def test_deploy_resource_group_dry_run(self, tmp_workspace, sample_bicep_template):
@@ -1092,8 +1094,8 @@ class TestDeployResourceGroup:
 
         responses = [
             _SUBMIT_OK,
-            ToolCallResult(False, "", "ResourceNotFound: deployment not found"),
-            ToolCallResult(False, "", "ResourceNotFound: deployment not found"),
+            ToolCallResult(False, "", "ERROR: (DeploymentNotFound) Deployment 'test-deploy' could not be found."),
+            ToolCallResult(False, "", "ERROR: (DeploymentNotFound) Deployment 'test-deploy' could not be found."),
         ]
         clock = iter([0.0, 10.0, 10.0, 200.0])
 
@@ -1185,7 +1187,7 @@ class TestDeployResourceGroup:
                     )
 
         assert result.success is False
-        assert "did not reach a terminal state" in result.error
+        assert "Site Ops could not confirm that deployment 'test-deploy' reached a terminal state" in result.error
 
     def test_deploy_resource_group_az_not_found(self, tmp_workspace, sample_bicep_template, monkeypatch):
         executor = AzCliExecutor(workspace=tmp_workspace)
@@ -4528,8 +4530,11 @@ class TestProbeAzureCliExtension:
         assert captured["timeout"] == AZURE_CLI_EXTENSION_PROBE_TIMEOUT_SECONDS
         assert "AZURE_HTTP_USER_AGENT" in captured["env"]
 
-    def test_installed_extension_without_a_version_is_still_installed(self):
-        with patch("siteops.process_supervision.run_text", side_effect=self._run(stdout="not json")):
+    @pytest.mark.parametrize("stdout", [
+        "not json", '{"version": ' + "1" * 5000 + "}", '{"version": ' + "[" * 100000 + "]" * 100000 + "}",
+    ], ids=["malformed", "long-integer", "deep-nesting"])
+    def test_installed_extension_without_a_version_is_still_installed(self, stdout):
+        with patch("siteops.process_supervision.run_text", side_effect=self._run(stdout=stdout)):
             probe = probe_azure_cli_extension("/usr/bin/az")
 
         assert probe == AzureCliExtensionProbe(AzureCliExtensionStatus.INSTALLED, None)

@@ -646,6 +646,16 @@ def test_compilation_key_is_location_sensitive(tmp_path):
     assert first != second
 
 
+def _unreadable_json(document, shape):
+    """`document` as JSON with one more member that `json.loads` cannot read.
+
+    Python converts no integer of more than 4,300 digits, so `json.loads` raises a plain ValueError, and a
+    deep enough array makes it raise a RecursionError.
+    """
+    value = "1" * 5000 if shape == "long-integer" else "[" * 100000 + "]" * 100000
+    return json.dumps(document)[:-1] + ', "n": ' + value + "}"
+
+
 class FakeCompiler:
     def __init__(self):
         self.calls: list[tuple[str, ...]] = []
@@ -659,6 +669,8 @@ class FakeCompiler:
         )
         self.compile_returncode = 0
         self.compile_stderr = ""
+        # Output written as is, instead of `compile_output` as JSON.
+        self.compile_text: str | None = None
         self.on_compile = None
         self.bicep_version = "0.45.15 (commit)"
         self.bicep_version_result: (
@@ -695,7 +707,7 @@ class FakeCompiler:
         output_path = Path(argv[argv.index("--outfile") + 1])
         if self.compile_returncode == 0:
             output_path.write_text(
-                json.dumps(self.compile_output),
+                json.dumps(self.compile_output) if self.compile_text is None else self.compile_text,
                 encoding="utf-8",
             )
         return subprocess.CompletedProcess(
@@ -1051,7 +1063,9 @@ def test_azure_cli_below_the_minimum_version_is_refused(tmp_path, reported, acce
     json.dumps({"azure-cli-core": "2.87.0"}),
     json.dumps(["2.87.0"]),
     "not json",
-])
+    _unreadable_json({"azure-cli": "2.87.0"}, "long-integer"),
+    _unreadable_json({"azure-cli": "2.87.0"}, "deep-nesting"),
+], ids=["not-a-version", "empty", "number", "core-only", "array", "not-json", "long-integer", "deep-nesting"])
 def test_azure_cli_with_an_unreadable_version_is_refused(tmp_path, stdout):
     session = TemplateCompilationSession(
         command_runner=lambda argv, timeout: subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr=""),
@@ -1493,6 +1507,34 @@ def test_invalid_compiler_output_fails_closed(tmp_path):
     )
 
     result = session.acquire(source)
+
+    assert isinstance(result, CompilationFailure)
+    assert result.code is CompilationFailureCode.OUTPUT_INVALID
+
+
+@pytest.mark.parametrize("shape", ["long-integer", "deep-nesting"])
+def test_compiler_output_that_json_cannot_read_fails_closed(tmp_path, shape):
+    source = tmp_path / "main.bicep"
+    source.write_text("", encoding="utf-8")
+    compiler = FakeCompiler()
+    compiler.compile_text = _unreadable_json(_arm_template({"name": {"type": "string"}}), shape)
+    session = TemplateCompilationSession(
+        command_runner=compiler,
+        tool_resolver=lambda name: _tool_path(tmp_path, name),
+    )
+
+    result = session.acquire(source)
+
+    assert isinstance(result, CompilationFailure)
+    assert result.code is CompilationFailureCode.OUTPUT_INVALID
+
+
+@pytest.mark.parametrize("shape", ["long-integer", "deep-nesting"])
+def test_an_arm_template_that_json_cannot_read_is_typed_failure(tmp_path, shape):
+    source = tmp_path / "main.json"
+    source.write_text(_unreadable_json(_arm_template({"name": {"type": "string"}}), shape), encoding="utf-8")
+
+    result = TemplateCompilationSession().acquire(source)
 
     assert isinstance(result, CompilationFailure)
     assert result.code is CompilationFailureCode.OUTPUT_INVALID

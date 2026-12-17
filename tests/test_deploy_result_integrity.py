@@ -434,7 +434,10 @@ class TestAnInterruptedFleetAccountsForEverySite:
                 return 0, _deployment_state("Running"), ""
             in_flight.wait()
             if site == "s3-rejected":
-                return 1, "", f"ERROR: (InvalidTemplateDeployment) Template validation failed: {_PROVIDER_CANARY}\n"
+                # What validation's refusal prints: the error object Azure CLI writes for it.
+                return 1, "", "ERROR: " + json.dumps({
+                    "code": "InvalidTemplateDeployment", "message": f"Template validation failed: {_PROVIDER_CANARY}",
+                }) + "\n"
             if site == "s2-completes":
                 return 0, _deployment_state("Succeeded", token=_OUTPUT_CANARY), ""
             if site == "s4-faults":

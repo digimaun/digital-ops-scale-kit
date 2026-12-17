@@ -7,20 +7,35 @@ Covers parsing, polling, dry-run behavior, scope compatibility, manifest
 validation, and plain-plan rendering.
 """
 
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from siteops.azure_cli_errors import SERVER_ERROR_CODES, THROTTLING_CODES, Command
+from siteops import azure_cli_errors, process_supervision
+from siteops.arm_failures import (
+    SERVER_ERROR_CODES,
+    THROTTLING_CODES,
+    CallEndCause,
+    CallEnded,
+    FailureClass,
+    LocalDiagnostic,
+    Opaque,
+    ServerResponse,
+    TransportFailure,
+    failure_class,
+)
+from siteops.azure_cli_errors import Command
+from siteops.diagnostics import ProviderFailure
 from siteops.executor import (
     DEFAULT_WAIT_POLL_AZ_TIMEOUT_SECONDS,
     WAIT_MAX_CONSECUTIVE_ERRORS,
     AzCliExecutor,
     ToolCallResult,
+    UnconfirmedCompletion,
     WaitResult,
     WaitState,
-    _classify_az_error,
 )
 from siteops.models import (
     ArmTagCondition,
@@ -29,6 +44,7 @@ from siteops.models import (
     _parse_inline_step,
 )
 from siteops.orchestrator import Orchestrator
+from tests.azure_cli_stderr import ROWS
 
 ARC_ID = "/subscriptions/s/resourceGroups/r/providers/Microsoft.HybridCompute/machines/m"
 
@@ -192,89 +208,97 @@ class TestWaitStepValidation:
 # Executor: error classification
 # ---------------------------------------------------------------------------
 
+TRANSIENT, UNKNOWN, NOT_FOUND = FailureClass.TRANSIENT, FailureClass.UNKNOWN, FailureClass.NOT_FOUND
+PERMANENT, SUBSCRIPTION = FailureClass.PERMANENT, FailureClass.SUBSCRIPTION
+
 
 class TestClassifyAzError:
+    """A wait step's poll, `az resource show`, read in its Azure SDK client's forms."""
+
     @pytest.mark.parametrize(
         "stderr,expected",
         [
-            ("ERROR: (ResourceNotFound) The Resource was not found", "resource_not_found"),
-            ("ERROR: status code: 404 Not Found", "resource_not_found"),
-            ("AuthorizationFailed: does not have authorization", "permanent"),
-            ("ERROR: status code: 403 Forbidden", "permanent"),
-            ("Please run 'az login' to setup account", "permanent"),
-            # A missing subscription is a configuration error rather than a
-            # resource that might yet appear, and the permanent set names it.
-            ("SubscriptionNotFound: subscription was not recognized", "permanent"),
+            ("ERROR: (ResourceNotFound) The Resource was not found", NOT_FOUND),
+            ("ERROR: status code: 404 Not Found", NOT_FOUND),
+            ("ERROR: (AuthorizationFailed) The client does not have authorization.", PERMANENT),
+            ("ERROR: status code: 403 Forbidden", PERMANENT),
+            ("Please run 'az login' to setup account", PERMANENT),
+            ("ERROR: (SubscriptionNotFound) The subscription 'x' could not be found.", SUBSCRIPTION),
             # Azure CLI refuses a subscription its account cannot see before
             # sending anything, so the failure is definite.
             (
                 "ERROR: Subscription '00000000-0000-0000-0000-000000000001' not "
                 "found. Check the spelling and casing and try again.",
-                "permanent",
+                SUBSCRIPTION,
             ),
             (
                 "ERROR: Subscription '00000000-0000-0000-0000-000000000001' not "
                 "found. Profile has tenant-level account only.",
-                "permanent",
+                SUBSCRIPTION,
             ),
-            ("ERROR: status code: 429 TooManyRequests", "transient"),
-            ("ERROR: status code: 503 ServiceUnavailable", "transient"),
+            ("ERROR: status code: 429 TooManyRequests", TRANSIENT),
+            ("ERROR: status code: 503 ServiceUnavailable", TRANSIENT),
             # ARM codes for a temporary server fault, a 408 or 5xx response, or throttling.
-            ("ERROR: (InternalServerError) Encountered internal server error.", "transient"),
-            ("ERROR: (BadGateway) The gateway received an invalid response.", "transient"),
-            ("ERROR: (GatewayTimeout) The gateway did not receive a response in time.", "transient"),
-            ("Code: RequestTimeout\nMessage: The request was not completed in time.", "transient"),
-            ("ERROR: (SubscriptionRequestsThrottled) Please try again after '6' seconds.", "transient"),
+            ("ERROR: (InternalServerError) Encountered internal server error.", TRANSIENT),
+            ("ERROR: (BadGateway) The gateway received an invalid response.", TRANSIENT),
+            ("ERROR: (GatewayTimeout) The gateway did not receive a response in time.", TRANSIENT),
+            ("Code: RequestTimeout\nMessage: The request was not completed in time.", TRANSIENT),
+            ("ERROR: (SubscriptionRequestsThrottled) Please try again after '6' seconds.", TRANSIENT),
             # AKS's resource provider names a throttled request `Throttled`.
-            ("ERROR: (Throttled) Please try again after '6' seconds.", "transient"),
+            ("ERROR: (Throttled) Please try again after '6' seconds.", TRANSIENT),
             # A code counts only where it leads the first error record, never in details or on a later line.
-            ("ERROR: (OperationNotAllowed) Too many requests.\n\t(TooManyRequests) Retry later.", "unknown"),
-            ("ERROR: Deployment failed.\nCode: Throttled\nMessage: Retry later.", "unknown"),
-            ('ERROR: {"error": {"code": "Throttled", "message": "Retry later."}}', "transient"),
+            ("ERROR: (OperationNotAllowed) Too many requests.\n\t(TooManyRequests) Retry later.", UNKNOWN),
+            ("ERROR: Deployment failed.\nCode: Throttled\nMessage: Retry later.", UNKNOWN),
+            # `az resource show` frames every response, so a JSON error object is not one of its forms.
+            ('ERROR: {"error": {"code": "Throttled", "message": "Retry later."}}', UNKNOWN),
             # A message's own words are not a code, whatever the code that leads it.
-            ("ERROR: (Conflict) Another operation on the resource was throttled.", "unknown"),
-            ("ERROR: (InvalidParameter) The value 'ServiceUnavailable' is not allowed.", "unknown"),
-            ("Code: Conflict\nMessage: Requests were Throttled.", "unknown"),
-            ("ServiceUnavailable", "unknown"),
+            ("ERROR: (Conflict) Another operation on the resource was throttled.", UNKNOWN),
+            ("ERROR: (InvalidParameter) The value 'ServiceUnavailable' is not allowed.", UNKNOWN),
+            ("Code: Conflict\nMessage: Requests were Throttled.", UNKNOWN),
+            ("ServiceUnavailable", UNKNOWN),
             # The same words inside an identifier are not those codes.
-            ("ERROR: (InvalidParameter) 'retryOnInternalServerErrorCount' is not valid.", "unknown"),
-            ("ERROR: (InvalidParameter) 'isThrottledByDefault' is not valid.", "unknown"),
-            ("ERROR: (InvalidParameter) 'maxBadGatewayRetries' is not valid.", "unknown"),
-            ("ERROR: (InvalidParameter) 'backendGatewayTimeoutSeconds' is not valid.", "unknown"),
-            ("ERROR: (InvalidParameter) 'http_RequestTimeout_ms' is not valid.", "unknown"),
-            ("Command timed out after 60s", "transient"),
-            # A connection's failure, as Azure CLI 2.94.1 writes it and as a bare phrase.
-            ("ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))", "transient"),
-            ("connection reset by peer", "transient"),
-            ("some unrecognized failure", "unknown"),
-            ("", "unknown"),
-            # The not-found phrase appears in messages of every class, so an
-            # unambiguous code has to win over it.
-            (
-                "ERROR: AuthorizationFailed: the client could not be found in tenant",
-                "permanent",
-            ),
+            ("ERROR: (InvalidParameter) 'retryOnInternalServerErrorCount' is not valid.", UNKNOWN),
+            ("ERROR: (InvalidParameter) 'isThrottledByDefault' is not valid.", UNKNOWN),
+            ("ERROR: (InvalidParameter) 'maxBadGatewayRetries' is not valid.", UNKNOWN),
+            ("ERROR: (InvalidParameter) 'backendGatewayTimeoutSeconds' is not valid.", UNKNOWN),
+            ("ERROR: (InvalidParameter) 'http_RequestTimeout_ms' is not valid.", UNKNOWN),
+            # A connection's failure counts only as Azure CLI's own report of it.
+            ("ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))", TRANSIENT),
+            ("connection reset by peer", UNKNOWN),
+            ("some unrecognized failure", UNKNOWN),
+            ("", UNKNOWN),
+            # Words that only look like Azure CLI's forms are opaque: a code without its parentheses,
+            # Site Ops' own timeout as text, and validation's result line, which `az resource show` never prints.
+            ("AuthorizationFailed: does not have authorization", UNKNOWN),
+            ("SubscriptionNotFound: subscription was not recognized", UNKNOWN),
+            ("ERROR: AuthorizationFailed: the client could not be found in tenant", UNKNOWN),
+            ("Command timed out after 60s", UNKNOWN),
+            ("ERROR: InvalidTemplate - parameter 'timeouts' is not valid", UNKNOWN),
+            ("The Resource 'x' under resource group 'y' was not found.", UNKNOWN),
             (
                 "AADSTS700016: Application with identifier 'x' was not found in "
                 "the directory 'y'",
-                "permanent",
+                PERMANENT,
             ),
             (
                 "ERROR: status code: 503 ServiceUnavailable. Resource was not found",
-                "transient",
+                TRANSIENT,
             ),
-            ("ERROR: InvalidTemplate - parameter 'timeouts' is not valid", "permanent"),
-            # The phrase alone still classifies, so a plain ARM 404 message works.
-            ("The Resource 'x' under resource group 'y' was not found.", "resource_not_found"),
         ],
     )
     def test_classification(self, stderr, expected):
-        assert _classify_az_error(stderr, command=Command.DEPLOYMENT) == expected
+        assert failure_class(azure_cli_errors.parse(stderr, command=Command.SDK)) is expected
 
-    @pytest.mark.parametrize("command", [Command.SDK, Command.DEPLOYMENT])
+    @pytest.mark.parametrize(
+        "command,form",
+        [
+            (Command.SDK, "ERROR: ({code}) Synthetic message."),
+            (Command.DEPLOYMENT, 'ERROR: {{"error": {{"code": "{code}", "message": "Synthetic message."}}}}'),
+        ],
+    )
     @pytest.mark.parametrize("code", [*THROTTLING_CODES, *SERVER_ERROR_CODES])
-    def test_every_code_a_read_reports_as_throttling_or_a_server_fault_is_transient(self, code, command):
-        assert _classify_az_error(f"ERROR: ({code}) Synthetic message.", command=command) == "transient"
+    def test_every_code_a_read_reports_as_throttling_or_a_server_fault_is_transient(self, code, command, form):
+        assert failure_class(azure_cli_errors.parse(form.format(code=code), command=command)) is TRANSIENT
 
 
 # ---------------------------------------------------------------------------
@@ -282,9 +306,178 @@ class TestClassifyAzError:
 # ---------------------------------------------------------------------------
 
 
+_READS_TRANSIENT = "ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))\n"
+_READS_NOT_FOUND = "ERROR: (ResourceNotFound) The Resource was not found.\n"
+_SDK_ROWS = [row for row in ROWS if row.values[1] is Command.SDK]
+
+# What `az resource show` prints for a read Azure refused.
+_DENIED = (
+    "ERROR: (AuthorizationFailed) The client does not have authorization.\nCode: AuthorizationFailed\n"
+    "Message: The client does not have authorization.\n"
+)
+
+
 class TestEvaluateArmTag:
     def _executor(self, tmp_workspace):
         return AzCliExecutor(workspace=tmp_workspace, dry_run=False)
+
+    # Python converts no integer of more than 4,300 digits, so `json.loads` raises a plain ValueError, and a
+    # deep enough array makes it raise a RecursionError.
+    @pytest.mark.parametrize("stdout", [
+        "{not json", '{"phase": ' + "1" * 5000 + "}", '{"phase": ' + "[" * 100000 + "]" * 100000 + "}",
+    ], ids=["malformed", "long-integer", "deep-nesting"])
+    def test_tags_that_cannot_be_read_keep_polling(self, tmp_workspace, stdout):
+        ex = self._executor(tmp_workspace)
+        with patch.object(ex, "_run_az", return_value=ToolCallResult(True, stdout, "")):
+            call = ex._evaluate_arm_tag(_condition(), "sub")
+        assert call.state == WaitState.PENDING and call.error.startswith("could not parse tags JSON")
+
+    # Stderr that `az resource show`'s forms read the other way, so a rule that read it fails these tests.
+    @pytest.mark.parametrize(("evidence", "stderr", "state", "error"), [
+        (ServerResponse("ResourceNotFound"), _READS_TRANSIENT, WaitState.FAILED, "resource not found: "),
+        (ServerResponse(reason="Not Found"), _READS_TRANSIENT, WaitState.FAILED, "resource not found: "),
+        (ServerResponse("SubscriptionNotFound"), _READS_TRANSIENT, WaitState.FAILED,
+         "The target subscription is not visible"),
+        (LocalDiagnostic("SUBSCRIPTION_MISSING"), _READS_TRANSIENT, WaitState.FAILED,
+         "The target subscription is not visible"),
+        (ServerResponse("AuthorizationFailed"), _READS_TRANSIENT, WaitState.FAILED, "permanent error polling tags: "),
+        (LocalDiagnostic("TOOL_MISSING"), _READS_TRANSIENT, WaitState.FAILED, "permanent error polling tags: "),
+        (LocalDiagnostic("INVALID_ENDPOINT"), _READS_TRANSIENT, WaitState.FAILED,
+         "Azure CLI refused to send the request, because the active cloud's Resource Manager endpoint"),
+        # A process that never started can start on the next poll, which the consecutive error limit bounds.
+        (LocalDiagnostic("TOOL_NOT_STARTED"), _READS_NOT_FOUND, WaitState.PENDING, "ERROR: (ResourceNotFound)"),
+        (ServerResponse("TooManyRequests"), _READS_NOT_FOUND, WaitState.PENDING, "ERROR: (ResourceNotFound)"),
+        (TransportFailure(), _READS_NOT_FOUND, WaitState.PENDING, "ERROR: (ResourceNotFound)"),
+        (Opaque(), _READS_NOT_FOUND, WaitState.PENDING, "ERROR: (ResourceNotFound)"),
+        (CallEnded(CallEndCause.TIMEOUT), _READS_NOT_FOUND, WaitState.PENDING, "ERROR: (ResourceNotFound)"),
+    ], ids=repr)
+    def test_a_failed_read_is_decided_by_its_evidence_alone(self, tmp_workspace, evidence, stderr, state, error):
+        ex = self._executor(tmp_workspace)
+        with patch.object(ex, "_run_az", return_value=ToolCallResult(False, "", stderr, evidence=evidence)):
+            call = ex._evaluate_arm_tag(_condition(), "sub")
+        assert call.state == state and call.error.startswith(error)
+
+    # Azure answered, so the message names its code. Azure CLI's own refusal has none to name.
+    @pytest.mark.parametrize(("evidence", "named"), [
+        (ServerResponse("SubscriptionNotFound"), True), (LocalDiagnostic("SUBSCRIPTION_MISSING"), False),
+    ], ids=repr)
+    def test_a_subscription_refusal_names_azures_code_when_azure_answered(self, tmp_workspace, evidence, named):
+        ex = self._executor(tmp_workspace)
+        with patch.object(ex, "_run_az", return_value=ToolCallResult(False, "", _READS_TRANSIENT, evidence=evidence)):
+            call = ex._evaluate_arm_tag(_condition(), "sub")
+        assert call.state == WaitState.FAILED
+        assert ("Azure reported SubscriptionNotFound." in call.error) is named
+
+    @pytest.mark.parametrize(("stderr", "command", "read", "resend"), _SDK_ROWS)
+    def test_a_failed_read_acts_on_each_form_of_a_show_by_its_class(self, tmp_workspace, stderr, command, read,
+                                                                    resend):
+        ex = self._executor(tmp_workspace)
+        with patch.object(ex, "_run_az", return_value=ToolCallResult(False, "", stderr.decode())):
+            call = ex._evaluate_arm_tag(_condition(), "sub")
+        # A wait fails fast only on these. A request never sent can start on the next poll.
+        fails = failure_class(azure_cli_errors.parse(stderr.decode(), command=command)) in {
+            FailureClass.NOT_FOUND, FailureClass.SUBSCRIPTION, FailureClass.PERMANENT,
+        }
+        assert call.state == (WaitState.FAILED if fails else WaitState.PENDING)
+
+    # A process the system did not start, such as one out of file handles or a bound executable that an upgrade
+    # replaced, can start on the next poll.
+    @pytest.mark.parametrize(("errno", "reason"), [(24, "Too many open files"), (2, "No such file or directory")])
+    def test_a_wait_azure_cli_cannot_start_keeps_polling_to_the_error_limit(self, tmp_workspace, monkeypatch, errno,
+                                                                            reason):
+        monkeypatch.setenv("SITEOPS_WAIT_MAX_CONSECUTIVE_ERRORS", "2")
+        ex = self._executor(tmp_workspace)
+        ex._az_path = "private-az"
+        started = []
+
+        def run_text(*args, **kwargs):
+            started.append(args[0])
+            raise process_supervision.ProcessStartError(errno, reason)
+
+        monkeypatch.setattr("siteops.executor.process_supervision.run_text", run_text)
+        with patch("siteops.executor.time.sleep"):
+            result = ex.wait_for_condition(_condition(), 600, 1, "sub", "step", "site")
+        assert result.success is False and len(started) == 2
+        assert result.unconfirmed is UnconfirmedCompletion.OBSERVATION_LOST
+        assert result.failure == ProviderFailure("tool-unavailable")
+        assert "2 consecutive polling errors" in result.error
+        assert f"Failed to execute az command: [Errno {errno}] {reason}" in result.error
+
+    def test_a_wait_starts_no_poll_once_its_time_is_up(self, tmp_workspace, monkeypatch):
+        clock = [1000.0]
+        ex = self._executor(tmp_workspace)
+        ex._az_path = "private-az"
+        polls = []
+
+        def run_text(*args, **kwargs):
+            polls.append((clock[0], kwargs["timeout"]))
+            if len(polls) == 1:
+                raise process_supervision.ProcessStartError(24, "Too many open files")
+            return subprocess.CompletedProcess(args[0], 0, _tags_json("succeeded"), "")
+
+        monkeypatch.setattr("siteops.executor.process_supervision.run_text", run_text)
+        monkeypatch.setattr("siteops.executor.time.monotonic", lambda: clock[0])
+        monkeypatch.setattr("siteops.executor._wait_or_stop", lambda seconds, stop: clock.__setitem__(0, clock[0] + seconds))
+
+        result = ex.wait_for_condition(_condition(), 1, 60, "sub", "step", "site")
+
+        assert polls == [(1000.0, DEFAULT_WAIT_POLL_AZ_TIMEOUT_SECONDS)]
+        assert result.success is False and "timed out after 1m" in result.error
+        assert result.failure == ProviderFailure("timeout")
+
+    def test_each_wait_poll_is_capped_to_the_time_left(self, tmp_workspace, monkeypatch):
+        clock = [1000.0]
+        ex = self._executor(tmp_workspace)
+        ex._az_path = "private-az"
+        timeouts = []
+
+        def run_text(*args, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            return subprocess.CompletedProcess(args[0], 0, _tags_json("running"), "")
+
+        monkeypatch.setattr("siteops.executor.process_supervision.run_text", run_text)
+        monkeypatch.setattr("siteops.executor.time.monotonic", lambda: clock[0])
+        monkeypatch.setattr("siteops.executor._wait_or_stop", lambda seconds, stop: clock.__setitem__(0, clock[0] + seconds))
+
+        result = ex.wait_for_condition(_condition(), 1, 45, "sub", "step", "site")
+
+        assert timeouts == [DEFAULT_WAIT_POLL_AZ_TIMEOUT_SECONDS, 15]
+        assert result.success is False and "timed out after 1m" in result.error
+
+    # Each poll takes a fraction of a second, so the time left before the next one is fractional.
+    @pytest.mark.parametrize(("interval", "run", "polls", "pauses"), [
+        # 0.4 seconds left after the pause: no poll starts, and the wait times out with less than a whole
+        # second left.
+        (59, 0.6, [(1000.0, 60)], [59]),
+        # 1.5 seconds left: the poll is capped at 1 second, and the last pause ends at the deadline.
+        (58, 0.5, [(1000.0, 60), (1058.5, 1)], [58, 1.0]),
+    ], ids=["less-than-a-second-left", "a-second-and-a-half-left"])
+    def test_a_wait_polls_only_with_a_whole_second_left_and_caps_the_poll_to_it(
+        self, tmp_workspace, monkeypatch, interval, run, polls, pauses,
+    ):
+        clock = [1000.0]
+        ex = self._executor(tmp_workspace)
+        ex._az_path = "private-az"
+        started, waited = [], []
+
+        def run_text(*args, **kwargs):
+            started.append((round(clock[0], 6), kwargs["timeout"]))
+            clock[0] += run
+            return subprocess.CompletedProcess(args[0], 0, _tags_json("running"), "")
+
+        def pause(seconds, stop):
+            waited.append(round(seconds, 6))
+            clock[0] += seconds
+
+        monkeypatch.setattr("siteops.executor.process_supervision.run_text", run_text)
+        monkeypatch.setattr("siteops.executor.time.monotonic", lambda: clock[0])
+        monkeypatch.setattr("siteops.executor._wait_or_stop", pause)
+
+        result = ex.wait_for_condition(_condition(), 1, interval, "sub", "step", "site")
+
+        assert started == polls and waited == pauses
+        assert clock[0] <= 1060.0
+        assert result.success is False and "timed out after 1m" in result.error
 
     def test_satisfied(self, tmp_workspace):
         ex = self._executor(tmp_workspace)
@@ -323,7 +516,7 @@ class TestEvaluateArmTag:
 
     def test_permanent_error_fails(self, tmp_workspace):
         ex = self._executor(tmp_workspace)
-        with patch.object(ex, "_run_az", return_value=ToolCallResult(False, "", "AuthorizationFailed")):
+        with patch.object(ex, "_run_az", return_value=ToolCallResult(False, "", _DENIED)):
             call = ex._evaluate_arm_tag(_condition(), "sub")
             state, _observed, error = call.state, call.observed, call.error
         assert state == WaitState.FAILED
@@ -418,7 +611,7 @@ class TestWaitForCondition:
 
     def test_permanent_error_fails_fast(self, tmp_workspace):
         ex = self._executor(tmp_workspace)
-        with patch.object(ex, "_run_az", return_value=ToolCallResult(False, "", "AuthorizationFailed: 403")):
+        with patch.object(ex, "_run_az", return_value=ToolCallResult(False, "", _DENIED)):
             with patch("siteops.executor.time.sleep") as mock_sleep:
                 result = ex.wait_for_condition(_condition(), 45, 30, "sub", "step", "site")
         assert result.success is False

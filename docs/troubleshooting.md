@@ -338,15 +338,22 @@ The target subscription is not visible to the account signed in to Azure CLI. No
 ```
 
 **Cause**: The Site's `subscription` is not among the subscriptions of the
-account signed in to Azure CLI. Azure CLI rejects the request before sending
-it, so the step fails rather than reporting an unconfirmed result. A reported
-`Profile has tenant-level account only` means the account can sign in to the
-tenant but can use no subscription. A wait step reports the same cause.
+account signed in to Azure CLI. Azure CLI refuses to send the request when its
+account lists no such subscription, and Azure reports `SubscriptionNotFound`
+when the account cannot use it. A deployment's first submission fails either
+way. When an earlier submission of the same deployment failed with an error
+that can pass, Site Ops reports the deployment as unknown instead, since that
+submission may have reached Azure. A reported `Profile has tenant-level account
+only` means the account can sign in to the tenant but can use no subscription.
+A wait step reports the same cause.
 
 **Solution**: Run `az account list` and look for the Site's subscription. If
 it is missing, sign in with an account that can access it, assign the service
-principal a role on it, or correct `subscription` in the Site. Then rerun the
-command.
+principal a role on it, or correct `subscription` in the Site. After a failed
+first submission, rerun the command. When the deployment is unknown, first look
+it up by name and list its operations, as
+[An operation reports "unknown"](#an-operation-reports-unknown) shows, and
+decide from what they show whether to deploy again.
 
 ### "Azure CLI 2.70.0 or newer is required"
 
@@ -372,11 +379,75 @@ Template parameters have no value, so the deployment was rejected before any res
 **Cause**: A template parameter without a default has no value in the step's
 parameter files or the Site's `parameters`. Site Ops runs Azure CLI without
 prompts, so Azure CLI names the missing parameters and Azure Resource Manager
-rejects the template before any resource changes.
+rejects the template before any resource changes. Azure CLI 2.73.0 to 2.77.0
+print `ERROR: The content for this response was already consumed` after the
+warning in place of Azure's rejection, and Site Ops reads that pair the same
+way.
 
 **Solution**: Add the named parameters to the step's parameter files or the
 Site's `parameters`, review the plan with `siteops plan`, then rerun the
 command.
+
+### "The content for this response was already consumed"
+
+Azure CLI 2.73.0 to 2.94.1 print a Python traceback that starts with these
+lines when Azure refuses a deployment as it is created:
+
+```
+ERROR: The command failed with an unexpected error. Here is the traceback:
+ERROR: The content for this response was already consumed
+```
+
+**Cause**: These Azure CLI releases cannot print Azure's response for a
+deployment they failed to create. A line further down names Azure's code and
+message, or, when Azure sent no code, the reason phrase of its HTTP status,
+such as `Bad Gateway`:
+
+```
+azure.core.exceptions.HttpResponseError: (AuthorizationFailed) The client 'x' with object id 'y' does not have authorization to perform action 'Microsoft.Resources/deployments/write' ...
+```
+
+Site Ops reads that line alone. Throttling, a server error or a request
+timeout is sent again once Azure reports the deployment missing. On a first
+submission, a refusal whose code Site Ops recognizes, such as
+`AuthorizationFailed`, `InvalidTemplateDeployment` or `ResourceGroupNotFound`,
+reports the operation as failed, and its detail names the code, as in
+`Azure reported AuthorizationFailed.` A code Site Ops does not recognize, such
+as `DeploymentActive`, reports the operation as unknown, and so does any
+refusal of a submission sent again, since the earlier one may have reached
+Azure.
+
+Azure CLI 2.73.0 to 2.77.0 also print the second line alone when Azure refuses
+a deployment during validation. That line names no code, so Site Ops reports
+the operation as unknown, unless Azure CLI warned first that template
+parameters have no value, as
+["Template parameters have no value"](#template-parameters-have-no-value)
+describes.
+
+**Solution**: When the operation failed, correct what the
+`azure.core.exceptions.` line names, then deploy again. When it is unknown,
+check the deployment by name and its operations in Azure before you deploy
+again, as [An operation reports "unknown"](#an-operation-reports-unknown)
+describes. For the line alone, upgrade Azure CLI to 2.78.0 or later, which
+prints Azure's response there. Azure CLI's development branch prints Azure's
+response in place of the traceback, but no Azure CLI release includes that fix
+yet.
+
+### "Bearer token authentication is not permitted for non-TLS protected (non-https) URLs"
+
+**Cause**: The active Azure CLI cloud's Resource Manager endpoint does not use
+HTTPS, so Azure CLI refused to send that request. A deployment's first
+submission fails, and an arm-tag wait fails on that poll. When an earlier
+submission of the same deployment failed with an error that can pass, Site Ops
+reports the deployment as unknown instead, since that submission may have
+reached Azure.
+
+**Solution**: Run `az cloud show` and check `endpoints.resourceManager`, which
+should be an HTTPS address such as `https://management.azure.com/`. Then run
+`az cloud set --name <cloud>` to select a cloud that has such an endpoint, or
+`az cloud update --endpoint-resource-manager <address>` to correct it. When the
+deployment is unknown, check it by name and its operations in Azure before you
+deploy again.
 
 ### "Input '...' read failed"
 
@@ -620,6 +691,32 @@ RoleBinding, as the OPC UA sample's simulator does, needs those verbs in the gra
 [ci-cd-setup.md](ci-cd-setup.md#kubernetes-rbac-for-arc-proxy-operations) for the Azure RBAC
 alternative, which keeps the decision in Azure rather than on the cluster.
 
+### "never became visible"
+
+```
+Deployment '<name>' never became visible within 120s of submit, which shows only that Azure did not show it then. Check the deployment by name and its operations in Azure before you deploy again. Also check that the step's subscription and resource group are the ones you expect. Last error: ...
+Deployment '<name>' may have reached Azure. Each of its 3 submissions failed with an error that can pass, such as throttling or a server error, and it never became visible within 120s of the last one, which shows only that Azure did not show it then. Check the deployment by name and its operations in Azure before you deploy again. The last read: ... The last submission reported: ...
+```
+
+**Cause**: Azure did not show the deployment by name within two minutes, which
+shows only that it was not visible then, so Site Ops reports the operation as
+unknown. Azure can take longer to show a deployment it accepted, and a
+submission that timed out may still have reached Azure. A step whose
+subscription or resource group differs from the one you expect also shows
+nothing there. The second message appears only when every submission failed
+with throttling, a server error, a request timeout or a lost connection and the
+deployment never became visible. It names the last read, such as
+`ResourceGroupNotFound`, and the last submission's error. When the
+deployment's reads fail with other errors for ten minutes, whether or not it
+appeared, Site Ops reports lost observation with the last error instead, and
+when its 60 minute deadline passes, it reports that.
+
+**Solution**: Look the deployment up by name and list its operations, as
+[An operation reports "unknown"](#an-operation-reports-unknown) shows, before
+you deploy again. Check that the step's subscription and resource group are
+the ones you expect. The second message also gives the last read and the last
+submission's error.
+
 ### Partial deployment failure
 
 **Cause**: One step failed, stopping the deployment to that Site.
@@ -663,8 +760,15 @@ Check it in the Azure portal or use the command for its scope:
 
 ```bash
 az deployment group show --name <deployment> --resource-group <resource-group> --subscription <subscription>
+az deployment operation group list --name <deployment> --resource-group <resource-group> --subscription <subscription>
 az deployment sub show --name <deployment> --subscription <subscription>
+az deployment operation sub list --name <deployment> --subscription <subscription>
 ```
+
+`DeploymentNotFound` shows only that Azure does not show the deployment at
+that moment. After a submission whose error Site Ops could not read, look again
+a few minutes later, and check the resources the template deploys, before you
+correct what the error names and deploy again.
 
 For a kubectl or wait operation, inspect its resources or condition at the
 target. See [run-output.md](run-output.md).

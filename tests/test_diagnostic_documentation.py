@@ -182,8 +182,9 @@ def test_diagnostic_guide_links_resolve_to_permanent_entries(name):
 
 
 def _index_rows(guide: str, release: str) -> list[tuple[list[str], str]]:
-    """The message fragments and section anchor of each row for a release in the migration guide's
-    message index. A fragment after `naming`, `from` or `with` qualifies the one before it."""
+    """The message fragments and link target of each row for a release in the migration guide's message
+    index: the section anchor for a section of the guide, or the file and anchor for another guide. A
+    fragment after `naming`, `from` or `with` qualifies the one before it."""
     index = guide.split("\n## If you see this message\n", 1)[1]
     rows = []
     for row in index.splitlines():
@@ -192,7 +193,7 @@ def _index_rows(guide: str, release: str) -> list[tuple[list[str], str]]:
             # Each backtick span is read whole, then skipped when it qualifies the fragment before it.
             fragments = [span[1] for span in re.finditer(r"`([^`]+)`", cells[0])
                          if not re.search(r"(?:naming|from|with) $", cells[0][:span.start()])]
-            rows.append((fragments, re.search(r"\(#([^)]+)\)", cells[2]).group(1)))
+            rows.append((fragments, re.search(r"\]\(([^)]+)\)", cells[2]).group(1).removeprefix("#")))
     return rows
 
 

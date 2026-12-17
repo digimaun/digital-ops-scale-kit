@@ -1,14 +1,28 @@
-"""Planning helpers for workspace tests. A module, not a test file, so several test modules can share it
-without importing each other.
+"""Plan workspace Manifests offline, with Bicep builds answered locally, for the workspace tests. A module,
+not a test file, so several test modules can share it without importing each other.
 """
 
 import json
 import re
+import subprocess
 from pathlib import Path
+from unittest.mock import MagicMock
 
 from siteops.compilation import TemplateCompilationSession
-from siteops.planning import DeploymentOperation, LiteralValue, PlanDisposition
+from siteops.orchestrator import Orchestrator
+from siteops.planning import (
+    DeploymentOperation,
+    LiteralValue,
+    PlanDisposition,
+    PlanIntent,
+    PlanStatus,
+)
 from tests.planning_helpers import _arm_template, _RecordingToolRunner
+
+MANUAL = [
+    "siteName=plant-one", "subscription=00000000-0000-0000-0000-000000000001",
+    "resourceGroup=rg-existing", "location=eastus", "clusterName=existing-arc",
+]
 
 
 def _session(tmp_path: Path) -> TemplateCompilationSession:
@@ -40,6 +54,18 @@ def _session(tmp_path: Path) -> TemplateCompilationSession:
     return TemplateCompilationSession(
         command_runner=compile_locally, tool_resolver=lambda name: str(tmp_path / name),
     )
+
+
+def _plan(workspace: Path, tmp_path: Path, manifest: str, monkeypatch, **selection):
+    session = _session(tmp_path)
+    monkeypatch.setattr("siteops.orchestrator.TemplateCompilationSession", lambda: session)
+    monkeypatch.setattr(subprocess, "Popen", MagicMock(side_effect=AssertionError("No real tools")))
+    orchestrator = Orchestrator(workspace, site_config_root=selection.pop("site_config_root", None))
+    result = orchestrator.build_plan(
+        workspace / "manifests" / manifest / "manifest.yaml", intent=PlanIntent.EXECUTABLE, **selection,
+    )
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    return result.plan
 
 
 def _parameters(plan, step: str) -> dict:

@@ -22,8 +22,11 @@ condition that allows only the roles `aio-install` writes. With
 Delegate those at the vault for an existing vault. When that vault is in
 another resource group or subscription, the assignments deploy there, so
 the identity also needs permission to deploy in that resource group, unless
-`skipRoleAssignments` is `true`. See
-[Assign Azure roles](../../../../docs/ci-cd-setup.md#3-assign-azure-roles)
+`skipSecretSyncKeyVaultRoleAssignments` or `skipAllRoleAssignments` is
+`true`. An identity with Contributor alone sets `skipAllRoleAssignments`,
+and an administrator grants each role afterwards, as
+[deploy without role assignment rights](../../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+lists. See [Assign Azure roles](../../../../docs/ci-cd-setup.md#assign-azure-roles)
 and [schema registry role](#schema-registry-role).
 
 ## Configure the Site
@@ -234,13 +237,21 @@ differently named existing instance.
 
 Installation gives the AIO extension the Azure Device Registry Administrator
 role (`12675fd7-7f59-493f-9201-f7944860a2f1`) on the schema registry. Set
-`parameters.skipSchemaRegistryRoleAssignment: true`, or the typed
-`skipSchemaRegistryRoleAssignment` input, only when the AIO extension identity
-already has Azure Device Registry Administrator, or an equivalent role, on the
-schema registry, such as when installation fails with `RoleAssignmentExists`.
-The content then assigns the AIO extension no role on the schema registry.
-The schema registry's own Storage Blob Data Contributor grant on its storage
-container is still assigned.
+`parameters.skipAioSchemaRegistryRoleAssignments: true`, with
+`aio.role-assignment-control/v1` in the Site's `requiredFeatures`, or the
+typed `skipAioSchemaRegistryRoleAssignments` input, which adds the feature, only
+when the AIO extension identity already has Azure Device Registry
+Administrator, or an equivalent role, on the schema registry, such as when
+installation fails with `RoleAssignmentExists`. The content then assigns the
+AIO extension no role on the schema registry. The plan still marks the
+`schema-registry-role` step with `+`, since the step runs, and lists the skip
+under the Site's `Settings changed from their defaults:`. The step's
+deployment then writes no role assignment. The schema registry's own
+Storage Blob Data Contributor grant on its storage container is still
+assigned, unless `skipSchemaRegistryStorageRoleAssignments` is also set. To assign no role
+at all, set `skipAllRoleAssignments`, as
+[deploy without role assignment rights](../../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows.
 
 Installations from v1.0.0b7 and earlier gave the AIO extension Contributor
 on the schema registry instead, and `aio-upgrade` changes neither role. To

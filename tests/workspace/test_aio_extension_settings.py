@@ -20,12 +20,10 @@ from siteops.guided_inputs import GuidedInputError, load_contract
 from siteops.orchestrator import Orchestrator
 from siteops.planning import (
     LiteralValue,
-    PlanIntent,
-    PlanStatus,
     resolve_plan_value,
 )
 from siteops.results import RunResult
-from tests.workspace.plan_helpers import _parameters, _session
+from tests.workspace.plan_helpers import MANUAL, _parameters, _plan, _session
 
 MAPS = {
     "aioExtensionSettings": "aioConfigurationOverrides",
@@ -36,27 +34,10 @@ _SCOPE = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-
 INSTANCE_ID = f"{_SCOPE}/Microsoft.IoTOperations/instances/external-instance"
 LOCATION_ID = f"{_SCOPE}/Microsoft.ExtendedLocation/customLocations/external-location"
 CLUSTER_ID = f"{_SCOPE}/Microsoft.Kubernetes/connectedClusters/arc-first"
-MANUAL = [
-    "siteName=plant-one", "subscription=00000000-0000-0000-0000-000000000001",
-    "resourceGroup=rg-existing", "location=eastus", "clusterName=existing-arc",
-]
 
 
 def _release(workspace: Path, release: str) -> dict:
     return yaml.safe_load((workspace / "parameters" / "aio-releases" / f"{release}.yaml").read_text(encoding="utf-8"))
-
-
-def _plan(workspace: Path, tmp_path: Path, manifest: str, monkeypatch, **selection):
-    session = _session(tmp_path)
-    monkeypatch.setattr("siteops.orchestrator.TemplateCompilationSession", lambda: session)
-    monkeypatch.setattr(subprocess, "Popen", MagicMock(side_effect=AssertionError("No real tools")))
-    orchestrator = Orchestrator(workspace, site_config_root=selection.pop("site_config_root", None))
-    result = orchestrator.build_plan(
-        workspace / "manifests" / manifest / "manifest.yaml", intent=PlanIntent.EXECUTABLE, **selection,
-    )
-    assert result.status is PlanStatus.PLANNED, result.diagnostics
-    return result.plan
-
 
 
 def _reader():
@@ -122,7 +103,7 @@ def test_install_example_stays_minimal_and_settings_follow_their_extensions(work
     assert site.properties["deployOptions"]["enableSecretSync"] is False
     assert site.parameters["secretStoreConfigurationOverrides"] == {"rotationPollIntervalInSeconds": "240"}
     assert "certManagerConfigurationOverrides" not in site.parameters
-    with pytest.raises(GuidedInputError, match="'certManagerExtensionSettings' was supplied while its condition is inactive"):
+    with pytest.raises(GuidedInputError, match="Input 'certManagerExtensionSettings' applies only when 'enableCertManager' is true."):
         contract.resolve(inline=[*MANUAL, "enableCertManager=false", "certManagerExtensionSettings=k=v"])
     defaults = contract.resolve(inline=MANUAL)
     assert not set(MAPS.values()) & set(defaults.parameters)
@@ -190,7 +171,7 @@ def test_upgrade_contract_requires_the_release_and_the_cert_manager_answer(works
     with pytest.raises(GuidedInputError) as missing:
         contract.bind(inline=[instance, "enableCertManager=true"])
     assert str(missing.value) == "Missing required input 'aioRelease'. Supply `--input aioRelease=<value>`."
-    with pytest.raises(GuidedInputError, match="'certManagerExtensionSettings' was supplied while its condition is inactive"):
+    with pytest.raises(GuidedInputError, match="Input 'certManagerExtensionSettings' applies only when 'enableCertManager' is true."):
         contract.bind(inline=[instance, "aioRelease=2609", "enableCertManager=false", "certManagerExtensionSettings=k=v"])
     excluded = contract.build_site(
         contract.bind(inline=[instance, "aioRelease=2609", "enableCertManager=false"]), _observations(),

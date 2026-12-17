@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.workspace.bicep_snapshot_helpers import _snapshot_document
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
 from tests.workspace.readiness_helpers import INSTALL_EXPIRED, STOPPED, _readiness
-from tests.workspace.snapshot_helpers import _snapshot_document
 
 LIBRARY = "templates/common/arc-readiness.bicep"
 CHECK = Path("templates") / "aio" / "check-prerequisites.bicep"

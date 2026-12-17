@@ -20,12 +20,10 @@ from tests.integration.helpers.extension_settings import (
     derived_aio_settings,
     release_and_site_settings,
 )
+from tests.workspace.bicep_snapshot_helpers import _bicep as _bicep
+from tests.workspace.bicep_snapshot_helpers import _snapshot, _snapshot_document
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
 from tests.workspace.readiness_helpers import _readiness
-from tests.workspace.snapshot_helpers import (
-    _bicep as _bicep,  # re-exported for the tests that import it here
-)
-from tests.workspace.snapshot_helpers import _snapshot, _snapshot_document
 
 UPGRADE = Path("templates") / "aio" / "upgrade"
 LIBRARY = UPGRADE / "upgrade-path.bicep"

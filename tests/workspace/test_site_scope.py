@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.workspace.bicep_snapshot_helpers import _bicep
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
-from tests.workspace.snapshot_helpers import _bicep
 
 LIBRARY = "templates/common/site-scope.bicep"
 # Letters in the Site's subscription let a test change the case of every segment that is compared.
@@ -334,7 +334,7 @@ def test_every_vault_permission_note_says_when_enablement_deploys_in_the_vaults_
     """Enablement deploys in another vault group only for the role assignments, so skipping them needs no
     permission there."""
     text = " ".join((WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").replace("`", "").split())
-    assert "unless skipRoleAssignments is true" in text, guide
+    assert "unless skipSecretSyncKeyVaultRoleAssignments or skipAllRoleAssignments is true" in text, guide
 
 
 def test_the_guides_reach_a_vault_in_another_subscription():

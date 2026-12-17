@@ -1,7 +1,4 @@
-"""Offline `az bicep snapshot` helpers for workspace template tests.
-
-A module, not a test file, so several test modules can share it without importing each other.
-"""
+"""Offline `az bicep snapshot` runs over workspace templates, for the workspace tests."""
 
 import json
 import subprocess

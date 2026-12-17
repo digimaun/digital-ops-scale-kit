@@ -383,8 +383,8 @@ def _unclassified_cause(deployment_name: str, evidence: Evidence | None) -> str:
     """Why a submission whose failure shows neither a refusal nor an error that can pass is unconfirmed."""
     if evidence == CallEnded(CallEndCause.OUTPUT_LIMIT):
         return (
-            f"Deployment '{deployment_name}' may have reached Azure: Site Ops stopped Azure CLI during "
-            "its submission, before Azure CLI reported whether Azure accepted it."
+            f"Deployment '{deployment_name}' may have reached Azure: the output limit stopped Azure CLI "
+            "before Site Ops could confirm the outcome of its submission."
         )
     if evidence == CallEnded(CallEndCause.SUPERVISION):
         return (
@@ -2325,8 +2325,8 @@ class AzCliExecutor:
         def deadline_exceeded() -> DeploymentResult:
             return _unconfirmed_deployment(
                 step_name, site_name, deployment_name, UnconfirmedCompletion.DEADLINE_EXCEEDED,
-                f"Deployment '{deployment_name}' did not reach a terminal state within "
-                f"{DEFAULT_AZ_TIMEOUT_SECONDS // 60}m (last observed state: {last_state or 'none'}). "
+                f"Site Ops could not confirm that deployment '{deployment_name}' reached a terminal state "
+                f"within {DEFAULT_AZ_TIMEOUT_SECONDS // 60}m (last observed state: {last_state or 'none'}). "
                 "Site Ops did not cancel it, and it may still be in progress.",
                 failure=ProviderFailure("timeout"),
             )

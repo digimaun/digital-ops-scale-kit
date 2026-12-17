@@ -831,7 +831,7 @@ class TestDeployResourceGroup:
 
     @pytest.mark.parametrize(("failure", "lead"), [
         (process_supervision.OutputLimitError("Azure CLI", "standard output", 64 * 1024 * 1024),
-         "Deployment 'test-deploy' may have reached Azure: Site Ops stopped Azure CLI during its submission"),
+         "Deployment 'test-deploy' may have reached Azure: the output limit stopped Azure CLI before Site Ops"),
         (process_supervision.ProcessSupervisionError(
             "Site Ops could not confirm that Azure CLI and every process it started stopped."
         ), "Site Ops could not supervise Azure CLI through the submission of deployment 'test-deploy'"),
@@ -1187,7 +1187,7 @@ class TestDeployResourceGroup:
                     )
 
         assert result.success is False
-        assert "did not reach a terminal state" in result.error
+        assert "Site Ops could not confirm that deployment 'test-deploy' reached a terminal state" in result.error
 
     def test_deploy_resource_group_az_not_found(self, tmp_workspace, sample_bicep_template, monkeypatch):
         executor = AzCliExecutor(workspace=tmp_workspace)

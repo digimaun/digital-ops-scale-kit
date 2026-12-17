@@ -13,7 +13,7 @@ import pytest
 from siteops import arm_resources, azure_cli_errors
 from siteops.arm_failures import FailureClass, TransportFailure, failure_class
 from siteops.azure_cli_errors import Command, LocalDiagnostic, Opaque, ServerResponse
-from tests.azure_cli_stderr import RECORDED_DEPLOYMENT, ROWS, rest_form, sdk_form
+from tests.azure_cli_stderr import RECORDED_DEPLOYMENT, ROWS, recorded_stderr, rest_form, sdk_form
 
 # The commands the executor runs: `az deployment ... create` and Azure SDK reads of a deployment or a resource.
 _EXECUTOR_COMMANDS = (Command.SDK, Command.DEPLOYMENT)
@@ -83,14 +83,13 @@ def test_the_recorded_corpus_holds_each_stderr_once_and_nothing_of_the_run_that_
     assert [row["id"] for row in rows if re.search(r" at 0x(?!0000000000000001>)[0-9A-Fa-f]+>", row["stderr"])] == []
     builds = {source.split(" ", 1)[0] for row in rows for source in row["sources"]}
     assert all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\+[a-z0-9.-]+)?|main-[0-9a-f]{10}", build) for build in builds)
-
-
-def _recorded(case):
-    return next(param.values[0] for param in RECORDED_DEPLOYMENT if case in param.id)
+    # Tests select a row by a source it names, so each source names one row.
+    sources = [source for row in rows for source in row["sources"]]
+    assert len(set(sources)) == len(sources)
 
 
 # Azure CLI 2.94.1's traceback for a deployment PUT that Azure throttled.
-_TRACEBACK = _recorded("row-055 2.94.1 group-create-nowait put_429")
+_TRACEBACK = recorded_stderr("2.94.1 group-create-nowait put_429")
 _TRACEBACK_LINES = _TRACEBACK.splitlines(keepends=True)
 _RAISED = next(line for line in _TRACEBACK_LINES if line.startswith("azure.core.exceptions."))
 _SUBMISSION = next(line for line in _TRACEBACK_LINES if line.endswith("in _create_or_update_initial\n"))
@@ -182,7 +181,8 @@ _WARNING = "WARNING: Missing input parameters: location \n"
 
 
 @pytest.mark.parametrize(("stdout", "stderr", "expected"), [
-    pytest.param("", _recorded("row-080"), _MISSING, id="recorded-warning-and-rejection"),
+    pytest.param("", recorded_stderr("2.70.0 group-create-missing-param validate_400_invalid_template"), _MISSING,
+                 id="recorded-warning-and-rejection"),
     pytest.param("", _WARNING + 'ERROR: {"error": {"code": "InvalidTemplateDeployment", "message": "x"}}\n',
                  _MISSING, id="warning-and-deployment-rejection"),
     # The warning counts only beside the template rejection that follows it.

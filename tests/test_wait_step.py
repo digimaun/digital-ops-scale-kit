@@ -446,7 +446,8 @@ class TestEvaluateArmTag:
 
     # Each poll takes a fraction of a second, so the time left before the next one is fractional.
     @pytest.mark.parametrize(("interval", "run", "polls", "pauses"), [
-        # 0.4 seconds left after the pause: no poll starts, and the wait times out at its deadline.
+        # 0.4 seconds left after the pause: no poll starts, and the wait times out with less than a whole
+        # second left.
         (59, 0.6, [(1000.0, 60)], [59]),
         # 1.5 seconds left: the poll is capped at 1 second, and the last pause ends at the deadline.
         (58, 0.5, [(1000.0, 60), (1058.5, 1)], [58, 1.0]),

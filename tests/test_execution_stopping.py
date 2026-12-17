@@ -45,7 +45,7 @@ from siteops.orchestrator import Orchestrator
 from siteops.planning import PlanExecutionMode
 from siteops.results import OperationStatus, OutcomeReasonCode, RunStatus
 from siteops.runtime import RuntimePaths
-from tests.azure_cli_stderr import RECORDED_DEPLOYMENT, ROWS, SDK
+from tests.azure_cli_stderr import RECORDED_DEPLOYMENT, ROWS, SDK, recorded_stderr
 from tests.test_orchestrator_results import _plan_result
 
 
@@ -428,10 +428,6 @@ def _class(stderr, command):
     return failure_class(azure_cli_errors.parse(stderr, command=command))
 
 
-def _recorded_stderr(case):
-    return next(param.values[0] for param in RECORDED_DEPLOYMENT if param.id.startswith(case))
-
-
 @pytest.mark.parametrize(("stderr", "parsed", "expected"), RECORDED_DEPLOYMENT)
 def test_a_submission_acts_on_each_recorded_form_by_its_class(executor, monkeypatch, stderr, parsed, expected):
     verbs = _scripted(monkeypatch, executor, {"create": [ToolCallResult(False, "", stderr), ToolCallResult(True)],
@@ -803,7 +799,7 @@ def test_a_definite_answer_to_a_submission_sent_again_is_unknown(executor, monke
 
 
 def test_a_subscription_refusal_in_a_traceback_names_azures_code(executor, monkeypatch):
-    traceback = _recorded_stderr("row-109 ").replace(
+    traceback = recorded_stderr("2.94.1 rg_nw_put_403_json").replace(
         "azure.core.exceptions.HttpResponseError: (AuthorizationFailed)",
         "azure.core.exceptions.ResourceNotFoundError: (SubscriptionNotFound)",
     )
@@ -847,8 +843,8 @@ _REMOVED_BATCH_FILE = (
     pytest.param(
         ToolCallResult(False, "", "Site Ops stopped Azure CLI and every process it started because it wrote "
                        "more than 64 MiB to stdout.", evidence=CallEnded(CallEndCause.OUTPUT_LIMIT)),
-        "Deployment 'deployment' may have reached Azure: Site Ops stopped Azure CLI during its submission, "
-        "before Azure CLI reported whether Azure accepted it.",
+        "Deployment 'deployment' may have reached Azure: the output limit stopped Azure CLI before Site Ops "
+        "could confirm the outcome of its submission.",
         id="output-limit",
     ),
     pytest.param(
@@ -904,7 +900,7 @@ def test_every_unconfirmed_deployment_result_is_built_with_the_check_before_depl
 
 
 def test_a_definite_refusal_leads_with_azures_code(executor, monkeypatch):
-    traceback = _recorded_stderr("row-109 ")
+    traceback = recorded_stderr("2.94.1 rg_nw_put_403_json")
     verbs = _scripted(monkeypatch, executor, {"create": [ToolCallResult(False, "", traceback)], "show": []})
 
     proceed, result = executor._submit_deployment(["create"], "deployment", "step", "site")
@@ -928,7 +924,7 @@ def _scripted_deployment(monkeypatch, executor, responses):
 
 
 def test_submissions_that_all_fail_report_their_cause_when_the_deployment_never_appears(executor, monkeypatch):
-    throttled = ToolCallResult(False, "", _recorded_stderr("row-112 "))
+    throttled = ToolCallResult(False, "", recorded_stderr("2.94.1 rg_nw_put_429_json"))
     verbs = _scripted_deployment(monkeypatch, executor, {
         "create": [throttled] * DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES,
         "show": [_MISSING] * (DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES + 1),
@@ -949,7 +945,7 @@ def test_submissions_that_all_fail_report_their_cause_when_the_deployment_never_
 
 
 def test_submissions_that_all_fail_give_the_last_read_when_the_group_is_missing(executor, monkeypatch):
-    throttled = ToolCallResult(False, "", _recorded_stderr("row-112 "))
+    throttled = ToolCallResult(False, "", recorded_stderr("2.94.1 rg_nw_put_429_json"))
     group_missing = ToolCallResult(False, "", "ERROR: (ResourceGroupNotFound) Resource group 'rg' could not be found.\n")
     _scripted_deployment(monkeypatch, executor, {
         "create": [throttled] * DEFAULT_DEPLOYMENT_SUBMIT_MAX_RETRIES,

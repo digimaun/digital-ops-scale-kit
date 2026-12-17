@@ -349,9 +349,11 @@ A wait step reports the same cause.
 
 **Solution**: Run `az account list` and look for the Site's subscription. If
 it is missing, sign in with an account that can access it, assign the service
-principal a role on it, or correct `subscription` in the Site. When the
-deployment is unknown, check it by name and its operations in Azure before you
-deploy again. Then rerun the command.
+principal a role on it, or correct `subscription` in the Site. After a failed
+first submission, rerun the command. When the deployment is unknown, first look
+it up by name and list its operations, as
+[An operation reports "unknown"](#an-operation-reports-unknown) shows, and
+decide from what they show whether to deploy again.
 
 ### "Azure CLI 2.70.0 or newer is required"
 

@@ -60,16 +60,26 @@ def _recorded_evidence(expected):
 # names the build, then the command and case. The expected evidence comes from the case, not from the parser:
 # its ARM code, the root code of the raw body read with plain `json`, or the status alone. Paths, ports,
 # connection addresses and IDs are replaced. Identical stderr is one row that names every source that wrote
-# it. Row ids are stable labels, so a row merged into another leaves a gap. The recording harness is not part
-# of this repository, so a new row is recorded the same way and appended with the next id.
+# it, so a source names exactly one row, and a test selects a row by its source rather than its id. Row ids
+# are stable labels, so a row merged into another leaves a gap. The recording harness is not part of this
+# repository, so a new row is recorded the same way and appended with the next id.
 _CORPUS = Path(__file__).parent / "fixtures" / "azure_cli_deployment_stderr.json"
+_CORPUS_ROWS = json.loads(_CORPUS.read_text(encoding="utf-8"))
 RECORDED_DEPLOYMENT = [
     pytest.param(
         row["stderr"], _recorded_evidence(row["expected"]), _recorded_evidence(row.get("deployment", row["expected"])),
         id=f"{row['id']} {row['sources'][0]}",
     )
-    for row in json.loads(_CORPUS.read_text(encoding="utf-8"))
+    for row in _CORPUS_ROWS
 ]
+
+
+def recorded_stderr(source):
+    """The stderr that the recorded run `source` wrote, such as `2.94.1 rg_nw_put_429_json`."""
+    found = [row["stderr"] for row in _CORPUS_ROWS if source in row["sources"]]
+    if len(found) != 1:
+        raise LookupError(f"{len(found)} recorded rows name the source {source!r}")
+    return found[0]
 
 
 # azure-core refuses to send a token to an `http` endpoint before any request.

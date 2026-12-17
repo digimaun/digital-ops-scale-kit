@@ -1291,6 +1291,57 @@ def redeploy(run, step):
 
 
 RUN = Private(sites=(Private(target="plant-a", operations=()),))
+GROUP = "/subscriptions/planted-subscription/resourceGroups/planted-group"
+EXTENSION = (GROUP + "/providers/Microsoft.Kubernetes/connectedClusters/planted-cluster/providers/"
+             "Microsoft.KubernetesConfiguration/extensions/planted-extension")
+
+
+class Step:
+    def __init__(self, step, **outputs):
+        self.identity = Private(step=step)
+        self.outputs = outputs
+
+    def copy_outputs(self):
+        return dict(self.outputs)
+
+    def __repr__(self):
+        return f"Step(detail='planted-detail', outputs={self.outputs!r})"
+
+
+def run(*steps):
+    return Private(sites=(Private(target="plant-a", operations=steps),))
+
+
+INSTALL = run(
+    Step("schema-registry",
+         schemaRegistry={"id": GROUP + "/providers/Microsoft.DeviceRegistry/schemaRegistries/planted-registry",
+                         "principalId": "planted-registry-principal"},
+         storageAccount={"id": GROUP + "/providers/Microsoft.Storage/storageAccounts/plantedaccount",
+                         "containerUrl": "https://plantedaccount.blob.core.windows.net/planted-container"}),
+    Step("aio-instance", aioExtension={"id": EXTENSION, "identityPrincipalId": "planted-principal"}),
+    # Without its principal, the Key Vault check stops on an error that lists the outputs the step has.
+    Step("secretsync", keyVaultResourceId=GROUP + "/providers/Microsoft.KeyVault/vaults/planted-vault",
+         **{"planted-output": "planted-detail"}),
+)
+SAMPLE = run(Step("opc-ua-solution", eventHub={"namespace": "planted-namespace"},
+                  resolvedExtensionName="planted-extension"))
+
+
+def storage_row(scope):
+    return {"name": "planted-name", "principalId": "planted-registry-principal", "scope": scope,
+            "roleDefinitionId": "/subscriptions/planted-subscription/providers/Microsoft.Authorization/"
+                                f"roleDefinitions/{roles.STORAGE_BLOB_DATA_CONTRIBUTOR}"}
+
+
+class Orchestrator:
+    def load_site(self, name):
+        return name
+
+    def admitted_site(self, site):
+        return Private(parameters={})
+
+    def __repr__(self):
+        return "Orchestrator(detail='planted-detail')"
 """
 LIVE_PUBLISHED = """
 import pytest
@@ -1362,27 +1413,120 @@ def test_another_assignment_after_the_redeploy():
 def test_a_stage_that_stops_while_it_reads_the_deployments(skip_all_stage):
     pass
 """
+# The Manifest role classes, collected here with planted fixtures in place of the deployments.
+LIVE_MANIFESTS = """
+import pytest
+
+import planted
+from tests.integration.helpers import roles
+from tests.integration.test_aio_install_manifest import TestAioInstallRoleAssignments
+from tests.integration.test_enable_secretsync_manifest import TestSecretSyncRoleAssignments
+from tests.integration.test_opc_ua_solution_manifest import TestOpcUaSolutionRoleAssignment
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def private_listing(monkeypatch):
+    monkeypatch.setattr(roles, "wait_for_assignment", lambda grant: [planted.ROW])
+
+
+@pytest.fixture
+def orchestrator():
+    return planted.Orchestrator()
+
+
+@pytest.fixture
+def aio_install_result():
+    return planted.INSTALL
+
+
+@pytest.fixture
+def secretsync_result():
+    return planted.INSTALL
+
+
+@pytest.fixture
+def opc_ua_solution_result():
+    return planted.SAMPLE
+"""
+# The storage-existing stage and its checks, collected with the stage fixture itself. PATCHES replaces the
+# Azure CLI calls: one module refuses each grant, and the other stops the stage while it reads a scope.
+LIVE_STORAGE = """
+import pytest
+
+import planted
+from tests.integration.helpers import roles
+from tests.integration.test_role_assignment_modes import TestStorageExistingRoleAssignment, storage_existing_stage
+
+pytestmark = pytest.mark.integration
+
+
+def refused(*args, **kwargs):
+    raise RuntimeError(f"The Azure CLI failed with planted-az-stderr for {args!r}.")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def storage_existing_mode():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(roles.MODE_ENV, "storage-existing")
+        PATCHES
+        yield
+
+
+@pytest.fixture(scope="module")
+def orchestrator():
+    return planted.Orchestrator()
+
+
+@pytest.fixture(scope="module")
+def selector():
+    return "name=planted-selector"
+
+
+@pytest.fixture(scope="module")
+def aio_install_result():
+    return planted.INSTALL
+"""
+LIVE_STORAGE_PATCHES = {
+    "test_live_storage_refused.py": ('patch.setattr(roles, "assignments_at", lambda scope, timeout=120: '
+                                     '[planted.storage_row(scope)])\n        patch.setattr(roles, "assign", refused)'),
+    "test_live_storage_stops.py": 'patch.setattr(roles, "assignments_at", refused)',
+}
 PLANTED_VALUES = ("planted-subscription", "planted-group", "plantedaccount", "planted-container", "planted-principal",
-                  "planted-name", "planted-content", "planted-detail", "planted-yaml", "planted-granted")
+                  "planted-name", "planted-content", "planted-detail", "planted-yaml", "planted-granted",
+                  "planted-registry", "planted-cluster", "planted-extension", "planted-vault", "planted-namespace",
+                  "planted-output", "planted-az-stderr", "planted-selector")
 
 
 def test_a_failed_live_role_check_publishes_no_private_value_under_the_workflow_options(tmp_path):
     """The E2E job runs pytest with -v, -m integration, --tb=long and a JUnit report, and both reach the public
     log and artifact. A failed role check, an unexpected error inside one and a failed stage fixture each publish
-    only fixed text, counts and the Site name, whatever the objects they compared hold."""
+    only fixed text, counts and the Site name, whatever the objects they compared hold. The mode checks, the
+    Manifest role classes and both stage fixtures run with their fixtures injected as pytest injects them."""
     (tmp_path / "planted.py").write_text(LIVE_PLANTED, encoding="utf-8")
-    (tmp_path / "test_live_published.py").write_text(LIVE_PUBLISHED, encoding="utf-8")
+    modules = {"test_live_published.py": LIVE_PUBLISHED, "test_live_manifests.py": LIVE_MANIFESTS,
+               **{name: LIVE_STORAGE.replace("PATCHES", patches) for name, patches in LIVE_STORAGE_PATCHES.items()}}
+    for name, text in modules.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
     report, values = tmp_path / "report.xml", tmp_path / "mask-values"
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-c", str(ROOT / "pyproject.toml"), "-p", "no:cacheprovider",
-         str(tmp_path / "test_live_published.py"), "-v", "-m", "integration", "--tb=long", f"--junitxml={report}"],
+         *(str(tmp_path / name) for name in modules), "-v", "-m", "integration", "--tb=long", f"--junitxml={report}"],
         cwd=tmp_path, env={**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT), str(tmp_path))),
                            roles.MODE_ENV: "skip-all", "MASK_VALUES_FILE": str(values)},
         capture_output=True, text=True, encoding="utf-8", timeout=300, check=False,
     )
     published = {"log": result.stdout + result.stderr, "junit": report.read_text(encoding="utf-8")}
-    assert result.returncode == 1 and "8 failed, 1 error" in published["log"], published["log"][-2000:]
-    assert published["log"].count("Site 'plant-a'") >= 5
+    assert result.returncode == 1 and "14 failed, 4 errors" in published["log"], published["log"][-2000:]
+    assert published["log"].count("Site 'plant-a'") >= 8
+    # Each new route ran to its own failure rather than skipping.
+    for message in ("Storage Blob Data Contributor on the schema registry's storage container has 1 assignments",
+                    "The Key Vault role name check stopped with AssertionError.",
+                    "Azure Event Hubs Data Sender on the sample's Event Hubs namespace has 1 assignments",
+                    "the install assigned the storage role 1 times",
+                    "The storage-existing stage stopped with RuntimeError."):
+        assert message in published["log"], message
     # A YAML parse error quotes the line it stopped at, so the saved Site check fails with fixed text.
     assert "Site 'plant-a': the saved Site file could not be read as YAML." in published["log"]
     leaks = {channel: [value for value in PLANTED_VALUES if value in text] for channel, text in published.items()}
@@ -1390,7 +1534,8 @@ def test_a_failed_live_role_check_publishes_no_private_value_under_the_workflow_
     # The grant's private names reach the maskers too, which hide them wherever else they appear.
     recorded = {line.strip() for line in values.read_text(encoding="utf-8").splitlines()}
     assert {"planted-subscription", "planted-group", "plantedaccount", "planted-container", "planted-principal",
-            "planted-content"} <= recorded and "default" not in recorded
+            "planted-content", "planted-registry", "planted-registry-principal", "planted-namespace"} <= recorded
+    assert "default" not in recorded
     masked = tmp_path / "masked.xml"
     report.write_text(report.read_text(encoding="utf-8").replace("plant-a", "plantedaccount"), encoding="utf-8")
     subprocess.run([sys.executable, str(ROOT / "scripts" / "mask-test-output.py"), "junit", str(report), str(masked)],

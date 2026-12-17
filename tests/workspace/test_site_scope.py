@@ -490,6 +490,13 @@ def test_the_migration_guide_claims_only_the_reads_that_are_checked(workspace):
     resolve = (workspace / "templates" / "aio" / "resolve-aio.bicep").read_text(encoding="utf-8")
     if "last(split(activeInstance.adrNamespaceResourceId, '/'))" in resolve:
         assert "finds the ADR namespace by its name in the Site's resource group" in section
+    # Only the consumers that take the namespace's name find it in the Site's group. Secret Sync takes its ID.
+    reference = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "secret-sync.md").read_text(encoding="utf-8").split())
+    for text in (section, reference):
+        assert "the OPC UA solution sample take only the" in text, text
+        assert "Secret Sync passes on the" in text, text
+    assert "custom location, Arc cluster and ADR namespace are in the Site's" not in section
+    assert "passes on only the name of the instance's ADR namespace" not in reference
 
 
 def test_every_reader_of_a_named_id_checks_its_form_first(workspace):

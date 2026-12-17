@@ -183,11 +183,11 @@ switch needs an uninstall and a new installation.
 
 `aio-upgrade` now leaves an instance on AIO 1.1 to the AIO CLI, so the one
 time migrations that AIO 1.1 needs always run. It stops for such an instance
-whatever the target, even at its installed version. Upgrade it to AIO
-release 2606 with AIO CLI v2.7.0, as Microsoft's
-[IoT Operations versions](https://aka.ms/aio-versions) page lists, then run
-`aio-upgrade`. For an older version that no AIO release lists, the message
-names no release. Choose a path on that page instead. See
+whatever the target, even at its installed version. When AIO release 2606
+lists the instance's exact version, upgrade it to 2606 with AIO CLI v2.7.0,
+as Microsoft's [IoT Operations versions](https://aka.ms/aio-versions) page
+lists, then run `aio-upgrade`. For a version that 2606 does not list, the
+message names no release, so choose a path on that page instead. See
 [choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
 
 ```text
@@ -221,12 +221,14 @@ the instance's custom location or Arc cluster when the instance names one in
 another subscription or resource group. Earlier releases read a resource
 with the same name in the Site's resource group instead.
 
-Site Ops runs these routes on an instance whose custom location, Arc cluster
-and ADR namespace are in the Site's subscription and resource group. It
-checks where the custom location and Arc cluster are, and it finds the ADR
-namespace by its name in the Site's resource group. For an instance with
-another layout, use the Azure CLI, such as `az iot ops`, or your own
-templates.
+Site Ops runs these routes on an instance whose custom location and Arc
+cluster are in the Site's subscription and resource group, and it checks
+where both are. Secret Sync passes on the instance's ADR namespace by its
+full ID, and `aio-upgrade` does not use it. The catalog's asset steps, as in
+`aio-resources`, and the OPC UA solution sample take only the namespace's
+name, and each finds the ADR namespace by its name in the Site's resource
+group, so keep the namespace there for them. For an instance with another
+layout, use the Azure CLI, such as `az iot ops`, or your own templates.
 
 ### Arc cluster readiness
 
@@ -245,9 +247,11 @@ before the check. Wait until the cluster shows both, for example with
 `az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv`,
 then deploy again.
 
-The check is one more operation for each Site that installs AIO. If your
-automation asserts the operation count of a plan or a run, add one for each
-such Site.
+The check is one more operation for each Site that installs AIO. Against
+v1.0.0b7, `aio-install` plans two more operations for each Site: this check
+and `check-secretsync-prerequisites`, which a Site without Secret Sync plans
+as skipped. If your automation asserts the operation count of a plan or a
+run, update it for both.
 
 An `Expired` cluster must connect to Azure Arc again, and reconnecting
 deletes the cluster's Arc extensions. Before an installation, check which

@@ -358,7 +358,7 @@ Callers deploy `resolve-aio.bicep`. It is a dispatcher on `aioApiVersion` (sourc
 
 These modules use Bicep's **module boundary** pattern: runtime resource IDs passed as module parameters become values known at compile time inside the module, enabling chained `existing` resource lookups.
 
-Each lookup is by name in the Site's subscription and resource group. The custom location and cluster resolvers stop before they read anything when the ID they receive names a resource in another subscription or resource group, so they never read a resource with the same name in the Site's group. `resolve-aio` passes on only the name of the instance's ADR namespace, so keep the namespace in the Site's resource group too.
+Each lookup is by name in the Site's subscription and resource group. The custom location and cluster resolvers stop before they read anything when the ID they receive names a resource in another subscription or resource group, so they never read a resource with the same name in the Site's group. `resolve-aio` outputs both the full ID and the name of the instance's ADR namespace. Secret Sync passes on the full ID. The catalog's asset steps and the OPC UA solution sample take only the name, and look the namespace up in the Site's resource group, so for them keep the namespace there.
 
 ### Enablement modules
 

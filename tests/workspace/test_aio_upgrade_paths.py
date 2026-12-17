@@ -1304,6 +1304,14 @@ class TestOldestSource:
         decisions = _decide(templates, "oldest-1.2", list(cases), raw=True)
         assert [decision["status"] for decision in decisions] == list(cases.values())
 
+    @pytest.mark.parametrize("guide", ["docs/migrating.md", "plugins/siteops/skills/upgrade-aio/SKILL.md"])
+    def test_every_guide_offers_the_aio_cli_route_only_for_a_listed_aio_1_1_version(self, guide):
+        """The refusal names the AIO CLI route only when that release lists the installed version, so the
+        guides qualify the route the same way and send any other version to Microsoft's paths."""
+        release = _table()["oldestSource"]["upgradeWith"]["release"]
+        text = " ".join((WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").replace("`", "").split())
+        assert f"When AIO release {release} lists the instance's exact version" in text, guide
+
     def test_a_table_without_an_oldest_source_sets_no_floor(self, templates):
         """Custom content can pass a table with no oldestSource, which sets no floor, so an AIO 1.1 source that
         the target lists is supported rather than failing on the missing field."""

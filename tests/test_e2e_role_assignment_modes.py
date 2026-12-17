@@ -1243,7 +1243,7 @@ def test_a_grant_shows_only_its_kind_and_role():
     assert repr(grant) == "Grant('storage', 'Storage Blob Data Contributor')"
 
 
-LIVE_CHECKS = {
+LIVE_CHECK_OWNERS = {
     "test_role_assignment_modes.py": None,
     "test_aio_install_manifest.py": "TestAioInstallRoleAssignments",
     "test_enable_secretsync_manifest.py": "TestSecretSyncRoleAssignments",
@@ -1301,7 +1301,7 @@ def _outside_the_wrapper(source: str, owner: str | None) -> tuple[list[str], int
 
 def test_each_live_role_check_fails_through_require():
     """A bare assert in a live role check would print what it compared, so each check calls require instead."""
-    found = [f"{relative}:{line}" for relative, owner in {**LIVE_CHECKS, "helpers/roles.py": None}.items()
+    found = [f"{relative}:{line}" for relative, owner in {**LIVE_CHECK_OWNERS, "helpers/roles.py": None}.items()
              for line in _bare_asserts(_live_source(relative), owner)]
     assert found == []
 
@@ -1310,7 +1310,7 @@ def test_each_live_role_check_runs_inside_published_failure():
     """An unexpected error renders its frames and their arguments, so each live role check and stage fixture
     runs inside published_failure, and only a skip with fixed text follows it."""
     unwrapped, checked = [], 0
-    for relative, owner in LIVE_CHECKS.items():
+    for relative, owner in LIVE_CHECK_OWNERS.items():
         found, functions = _outside_the_wrapper(_live_source(relative), owner)
         unwrapped += [f"{relative}:{item}" for item in found]
         checked += functions
@@ -1341,7 +1341,7 @@ def test_the_live_check_guards_find_what_they_guard(relative, anchor, change, ba
     """Each guard runs on a copy of a live check source, changed in memory, and finds its own target only."""
     source = _live_source(relative)
     assert source.count(anchor) == 1
-    changed, owner = source.replace(anchor, change(anchor)), LIVE_CHECKS[relative]
+    changed, owner = source.replace(anchor, change(anchor)), LIVE_CHECK_OWNERS[relative]
     assert (bool(_bare_asserts(changed, owner)), bool(_outside_the_wrapper(changed, owner)[0])) == (bare, outside)
 
 

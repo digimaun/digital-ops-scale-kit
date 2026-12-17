@@ -9,7 +9,9 @@ import re
 import shutil
 import sys
 import threading
+from collections import deque
 from collections.abc import Collection, Mapping, Sequence
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -1306,9 +1308,23 @@ def test_a_python_set_past_the_value_limit_is_refused(root, members):
     assert refused.value.diagnostic.code == "content.site-too-large"
 
 
-# Text for each kind of node that a constructor reads: scalars, sequences, sequences of one pair mappings and
-# mappings. A constructor added to the Site loader later loads from one of them, or the test asks for one.
-LOADER_SAMPLES = ("0", "true", "2026-01-01", "eA==", "text", "[a, [b]]", "[{a: [b]}, {c: d}]", "{a: [b], c: }")
+# One fixture for each constructor that the Site loader registers, with the constructor's name and the type
+# that its fixture builds. A collection's fixture holds members, so the walk is shown to count them. The table
+# is the whole registry: a constructor added, removed or replaced fails the guard until it has a fixture here.
+LOADER_FIXTURES = {
+    "tag:yaml.org,2002:binary": ("construct_yaml_binary", "eA==", bytes),
+    "tag:yaml.org,2002:bool": ("construct_yaml_bool", "true", bool),
+    "tag:yaml.org,2002:float": ("construct_yaml_float", "0.5", float),
+    "tag:yaml.org,2002:int": ("construct_yaml_int", "7", int),
+    "tag:yaml.org,2002:map": ("_construct_mapping", "{a: [b], c: d}", dict),
+    "tag:yaml.org,2002:null": ("construct_yaml_null", "null", type(None)),
+    "tag:yaml.org,2002:omap": ("construct_yaml_omap", "[{a: [b]}, {c: d}]", list),
+    "tag:yaml.org,2002:pairs": ("construct_yaml_pairs", "[{a: [b]}, {c: d}]", list),
+    "tag:yaml.org,2002:seq": ("construct_yaml_seq", "[a, [b]]", list),
+    "tag:yaml.org,2002:set": ("construct_yaml_set", "{a: , b: }", set),
+    "tag:yaml.org,2002:str": ("construct_yaml_str", "text", str),
+    "tag:yaml.org,2002:timestamp": ("construct_yaml_timestamp", "2026-01-01", date),
+}
 
 
 def _members(value):
@@ -1341,31 +1357,85 @@ def _collection_types(value, found: set) -> set:
     return found
 
 
-def test_the_value_walk_reads_every_collection_the_site_loader_builds(monkeypatch):
-    """A collection that the walk does not read counts as one value and is copied whole, so the value limit
-    misses what it holds. Every tag that the Site loader constructs is loaded here, twice through an alias, and
-    the walk must count each member of each collection it builds and give back the same types."""
-    loader = yamlio._StrictLoader
-    assert not loader.yaml_multi_constructors, "Add samples for the Site loader's multi constructors."
-    found: set = set()
-    for tag in sorted(filter(None, loader.yaml_constructors)):
-        documents = []
-        for sample in LOADER_SAMPLES:
-            try:
-                documents.append(yamlio.load(f"{{first: &v !<{tag}> {sample}, again: *v}}"))
-            except Exception:  # A constructor refuses text of another kind with an error of its own choosing.
+def _loader_coverage_problems(loader) -> list[str]:
+    """What keeps LOADER_FIXTURES from showing that the walk counts and keeps everything `loader` builds."""
+    registry = {tag: constructor.__name__ for tag, constructor in loader.yaml_constructors.items()}
+    expected = {None: "construct_undefined", **{tag: name for tag, (name, _, _) in LOADER_FIXTURES.items()}}
+    if registry != expected or loader.yaml_multi_constructors:
+        changed = sorted(str(tag) for tag in registry.keys() | expected.keys() if registry.get(tag) != expected.get(tag))
+        return [f"The Site loader's constructors changed at {changed or 'its multi constructors'}. Give each one "
+                "a fixture in LOADER_FIXTURES that builds what it builds."]
+    problems = []
+    with pytest.MonkeyPatch.context() as patch:
+        for tag, (_, text, kind) in LOADER_FIXTURES.items():
+            # The value is read at its anchor and again through an alias, as a Site that repeats it would be.
+            document = yaml.load(f"{{first: &v !<{tag}> {text}, again: *v}}", Loader=loader)
+            if type(document["first"]) is not kind:
+                problems.append(f"{tag} built {type(document['first']).__name__}, not {kind.__name__}.")
                 continue
-        assert documents, f"No sample loads as {tag}. Add one to LOADER_SAMPLES."
-        for document in documents:
-            _collection_types(document, found)
+            if _members(document["first"]) == []:
+                problems.append(f"{tag}'s fixture builds an empty collection, so it shows nothing about members.")
+                continue
             count = _value_count(document)
-            monkeypatch.setattr(site_admission, "_MAX_SITE_VALUES", count)
-            assert _shape(site_admission.bounded_site_value(document, "Site 'plant-a'")) == _shape(document), tag
-            monkeypatch.setattr(site_admission, "_MAX_SITE_VALUES", count - 1)
-            with pytest.raises(ContentError, match="holds more than"):
+            patch.setattr(site_admission, "_MAX_SITE_VALUES", count)
+            if _shape(site_admission.bounded_site_value(document, "Site 'plant-a'")) != _shape(document):
+                problems.append(f"The walk changed what {tag} built.")
+            patch.setattr(site_admission, "_MAX_SITE_VALUES", count - 1)
+            try:
                 site_admission.bounded_site_value(document, "Site 'plant-a'")
-    # The samples build each collection type the loader is known to construct, so none of them goes untested.
+                problems.append(f"The walk counted fewer than the {count} values of {tag}'s fixture.")
+            except ContentError:
+                pass
+    return problems
+
+
+def test_the_value_walk_reads_every_collection_the_site_loader_builds():
+    """A collection that the walk does not read counts as one value and is copied whole, so the value limit
+    misses what it holds. Each constructor of the Site loader has a fixture, and the walk must count each value
+    that the fixture builds and give back the same types."""
+    assert _loader_coverage_problems(yamlio._StrictLoader) == []
+    found: set = set()
+    for tag, (_, text, _) in LOADER_FIXTURES.items():
+        _collection_types(yamlio.load(f"!<{tag}> {text}"), found)
     assert {dict, list, set, tuple} <= found
+
+
+def _numbers(loader, node):
+    """A constructor that builds a deque of the integers a sequence holds, empty for a sequence of text."""
+    return deque(item for item in loader.construct_sequence(node) if isinstance(item, int))
+
+
+def _probe(change):
+    class Probe(yamlio._StrictLoader):
+        pass
+
+    Probe.yaml_constructors = dict(yamlio._StrictLoader.yaml_constructors)
+    change(Probe.yaml_constructors)
+    return Probe
+
+
+@pytest.mark.parametrize("change", [
+    lambda registry: registry.update({"tag:example.com,2026:numbers": _numbers}),
+    lambda registry: registry.update({"tag:yaml.org,2002:seq": _numbers}),
+    lambda registry: registry.pop("tag:yaml.org,2002:set"),
+], ids=["added", "replaced", "removed"])
+def test_the_loader_guard_fails_closed_when_the_constructors_change(change):
+    """A deque of a sequence's integers is empty for every sequence of text, so a guard that only tried samples
+    would pass it. A registry that differs from LOADER_FIXTURES fails before any sample is tried."""
+    assert _loader_coverage_problems(_probe(change))
+
+
+@pytest.mark.parametrize(("text", "problem"), [
+    ("[a, [b]]", "builds an empty collection"),
+    ("[1, 2]", "counted fewer"),
+])
+def test_the_loader_guard_needs_a_fixture_with_members_that_the_walk_counts(monkeypatch, text, problem):
+    """A fixture for the deque constructor that builds an empty deque shows nothing, and one with members shows
+    that the walk does not read a deque."""
+    tag = "tag:example.com,2026:numbers"
+    monkeypatch.setitem(LOADER_FIXTURES, tag, ("_numbers", text, deque))
+    problems = _loader_coverage_problems(_probe(lambda registry: registry.update({tag: _numbers})))
+    assert any(problem in item for item in problems), problems
 
 
 def test_yaml_pairs_count_toward_the_value_limit(root):

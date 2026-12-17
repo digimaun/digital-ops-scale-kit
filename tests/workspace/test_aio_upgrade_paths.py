@@ -1359,7 +1359,7 @@ class TestOldestSource:
         assert (f"```bash\naz extension add --upgrade --name azure-iot-ops --version {upgrade_with['aioCli'][1:]}\n"
                 "az iot ops upgrade --resource-group <resource-group> --name <instance>\n```") in guide.replace("\r\n", "\n")
         prose = " ".join(guide.split())
-        assert (f"Upgrade such an instance to AIO release {upgrade_with['release']} with AIO CLI "
+        assert (f"lists the instance's exact version, upgrade it to {upgrade_with['release']} with AIO CLI "
                 f"{upgrade_with['aioCli']}") in prose
 
     @pytest.mark.parametrize("target", [{}, {"aioVersion": "1.1.69", "aioTrain": "stable"}],

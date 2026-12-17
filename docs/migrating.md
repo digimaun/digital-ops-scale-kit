@@ -531,7 +531,6 @@ These need action only in uncommon cases.
   999999999, and `deploy` checks the ones it needs before it submits
   anything. For the old meaning of zero or less in
   `SITEOPS_WAIT_MAX_CONSECUTIVE_ERRORS`, use `1`.
-
 - `update-extensions would apply AIO`: every AIO version change that
   `aio-upgrade` makes now passes its upgrade path check, so custom content
   that sets `aioVersion` or

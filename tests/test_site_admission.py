@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import threading
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -16,7 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
-from siteops import cli
+from siteops import cli, site_admission, yamlio
 from siteops import orchestrator as orchestrator_module
 from siteops.content_interface import parse_content_interface
 from siteops.diagnostics import (
@@ -1271,10 +1272,100 @@ def test_a_list_that_a_tuple_in_it_holds_is_refused_as_containing_itself(root):
     assert refused.value.diagnostic.code == "content.site-too-large"
 
 
-def test_a_tuple_in_a_site_keeps_its_value_through_admission(root):
-    """The walk reads into a tuple and gives it back as a tuple, as admission did before it read tuples."""
-    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", properties={"box": ("a", ["b"])})
-    assert Orchestrator(root).admitted_site(site).properties["box"] == ("a", ["b"])
+def test_a_tuple_or_frozenset_in_a_site_keeps_its_value_through_admission(root):
+    """The walk reads into a tuple or frozenset and gives it back with its type, as admission did before."""
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                properties={"box": ("a", ["b"]), "kept": frozenset({"c", ("d",)})})
+    admitted = Orchestrator(root).admitted_site(site).properties
+    assert admitted["box"] == ("a", ["b"])
+    assert type(admitted["kept"]) is frozenset and admitted["kept"] == {"c", ("d",)}
+
+
+def test_each_member_of_a_yaml_set_counts_toward_the_value_limit(root):
+    """!!set loads as a Python set, so each member counts as a value, and each use of an alias counts them again."""
+    members = ", ".join(f"m{n}" for n in range(1_000))
+    uses = "".join(f"  u{n}: *s\n" for n in range(100))
+    (root / "sites").mkdir(exist_ok=True)
+    (root / "sites" / "plant-b.yaml").write_text(
+        "apiVersion: siteops/v1\nkind: Site\nname: plant-b\nsubscription: 00000000-0000-0000-0000-000000000001\n"
+        "resourceGroup: rg-plant-b\nlocation: eastus\nlabels: {environment: dev}\nproperties:\n"
+        f"  s: &s !!set {{{members}}}\n" + uses,
+        encoding="utf-8",
+    )
+    with pytest.raises(ContentError, match="holds more than 100,000 values") as refused:
+        Orchestrator(root).load_site("plant-b")
+    assert refused.value.diagnostic.code == "content.site-too-large"
+
+
+@pytest.mark.parametrize("members", [set, frozenset])
+def test_a_python_set_past_the_value_limit_is_refused(root, members):
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                properties={"box": members(range(100_000))})
+    with pytest.raises(ContentError, match="holds more than 100,000 values") as refused:
+        Orchestrator(root).admitted_site(site)
+    assert refused.value.diagnostic.code == "content.site-too-large"
+
+
+# Text for each kind of node that a constructor reads: scalars, sequences, sequences of one pair mappings and
+# mappings. A constructor added to the Site loader later loads from one of them, or the test asks for one.
+LOADER_SAMPLES = ("0", "true", "2026-01-01", "eA==", "text", "[a, [b]]", "[{a: [b]}, {c: d}]", "{a: [b], c: }")
+
+
+def _members(value):
+    """The values a collection holds, a mapping's values or any other collection's items, or None for a scalar."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Collection):
+        return None
+    return list(value.values()) if isinstance(value, Mapping) else list(value)
+
+
+def _value_count(value) -> int:
+    return 1 + sum(_value_count(member) for member in _members(value) or ())
+
+
+def _shape(value):
+    """A value's types and contents, with the members of an unordered collection in a fixed order."""
+    members = _members(value)
+    if members is None:
+        return type(value), value
+    if isinstance(value, Mapping):
+        return type(value), sorted((repr(key), _shape(item)) for key, item in value.items())
+    shapes = [_shape(member) for member in members]
+    return type(value), shapes if isinstance(value, Sequence) else sorted(shapes, key=repr)
+
+
+def _collection_types(value, found: set) -> set:
+    if _members(value) is not None:
+        found.add(type(value))
+        for member in _members(value):
+            _collection_types(member, found)
+    return found
+
+
+def test_the_value_walk_reads_every_collection_the_site_loader_builds(monkeypatch):
+    """A collection that the walk does not read counts as one value and is copied whole, so the value limit
+    misses what it holds. Every tag that the Site loader constructs is loaded here, twice through an alias, and
+    the walk must count each member of each collection it builds and give back the same types."""
+    loader = yamlio._StrictLoader
+    assert not loader.yaml_multi_constructors, "Add samples for the Site loader's multi constructors."
+    found: set = set()
+    for tag in sorted(filter(None, loader.yaml_constructors)):
+        documents = []
+        for sample in LOADER_SAMPLES:
+            try:
+                documents.append(yamlio.load(f"{{first: &v !<{tag}> {sample}, again: *v}}"))
+            except Exception:  # A constructor refuses text of another kind with an error of its own choosing.
+                continue
+        assert documents, f"No sample loads as {tag}. Add one to LOADER_SAMPLES."
+        for document in documents:
+            _collection_types(document, found)
+            count = _value_count(document)
+            monkeypatch.setattr(site_admission, "_MAX_SITE_VALUES", count)
+            assert _shape(site_admission.bounded_site_value(document, "Site 'plant-a'")) == _shape(document), tag
+            monkeypatch.setattr(site_admission, "_MAX_SITE_VALUES", count - 1)
+            with pytest.raises(ContentError, match="holds more than"):
+                site_admission.bounded_site_value(document, "Site 'plant-a'")
+    # The samples build each collection type the loader is known to construct, so none of them goes untested.
+    assert {dict, list, set, tuple} <= found
 
 
 def test_yaml_pairs_count_toward_the_value_limit(root):

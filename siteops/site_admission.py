@@ -272,10 +272,15 @@ def _frozen(value: Any) -> Any:
 # many times over is refused rather than copied without end.
 _MAX_SITE_VALUES = 100_000
 SITE_TOO_LARGE = "content.site-too-large"
+# Every collection the Site loader builds: a mapping, a list, the tuples that
+# !!pairs and !!omap hold and the set that !!set loads, and the frozenset that a
+# Site built in Python can hold. The walk reads into each, keeping its type, so
+# each member counts toward the limit. A test derives the loader's types.
+_SITE_COLLECTIONS = (dict, list, tuple, set, frozenset)
 
 
 def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> Any:
-    """Copy a value so that each mapping and list in it sits at one path.
+    """Copy a value so that each collection in it sits at one path.
 
     Loading reads each Site file through this before any merge, provenance
     walk or listing reads it, and admission reads a Site and its files
@@ -299,7 +304,7 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
                 f"holds more than {_MAX_SITE_VALUES:,} values, counting each use of a YAML alias. Write "
                 "repeated values with fewer aliases."
             )
-        if not isinstance(node, (dict, list, tuple)):
+        if not isinstance(node, _SITE_COLLECTIONS):
             return copy.deepcopy(node)
         if id(node) in above:
             raise refused(
@@ -308,9 +313,10 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
         above = above | {id(node)}
         if isinstance(node, dict):
             return {key: copied(item, above) for key, item in node.items()}
-        # A tuple, as YAML's !!pairs loads or Python builds, is read as a list is, keeping its type.
         items = [copied(item, above) for item in node]
-        return tuple(items) if isinstance(node, tuple) else items
+        if isinstance(node, list):
+            return items
+        return tuple(items) if isinstance(node, tuple) else frozenset(items) if isinstance(node, frozenset) else set(items)
 
     return copied(value, frozenset())
 

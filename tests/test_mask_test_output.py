@@ -59,6 +59,7 @@ def test_published_output_masks_every_channel_and_keeps_the_difference(tmp_path,
         [
             sys.executable, "-m", "pytest", *options, "--tb=long", "-p", "no:cacheprovider",
             "--continue-on-collection-errors", "-o", "junit_logging=all", f"--junitxml={report}",
+            f"--basetemp={tmp_path / 'basetemp'}",
         ],
         cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
     )
@@ -710,7 +711,8 @@ SCHEMA_ATTRIBUTES = ("tests", "failures", "errors", "skipped", "time", "timestam
 def test_a_numeric_configured_value_keeps_the_report_valid(tmp_path):
     (tmp_path / "test_numbers.py").write_text("def test_1():\n    assert 1 == 2\n", encoding="utf-8")
     raw, published = tmp_path / "raw.xml", tmp_path / "published.xml"
-    subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--junitxml={raw}"], cwd=tmp_path,
+    subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--junitxml={raw}",
+                    f"--basetemp={tmp_path / 'basetemp'}"], cwd=tmp_path,
                    capture_output=True, timeout=120, check=False)
     environment = {**os.environ, "MASK_VALUES": "1"}
     subprocess.run([sys.executable, str(SCRIPT), "junit", str(raw), str(published)], env=environment, timeout=60,

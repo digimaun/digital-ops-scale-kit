@@ -292,11 +292,15 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
             or a mapping or list that contains itself.
     """
     count = 0
+    # The collections on the path from the top to the node being read. A collection is on it only while the
+    # walk reads inside it, so one that YAML aliases repeat elsewhere is read and counted at each use, and one
+    # that holds itself is found on the path. Adding on entry and removing on exit costs the same at any depth.
+    path: set[int] = set()
 
     def refused(detail: str) -> ContentError:
         return ContentError(f"{owner} {detail}", code=SITE_TOO_LARGE, subject="site", source=source)
 
-    def copied(node: Any, above: frozenset[int]) -> Any:
+    def copied(node: Any) -> Any:
         nonlocal count
         count += 1
         if count > _MAX_SITE_VALUES:
@@ -306,19 +310,24 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
             )
         if not isinstance(node, _SITE_COLLECTIONS):
             return copy.deepcopy(node)
-        if id(node) in above:
+        if id(node) in path:
             raise refused(
                 "holds a mapping or list that contains itself. Remove the YAML alias that refers back to it."
             )
-        above = above | {id(node)}
-        if isinstance(node, dict):
-            return {key: copied(item, above) for key, item in node.items()}
-        items = [copied(item, above) for item in node]
-        if isinstance(node, list):
-            return items
-        return tuple(items) if isinstance(node, tuple) else frozenset(items) if isinstance(node, frozenset) else set(items)
+        path.add(id(node))
+        try:
+            if isinstance(node, dict):
+                return {key: copied(item) for key, item in node.items()}
+            items = [copied(item) for item in node]
+            if isinstance(node, list):
+                return items
+            if isinstance(node, tuple):
+                return tuple(items)
+            return frozenset(items) if isinstance(node, frozenset) else set(items)
+        finally:
+            path.discard(id(node))
 
-    return copied(value, frozenset())
+    return copied(value)
 
 
 def _undo(containers: dict[str, Any], old: tuple[str, ...], new: tuple[str, ...], depth: int, held: Any) -> bool:

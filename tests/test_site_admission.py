@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import threading
+import tracemalloc
 from collections import deque
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date
@@ -1436,6 +1437,34 @@ def test_the_loader_guard_needs_a_fixture_with_members_that_the_walk_counts(monk
     monkeypatch.setitem(LOADER_FIXTURES, tag, ("_numbers", text, deque))
     problems = _loader_coverage_problems(_probe(lambda registry: registry.update({tag: _numbers})))
     assert any(problem in item for item in problems), problems
+
+
+def _walk_peak(depth: int) -> int:
+    """The most memory, in bytes as tracemalloc counts it, that the walk holds at once for lists nested `depth`
+    deep, which is the same on every run of the same Python."""
+    value = "leaf"
+    for _ in range(depth):
+        value = [value]
+    started = not tracemalloc.is_tracing()
+    if started:
+        tracemalloc.start()
+    tracemalloc.reset_peak()
+    before = tracemalloc.get_traced_memory()[0]
+    try:
+        site_admission.bounded_site_value(value, "Site 'plant-a'")
+        return tracemalloc.get_traced_memory()[1] - before
+    finally:
+        if started:
+            tracemalloc.stop()
+
+
+def test_the_value_walk_holds_memory_in_proportion_to_a_chain_s_depth():
+    """The walk checks each collection against the path above it. A copy of that path at each collection made
+    lists nested D deep cost D squared, where one path that the walk adds to and removes from costs D."""
+    # The first walk also fills caches that later walks reuse, so it is not measured.
+    _walk_peak(10)
+    shallow, deep = _walk_peak(100), _walk_peak(300)
+    assert deep <= 2_000 * 300 and deep < 4.5 * shallow, (shallow, deep)
 
 
 def test_yaml_pairs_count_toward_the_value_limit(root):

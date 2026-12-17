@@ -392,8 +392,9 @@ def test_upgrade_skill_reads_each_configured_sites_cluster_through_its_instance_
     skill = UPGRADE_SKILL.read_text(encoding="utf-8")
     note = " ".join(skill.split("With v1.0.0b7, `aio-upgrade` checks neither", 1)[1].split("Continue only when", 1)[0]
                     .replace("`", "").split())
-    assert ("its name is the Site's parameters.aioInstanceName when siteops sites <site-name> --output yaml shows "
-            "one, and otherwise the Site name with -aio added") in note
+    # The skill runs outside the project directory, so the read names the project.
+    assert ("its name is the Site's parameters.aioInstanceName when siteops --project \"<project>\" sites "
+            "<site-name> --output yaml shows one, and otherwise the Site name with -aio added") in note
     assert "Do not take the cluster from the Site's clusterName" in note
     for command in ("--resource-type Microsoft.IoTOperations/instances --name <instance-name> --query "
                     "extendedLocation.name --output tsv",

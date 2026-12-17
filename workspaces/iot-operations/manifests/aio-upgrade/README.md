@@ -92,16 +92,17 @@ it whatever the target, even a rerun at its installed version:
 The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrade it to AIO release 2606 (1.3.137) with AIO CLI v2.7.0, which runs the migrations AIO 1.1 needs, then run aio-upgrade.
 ```
 
-Upgrade such an instance to AIO release 2606 with AIO CLI v2.7.0, as
-Microsoft's [IoT Operations versions](https://aka.ms/aio-versions) page
-lists:
+When AIO release 2606 lists the instance's exact version, upgrade it to
+2606 with AIO CLI v2.7.0, as Microsoft's
+[IoT Operations versions](https://aka.ms/aio-versions) page lists:
 
 ```bash
 az extension add --upgrade --name azure-iot-ops --version 2.7.0
 az iot ops upgrade --resource-group <resource-group> --name <instance>
 ```
 
-Then run `aio-upgrade` to your target.
+Then run `aio-upgrade` to your target. For a version that 2606 does not
+list, the message names no release, so choose a path on that page instead.
 
 The check also stops before any change when the Arc cluster does not report
 connectivity status `Connected` and provisioning state `Succeeded`, with the

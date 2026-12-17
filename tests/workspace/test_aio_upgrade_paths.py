@@ -1304,7 +1304,10 @@ class TestOldestSource:
         decisions = _decide(templates, "oldest-1.2", list(cases), raw=True)
         assert [decision["status"] for decision in decisions] == list(cases.values())
 
-    @pytest.mark.parametrize("guide", ["docs/migrating.md", "plugins/siteops/skills/upgrade-aio/SKILL.md"])
+    @pytest.mark.parametrize("guide", [
+        "docs/migrating.md", "docs/aio-releases.md", "plugins/siteops/skills/upgrade-aio/SKILL.md",
+        "workspaces/iot-operations/manifests/aio-upgrade/README.md",
+    ])
     def test_every_guide_offers_the_aio_cli_route_only_for_a_listed_aio_1_1_version(self, guide):
         """The refusal names the AIO CLI route only when that release lists the installed version, so the
         guides qualify the route the same way and send any other version to Microsoft's paths."""

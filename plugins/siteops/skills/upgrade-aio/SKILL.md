@@ -254,8 +254,9 @@ extension, so before you show the plan, read each Site's Arc cluster and its
 states, and continue only when every cluster shows both. For the route that
 saves a Site, use the cluster resource ID from step 2. For configured Sites,
 find each Site's instance first: its name is the Site's
-`parameters.aioInstanceName` when `siteops sites <site-name> --output yaml`
-shows one, and otherwise the Site name with `-aio` added. Take the
+`parameters.aioInstanceName` when
+`siteops --project "<project>" sites <site-name> --output yaml` shows one,
+and otherwise the Site name with `-aio` added. Take the
 subscription and resource group from that output too. Then read the
 instance's custom location and the Arc cluster that the custom location
 names, as step 2 does. Do not take the cluster from the Site's

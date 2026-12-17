@@ -1243,53 +1243,106 @@ def test_a_grant_shows_only_its_kind_and_role():
     assert repr(grant) == "Grant('storage', 'Storage Blob Data Contributor')"
 
 
+LIVE_CHECKS = {
+    "test_role_assignment_modes.py": None,
+    "test_aio_install_manifest.py": "TestAioInstallRoleAssignments",
+    "test_enable_secretsync_manifest.py": "TestSecretSyncRoleAssignments",
+    "test_opc_ua_solution_manifest.py": "TestOpcUaSolutionRoleAssignment",
+}
+
+
+def _live_source(relative: str) -> str:
+    return (ROOT / "tests" / "integration" / relative).read_text(encoding="utf-8")
+
+
+def _live_scopes(source: str, owner: str | None) -> list:
+    tree = ast.parse(source)
+    scopes = [tree] if owner is None else [
+        node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == owner
+    ]
+    assert scopes, f"No class {owner}."
+    return scopes
+
+
+def _bare_asserts(source: str, owner: str | None) -> list[int]:
+    """The line of each assert statement in the scope, which pytest would explain with the values it compared."""
+    return [node.lineno for scope in _live_scopes(source, owner) for node in ast.walk(scope)
+            if isinstance(node, ast.Assert)]
+
+
+def _fixed_skip(statement) -> bool:
+    """Whether a statement only skips, with fixed text, when a local name is false."""
+    if not (isinstance(statement, ast.If) and not statement.orelse and len(statement.body) == 1
+            and isinstance(statement.body[0], ast.Expr) and isinstance(statement.test, ast.UnaryOp)
+            and isinstance(statement.test.op, ast.Not) and isinstance(statement.test.operand, ast.Name)):
+        return False
+    call = statement.body[0].value
+    return (isinstance(call, ast.Call) and ast.unparse(call.func) == "pytest.skip" and not call.keywords
+            and len(call.args) == 1 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str))
+
+
+def _outside_the_wrapper(source: str, owner: str | None) -> tuple[list[str], int]:
+    """Each live check or stage fixture with a statement that runs outside published_failure, other than a fixed
+    text skip after it, and how many functions were read."""
+    found, functions = [], 0
+    for scope in _live_scopes(source, owner):
+        for function in (node for node in ast.walk(scope) if isinstance(node, ast.FunctionDef)):
+            functions += 1
+            body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+            wrapped = bool(body) and isinstance(body[0], ast.With) and any(
+                isinstance(item.context_expr, ast.Call)
+                and ast.unparse(item.context_expr.func) in ("published_failure", "roles.published_failure")
+                for item in body[0].items
+            )
+            if not wrapped or not all(_fixed_skip(statement) for statement in body[1:]):
+                found.append(f"{function.lineno} {function.name}")
+    return found, functions
+
+
 def test_each_live_role_check_fails_through_require():
     """A bare assert in a live role check would print what it compared, so each check calls require instead."""
-    integration = ROOT / "tests" / "integration"
-    owners = {
-        "test_role_assignment_modes.py": None, "helpers/roles.py": None,
-        "test_aio_install_manifest.py": "TestAioInstallRoleAssignments",
-        "test_enable_secretsync_manifest.py": "TestSecretSyncRoleAssignments",
-        "test_opc_ua_solution_manifest.py": "TestOpcUaSolutionRoleAssignment",
-    }
-    found = []
-    for relative, owner in owners.items():
-        tree = ast.parse((integration / relative).read_text(encoding="utf-8"))
-        scopes = [tree] if owner is None else [
-            node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == owner
-        ]
-        assert scopes, f"{relative} has no class {owner}"
+    found = [f"{relative}:{line}" for relative, owner in {**LIVE_CHECKS, "helpers/roles.py": None}.items()
+             for line in _bare_asserts(_live_source(relative), owner)]
     assert found == []
 
 
 def test_each_live_role_check_runs_inside_published_failure():
     """An unexpected error renders its frames and their arguments, so each live role check and stage fixture
-    runs its body inside published_failure, whichever way it can fail."""
-    integration = ROOT / "tests" / "integration"
-    owners = {
-        "test_role_assignment_modes.py": None,
-        "test_aio_install_manifest.py": "TestAioInstallRoleAssignments",
-        "test_enable_secretsync_manifest.py": "TestSecretSyncRoleAssignments",
-        "test_opc_ua_solution_manifest.py": "TestOpcUaSolutionRoleAssignment",
-    }
+    runs inside published_failure, and only a skip with fixed text follows it."""
     unwrapped, checked = [], 0
-    for relative, owner in owners.items():
-        tree = ast.parse((integration / relative).read_text(encoding="utf-8"))
-        scopes = [tree] if owner is None else [
-            node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == owner
-        ]
-        for function in (node for scope in scopes for node in ast.walk(scope) if isinstance(node, ast.FunctionDef)):
-            checked += 1
-            body = [statement for statement in function.body
-                    if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))]
-            wrapped = isinstance(body[0], ast.With) and any(
-                isinstance(item.context_expr, ast.Call)
-                and ast.unparse(item.context_expr.func) in ("published_failure", "roles.published_failure")
-                for item in body[0].items
-            )
-            if not wrapped:
-                unwrapped.append(f"{relative}:{function.lineno} {function.name}")
+    for relative, owner in LIVE_CHECKS.items():
+        found, functions = _outside_the_wrapper(_live_source(relative), owner)
+        unwrapped += [f"{relative}:{item}" for item in found]
+        checked += functions
     assert checked >= 11 and unwrapped == []
+
+
+INSTALL_SKIP = '        if not checked:\n            pytest.skip("The Sites under test skip both install roles.")\n'
+STAGE_CALL = "            roles.check_no_role_assigned(skip_all_stage)\n"
+STAGE_WRAPPER = '    with roles.published_failure("The skip-all grant stage"):\n'
+
+
+@pytest.mark.parametrize(("relative", "anchor", "change", "bare", "outside"), [
+    # A benign assert after the wrapper runs outside it, and pytest explains it with what it compared.
+    ("test_aio_install_manifest.py", INSTALL_SKIP, lambda anchor: "        assert checked >= 0\n" + anchor, True, True),
+    # A bare assert inside the wrapper still prints what it compared.
+    ("test_role_assignment_modes.py", STAGE_CALL, lambda anchor: "            assert skip_all_stage\n" + anchor,
+     True, False),
+    # A skip after the wrapper whose text holds a value is not fixed text.
+    ("test_aio_install_manifest.py", INSTALL_SKIP,
+     lambda anchor: anchor.replace('"The Sites under test skip both install roles."', 'f"{checked}"'), False, True),
+    # A statement before the wrapper runs outside it.
+    ("test_role_assignment_modes.py", STAGE_WRAPPER, lambda anchor: "    request.node.name\n" + anchor, False, True),
+    # The source as it is holds neither.
+    ("test_role_assignment_modes.py", STAGE_CALL, lambda anchor: anchor, False, False),
+], ids=["assert-after-the-wrapper", "assert-in-a-live-check", "skip-with-a-value", "statement-before-the-wrapper",
+        "unchanged"])
+def test_the_live_check_guards_find_what_they_guard(relative, anchor, change, bare, outside):
+    """Each guard runs on a copy of a live check source, changed in memory, and finds its own target only."""
+    source = _live_source(relative)
+    assert source.count(anchor) == 1
+    changed, owner = source.replace(anchor, change(anchor)), LIVE_CHECKS[relative]
+    assert (bool(_bare_asserts(changed, owner)), bool(_outside_the_wrapper(changed, owner)[0])) == (bare, outside)
 
 
 # The planted values live in their own module, so a rendered frame's source lines cannot hold them.

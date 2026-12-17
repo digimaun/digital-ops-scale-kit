@@ -1415,11 +1415,20 @@ def _probe(change):
     return Probe
 
 
+def _tuples(loader, node):
+    return tuple(loader.construct_sequence(node))
+
+
+# Under the sequence constructor's name, so only the type that its fixture builds shows the change.
+_tuples.__name__ = "construct_yaml_seq"
+
+
 @pytest.mark.parametrize("change", [
     lambda registry: registry.update({"tag:example.com,2026:numbers": _numbers}),
     lambda registry: registry.update({"tag:yaml.org,2002:seq": _numbers}),
     lambda registry: registry.pop("tag:yaml.org,2002:set"),
-], ids=["added", "replaced", "removed"])
+    lambda registry: registry.update({"tag:yaml.org,2002:seq": _tuples}),
+], ids=["added", "replaced", "removed", "same-name-another-type"])
 def test_the_loader_guard_fails_closed_when_the_constructors_change(change):
     """A deque of a sequence's integers is empty for every sequence of text, so a guard that only tried samples
     would pass it. A registry that differs from LOADER_FIXTURES fails before any sample is tried."""

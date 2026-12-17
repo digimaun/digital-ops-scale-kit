@@ -1259,9 +1259,37 @@ def test_each_live_role_check_fails_through_require():
             node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == owner
         ]
         assert scopes, f"{relative} has no class {owner}"
-        found += [f"{relative}:{node.lineno}" for scope in scopes for node in ast.walk(scope)
-                  if isinstance(node, ast.Assert)]
     assert found == []
+
+
+def test_each_live_role_check_runs_inside_published_failure():
+    """An unexpected error renders its frames and their arguments, so each live role check and stage fixture
+    runs its body inside published_failure, whichever way it can fail."""
+    integration = ROOT / "tests" / "integration"
+    owners = {
+        "test_role_assignment_modes.py": None,
+        "test_aio_install_manifest.py": "TestAioInstallRoleAssignments",
+        "test_enable_secretsync_manifest.py": "TestSecretSyncRoleAssignments",
+        "test_opc_ua_solution_manifest.py": "TestOpcUaSolutionRoleAssignment",
+    }
+    unwrapped, checked = [], 0
+    for relative, owner in owners.items():
+        tree = ast.parse((integration / relative).read_text(encoding="utf-8"))
+        scopes = [tree] if owner is None else [
+            node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == owner
+        ]
+        for function in (node for scope in scopes for node in ast.walk(scope) if isinstance(node, ast.FunctionDef)):
+            checked += 1
+            body = [statement for statement in function.body
+                    if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))]
+            wrapped = isinstance(body[0], ast.With) and any(
+                isinstance(item.context_expr, ast.Call)
+                and ast.unparse(item.context_expr.func) in ("published_failure", "roles.published_failure")
+                for item in body[0].items
+            )
+            if not wrapped:
+                unwrapped.append(f"{relative}:{function.lineno} {function.name}")
+    assert checked >= 11 and unwrapped == []
 
 
 # The planted values live in their own module, so a rendered frame's source lines cannot hold them.

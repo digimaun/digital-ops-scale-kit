@@ -10,6 +10,7 @@ import sys
 import time
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote, quote_plus
 
 import pytest
@@ -516,6 +517,8 @@ MATRIX_VALUES = {
                  ["qx3ovrA", "zz9ovrB"]),
     "selector": ("name=qx3selA.site,environment=e2e/x:zz9selB", ["qx3selA", "zz9selB"]),
     "guid": ("0b5D4c1E-2F3a-4B6c-8d9E-0f1A2b3C4d5E", ["0b5D4c1E", "0f1A2b3C4d5E"]),
+    # A line of the values file is one value, spaces and commas included.
+    "values-file": ("qx3vfaA-st\u00f6r age,acc'\u00df\"(4)+x\\\x7fzz9vfaB", ["qx3vfaA", "zz9vfaB"]),
 }
 MATRIX_ENVIRONMENT = {
     "MASK_RESOURCE_GROUPS": MATRIX_VALUES["group"][0],
@@ -523,6 +526,13 @@ MATRIX_ENVIRONMENT = {
     "SITE_OVERRIDES": json.dumps({"qkey": {"value": MATRIX_VALUES["override"][0]}}),
     "INTEGRATION_SELECTOR": MATRIX_VALUES["selector"][0],
 }
+
+
+def _matrix_environment(tmp_path) -> dict:
+    """The matrix values as the workflows configure them, with the values file written as the live tests write it."""
+    values = tmp_path / "mask-values"
+    values.write_text(MATRIX_VALUES["values-file"][0] + "\n", encoding="utf-8")
+    return {**MATRIX_ENVIRONMENT, "MASK_VALUES_FILE": str(values)}
 
 
 def _inside(encoded: str) -> str:
@@ -556,7 +566,31 @@ def test_encoded_group_names_share_the_placeholder_of_the_plain_name(encoder, ca
 def test_configured_values_are_masked_in_each_guaranteed_encoding(tmp_path, kind, encoder, case):
     value, markers = MATRIX_VALUES[kind]
     encoded = CASES[case](ENCODERS[encoder], value)
-    _assert_masked(tmp_path, MATRIX_ENVIRONMENT, _inside(encoded), [*markers, encoded], [])
+    _assert_masked(tmp_path, _matrix_environment(tmp_path), _inside(encoded), [*markers, encoded], [])
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize("encoder", sorted(ENCODERS))
+def test_a_value_the_values_file_gains_while_streaming_is_masked_in_each_guaranteed_encoding(tmp_path, encoder, case):
+    """A live role test adds a name to the values file as it runs, and the stream masks it from the next line on,
+    in every form that it masks a configured value in."""
+    module, _ = _masker()
+    value, markers = MATRIX_VALUES["values-file"]
+    values = tmp_path / "mask-values"
+    values.write_text("", encoding="utf-8")
+    encoded = CASES[case](ENCODERS[encoder], value)
+    lines = ["first\n", _inside(encoded), ""]
+
+    def readline():
+        if len(lines) == 2:
+            with values.open("a", encoding="utf-8") as handle:
+                handle.write(value + "\n")
+        return lines.pop(0)
+
+    log = io.StringIO()
+    module.mask_stream(SimpleNamespace(readline=readline), log, module.Masker(*module.configured({})), values)
+    for hidden in (*markers, encoded):
+        assert hidden.casefold() not in log.getvalue().casefold()
 
 
 # In plain form, values match under full case folding, also partly expanded.
@@ -574,7 +608,8 @@ def test_plain_values_match_under_full_case_folding(tmp_path, kind, variant):
     value, markers = MATRIX_VALUES[kind]
     written = FOLDED[variant](value)
     # The placeholder replaces exactly the value, so the text on either side stays whole.
-    _assert_masked(tmp_path, MATRIX_ENVIRONMENT, _inside(written), [*markers, written], ["before <", "> after"])
+    _assert_masked(tmp_path, _matrix_environment(tmp_path), _inside(written), [*markers, written],
+                   ["before <", "> after"])
 
 
 def test_a_group_keeps_its_placeholder_where_a_fold_maps_back_to_a_wider_character():
@@ -601,7 +636,8 @@ def test_configured_values_are_masked_whole_where_a_credential_starts_inside_the
     # A bearer token can start at the value and end inside it, and neither may split the other.
     value, markers = MATRIX_VALUES[kind]
     encoded = ENCODERS[encoder](value)
-    _assert_masked(tmp_path, MATRIX_ENVIRONMENT, _inside("bearer " + encoded), [*markers, encoded], ["before bearer "])
+    _assert_masked(tmp_path, _matrix_environment(tmp_path), _inside("bearer " + encoded), [*markers, encoded],
+                   ["before bearer "])
 
 
 # Common credential formats, masked best effort in plain, URL encoded and JSON escaped forms.
@@ -732,7 +768,11 @@ SECRET_INPUTS = {
         # A fixture error can carry the selector into the report.
         "INTEGRATION_SELECTOR": "name=${{ steps.names.outputs.site_name }}",
     },
-    "integration-test.yaml": {"SITE_OVERRIDES": "${{ secrets.SITE_OVERRIDES }}"},
+    "integration-test.yaml": {
+        "SITE_OVERRIDES": "${{ secrets.SITE_OVERRIDES }}",
+        # The live role tests run here too, and add each private name they read.
+        "MASK_VALUES_FILE": "${{ runner.temp }}/integration-mask-values",
+    },
 }
 RAW_REPORTS = "$RUNNER_TEMP/test-reports/"
 MASKED_ENV = ("MASK_RESOURCE_GROUPS", "MASK_VALUES", "MASK_VALUES_FILE", "SITE_OVERRIDES", "INTEGRATION_SELECTOR")

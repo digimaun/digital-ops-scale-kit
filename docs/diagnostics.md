@@ -179,10 +179,10 @@ need. A Site that sets a setting to the value it has when left out, such as
 
 ## content.site-path-conflict
 
-One Site file sets a setting under both its old and its new name, which is
-refused even when the values are equal. Local output names the file. Keep the
-new name and remove the old one in that file. See
-[renamed settings](content-interface.md#renamed-settings).
+One Site file or one manifest or step parameter file sets a setting under both
+its old and its new name, which is refused even when the values are equal.
+Local output names the file. Keep the new name and remove the old one in that
+file. See [renamed settings](content-interface.md#renamed-settings).
 
 ## content.site-path-templated
 

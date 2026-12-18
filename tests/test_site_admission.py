@@ -22,7 +22,7 @@ import yaml
 
 from siteops import cli, site_admission, yamlio
 from siteops import orchestrator as orchestrator_module
-from siteops.content_interface import parse_content_interface
+from siteops.content_interface import parse_content_interface, site_path_segments
 from siteops.diagnostics import (
     REGISTRY,
     SITE_PATH_NEAR_MISS,
@@ -33,9 +33,22 @@ from siteops.diagnostics import (
 )
 from siteops.executor import DeploymentResult
 from siteops.guided_inputs import load_contract, load_direct_site
-from siteops.models import Manifest, ParameterSource, Site, SiteLayer
+from siteops.models import (
+    SITE_VALUE_ABSENT,
+    Manifest,
+    ParameterSource,
+    Site,
+    SiteLayer,
+    read_site_value,
+)
 from siteops.orchestrator import Orchestrator
-from siteops.planning import DeploymentOperation, LiteralValue, PlanIntent, PlanStatus
+from siteops.planning import (
+    DeploymentOperation,
+    LiteralValue,
+    PlanIntent,
+    PlanStatus,
+    resolve_plan_value,
+)
 from siteops.site_admission import admit_site, selection_labels
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1988,6 +2001,198 @@ def test_setup_logging_filters_its_stderr_handler(monkeypatch):
     cli.setup_logging()
     (handler,) = root_logger.handlers
     assert [type(item) for item in handler.filters] == [cli._StderrWarnings]
+
+
+# The sources that supply a parameter, in merge order, so each overrides every one before it: two manifest
+# parameter files, a Site's parent template and its own file, and two step parameter files, the last in JSON.
+_TIERS = ("M1", "M2", "P", "S", "T1", "T2")
+
+
+def _tier_cases():
+    """Each source alone and each pair of sources under either name, and one source of each level under every
+    combination of names."""
+    cases = [
+        tuple(zip(tiers, names))
+        for size in (1, 2) for tiers in itertools.combinations(_TIERS, size)
+        for names in itertools.product(("old", "new"), repeat=size)
+    ]
+    return cases + [tuple(zip(("M1", "S", "T1"), names)) for names in itertools.product(("old", "new"), repeat=3)]
+
+
+def _example_content():
+    """The example content, with a nested rename beside its top level one."""
+    document = yaml.safe_load((FIXTURE / "contracts" / "content-interface.yaml").read_text(encoding="utf-8"))
+    document["features"][0]["sitePaths"]["parameters.newBox.val"] = False
+    document["deprecatedSitePaths"].append({"path": "parameters.oldBox.val", "replacement": "parameters.newBox.val"})
+    return document
+
+
+_CONTENT = {
+    "example content": _example_content,
+    "shipped AIO content": lambda: yaml.safe_load(
+        (ROOT / "workspaces" / "iot-operations" / "contracts" / "content-interface.yaml").read_text(encoding="utf-8"),
+    ),
+}
+
+
+def _nested(segments, value):
+    for part in reversed(segments):
+        value = {part: value}
+    return value
+
+
+def _tier_workspace(root, document, interface):
+    """A workspace for the content, with one template that declares each parameter the interface names."""
+    _write(root / "contracts" / "content-interface.yaml", document)
+    names = {}
+    for path in (*interface.listed_paths, *(item.path for item in interface.renamed)):
+        segments = site_path_segments(path)
+        if segments[0] == "parameters":
+            names[segments[1]] = "bool" if len(segments) == 2 else "object"
+    template = {
+        "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        "contentVersion": "1.0.0.0",
+        "parameters": {name: {"type": kind, "nullable": True} for name, kind in sorted(names.items())},
+        "resources": [],
+    }
+    path = root / "templates" / "tiers.template.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(template), encoding="utf-8")
+
+
+def _write_tier_case(root, name, case, old, new, values, features):
+    """Write a manifest and a Site where each source in `case` sets the parameter under its name and value."""
+    data = {tier: _nested(old if naming == "old" else new, values[tier]) for tier, naming in case}
+    files = {"M1": "m1.yaml", "M2": "m2.yaml", "T1": "t1.yaml", "T2": "t2.json"}
+    for tier, file_name in files.items():
+        if tier in data:
+            target = root / "cases" / name / file_name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(data[tier]) if file_name.endswith(".json") else yaml.safe_dump(data[tier]),
+                              encoding="utf-8")
+    fields = {"requiredFeatures": features, "parameters": data.get("S", {})}
+    if "P" in data:
+        _write(root / "sites" / f"{name}-parent.yaml",
+               {"apiVersion": "siteops/v1", "kind": "SiteTemplate", "parameters": data["P"]})
+        fields["inherits"] = f"{name}-parent.yaml"
+    _write(root / "sites" / f"{name}.yaml", _site(name, **fields))
+    return _write(root / "manifests" / f"{name}.yaml", {
+        "apiVersion": "siteops/v1", "kind": "Manifest", "name": name, "sites": [name],
+        "parameters": [f"cases/{name}/{files[tier]}" for tier in ("M1", "M2") if tier in data],
+        "steps": [{
+            "name": "tiers", "template": "templates/tiers.template.json", "scope": "resourceGroup",
+            "parameters": [f"cases/{name}/{files[tier]}" for tier in ("T1", "T2") if tier in data],
+        }],
+    })
+
+
+def _prepared_parameters(plan):
+    (operation,) = plan.targets[0].operations
+    assert isinstance(operation.details, DeploymentOperation)
+    return resolve_plan_value(operation.details.parameters, {})
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("content", _CONTENT)
+def test_each_renamed_parameter_follows_the_tier_order_whichever_name_each_source_uses(tmp_path, content):
+    """For every parameter the content renamed, a step file overrides the Site, the Site overrides a manifest
+    file, and a later file overrides an earlier one, whichever name each source uses. The template receives the
+    value under the new name only, as when every source uses one name."""
+    document = _CONTENT[content]()
+    interface = parse_content_interface(document)
+    renamed = [item for item in interface.renamed if item.path.startswith("parameters.")]
+    assert renamed, "The content renames no parameter, so this test checks nothing."
+    root = tmp_path / "workspace"
+    _tier_workspace(root, document, interface)
+    planned = []
+    for number, item in enumerate(renamed):
+        old, new = site_path_segments(item.path)[1:], site_path_segments(item.replacement)[1:]
+        neutral = interface.listed_paths[item.replacement][1]
+        pair = {bool: (True, False), int: (1, 2), str: ("first", "second")}[type(neutral)]
+        for index, case in enumerate(_tier_cases()):
+            # The source last in merge order wins, so it holds one value and every other source the other.
+            last = max((tier for tier, _ in case), key=_TIERS.index)
+            for polarity, (winner, loser) in enumerate((pair, pair[::-1])):
+                values = {tier: winner if tier == last else loser for tier, _ in case}
+                name = f"r{number}-c{index}-{polarity}"
+                manifest = _write_tier_case(root, name, case, old, new, values, sorted(interface.feature_names))
+                planned.append((item.path, case, manifest, ("parameters", *new), ("parameters", *old), winner))
+    orchestrator = Orchestrator(root)
+    found = []
+    for path, case, manifest, new, old, winner in planned:
+        result = orchestrator.build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+        if result.status is not PlanStatus.PLANNED:
+            found.append((path, case, [item.code for item in result.diagnostics]))
+            continue
+        parameters = {"parameters": _prepared_parameters(result.plan)}
+        found.append((path, case, read_site_value(parameters, new), read_site_value(parameters, old) is SITE_VALUE_ABSENT))
+    expected = [(path, case, winner, True) for path, case, _, _, _, winner in planned]
+    assert [row for row, want in zip(found, expected) if row != want] == []
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_site_null_under_the_old_name_overrides_a_manifest_default(root):
+    """As before the rename, a Site that sets the old name to null clears the value a manifest file gives it."""
+    _write(root / "parameters" / "shared.yaml", {OLD: True})
+    manifest = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    manifest["parameters"] = ["parameters/shared.yaml"]
+    _write(root / "manifests" / "widget.yaml", manifest)
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: None}))
+    result = Orchestrator(root).build_plan(root / "manifests" / "widget.yaml", intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _prepared_parameters(result.plan) == {VAULT: None}
+
+
+@pytest.mark.parametrize("values", [(True, True), (False, True)], ids=["equal", "different"])
+@pytest.mark.parametrize("tier", ["manifest", "step", "selected step"])
+@pytest.mark.parametrize("sites", [2, 0], ids=["two Sites", "no Site"])
+def test_a_parameter_file_that_sets_both_names_is_refused_once(root, values, tier, sites):
+    """One parameter file that sets a renamed parameter under both names is refused even with equal values, as a
+    Site file is, and once however many Sites and steps read it. A file that a Site selects is read once a Site
+    selects it."""
+    reference = "parameters/dev-both.yaml" if tier == "selected step" else "parameters/both.yaml"
+    both = _write(root / reference, {OLD: values[0], VAULT: values[1]})
+    document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    if tier == "manifest":
+        document["parameters"] = [reference]
+    else:
+        document["steps"][0]["parameters"] = [
+            "parameters/{{ site.labels.environment }}-both.yaml" if tier == "selected step" else reference,
+        ]
+        document["steps"].append({**document["steps"][0], "name": "widget-again"})
+    manifest = _write(root / "manifests" / "widget.yaml", document)
+    for number in range(sites):
+        _write(root / "sites" / f"plant-{number}.yaml", _site(f"plant-{number}"))
+    orchestrator = Orchestrator(root)
+    empty = [] if sites else [("plan.targeting.empty", "targeting", None, "No Sites matched the specified criteria")]
+    refused = [] if tier == "selected step" and not sites else [(
+        "content.site-path-conflict", "parameters", both.resolve(),
+        f"Parameter file {reference} sets {OLD} and its new name {VAULT}. Keep {VAULT} and remove {OLD} in that file.",
+    )]
+    assert [(item.code, item.subject, item.source_path, item.private_detail)
+            for item in orchestrator.validate(manifest).diagnostics] == empty + refused
+    if not sites:
+        return
+    assert orchestrator.build_plan(manifest).status is not PlanStatus.PLANNED
+    loaded = orchestrator.load_manifest(manifest)
+    with pytest.raises(ContentError) as raised:
+        orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-0"), loaded)
+    assert raised.value.diagnostic.code == "content.site-path-conflict"
+
+
+def test_a_parameter_file_that_sets_a_value_above_a_nested_new_name_is_refused(root):
+    """Carrying the old name would replace what the file sets above the new name, so the file is refused."""
+    _interface(root, {"parameters.newBox.val": "standard"}, [("parameters.oldBox.val", "parameters.newBox.val")])
+    _write(root / "parameters" / "boxes.yaml", {"oldBox": {"val": "custom"}, "newBox": None})
+    document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    document["parameters"] = ["parameters/boxes.yaml"]
+    manifest = _write(root / "manifests" / "widget.yaml", document)
+    _write(root / "sites" / "plant-a.yaml", _site())
+    assert [(item.code, item.private_detail) for item in Orchestrator(root).validate(manifest).diagnostics] == [(
+        "content.site-path-conflict",
+        "Parameter file parameters/boxes.yaml sets oldBox.val and sets newBox, above its new name newBox.val, to "
+        "null. Write newBox as a mapping that holds newBox.val, and remove oldBox.val in that file.",
+    )]
 
 
 def _aliased(prefix, key):

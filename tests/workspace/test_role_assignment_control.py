@@ -1095,6 +1095,67 @@ def test_each_skip_reaches_the_steps_whose_templates_read_it(workspace, tmp_path
                           features=features) == expected
 
 
+@pytest.fixture(scope="module")
+def vault_tiers(tmp_path_factory) -> Path:
+    """A copy of the content that Secret Sync reads, where each case adds its own parameter files."""
+    root = tmp_path_factory.mktemp("vault-tiers")
+    for part in ("contracts", "templates", "parameters", "manifests/_partials"):
+        shutil.copytree(WORKSPACE_PATH / part, root / part)
+    return root
+
+
+@pytest.mark.parametrize("shared,site,step,skipped", [
+    pytest.param({OLD_VAULT_SKIP: False}, {OLD_VAULT_SKIP: True}, None, True, id="shared false, Site true"),
+    pytest.param({OLD_VAULT_SKIP: True}, {OLD_VAULT_SKIP: False}, None, False, id="shared true, Site false"),
+    pytest.param({VAULT_SKIP: False}, {OLD_VAULT_SKIP: True}, None, True, id="shared new false, Site old true"),
+    pytest.param({OLD_VAULT_SKIP: True}, {VAULT_SKIP: False}, None, False, id="shared old true, Site new false"),
+    pytest.param(None, {OLD_VAULT_SKIP: False}, {OLD_VAULT_SKIP: True}, True, id="Site false, step file true"),
+    pytest.param(None, {OLD_VAULT_SKIP: True}, {OLD_VAULT_SKIP: False}, False, id="Site true, step file false"),
+])
+def test_a_vault_skip_from_any_tier_reaches_the_template_by_the_tier_order(vault_tiers, templates, tmp_path,
+                                                                            monkeypatch, shared, site, step, skipped):
+    """A shared default in a manifest parameter file and a Site's override, or a Site's value and a step file's
+    override, under either name, reach enable-secretsync.bicep as one value under the new name, and the
+    template assigns the vault roles as the tier with the highest precedence says."""
+    case = tmp_path.name
+    attached = {}
+    for tier, values in (("shared", shared), ("step", step)):
+        if values is not None:
+            attached[tier] = f"cases/{case}/{tier}.yaml"
+            (vault_tiers / attached[tier]).parent.mkdir(parents=True, exist_ok=True)
+            (vault_tiers / attached[tier]).write_text(yaml.safe_dump(values), encoding="utf-8")
+    manifest = vault_tiers / "manifests" / case / "manifest.yaml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(yaml.safe_dump({
+        "apiVersion": "siteops/v1", "kind": "Manifest", "name": "vault-tiers", "sites": ["plant"],
+        "parameters": ["parameters/common/common.yaml", "parameters/aio-releases/{{ site.properties.aioRelease }}.yaml",
+                       *([attached["shared"]] if "shared" in attached else [])],
+        "steps": [
+            {"include": "../_partials/_resolve-aio.yaml"},
+            {"name": "secretsync", "template": "templates/secretsync/enable-secretsync.bicep", "scope": "resourceGroup",
+             "parameters": ["parameters/inputs/secretsync.yaml", *([attached["step"]] if "step" in attached else [])]},
+        ],
+    }), encoding="utf-8")
+    project = _project(tmp_path, _site(labels={"environment": "dev"},
+                                       parameters={"clusterName": "existing-arc", **site}))
+    with monkeypatch.context() as patch:
+        session = _session(tmp_path)
+        patch.setattr("siteops.orchestrator.TemplateCompilationSession", lambda: session)
+        patch.setattr(subprocess, "Popen", MagicMock(side_effect=AssertionError("No real tools")))
+        orchestrator = Orchestrator(vault_tiers, site_config_root=project)
+        assert orchestrator.validate(manifest).diagnostics == ()
+        result = orchestrator.build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    operation = next(item for item in result.plan.targets[0].operations if item.identity.step == "secretsync")
+    skips = {
+        entry.key.value: resolve_plan_value(entry.value, {}) for entry in operation.details.parameters.entries
+        if isinstance(entry.key, LiteralValue) and entry.key.value.startswith("skip")
+    }
+    assert skips == {VAULT_SKIP: skipped}
+    roles = _roles(templates, f"tiers-{case}", "templates/secretsync/enable-secretsync.bicep", {**VAULT, **skips})
+    assert roles == ([] if skipped else sorted([SECRETS_USER, READER]))
+
+
 def test_the_setup_guide_names_every_skip_and_how_to_find_each_principal():
     section = " ".join(_setup_section().split())
     for name in (*SKIPS, "skipRoleAssignments", "requiredFeatures", FEATURE, "RoleAssignmentExists"):

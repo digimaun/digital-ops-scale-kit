@@ -12,6 +12,8 @@ Parameters flow from multiple sources and are automatically filtered for each te
 
 Later values override earlier values. Nested objects merge recursively. Lists are replaced rather than merged. This order follows the principle of specificity: manifest provides shared defaults, Sites override with specific values.
 
+When the selected content renames a parameter, Site Ops reads the old name as the new one in every manifest parameter file, Site file and step parameter file before they merge, so this order holds whichever name each file uses, as [renamed settings](content-interface.md#renamed-settings) describes.
+
 ## Choosing an attachment tier
 
 A parameter file's tier follows from what the file holds, not from which step consumes it.

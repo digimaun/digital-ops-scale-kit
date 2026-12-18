@@ -6,9 +6,10 @@
 Admission checks the settings that the content lists or renamed, in each file
 of the Site, carries a renamed setting under its new name only, and requires
 the Site to list the feature of every listed setting that content without the
-feature would treat differently. Once templates compile, a Site key close to a
-declared setting warns as a likely misspelling. The rules name no content.
-Their examples come from the interface document.
+feature would treat differently. Manifest and step parameter files carry a
+renamed parameter under its new name the same way. Once templates compile, a
+Site key close to a declared setting warns as a likely misspelling. The rules
+name no content. Their examples come from the interface document.
 """
 
 from __future__ import annotations
@@ -693,6 +694,84 @@ def _carry_renamed(
         for old, new, depth, held in applied
     )
     return carried, used, sealed
+
+
+def _renamed_parameters(interface: ContentInterface) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """Return the segments of each renamed parameter's old and new names, from `parameters`."""
+    pairs = [(site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed]
+    return [(old, new) for old, new in pairs if old[0] == "parameters"]
+
+
+def renamed_parameter_conflicts(
+    data: Any, interface: ContentInterface, reference: str, source: Path | None = None,
+) -> tuple[ContentDiagnostic, ...]:
+    """Refuse a parameter file that sets a renamed parameter under both names, as admission refuses a Site file.
+
+    The refusal holds even with equal values. A file that sets the old name
+    and, above the new name, a value other than a mapping is refused too,
+    since carrying the old name would replace that value. `reference` names
+    the file as the Manifest attaches it.
+    """
+    if not isinstance(data, dict):
+        return ()
+    containers = {"parameters": data}
+    diagnostics = []
+    for old, new in _renamed_parameters(interface):
+        if read_site_value(containers, old) is SITE_VALUE_ABSENT:
+            continue
+        old_name, new_name = ".".join(old[1:]), ".".join(new[1:])
+        if read_site_value(containers, new) is not SITE_VALUE_ABSENT:
+            detail = (
+                f"Parameter file {reference} sets {old_name} and its new name {new_name}. Keep {new_name} and "
+                f"remove {old_name} in that file."
+            )
+        else:
+            for depth in range(2, len(new)):
+                value = read_site_value(containers, new[:depth])
+                if value is SITE_VALUE_ABSENT or isinstance(value, dict):
+                    continue
+                above = ".".join(new[1:depth])
+                detail = (
+                    f"Parameter file {reference} sets {old_name} and sets {above}, above its new name {new_name}, "
+                    f"to {'null' if value is None else _kind(value)}. Write {above} as a mapping that holds "
+                    f"{new_name}, and remove {old_name} in that file."
+                )
+                break
+            else:
+                continue
+        diagnostics.append(ContentDiagnostic("content.site-path-conflict", detail, "parameters", source_path=source))
+    return tuple(diagnostics)
+
+
+def carry_renamed_parameters(
+    data: dict[str, Any], interface: ContentInterface, reference: str, source: Path | None = None,
+) -> dict[str, Any]:
+    """Return a manifest or step parameter file's values with each renamed parameter under its new name only.
+
+    Site Ops reads every parameter file this way before the tiers merge, as
+    admission reads a Site, so the merge order decides between the names
+    whichever name each file uses. A name written with a template is read as
+    written. The input is left unchanged.
+
+    Raises:
+        ContentError: `content.site-path-conflict`, when the file sets a
+            renamed parameter under both names, as `renamed_parameter_conflicts`
+            describes.
+    """
+    renamed = [
+        (old, new) for old, new in _renamed_parameters(interface)
+        if read_site_value({"parameters": data}, old) is not SITE_VALUE_ABSENT
+    ]
+    if not renamed:
+        return data
+    conflicts = renamed_parameter_conflicts(data, interface, reference, source)
+    if conflicts:
+        raise ContentError(conflicts[0].private_detail, diagnostic=conflicts[0])
+    containers = {"parameters": copy.deepcopy(data)}
+    for old, new in renamed:
+        write_site_value(containers, new, read_site_value(containers, old))
+        remove_site_value(containers, old)
+    return containers["parameters"]
 
 
 def _kind(value: Any) -> str:

@@ -72,7 +72,13 @@ label the same way: the new name matches whichever name a Site sets, and the
 old name matches only Sites that still set it. The warning for a renamed label
 says to rename it in selectors first. See
 [renamed labels](targeting.md#renamed-labels).
-One file that sets both names is refused with
+Site Ops also reads a renamed parameter under its new name in each manifest
+and step parameter file before the tiers merge, so the
+[merge order](parameter-resolution.md#merge-order) decides between a shared
+default and an override whichever name each file uses, and templates receive
+only the new name. A parameter name written with a template is read as
+written.
+One Site file or parameter file that sets both names is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
 A Site whose new name overrides a different value under the old name needs the
 feature, as when a child sets `skipVaultWidgetGrant: false` over a parent's

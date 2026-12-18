@@ -152,7 +152,7 @@ _CONTENT = (
      "Add the feature to the Site's `requiredFeatures`, so content that cannot honor the setting refuses the "
      "Site. Local output names the setting and the feature. "
      "`siteops inputs <manifest> --save-site FILE` writes it into a new Site file."),
-    ("site-path-conflict", "A Site file sets one setting under both its old and new names.",
+    ("site-path-conflict", "A Site file or parameter file sets one setting under both its old and new names.",
      "Keep the new name and remove the old one in that file."),
     ("site-path-templated", "A Site uses a template in a parameter name, or in a value above a renamed setting, "
      "where the content declares settings that validation checks.",

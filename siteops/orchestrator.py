@@ -186,7 +186,9 @@ from siteops.site_admission import (
     Admission,
     admit_site,
     bounded_site_value,
+    carry_renamed_parameters,
     changed_settings,
+    renamed_parameter_conflicts,
     selection_labels,
     site_near_misses,
     written_site,
@@ -2476,6 +2478,14 @@ class Orchestrator:
 
         return copy.deepcopy(result)
 
+    def _carried_parameters(self, path: Path, reference: str) -> dict[str, Any]:
+        """Load a manifest or step parameter file with each parameter that the content renamed under its new name.
+
+        Raises:
+            ContentError: The file sets a renamed parameter under both names.
+        """
+        return carry_renamed_parameters(self.load_parameters(path), self.content_interface(), reference, path)
+
     def _resolve_template_strings(
         self, value: Any, site: Site, step_outputs: dict[str, dict[str, Any]] | None = None
     ) -> Any:
@@ -3008,7 +3018,7 @@ class Orchestrator:
                         f"Manifest parameter file not found: {full_path}"
                     )
                     continue
-                file_parameters = self.load_parameters(full_path)
+                file_parameters = self._carried_parameters(full_path, resolved_path)
                 resolved_parameters = self._resolve_template_strings(
                     file_parameters,
                     site,
@@ -3200,7 +3210,7 @@ class Orchestrator:
                 label="Step parameter file",
             )
             if full_path.exists():
-                file_params = self.load_parameters(full_path)
+                file_params = self._carried_parameters(full_path, resolved_path)
                 params = self._deep_merge(params, file_params)
             else:
                 logger.warning("Step parameter file not found." if is_redaction_enabled() else f"Step parameter file not found: {full_path}")
@@ -3879,6 +3889,7 @@ class Orchestrator:
         - Governed collections and composition metadata stay at manifest level
         - Template files exist
         - Parameter files exist and are valid YAML (manifest and step level)
+        - No parameter file sets a parameter the content renamed under both names
         - Authored kubectl paths stay in the workspace
         - Trusted local URLs use HTTPS and acquired remote URLs are rejected
         - Applicable site-resolved kubectl files exist
@@ -3982,6 +3993,18 @@ class Orchestrator:
             admitted_sites.append(admission.site or site)
         sites = admitted_sites
 
+        interface = self.content_interface()
+        refused: set[Path] = set()
+
+        def refuse_renamed(params: Any, reference: str, path: Path) -> bool:
+            """Report a parameter file that sets a renamed parameter under both names, once, and say whether it does."""
+            nonlocal errors
+            found = renamed_parameter_conflicts(params, interface, reference, path)
+            if found and path not in refused:
+                refused.add(path)
+                errors = errors.extend(found)
+            return bool(found)
+
         # Validate manifest-level parameter files
         if sites:
             for site in sites:
@@ -4030,6 +4053,8 @@ class Orchestrator:
                             errors = errors.add(
                                 f"Invalid manifest parameter file {resolved}: {malformed}", subject="parameters",
                             )
+                            source_error = True
+                        elif refuse_renamed(params, resolved, full_path):
                             source_error = True
                 if source_error:
                     continue
@@ -4080,6 +4105,8 @@ class Orchestrator:
                         errors = errors.add(
                             f"Invalid manifest parameter file {raw_path}: {malformed}", subject="parameters",
                         )
+                    else:
+                        refuse_renamed(params, raw_path, full_path)
 
         # Build step name lookup for output reference validation
         all_step_names = {step.name for step in manifest.steps}
@@ -4209,18 +4236,18 @@ class Orchestrator:
                                 )
                                 continue
                             try:
-                                params = self.load_parameters(
-                                    self._content_file(
-                                        resolved,
-                                        label="Step parameter file",
-                                    )
+                                step_file = self._content_file(
+                                    resolved,
+                                    label="Step parameter file",
                                 )
+                                params = self.load_parameters(step_file)
                                 malformed = _parameter_data_problem(params, references=True)
                                 if malformed is not None:
                                     errors = errors.add(
                                         f"Invalid parameter file {resolved}: {malformed}", subject="parameters",
                                     )
                                     continue
+                                refuse_renamed(params, resolved, step_file)
                                 errors = errors.extend(
                                     self._validate_output_references(
                                         params,
@@ -4260,6 +4287,7 @@ class Orchestrator:
                                     f"Invalid parameter file {param_path}: {malformed}", subject="parameters",
                                 )
                                 continue
+                            refuse_renamed(params, param_path, full_path)
 
                             # Validate step output references with auto-filter awareness
                             errors = errors.extend(

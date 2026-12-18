@@ -191,11 +191,15 @@ the same code and the third message, which names the file that sets the old
 name. With the feature, v1.0.0b7 refuses the Site, so keep the old name
 while any pipeline that reads the Site directory still uses v1.0.0b7. A
 v1.0.0b7 run that selects Sites by label with `-l` reads every Site there, including
-Sites it does not deploy. A file that sets both names is
-refused with
+Sites it does not deploy. Site Ops reads `skipRoleAssignments` under the new
+name in manifest and step parameter files too, so a shared default in a
+manifest parameter file still yields to a Site's value, and a step parameter
+file still overrides the Site, whichever name each file uses. A Site file or
+parameter file that sets both names is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict). If
-both names reach the template with different values, such as one from a step
-parameter file, the deployment fails with the last message. Keep one name.
+both names reach the template with different values, as in a deployment that
+does not use Site Ops, the deployment fails with the last message. Keep one
+name.
 
 ### Templated parameter names
 

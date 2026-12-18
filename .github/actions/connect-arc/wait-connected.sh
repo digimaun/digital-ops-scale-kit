@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Wait for an Arc-enabled cluster to report connectivityStatus=Connected.
+# Wait for an Arc-enabled cluster to report connectivityStatus=Connected and
+# provisioningState=Succeeded, the readiness that AIO installation checks
+# before it writes.
 #
 # Usage: wait-connected.sh <cluster-name> <resource-group>
 #
@@ -26,7 +28,7 @@ for attempt in $(seq 1 $MAX_ATTEMPTS); do
   if STATUS=$(az connectedk8s show \
       --name "${CLUSTER_NAME}" \
       --resource-group "${RESOURCE_GROUP}" \
-      --query connectivityStatus \
+      --query "join(' ', [connectivityStatus || '', provisioningState || ''])" \
       --output tsv 2>"${ERR_FILE}"); then
     QUERY_FAILED=0
   else
@@ -34,8 +36,8 @@ for attempt in $(seq 1 $MAX_ATTEMPTS); do
     STATUS=""
   fi
 
-  if [ "${STATUS}" = "Connected" ]; then
-    echo "Arc cluster is Connected (attempt ${attempt})."
+  if [ "${STATUS}" = "Connected Succeeded" ]; then
+    echo "Arc cluster is Connected and Succeeded (attempt ${attempt})."
     exit 0
   fi
 
@@ -43,7 +45,7 @@ for attempt in $(seq 1 $MAX_ATTEMPTS); do
     if [ "${QUERY_FAILED}" -eq 1 ]; then
       echo "::error::Arc connectivity could not be queried after ${MAX_ATTEMPTS} attempts."
     else
-      echo "::error::Arc cluster did not reach Connected after ${MAX_ATTEMPTS} attempts."
+      echo "::error::Arc cluster did not reach Connected and Succeeded after ${MAX_ATTEMPTS} attempts."
     fi
     exit 1
   fi
@@ -51,7 +53,7 @@ for attempt in $(seq 1 $MAX_ATTEMPTS); do
   if [ "${QUERY_FAILED}" -eq 1 ]; then
     echo "Arc connectivity query failed (attempt ${attempt}/${MAX_ATTEMPTS}). Retrying in ${SLEEP_SECONDS}s."
   else
-    echo "Arc cluster is not Connected (attempt ${attempt}/${MAX_ATTEMPTS}). Retrying in ${SLEEP_SECONDS}s."
+    echo "Arc cluster is not Connected and Succeeded (attempt ${attempt}/${MAX_ATTEMPTS}). Retrying in ${SLEEP_SECONDS}s."
   fi
   sleep "${SLEEP_SECONDS}"
 done

@@ -54,6 +54,7 @@ _TEMPLATES = {
     ),
 }
 _AIO_INSTALL_TEMPLATES = {
+    "check-aio-prerequisites": Path("templates/aio/check-prerequisites.bicep"),
     "schema-registry": Path("templates/deps/schema-registry.bicep"),
     "adr-ns": Path("templates/deps/adr-ns.bicep"),
     "aio-enablement": Path("templates/aio/enablement.bicep"),

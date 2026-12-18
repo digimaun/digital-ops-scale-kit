@@ -11,7 +11,9 @@
 // Resources provisioned/managed:
 //   1. User-Assigned Managed Identity (idempotent PUT)
 //   2. Key Vault with RBAC authorization (idempotent PUT)
-//   3. Key Vault role assignments: Key Vault Secrets User + Key Vault Reader
+//   3. Key Vault role assignments: Key Vault Secrets User + Key Vault Reader, unless
+//      skipSecretSyncKeyVaultRoleAssignments, its earlier name skipRoleAssignments, or
+//      skipAllRoleAssignments is true
 //   4. Federated Identity Credential on the managed identity
 //   5. AzureKeyVaultSecretProviderClass (SPC) on the custom location
 //   6. IoT Operations instance update: sets defaultSecretProviderClassRef to the SPC
@@ -33,6 +35,7 @@
 // =====================================================================================
 
 import { aioSecretSyncServiceAccountName } from '../common/extension-names.bicep'
+import { isResourceIdOf, resourceIdForm } from '../common/site-scope.bicep'
 import { spcObjectsYaml as renderSpcObjects } from './spc-objects.bicep'
 
 @description('Name of the existing IoT Operations instance.')
@@ -102,7 +105,7 @@ param aioApiVersion string
 @description('Name for the user-assigned managed identity. Auto-generated if empty.')
 param managedIdentityName string = ''
 
-@description('Resource ID of an existing Key Vault. If provided, no Key Vault is created and this one is used instead. Supports cross-resource-group references.')
+@description('Resource ID of an existing Key Vault. If provided, no Key Vault is created and this one is used instead. The vault can be in another resource group or subscription.')
 param existingKeyVaultResourceId string = ''
 
 @description('Name for a new Key Vault. Ignored if existingKeyVaultResourceId is provided. Auto-generated if empty.')
@@ -111,8 +114,14 @@ param keyVaultName string = ''
 @description('Name override for the Secret Provider Class. Auto-generated if empty.')
 param spcName string = ''
 
-@description('Skip Key Vault role assignments (use when roles are already configured).')
-param skipRoleAssignments bool = false
+@description('Assign neither Key Vault role to the Secret Sync identity. Set true only when it already has Key Vault Secrets User and Key Vault Reader, or equivalent roles, on the vault.')
+param skipSecretSyncKeyVaultRoleAssignments bool?
+
+@description('Earlier name of skipSecretSyncKeyVaultRoleAssignments, with the same meaning. Set one of the two.')
+param skipRoleAssignments bool?
+
+@description('Create none of the role assignments in this workspace\'s Manifests and samples. Set true when the deployment identity cannot create role assignments. An administrator grants each role afterwards, as Deploy without role assignment rights in the CI/CD setup guide lists.')
+param skipAllRoleAssignments bool = false
 
 @description('Key Vault secrets this site synchronizes, the same array the sync step consumes. Both writers derive the Secret Provider Class object list from this one declaration. Leave empty to keep whatever the cluster already has.')
 param secrets array = []
@@ -134,18 +143,35 @@ var resolvedMiName = !empty(managedIdentityName)
   ? managedIdentityName
   : 'mi-aio-${uniqueString(resourceGroup().id, aioInstanceName)}'
 
-// Key Vault: use existing or create new
+// Key Vault: use existing or create new. An existing vault's ID is checked
+// before any segment of it is read. Segment 2 is its subscription, 4 its
+// resource group and 8 its name.
 var useExistingKv = !empty(existingKeyVaultResourceId)
-var kvRgName = useExistingKv ? split(existingKeyVaultResourceId, '/')[4] : resourceGroup().name
-var resolvedKvName = useExistingKv
-  ? last(split(existingKeyVaultResourceId, '/'))
-  : !empty(keyVaultName) ? keyVaultName : 'kvaio${uniqueString(resourceGroup().id, aioInstanceName)}'
+var existingKvRefusal = useExistingKv && !isResourceIdOf(existingKeyVaultResourceId, 'Microsoft.KeyVault/vaults')
+  ? '\'${existingKeyVaultResourceId}\' is not a Key Vault resource ID, so Secret Sync enablement stopped before it assigned any Key Vault role or wrote the Secret Provider Class. Set existingKeyVaultResourceId to ${resourceIdForm('Microsoft.KeyVault/vaults')}.'
+  : ''
+var kvSubscriptionId = !useExistingKv
+  ? subscription().subscriptionId
+  : empty(existingKvRefusal) ? split(existingKeyVaultResourceId, '/')[2] : fail(existingKvRefusal)
+var kvRgName = !useExistingKv
+  ? resourceGroup().name
+  : empty(existingKvRefusal) ? split(existingKeyVaultResourceId, '/')[4] : fail(existingKvRefusal)
+var resolvedKvName = !useExistingKv
+  ? !empty(keyVaultName) ? keyVaultName : 'kvaio${uniqueString(resourceGroup().id, aioInstanceName)}'
+  : empty(existingKvRefusal) ? split(existingKeyVaultResourceId, '/')[8] : fail(existingKvRefusal)
 
 var resolvedSpcName = !empty(spcName)
   ? spcName
   : 'spc-ops-${uniqueString(connectedClusterName, resourceGroup().name, aioInstanceName)}'
 
 var fedCredName = 'fc-${uniqueString(connectedClusterName, customLocationName, aioInstanceName)}'
+
+// Site Ops passes a Site's old name under the new one, so both names arrive only
+// from another source, such as a step parameter file. They must then agree. The
+// check runs before the global skip, so a conflict is never hidden by it.
+var skipSecretSyncKeyVaultRoles = skipSecretSyncKeyVaultRoleAssignments != null && skipRoleAssignments != null && skipSecretSyncKeyVaultRoleAssignments != skipRoleAssignments
+  ? fail('Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments, not both with different values.')
+  : skipAllRoleAssignments || (skipSecretSyncKeyVaultRoleAssignments ?? skipRoleAssignments ?? false)
 
 // Kubernetes service account subject for the secret sync controller
 var credSubject = 'system:serviceaccount:${customLocationNamespace}:${aioSecretSyncServiceAccountName}'
@@ -192,13 +218,13 @@ resource newKeyVault 'Microsoft.KeyVault/vaults@2023-07-01' = if (!useExistingKv
 
 // =====================================================================================
 // Key Vault Role Assignments
-//   Deployed as a module to support cross-resource-group Key Vaults.
-//   The module scope targets the Key Vault's resource group.
+//   Deployed as a module to support Key Vaults in another resource group or
+//   subscription. The module scope targets the Key Vault's resource group.
 // =====================================================================================
 
-module kvRoles './modules/keyvault-roles.bicep' = if (!skipRoleAssignments) {
-  name: 'kv-roles-${uniqueString(resolvedKvName, aioInstanceName)}'
-  scope: resourceGroup(kvRgName)
+module kvRoles './modules/keyvault-roles.bicep' = if (!skipSecretSyncKeyVaultRoles) {
+  name: 'kv-roles-${uniqueString(resourceGroup().id, resolvedKvName, aioInstanceName)}'
+  scope: resourceGroup(kvSubscriptionId, kvRgName)
   params: {
     keyVaultName: resolvedKvName
     principalId: managedIdentity.properties.principalId
@@ -241,14 +267,25 @@ resource federatedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/f
 var declaredObjects = renderSpcObjects(secrets)
 var preserveExistingObjects = preserveExistingSpcObjects && empty(declaredObjects) && !empty(existingSpcResourceId)
 
-// Segment 2 is the subscription and segment 4 the resource group, so the class is read
-// from where it lives. Guarded like kvRgName above, so the splits skip an empty id.
-var existingSpcSubscriptionId = preserveExistingObjects ? split(existingSpcResourceId, '/')[2] : subscription().subscriptionId
-var existingSpcRgName = preserveExistingObjects ? split(existingSpcResourceId, '/')[4] : resourceGroup().name
-var existingSpcName = preserveExistingObjects ? last(split(existingSpcResourceId, '/')) : ''
+// The bound class's ID is checked before any segment of it is read, like an existing
+// vault's above. Segment 2 is its subscription, 4 its resource group and 8 its name,
+// so the class is read from where it lives.
+var existingSpcType = 'Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses'
+var existingSpcRefusal = preserveExistingObjects && !isResourceIdOf(existingSpcResourceId, existingSpcType)
+  ? 'The instance\'s Secret Provider Class ID \'${existingSpcResourceId}\' does not have the form ${resourceIdForm(existingSpcType)}, so Secret Sync cannot read its objects, and enablement stopped before it wrote the class or updated the instance. Declare the Site\'s secrets, or set preserveExistingSpcObjects to false in the Site\'s parameters to skip the read and write the class with no objects.'
+  : ''
+var existingSpcSubscriptionId = !preserveExistingObjects
+  ? subscription().subscriptionId
+  : empty(existingSpcRefusal) ? split(existingSpcResourceId, '/')[2] : fail(existingSpcRefusal)
+var existingSpcRgName = !preserveExistingObjects
+  ? resourceGroup().name
+  : empty(existingSpcRefusal) ? split(existingSpcResourceId, '/')[4] : fail(existingSpcRefusal)
+var existingSpcName = !preserveExistingObjects
+  ? ''
+  : empty(existingSpcRefusal) ? split(existingSpcResourceId, '/')[8] : fail(existingSpcRefusal)
 
 module readExistingObjects './modules/read-spc-objects.bicep' = if (preserveExistingObjects) {
-  name: 'read-spc-objects-${uniqueString(aioInstanceName)}'
+  name: 'read-spc-objects-${uniqueString(resourceGroup().id, aioInstanceName)}'
   scope: resourceGroup(existingSpcSubscriptionId, existingSpcRgName)
   params: {
     spcName: existingSpcName

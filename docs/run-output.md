@@ -208,7 +208,11 @@ Each run generates a fresh identifier. It appears in `local-private` JSON for
 correlating one execution and is not published, so public automation should
 not depend on it. Each Azure deployment name of the run ends with the run's
 UTC start time and the first eight characters of this identifier, such as
-`aio-install-munich-aio-instance-20261204120000-0a1b2c3d`.
+`aio-install-munich-aio-instance-20261204120000-0a1b2c3d`. The name starts
+with `<manifest>-<Site>-<step>` when that prefix has 40 characters or fewer.
+A longer prefix is cut to 29 characters and followed by a 10 character
+SHA-256 suffix. To find a failed step's deployment when the output withholds
+its name, see [check step refusals](troubleshooting.md#check-step-refusals).
 
 ## Read failure diagnostics
 
@@ -281,7 +285,10 @@ Each private context remains attached to its own record.
 
 A warning reports something to correct that does not stop the command, such
 as a Manifest that still uses `siteSelector`. Warnings print on stderr while
-the command runs, with local detail such as the file path.
+the command runs, with local detail such as the file path. An unredacted
+plain `plan`, and the plan that `deploy` asks you to confirm, list the
+warnings logged while the plan is prepared under `Diagnostics:` instead, as
+[read a plain plan](plan-output.md#read-a-plain-plan) describes.
 
 With `--output json`, `validate`, `plan` and `deploy` also add each registered
 warning to the result's `diagnostics` array, after the result's own
@@ -311,7 +318,8 @@ diagnostics:
 - A result with warnings keeps its `status`, `exitCode` and process exit code.
   A valid validation, a planned result and a successful run stay successful.
 
-Plain output keeps warnings on stderr only. The GitHub Actions and Azure
+Plain output adds no warning records. It keeps warnings on stderr, apart
+from those that a plain plan lists under `Diagnostics:`. The GitHub Actions and Azure
 Pipelines templates show warning records as warning annotations and summary
 lines with their occurrence count, and the task still succeeds.
 

@@ -21,7 +21,7 @@ The enablement template (`enable-secretsync.bicep`) creates:
 
 - Existing Azure IoT Operations instance
 - Connected cluster with **OIDC issuer** and **workload identity** enabled
-- Contributor on the deployment resource group, plus permission to create role assignments at the Key Vault scope, such as Role Based Access Control Administrator with the condition in [CI/CD setup](ci-cd-setup.md#3-assign-azure-roles). A vault in another resource group also needs Contributor on that resource group, because the role assignments deploy there. Set `skipRoleAssignments: true` only when the Secret Sync managed identity already has the required Key Vault roles.
+- Contributor on the deployment resource group, plus permission to create role assignments at the Key Vault scope, such as Role Based Access Control Administrator with the condition in [CI/CD setup](ci-cd-setup.md#assign-azure-roles). A vault in another resource group or subscription also needs permission to deploy in that resource group whenever Site Ops writes there. Enablement deploys the role assignments there, unless `skipSecretSyncKeyVaultRoleAssignments` or `skipAllRoleAssignments` is `true`, and `sync-secrets` deploys there to write each secret whose `createInKv` is `true` or omitted, which also needs permission to write the vault's secrets. Contributor on that resource group grants both. Set `skipSecretSyncKeyVaultRoleAssignments: true` only when the Secret Sync managed identity already has the required Key Vault roles, or `skipAllRoleAssignments: true` when the deployment identity cannot assign roles, and list `aio.role-assignment-control/v1` in the Site's `requiredFeatures`. See [deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights). `skipRoleAssignments` is the earlier name of `skipSecretSyncKeyVaultRoleAssignments` and still works.
 
 ## How it works
 
@@ -101,6 +101,8 @@ A Site that declares no secrets keeps whatever object list the cluster already c
 
 The read requires the bound class to exist. When an instance points at a class that was deleted out of band, the read fails and the deployment stops rather than writing over the reference. Set `preserveExistingSpcObjects: false` in the Site's `parameters` to skip the read and let enablement create the class fresh. It belongs on the Site rather than in a parameter file, because the chaining file that supplies the class reference attaches at step level and outranks a Site value.
 
+Enablement also stops before the read when the instance's class reference is not a full Secret Provider Class resource ID. Declare the Site's secrets, or set `preserveExistingSpcObjects: false` to write the class with no objects.
+
 ## Enabling Secret Sync
 
 ### Option 1: Integrated deployment (new instances)
@@ -156,7 +158,7 @@ In CI, enable Secret Sync for each Site via the `SITE_OVERRIDES` secret:
 
 ## Bringing your own Key Vault
 
-By default, the enablement template creates a new Key Vault in the deployment resource group. To use an existing Key Vault in the Site's subscription, including one in a different resource group, pass its resource ID:
+By default, the enablement template creates a new Key Vault in the deployment resource group. To use an existing Key Vault, including one in another resource group or subscription, pass its resource ID:
 
 ```yaml
 # workspaces/iot-operations/sites.local/my-site.yaml
@@ -166,19 +168,24 @@ parameters:
 
 When an existing Key Vault is provided:
 - No new Key Vault is created
-- Role assignments are deployed from the Key Vault's resource group and scoped to the Key Vault itself (another resource group is supported)
+- Role assignments are deployed from the Key Vault's resource group, in the Key Vault's subscription, and scoped to the Key Vault itself
 - The Key Vault must have RBAC authorization enabled (`enableRbacAuthorization: true`)
+- The value must be a Key Vault resource ID, `/subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>`. When it is not, enablement stops before it assigns any Key Vault role or writes the Secret Provider Class
+
+The guided `existingVault` input reads a vault in the Site's subscription. For a vault in another subscription, set `existingKeyVaultResourceId` on a configured Site.
+
+`sync-secrets.bicep` writes secrets to the same vault when it receives the vault's ID as `keyVaultResourceId`, as the Secret Sync sample passes it from enablement.
 
 ## Give your account access to the vault
 
 Secret Sync enablement grants Key Vault roles only to its managed identity, which reads the secrets for the cluster. To add, view or select the vault's secrets yourself, for example in the [operations experience](https://iotoperations.azure.com) or the Azure portal, assign your own account a Key Vault data role at the vault scope. Adding secrets needs `Key Vault Secrets Officer`, as the [AIO secrets guidance](https://learn.microsoft.com/azure/iot-operations/secure-iot-ops/howto-manage-secrets#configure-azure-key-vault-permissions) describes. `Key Vault Secrets User` is enough to read secret values.
 
-Find the vault through the instance's default Secret Provider Class. Replace the instance resource ID and its subscription ID:
+Find the vault through the instance's default Secret Provider Class. Replace the instance resource ID, and the ID of the subscription that holds the vault. That is the instance's subscription, unless `existingKeyVaultResourceId` names a vault in another one:
 
 ```bash
 spc=$(az resource show --ids "<AIO-instance-resource-ID>" --query properties.defaultSecretProviderClassRef.resourceId --output tsv)
 vault=$(az resource show --ids "$spc" --query properties.keyvaultName --output tsv)
-vault_id=$(az keyvault show --name "$vault" --subscription "<subscription-ID>" --query id --output tsv)
+vault_id=$(az keyvault show --name "$vault" --subscription "<vault-subscription-ID>" --query id --output tsv)
 ```
 
 Then assign the role to the account signed in to Azure CLI:
@@ -215,6 +222,7 @@ The template treats the `secrets` array as the desired state. Each deploy PUTs t
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `keyVaultName` | Yes | Key Vault name (from enablement outputs) |
+| `keyVaultResourceId` | No | Key Vault resource ID (from enablement outputs). Locates a vault in another resource group or subscription, and its name must equal `keyVaultName`. Empty writes to the vault named `keyVaultName` in the deployment resource group |
 | `customLocationName` | Yes | Custom location name (from `resolve-aio` outputs) |
 | `spcName` | Yes | Default SPC name (from enablement outputs) |
 | `managedIdentityClientId` | Yes | Secret Sync MI client ID (from enablement outputs) |
@@ -280,6 +288,7 @@ The chaining file wires upstream step outputs into the sync step, so it attaches
 ```yaml
 # samples/secretsync-sample/inputs.yaml
 keyVaultName: "{{ steps.secretsync.outputs.keyVaultName }}"
+keyVaultResourceId: "{{ steps.secretsync.outputs.keyVaultResourceId }}"
 spcName: "{{ steps.secretsync.outputs.spcResourceName }}"
 managedIdentityClientId: "{{ steps.secretsync.outputs.managedIdentityClientId }}"
 customLocationName: "{{ steps.resolve-aio.outputs.customLocationName }}"
@@ -319,6 +328,7 @@ templates/
 │       ├── resolve-instance-<api-version>.bicep  # Per-API-version instance read, one per supported version
 │       └── update-instance.bicep            # Shared safe instance PUT (dispatcher) used by the secretsync flow
 ├── common/
+│   ├── site-scope.bicep                     # Checks the form of a resource ID and that it is in the Site's group
 │   └── modules/
 │       ├── resolve-custom-location.bicep    # CL resource ID → name, namespace, hostResourceId
 │       └── resolve-cluster.bicep            # Cluster resource ID → name, OIDC issuer URLs
@@ -328,7 +338,8 @@ templates/
     ├── sync-secrets.bicep                   # Syncs N KV secrets to K8s secrets in one deploy
     ├── spc-objects.bicep                    # Shared SPC objects derivation, imported by both writers
     └── modules/
-        ├── keyvault-roles.bicep             # KV role assignments (cross-RG capable)
+        ├── keyvault-roles.bicep             # KV role assignments in the vault's resource group and subscription
+        ├── keyvault-secrets.bicep           # KV secret writes in the vault's resource group and subscription
         └── read-spc-objects.bicep           # Reads `objects` off an existing SPC so enablement preserves it
 ```
 
@@ -347,12 +358,14 @@ Callers deploy `resolve-aio.bicep`. It is a dispatcher on `aioApiVersion` (sourc
 
 These modules use Bicep's **module boundary** pattern: runtime resource IDs passed as module parameters become values known at compile time inside the module, enabling chained `existing` resource lookups.
 
+Each lookup is by name in the Site's subscription and resource group. The custom location and cluster resolvers stop before they read anything when the ID they receive names a resource in another subscription or resource group, so they never read a resource with the same name in the Site's group. `resolve-aio` outputs both the full ID and the name of the instance's ADR namespace. Secret Sync passes on the full ID. The catalog's asset steps and the OPC UA solution sample take only the name, and look the namespace up in the Site's resource group, so for them keep the namespace there.
+
 ### Enablement modules
 
 | Module | Purpose |
 |--------|---------|
 | `aio/modules/update-instance.bicep` | Safe instance PUT that forwards all writable properties for the pinned API version, with conditional identity handling |
-| `secretsync/modules/keyvault-roles.bicep` | Key Vault role assignments via module scope, supporting Key Vaults in other resource groups |
+| `secretsync/modules/keyvault-roles.bicep` | Key Vault role assignments via module scope, supporting Key Vaults in other resource groups and subscriptions |
 | `secretsync/modules/read-spc-objects.bicep` | Reads `objects` from the existing Secret Provider Class so enablement preserves them |
 
 ## Troubleshooting
@@ -399,7 +412,7 @@ The `secretsync` step outputs the identity's resource ID as `managedIdentityReso
 
 ### Role assignment conflicts
 
-Role assignments use deterministic names via `guid(keyVault.id, principalId, roleId)`, so rerunning assignments created by this template is idempotent. Assignments created elsewhere are not necessarily reused. Set `skipRoleAssignments: true` when the required grants are already configured.
+Role assignments use deterministic names via `guid(keyVault.id, principalId, roleId)`, so rerunning assignments created by this template is idempotent. Assignments created elsewhere are not necessarily reused, and an assignment of the same role to the same identity under another name fails with `RoleAssignmentExists`. Set `skipSecretSyncKeyVaultRoleAssignments: true`, with `aio.role-assignment-control/v1` in the Site's `requiredFeatures`, when the required grants are already configured.
 
 ### Key Vault RBAC not enabled
 

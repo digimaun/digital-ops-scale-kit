@@ -1,5 +1,13 @@
 """Integration result diagnostics respect the publication boundary."""
 
+import os
+import re
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+from xml.etree import ElementTree
+
 import pytest
 
 from siteops.planning import OperationIdentity, OperationKind, TargetKind
@@ -12,7 +20,11 @@ from siteops.results import (
     SiteResult,
 )
 from tests.integration.conftest import _assert_deployed
+from tests.integration.helpers import readiness
 from tests.integration.helpers.assertions import assert_same_resource_id, assert_step_succeeded
+from tests.result_publication_helpers import CLUSTER, MARKED_CASES, MARKER, _step_run
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _run(status, *, interrupted=False):
@@ -96,3 +108,132 @@ def test_a_redeployed_resource_id_compares_without_case_and_fails_without_printi
         assert_same_resource_id(before, before + "-2", "Site 'munich': aio")
     # The message names the output, never either ID.
     assert str(caught.value) == "Site 'munich': aio resource ID changed on redeploy."
+
+def _live_checks():
+    ready = {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Succeeded"}
+    return {
+        "check-aio-prerequisites": (readiness.check_install_readiness_output, "check-aio-prerequisites", {
+            "clusterId": CLUSTER.lower()}, [
+            {"clusterId": CLUSTER.replace("connectedClusters", "provisionedClusters")}, {"clusterId": ["private-arc"]},
+        ]),
+        "settled": (readiness.check_aio_extension_settled, "resolve-aio-extension", {
+            "aio": {"provisioningState": "Succeeded"}}, [
+            {"aio": {"provisioningState": "Updating", "id": CLUSTER}}, {"aio": CLUSTER},
+        ]),
+        "ready": (readiness.check_arc_cluster_ready, "resolve-aio-extension", {"identity": ready}, [
+            {"identity": {"clusterConnectivityStatus": "Offline", "clusterId": CLUSTER}},
+            {"identity": {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Updating",
+                          "clusterId": CLUSTER}},
+            {"identity": CLUSTER},
+        ]),
+    }
+
+
+@pytest.mark.parametrize("check", ["check-aio-prerequisites", "settled", "ready"])
+def test_live_readiness_checks_fail_without_publishing_a_site_or_resource(monkeypatch, check):
+    """The live checks that this release adds name neither the Site nor any resource identity in a
+    failure that reaches a public log."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "")
+    method, step, healthy, failures = _live_checks()[check]
+    method(_step_run(step, healthy))
+    for outputs in failures:
+        with pytest.raises(AssertionError) as error:
+            method(_step_run(step, outputs))
+        message = str(error.value)
+        for private in ("private-site", "private-arc", "rg-private-marker", "0b5d4c1e"):
+            assert private not in message, (outputs, message)
+
+
+def test_live_settle_check_accepts_the_states_that_the_upgrade_accepts():
+    """aio-upgrade decides on an AIO extension in each state that settleProblem lists, so a repair can
+    start from a change that failed or was canceled. The live check accepts those labels and refuses the
+    others, and like settleProblem it ignores surrounding whitespace and letter case."""
+    source = (ROOT / "workspaces" / "iot-operations" / "templates" / "aio" / "upgrade" / "upgrade-path.bicep")
+    settled = re.findall(r"'(\w+)'", re.search(r"func settledProblem\(.*?contains\(\[([^\]]*)\]",
+                                               source.read_text(encoding="utf-8"), re.S)[1])
+    assert {state.lower() for state in settled} <= {state.lower() for state in readiness.EXTENSION_PROVISIONING}, settled
+    check = readiness.check_aio_extension_settled
+    for state in readiness.EXTENSION_PROVISIONING:
+        run = _step_run("resolve-aio-extension", {"aio": {"provisioningState": state}})
+        if state.lower() in settled:
+            check(run)
+        else:
+            with pytest.raises(AssertionError, match=f"is {state}, not Succeeded, Failed or Canceled"):
+                check(run)
+    check(_step_run("resolve-aio-extension", {"aio": {"provisioningState": " \tsUcCeEdEd\n"}}))
+    # A refusal names the state by its documented label, not as the output spelled it.
+    with pytest.raises(AssertionError, match=r"is Updating, not Succeeded, Failed or Canceled\.$") as error:
+        check(_step_run("resolve-aio-extension", {"aio": {"provisioningState": "\u00a0uPdAtInG\t"}}))
+    assert "uPdAtInG" not in str(error.value)
+
+
+def test_live_cluster_check_reads_the_states_as_the_readiness_check_does():
+    """arcReadinessProblem, which check-aio-prerequisites and check-upgrade-path run, compares the Arc cluster's
+    states without regard to surrounding whitespace or letter case. The live check reads them the same way, and
+    names a refused state by its documented label."""
+    source = (ROOT / "workspaces" / "iot-operations" / "templates" / "common" / "arc-readiness.bicep")
+    assert "readinessProblem(clusterName, trim(connectivityStatus), trim(provisioningState)," in source.read_text(
+        encoding="utf-8")
+    check = readiness.check_arc_cluster_ready
+    check(_step_run("resolve-aio-extension", {"identity": {
+        "clusterConnectivityStatus": " cOnNeCtEd\t", "clusterProvisioningState": "\nsUcCeEdEd "}}))
+    for key, state, message in (
+        ("clusterConnectivityStatus", "\u00a0oFfLiNe\t", "connectivity status is Offline, not Connected."),
+        ("clusterProvisioningState", " uPdAtInG\n", "provisioning state is Updating, not Succeeded."),
+    ):
+        identity = {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Succeeded", key: state}
+        with pytest.raises(AssertionError, match=rf"{re.escape(message)}$") as error:
+            check(_step_run("resolve-aio-extension", {"identity": identity}))
+        assert state.strip() not in str(error.value)
+
+
+def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
+    """An unexpected value in a readiness output can be a name that no masker knows. Each published check
+    fails on it with fixed text, and prints neither that name nor the Site in its run result, in pytest's
+    long report or in JUnit, as the E2E workflow runs them with the integration conftest."""
+    script = tmp_path / "test_marked_values.py"
+    # The script reads the cases by index, so no marked value appears in the source that pytest prints.
+    script.write_text(textwrap.dedent(f"""
+        import pytest
+
+        from tests.integration.helpers import readiness
+        from tests.result_publication_helpers import MARKED_CASES, _step_run
+
+        CHECKS = {{
+            "check-aio-prerequisites": readiness.check_install_readiness_output,
+            "settled": readiness.check_aio_extension_settled,
+            "ready": readiness.check_arc_cluster_ready,
+            "fields": readiness.check_aio_snapshot_fields,
+        }}
+
+        @pytest.mark.parametrize("case", range({len(MARKED_CASES)}))
+        def test_marked(case):
+            check, step, outputs, _ = MARKED_CASES[case]
+            CHECKS[check](_step_run(step, outputs))
+    """), encoding="utf-8")
+    junit = tmp_path / "results.xml"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", str(script), "-p", "no:cacheprovider", "-p", "tests.integration.conftest",
+         "--tb=long", "-v",
+         f"--junitxml={junit}", "--rootdir", str(ROOT)],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+        env={**os.environ, "GITHUB_ACTIONS": "true", "SITEOPS_REDACT_OUTPUT": ""},
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and junit.exists(), (result.returncode, output[-4000:])
+    report = junit.read_text(encoding="utf-8")
+    failures = {
+        case.get("name"): case.find("failure").get("message", "")
+        for case in ElementTree.fromstring(report).iter("testcase") if case.find("failure") is not None
+    }
+    # Each case fails on its own check's fixed text, not on a missing output or another check, and the
+    # script runs no other test.
+    assert re.search(rf'tests="{len(MARKED_CASES)}"', report), output[-4000:]
+    assert sorted(failures) == [f"test_marked[{index}]" for index in range(len(MARKED_CASES))], output[-4000:]
+    for index, (_, _, _, expected) in enumerate(MARKED_CASES):
+        assert expected in failures[f"test_marked[{index}]"], (index, output[-4000:])
+    for name, text in (("pytest", output), ("JUnit", report)):
+        assert MARKER not in text, f"{name} published the unrecognized value."
+        # The frames that the failure passes through take the run result, which holds its Site target.
+        assert "private-site" not in text, f"{name} published the Site."

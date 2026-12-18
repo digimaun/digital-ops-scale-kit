@@ -267,16 +267,17 @@ if ($LASTEXITCODE -eq 0) {
 $cluster = $json | ConvertFrom-Json
 $obj = Get-Prop $cluster 'properties' $cluster
 $connStatus = Get-Prop $obj 'connectivityStatus'
+$provisioningState = Get-Prop $obj 'provisioningState'
 $issuerUrl  = Get-Prop (Get-Prop $obj 'oidcIssuerProfile') 'issuerUrl'
 $agentState = Get-Prop (Get-Prop $obj 'arcAgentProfile') 'agentState'
 $wi         = Get-Prop (Get-Prop $obj 'securityProfile') 'workloadIdentity'
 $wiEnabled  = [bool](Get-Prop $wi 'enabled')
 if ($WaitForIssuerUrl) {
-Write-Log "Arc cluster status: connectivity=$connStatus agentState=$agentState issuerUrl=$(if ($issuerUrl) { 'present' } else { '(none)' }) wiEnabled=$wiEnabled"
+Write-Log "Arc cluster status: connectivity=$connStatus provisioning=$provisioningState agentState=$agentState issuerUrl=$(if ($issuerUrl) { 'present' } else { '(none)' }) wiEnabled=$wiEnabled"
 } else {
-Write-Log "Arc cluster status: connectivity=$connStatus"
+Write-Log "Arc cluster status: connectivity=$connStatus provisioning=$provisioningState"
 }
-if ($connStatus -eq 'Connected') {
+if ($connStatus -eq 'Connected' -and $provisioningState -eq 'Succeeded') {
 if (-not $WaitForIssuerUrl) {
 return
 }
@@ -287,7 +288,7 @@ return $issuerUrl
 }
 Start-Sleep -Seconds $RetrySeconds
 }
-throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected' }) status within $($MaxRetries * $RetrySeconds)s"
+throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + provisioned + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected + provisioned' }) status within $($MaxRetries * $RetrySeconds)s"
 }
 function Patch-K3sApiServer {
 param([string]$IssuerUrl)
@@ -582,6 +583,8 @@ $featuresOut = & az connectedk8s enable-features `
 if ($LASTEXITCODE -ne 0) {
 throw "az connectedk8s enable-features failed for ${cluster}: $featuresOut"
 }
+Write-Log 'Waiting for the Arc cluster to settle after enabling features'
+Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg
 Set-State -Phase 99 -Status 'running'
 Write-Log "Phase 3: complete (cluster Arc-connected, custom-locations enabled$(if ($enableWi) { ', OIDC issuer wired' }))"
 }

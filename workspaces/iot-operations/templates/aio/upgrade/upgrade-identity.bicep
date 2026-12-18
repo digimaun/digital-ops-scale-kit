@@ -16,23 +16,18 @@
 //                                          type microsoft.iotoperations, that
 //                                          the custom location lists in its
 //                                          clusterExtensionIds
-// aio-upgrade supports no instance whose custom location or host cluster is
+// aio-upgrade supports no instance whose custom location or Arc cluster is
 // in another subscription or resource group.
 // -------------------------------------------------------------------------------------
 
-@export()
-@description('Why a full ID that a resource names is not the resource read in the Site\'s subscription and resource group, or empty when it is.')
-func outsideSite(what string, named string, read string) string =>
-  toLower(named) == toLower(read)
-    ? ''
-    : 'The ${what} is ${named}, which is not ${read} in the Site\'s subscription and resource group. ${supported()}'
+import { outsideSite } from '../../common/site-scope.bicep'
 
 @export()
 @description('Why the extension that resolve-aio-extension read is not the instance\'s own AIO extension, or empty when it is. The identity holds customLocationId, customLocationReadId, hostResourceId, clusterId, clusterExtensionIds, extensionId and extensionType.')
 func identityProblem(identity object) string =>
   join(take(filter([
-    outsideSite('instance\'s custom location', identity.customLocationId, identity.customLocationReadId)
-    outsideSite('custom location\'s host cluster', identity.hostResourceId, identity.clusterId)
+    outsideSite('instance\'s custom location', identity.customLocationId, identity.customLocationReadId, supported())
+    outsideSite('custom location\'s Arc cluster', identity.hostResourceId, identity.clusterId, supported())
     isExtensionOf(identity.extensionId, '${toLower(identity.clusterId)}/providers/microsoft.kubernetesconfiguration/extensions/')
       ? ''
       : 'The AIO extension ${identity.extensionId} is not an extension of the cluster ${identity.clusterId}. ${supported()}'
@@ -44,8 +39,10 @@ func identityProblem(identity object) string =>
       : 'The custom location ${identity.customLocationId} does not list the AIO extension ${identity.extensionId} among its cluster extensions. ${supported()}'
   ], problem => !empty(problem)), 1), '')
 
+@export()
+@description('The layout that aio-upgrade supports, which each identity refusal names.')
 func supported() string =>
-  'aio-upgrade supports an instance whose custom location, host cluster and AIO extension are in the Site\'s subscription and resource group, with the extension listed by the custom location.'
+  'aio-upgrade supports an instance whose custom location, Arc cluster and AIO extension are in the Site\'s subscription and resource group, with the extension listed by the custom location.'
 
 // An extension of the cluster has an ID of the cluster's lowercased ID and the
 // extensions provider path, the prefix, then one name.

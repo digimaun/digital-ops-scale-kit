@@ -38,6 +38,11 @@ from tests.integration.helpers.extension_settings import (
     release_and_site_settings,
 )
 from tests.integration.helpers.kube import list_opcua_connector_templates
+from tests.integration.helpers.readiness import (
+    check_aio_extension_settled,
+    check_aio_snapshot_fields,
+    check_arc_cluster_ready,
+)
 from tests.integration.helpers.releases import (
     SECRET_STORE_EXTENSION_TYPE,
     installed_aio_version,
@@ -114,6 +119,19 @@ class TestAioUpgradeDeployment:
                 assert_step_succeeded(aio_upgrade_result, name, step_name)
 
 
+class TestAioUpgradeResolveAioExtension:
+    """resolve-aio-extension outputs the states that check-upgrade-path and
+    update-extensions refuse on, so a passing upgrade read them settled."""
+
+    # The checks print only fixed text, as tests/integration/helpers/readiness.py states.
+
+    def test_aio_extension_is_settled(self, aio_upgrade_result):
+        check_aio_extension_settled(aio_upgrade_result)
+
+    def test_arc_cluster_is_ready(self, aio_upgrade_result):
+        check_arc_cluster_ready(aio_upgrade_result)
+
+
 class TestAioUpgradeOidcOptionality:
     """resolve-aio supports connected clusters with and without OIDC."""
 
@@ -150,19 +168,7 @@ class TestAioUpgradeResolveExtensions:
     """Validate the snapshot outputs from resolve-extensions."""
 
     def test_aio_snapshot_fields(self, aio_upgrade_result):
-        for name in site_names(aio_upgrade_result):
-            step = assert_step_succeeded(aio_upgrade_result, name, "resolve-extensions")
-            aio = assert_output_exists(step, "aio")
-            for key in ("id", "name", "extensionType", "version", "currentVersion", "releaseTrain",
-                        "configurationSettings", "identity", "releaseNamespace"):
-                assert key in aio, f"Site '{name}': aio snapshot missing '{key}': {aio}"
-            assert aio["id"].startswith("/subscriptions/"), aio["id"]
-            # configurationSettings must be non-empty: union(empty, overrides)
-            # would silently wipe operator-applied config on the upgrade PUT.
-            assert aio["configurationSettings"], (
-                f"Site '{name}': aio.configurationSettings is empty. "
-                f"upgrade would wipe operator config"
-            )
+        check_aio_snapshot_fields(aio_upgrade_result)
 
     def test_aio_release_namespace_non_empty(self, aio_upgrade_result):
         """Snapshot must populate releaseNamespace. Empty risks destructive PUT."""

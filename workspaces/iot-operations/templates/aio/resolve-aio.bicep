@@ -15,6 +15,11 @@
 //   2. Custom Location parsed from the instance's extendedLocation.name.
 //   3. Connected Cluster parsed from the CL's hostResourceId.
 //
+// Both lookups are by name in the Site's subscription and resource group, and
+// their modules stop before they read a custom location or cluster that an ID
+// names elsewhere. adrNamespaceName is the last segment of the instance's ADR
+// namespace ID, so callers support a namespace in the Site's resource group.
+//
 // Why route on aioApiVersion: Microsoft.IoTOperations is an Arc-mapped RP, so
 // the ARM API version on `existing` issues a real GET against that version's
 // CRD generation. The site's selected release config (aio-releases/<release>.yaml)
@@ -152,6 +157,7 @@ module resolvedCl '../common/modules/resolve-custom-location.bicep' = {
   name: 'resolve-cl-${uniqueString(aioInstanceName)}'
   params: {
     customLocationResourceId: activeInstance.customLocationResourceId
+    subject: 'instance\'s custom location'
   }
 }
 
@@ -159,6 +165,7 @@ module resolvedCluster '../common/modules/resolve-cluster.bicep' = {
   name: 'resolve-cluster-${uniqueString(aioInstanceName)}'
   params: {
     connectedClusterResourceId: resolvedCl.outputs.hostResourceId
+    subject: 'custom location\'s Arc cluster'
   }
 }
 
@@ -178,7 +185,7 @@ output customLocationNamespace string = resolvedCl.outputs.namespace
 @description('Connected cluster name.')
 output connectedClusterName string = resolvedCluster.outputs.name
 
-@description('Full ARM resource ID of the connected cluster. Used by the upgrade flow to compute the AIO Arc extension name via aioExtensionName(clusterResourceId), mirroring install-time derivation.')
+@description('Full ARM resource ID of the Arc cluster that hosts the instance\'s custom location. Kept for custom content, since no official Manifest chains it.')
 output connectedClusterResourceId string = resolvedCluster.outputs.id
 
 @description('OIDC issuer URL for workload identity federation.')

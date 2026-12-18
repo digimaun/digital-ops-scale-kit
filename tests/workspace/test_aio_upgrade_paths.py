@@ -20,7 +20,10 @@ from tests.integration.helpers.extension_settings import (
     derived_aio_settings,
     release_and_site_settings,
 )
+from tests.workspace.bicep_snapshot_helpers import _bicep as _bicep
+from tests.workspace.bicep_snapshot_helpers import _snapshot, _snapshot_document
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
+from tests.workspace.readiness_helpers import _readiness
 
 UPGRADE = Path("templates") / "aio" / "upgrade"
 LIBRARY = UPGRADE / "upgrade-path.bicep"
@@ -61,16 +64,17 @@ LOCATION = f"{SITE_SCOPE}/Microsoft.ExtendedLocation/customLocations/plant-locat
 CLUSTER = f"{SITE_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"
 EXTENSIONS = f"{CLUSTER}/providers/Microsoft.KubernetesConfiguration/extensions"
 # The full IDs that resolve-aio-extension reports for an instance whose related resources are where
-# the Site is: the IDs that the resources name, and the IDs that it read.
+# the Site is: the IDs that the resources name, and the IDs that it read, with a ready cluster.
 IDENTITY = {
     "instanceId": f"{SITE_SCOPE}/Microsoft.IoTOperations/instances/plant-aio",
     "customLocationId": LOCATION, "customLocationReadId": LOCATION,
     "hostResourceId": CLUSTER, "clusterId": CLUSTER,
+    "clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Succeeded",
     "clusterExtensionIds": [f"{EXTENSIONS}/azure-iot-operations-abcde", f"{EXTENSIONS}/azure-secret-store"],
     "extensionId": f"{EXTENSIONS}/azure-iot-operations-abcde", "extensionType": "microsoft.iotoperations",
 }
 SUPPORTED_IDENTITY = (
-    "aio-upgrade supports an instance whose custom location, host cluster and AIO extension are in the Site's "
+    "aio-upgrade supports an instance whose custom location, Arc cluster and AIO extension are in the Site's "
     "subscription and resource group, with the extension listed by the custom location."
 )
 # The identity read's API version is a deliberate choice. It was the newest generation this content
@@ -118,6 +122,17 @@ def _no_path(release: str, version: str, installed: str) -> str:
     return (f"Microsoft's supported upgrade list for AIO release {release} ({version}) does not include AIO "
             f"{installed}, and the AIO releases in this content offer no path from it. "
             "Choose a path at https://aka.ms/aio-versions.")
+
+
+def _too_old(installed: str) -> str:
+    """The refusal of a GA source older than the table's oldest source, AIO 1.2."""
+    minor = ".".join(installed.split(".")[:2])
+    if minor == "1.1":
+        return (f"The instance runs AIO {installed}, and aio-upgrade supports AIO 1.2 and later. Upgrade it to AIO "
+                f"release 2606 (1.3.137) with AIO CLI v2.7.0, which runs the migrations AIO {minor} needs, then run "
+                "aio-upgrade.")
+    return (f"The instance runs AIO {installed}, and aio-upgrade supports AIO 1.2 and later. Choose a path at "
+            "https://aka.ms/aio-versions, then run aio-upgrade.")
 
 
 def _unchecked_target(version: str, train: str, checked: str, checked_train: str) -> str:
@@ -186,8 +201,13 @@ def _hops(rows: dict, target: str) -> dict[str, int]:
     return hops
 
 
-def _expected(rows: dict, source: str, source_train: str, name: str) -> tuple[str, str]:
-    """The status and next hop that the design gives a listed target, from the path oracle."""
+def _expected(rows: dict, source: str, source_train: str, name: str, oldest: dict | None = None) -> tuple[str, str]:
+    """The status and next hop that the design gives a listed target, from the path oracle. A GA
+    source older than the table's oldest source is refused first, naming the release that the
+    oldest source names when that release lists the source."""
+    if oldest and _train_for(source) == "stable" and _version_key(source) < _version_key(oldest["version"]):
+        release = oldest["upgradeWith"]["release"]
+        return "refused", release if release in rows and source in _sources(rows[release]) else ""
     row = rows[name]
     if source == row["version"] and source_train == row["train"]:
         return "unchanged", ""
@@ -202,43 +222,11 @@ def _expected(rows: dict, source: str, source_train: str, name: str) -> tuple[st
                           key=lambda key: _version_key(rows[key]["version"]), default="")
 
 
-def _bicep(value) -> str:
-    """Write a JSON value as a Bicep literal."""
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, str):
-        return "'" + value.replace("\\", "\\\\").replace("'", "\\'").replace("${", "\\${") + "'"
-    if isinstance(value, list):
-        return "[" + ", ".join(_bicep(item) for item in value) + "]"
-    assert isinstance(value, dict), value
-    return "{" + ", ".join(f"{_bicep(key)}: {_bicep(item)}" for key, item in value.items()) + "}"
-
-
-def _snapshot(folder: Path, name: str, template: str, parameters: dict) -> subprocess.CompletedProcess:
-    lines = [f"using '{template}'"]
-    lines += [f"param {key} = {_bicep(value)}" for key, value in parameters.items()]
-    (folder / f"{name}.bicepparam").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return subprocess.run(
-        [az_path(), "bicep", "snapshot", "--file", str(folder / f"{name}.bicepparam")],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, cwd=folder,
-    )
-
-
-def _snapshot_document(folder: Path, name: str, template: str, parameters: dict) -> dict:
-    result = _snapshot(folder, name, template, parameters)
-    assert result.returncode == 0, result.stderr
-    return json.loads((folder / f"{name}.snapshot.json").read_text(encoding="utf-8"))
-
-
 @pytest.fixture(scope="module")
 def templates(tmp_path_factory) -> Path:
     """A copy of the upgrade templates, so snapshots write nothing into the workspace."""
     root = tmp_path_factory.mktemp("upgrade-path")
-    for relative in (UPGRADE, Path("templates") / "common"):
+    for relative in (UPGRADE, Path("templates") / "common", Path("templates") / "aio" / "modules"):
         shutil.copytree(WORKSPACE_PATH / relative, root / relative)
     probe = (
         "import { targetDecision, upgradeDecision, upgradePaths } from 'templates/aio/upgrade/upgrade-path.bicep'\n"
@@ -374,14 +362,11 @@ class TestTable:
 class TestDecision:
     def test_every_status_and_message(self, templates):
         cases = {
-            ("1.1.69", "stable", "1.4.112", "stable"): ("refused", "2606", (
-                "Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include "
-                "AIO 1.1.69. Upgrade to AIO release 2606 first."
-            )),
-            ("1.0.34", "stable", "1.4.112", "stable"): ("refused", "", (
-                "Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include "
-                "AIO 1.0.34, and the AIO releases in this content offer no path from it. "
-                "Choose a path at https://aka.ms/aio-versions."
+            ("1.1.69", "stable", "1.4.112", "stable"): ("refused", "2606", _too_old("1.1.69")),
+            ("1.0.34", "stable", "1.4.112", "stable"): ("refused", "", _too_old("1.0.34")),
+            ("1.2.112", "stable", "1.5.45", "stable"): ("refused", "2609", (
+                "Microsoft's supported upgrade list for AIO release 2610 (1.5.45) does not include "
+                "AIO 1.2.112. Upgrade to AIO release 2609 first."
             )),
             ("1.4.112", "stable", "1.4.73", "stable"): ("refused", "", (
                 "AIO release 2608 (1.4.73) is older than the installed AIO 1.4.112. Azure IoT "
@@ -529,6 +514,8 @@ class TestDecision:
     def test_every_listed_pair_matches_an_independent_oracle(self, templates, paths):
         """Each source the table names, on its own train, against each listed target on its train."""
         rows = (paths or _table())["releases"]
+        oldest = (paths or _table()).get("oldestSource")
+        assert (oldest is None) is (paths is not None)
         trains = {row["version"]: row["train"] for row in rows.values()}
         sources = sorted({row["version"] for row in rows.values()} | {
             version for row in rows.values() for version in _sources(row)
@@ -538,7 +525,7 @@ class TestDecision:
         decisions = _decide(templates, f"pairs-{'fixture' if paths else 'shipped'}", cases, paths)
         for case, decision in zip(cases, decisions, strict=True):
             name = next(key for key, row in rows.items() if (row["version"], row["train"]) == case[2:])
-            assert (decision["status"], decision["nextHop"]) == _expected(rows, case[0], case[1], name), case
+            assert (decision["status"], decision["nextHop"]) == _expected(rows, case[0], case[1], name, oldest), case
 
     def test_the_next_hop_follows_a_path_that_reaches_the_target(self, templates):
         paths = {"releases": {
@@ -849,11 +836,14 @@ class TestPlacement:
                              ("checkedAioVersion", "targetVersion"), ("checkedAioTrain", "targetTrain")):
             assert writer[name] == f"{{{{ steps.check-upgrade-path.outputs.{output} }}}}", name
         assert writer["pathCheckWarnings"] == "{{ steps.check-upgrade-path.outputs.warnings }}"
-        # The dependency extensions keep resolve-aio's cluster, so the shared resolve-aio
-        # output and the reusable chaining file stay as they were.
+        # The dependency extensions are read at the cluster that the check verified, and the release resources
+        # are written through the custom location that it verified.
         dependencies = yaml.safe_load((inputs / "aio-upgrade-resolve-extensions.yaml").read_text(encoding="utf-8"))
         for name in ("connectedClusterName", "connectedClusterResourceId"):
-            assert dependencies[name] == f"{{{{ steps.resolve-aio.outputs.{name} }}}}", name
+            assert dependencies[name] == f"{{{{ steps.resolve-aio-extension.outputs.{name} }}}}", name
+        assert "resolvedClusterResourceId" not in dependencies
+        release = yaml.safe_load((inputs / "aio-upgrade-deploy-release-resources.yaml").read_text(encoding="utf-8"))
+        assert release["customLocationId"] == "{{ steps.resolve-aio-extension.outputs.identity.customLocationId }}"
         manifest = yaml.safe_load((workspace / "manifests" / "aio-upgrade" / "manifest.yaml").read_text(encoding="utf-8"))
         assert next(step for step in manifest["steps"] if step.get("name") == "update-extensions")["reports"] == {
             "warnings": "warnings",
@@ -892,7 +882,8 @@ class TestBroker:
         pytest.param("1.4.73", None, "1.4.112", "stable", SINGLE_REPLICA, id="supported-move"),
         pytest.param("1.4.112", "1.2.189", "1.4.112", "stable", f"{PENDING} {SINGLE_REPLICA}", id="incomplete-change"),
         pytest.param("1.4.112", None, "1.4.73", "stable", SINGLE_REPLICA, id="before-a-downgrade-refusal"),
-        pytest.param("1.1.69", None, "1.4.112", "stable", SINGLE_REPLICA, id="before-next-hop-advice"),
+        pytest.param("1.2.189", None, "1.5.45", "stable", SINGLE_REPLICA, id="before-next-hop-advice"),
+        pytest.param("1.1.69", None, "1.4.112", "stable", SINGLE_REPLICA, id="before-the-oldest-source-refusal"),
         pytest.param("1.4.112", "1.4.73", "1.4.73", "stable",
                      "An earlier change to AIO 1.4.112 did not complete, and the instance still runs AIO 1.4.73. "
                      f"{SINGLE_REPLICA}", id="replacing-a-pending-request"),
@@ -908,6 +899,7 @@ class TestBroker:
         assert result.returncode != 0
         assert message in result.stderr
         assert "first." not in result.stderr and DOWNGRADE not in result.stderr
+        assert "aio-upgrade supports AIO 1.2 and later" not in result.stderr
         assert not (templates / f"{name}.snapshot.json").exists()
 
     @pytest.mark.parametrize(("requested", "installed", "target", "train", "message"), [
@@ -977,7 +969,7 @@ class TestIdentity:
     @pytest.mark.parametrize(("identity", "message"), [
         pytest.param(
             _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"),
-            f"The custom location's host cluster is {OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc, "
+            f"The custom location's Arc cluster is {OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc, "
             f"which is not {CLUSTER} in the Site's subscription and resource group. {SUPPORTED_IDENTITY}",
             id="same-cluster-name-in-another-resource-group",
         ),
@@ -1036,14 +1028,19 @@ class TestIdentity:
             "identity": _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"),
         })
         assert result.returncode != 0
-        assert "The custom location's host cluster is" in result.stderr
+        assert "The custom location's Arc cluster is" in result.stderr
         assert SINGLE_REPLICA not in result.stderr and DOWNGRADE not in result.stderr
 
     def test_the_resolver_reads_nothing_outside_the_sites_resource_group(self, workspace):
         """resolve-aio-extension refuses before it reads a custom location or cluster that an ID names
-        outside the Site's subscription and resource group, so it never reads a same-named one there,
-        and reports every full ID that the check compares."""
+        outside the Site's subscription and resource group, or whose ID is malformed, through the shared
+        siteResourceProblem, so it never reads one with the same name there, and reports every full ID
+        that the check compares."""
         source = (workspace / IDENTITY_TEMPLATE).read_text(encoding="utf-8")
+        assert re.search(r"var locationOutsideSite = siteResourceProblem\(\s*'instance\\'s custom location',\s*"
+                         r"instance\.extendedLocation\.name,\s*'Microsoft\.ExtendedLocation/customLocations',", source)
+        assert re.search(r"var hostOutsideSite = siteResourceProblem\(\s*'custom location\\'s Arc cluster',\s*"
+                         r"hostResourceId,\s*'Microsoft\.Kubernetes/connectedClusters',", source)
         assert re.search(r"customLocationResourceId: empty\(locationOutsideSite\)\s*\?\s*"
                          r"instance\.extendedLocation\.name\s*:\s*fail\(locationOutsideSite\)", source)
         assert re.search(r"connectedClusterName: empty\(hostOutsideSite\)\s*\?\s*last\(split\(hostResourceId, '/'\)\)"
@@ -1057,15 +1054,18 @@ class TestIdentity:
             encoding="utf-8")
         assert "output clusterExtensionIds array = customLocation.properties.?clusterExtensionIds ?? []" in location
 
-def _writer(requested: str, installed: str | None = None, *, train: str = "stable", **target) -> dict:
+def _writer(requested: str, installed: str | None = None, *, train: str = "stable", state: str | None = "Succeeded",
+            **target) -> dict:
     """update-extensions parameters for an AIO extension that requests one version and runs another,
-    the same one by default."""
+    the same one by default, in a settled provisioning state. A state of None leaves the field out."""
     snapshot = {"configurationSettings": {}, "identity": {"type": "None"}, "releaseTrain": "stable"}
+    settled = {} if state is None else {"provisioningState": state}
     return {
         "connectedClusterName": "plant-arc",
         "aio": {**snapshot, "name": "azure-iot-operations-abcde", "extensionType": "microsoft.iotoperations",
                 "version": requested, "currentVersion": requested if installed is None else installed,
-                "releaseTrain": train, "releaseNamespace": "azure-iot-operations", "extensionSuffix": "abcde"},
+                "releaseTrain": train, "releaseNamespace": "azure-iot-operations", "extensionSuffix": "abcde",
+                **settled},
         "secretStore": {**snapshot, "name": "azure-secret-store", "extensionType": "microsoft.azure.secretstore",
                         "version": "1.5.3"},
         "certManager": {**snapshot, "name": "cert-manager", "extensionType": "microsoft.certmanagement",
@@ -1175,8 +1175,7 @@ class TestWriter:
         ))
         assert result.returncode != 0
         assert ("An earlier change to AIO 1.4.112 did not complete, and the instance still runs AIO 1.1.69. "
-                "Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include AIO 1.1.69. "
-                "Upgrade to AIO release 2606 first.") in result.stderr
+                f"{_too_old('1.1.69')}") in result.stderr
         assert not (templates / "writer-incomplete.snapshot.json").exists()
 
     def test_an_incomplete_move_to_preview_writes_nothing(self, templates):
@@ -1260,6 +1259,355 @@ class TestWriter:
         assert document["outputs"]["warnings"] == []
 
 
+def test_the_target_override_entry_leads_with_what_the_check_protects():
+    guide = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").split())
+    entry = guide.split("- `update-extensions would apply AIO`: ", 1)[1]
+    assert entry.startswith("every AIO version change that `aio-upgrade` makes now passes its upgrade path check"), entry[:120]
+
+
+def test_the_snapshot_after_the_update_mirrors_the_snapshot_before_it(workspace):
+    """update-extensions reports the AIO extension after its PUT in the same fields as the snapshot that
+    resolve-aio-extension and resolve-extensions read, so a caller compares the two field by field."""
+    source = (workspace / UPGRADE / "extension-snapshots.bicep").read_text(encoding="utf-8").replace("\r\n", "\n")
+    body = source.split("func aioExtensionSnapshot(", 1)[1].split("\n}\n", 1)[0]
+    before = set(re.findall(r"^  (\w+):", body, re.MULTILINE))
+    after = _compiled(workspace / TestWriter.TEMPLATE)["outputs"]["aioPostUpdate"]["value"]
+    assert before and set(after) == before, sorted(before ^ set(after))
+
+
+class TestOldestSource:
+    """aio-upgrade starts at AIO 1.2. A GA source older than that needs the one time migrations that the
+    AIO CLI runs, so it is refused for every target, a settled rerun at its own version included."""
+
+    @pytest.mark.parametrize("installed", ["1.1.69", "1.1.59"])
+    def test_an_aio_1_1_source_is_refused_for_every_target(self, templates, installed):
+        targets = [(row["version"], row["train"]) for row in _table()["releases"].values()]
+        targets += [("", ""), (installed, "stable"), ("1.4.150", "stable"), ("1.0.34", "stable"),
+                    ("1.6.0-preview.60", "preview")]
+        cases = [(installed, "stable", installed, version, train) for version, train in targets]
+        cases.append((installed, "stable", "", "", ""))
+        decisions = _decide(templates, f"oldest-{installed}", cases, raw=True)
+        for case, decision in zip(cases, decisions, strict=True):
+            assert decision == {
+                "status": "refused", "message": _too_old(installed), "nextHop": "2606", "warnings": [],
+            }, case
+
+    def test_aio_1_2_is_the_oldest_source(self, templates):
+        cases = {
+            ("1.2.112", "stable", "1.2.112", "", ""): "unchanged",
+            ("1.2.112", "stable", "1.2.112", "1.2.112", "stable"): "unchanged",
+            ("1.2.112", "stable", "1.2.112", "1.4.112", "stable"): "supported",
+            ("1.2.112", "stable", "1.2.112", "1.4.150", "stable"): "unverified",
+        }
+        decisions = _decide(templates, "oldest-1.2", list(cases), raw=True)
+        assert [decision["status"] for decision in decisions] == list(cases.values())
+
+    @pytest.mark.parametrize("guide", [
+        "docs/migrating.md", "docs/aio-releases.md", "plugins/siteops/skills/upgrade-aio/SKILL.md",
+        "workspaces/iot-operations/manifests/aio-upgrade/README.md",
+    ])
+    def test_every_guide_offers_the_aio_cli_route_only_for_a_listed_aio_1_1_version(self, guide):
+        """The refusal names the AIO CLI route only when that release lists the installed version, so the
+        guides qualify the route the same way and send any other version to Microsoft's paths."""
+        release = _table()["oldestSource"]["upgradeWith"]["release"]
+        text = " ".join((WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").replace("`", "").split())
+        assert f"When AIO release {release} lists the instance's exact version" in text, guide
+
+    def test_a_table_without_an_oldest_source_sets_no_floor(self, templates):
+        """Custom content can pass a table with no oldestSource, which sets no floor, so an AIO 1.1 source that
+        the target lists is supported rather than failing on the missing field."""
+        table = {key: value for key, value in _table().items() if key != "oldestSource"}
+        target = _table()["releases"]["2606"]["version"]
+        decisions = _decide(templates, "oldest-absent", [("1.1.69", "stable", target, "stable")], table)
+        assert [decision["status"] for decision in decisions] == ["supported"]
+
+    def test_a_preview_source_keeps_the_preview_rules(self, templates):
+        """The floor applies to GA versions. A preview build is never upgraded to GA in place."""
+        decisions = _decide(templates, "oldest-preview", [("1.1.0-preview.5", "preview", "1.4.112", "stable")])
+        assert decisions == [{
+            "status": "refused", "nextHop": "",
+            "message": _move("1.1.0-preview.5", "preview", "AIO release 2609 (1.4.112)", "GA"),
+        }]
+
+    def test_2606_is_the_newest_release_that_lists_a_source_older_than_aio_1_2(self):
+        table = _table()
+        assert table["oldestSource"] == {"version": "1.2.0", "upgradeWith": {"release": "2606", "aioCli": "v2.7.0"}}
+        older = [name for name, row in table["releases"].items()
+                 if any(_version_key(source) < _version_key("1.2.0") for source in _sources(row))]
+        assert max(older, key=lambda name: _version_key(table["releases"][name]["version"])) == "2606"
+        assert {"1.1.69", "1.1.59"} <= set(_sources(table["releases"]["2606"]))
+
+    def test_the_migration_summary_leads_with_why_the_upgrade_stops(self):
+        """The summary row states why aio-upgrade refuses before it gives either path, and names the AIO
+        release and CLI version that the upgrade data gives for AIO 1.1."""
+        upgrade_with = _table()["oldestSource"]["upgradeWith"]
+        guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
+        (row,) = [line for line in guide.splitlines() if line.startswith("| Upgrade AIO with `aio-upgrade` |")]
+        cell = row.split(" | ")[1]
+        why = cell.split(". ")[0]
+        assert why.startswith("`aio-upgrade` now stops before any change") and "AIO 1.1" in why, why
+        assert f"AIO release {upgrade_with['release']} with AIO CLI {upgrade_with['aioCli']}" in cell
+        # A refusal can name no release to take, such as a downgrade or an AIO version that no release lists.
+        assert "When the message names an intermediate AIO release" in cell
+        assert "the AIO release the message names first" not in cell
+
+    def test_the_guide_gives_the_aio_cli_commands_that_upgrade_an_aio_1_1_instance(self, workspace):
+        upgrade_with = _table()["oldestSource"]["upgradeWith"]
+        guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
+        assert (f"```bash\naz extension add --upgrade --name azure-iot-ops --version {upgrade_with['aioCli'][1:]}\n"
+                "az iot ops upgrade --resource-group <resource-group> --name <instance>\n```") in guide.replace("\r\n", "\n")
+        prose = " ".join(guide.split())
+        assert (f"lists the instance's exact version, upgrade it to {upgrade_with['release']} with AIO CLI "
+                f"{upgrade_with['aioCli']}") in prose
+
+    @pytest.mark.parametrize("target", [{}, {"aioVersion": "1.1.69", "aioTrain": "stable"}],
+                             ids=["empty-target", "same-version"])
+    def test_the_check_and_the_writer_refuse_a_settled_aio_1_1_rerun(self, templates, target):
+        name = f"oldest-check-{len(target)}"
+        result = _snapshot(templates, name, CHECK, {
+            "aio": _writer("1.1.69")["aio"], "identity": IDENTITY, "broker": REPLICATED,
+            "aioVersion": target.get("aioVersion", ""), "aioTrain": target.get("aioTrain", ""),
+        })
+        assert result.returncode != 0
+        assert _too_old("1.1.69") in " ".join(result.stderr.split())
+        assert not (templates / f"{name}.snapshot.json").exists()
+        name = f"oldest-writer-{len(target)}"
+        result = _snapshot(templates, name, TestWriter.TEMPLATE, _writer("1.1.69", **target))
+        assert result.returncode != 0
+        assert _too_old("1.1.69") in " ".join(result.stderr.split())
+        assert not (templates / f"{name}.snapshot.json").exists()
+
+
+def _unsettled(state: str) -> str:
+    if not state:
+        return ("The AIO extension 'azure-iot-operations-abcde' reports no provisioning state, so aio-upgrade stopped "
+                "before any change. Inspect the extension in Azure, then run aio-upgrade again.")
+    return (f"The AIO extension 'azure-iot-operations-abcde' reports provisioning state {state}, so aio-upgrade "
+            "stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.")
+
+
+class TestSettle:
+    """aio-upgrade decides only on an AIO extension whose provisioning state is settled: Succeeded, Failed or
+    Canceled. The check and the writer refuse every other state, or none, on the same snapshot."""
+
+    @pytest.mark.parametrize("state", ["Succeeded", "succeeded", "Failed", "Canceled", " Succeeded\t"])
+    def test_a_settled_extension_is_decided(self, templates, state):
+        outputs = _snapshot_document(templates, f"settle-{state.strip()}-{len(state)}", CHECK, {
+            "aio": _writer("1.4.73", state=state)["aio"], "identity": IDENTITY, "broker": REPLICATED,
+            "aioVersion": "1.4.112", "aioTrain": "stable",
+        })["outputs"]
+        assert (outputs["status"], outputs["warnings"]) == ("supported", [])
+
+    @pytest.mark.parametrize("state", ["Creating", "Updating", "Deleting", "Accepted", "", " \t", " Updating "])
+    def test_a_change_in_progress_or_no_state_stops_the_check(self, templates, state):
+        name = f"settle-check-{state.strip() or 'none'}-{len(state)}"
+        result = _snapshot(templates, name, CHECK, {
+            "aio": _writer("1.4.73", state=state)["aio"], "identity": IDENTITY, "broker": REPLICATED,
+            "aioVersion": "1.4.112", "aioTrain": "stable",
+        })
+        assert result.returncode != 0
+        assert _unsettled(state.strip()) in result.stderr
+        assert not (templates / f"{name}.snapshot.json").exists()
+
+    @pytest.mark.parametrize("state", ["Succeeded", "Updating"])
+    def test_a_snapshot_without_a_name_is_checked_by_the_extension_that_identity_names(self, templates, state):
+        """The migration guide asks custom content only for provisioningState, so the check names the
+        extension from identity.extensionId when the snapshot has no name."""
+        aio = {key: value for key, value in _writer("1.4.73", state=state)["aio"].items() if key != "name"}
+        parameters = {"aio": aio, "identity": IDENTITY, "broker": REPLICATED, "aioVersion": "1.4.112",
+                      "aioTrain": "stable"}
+        if state == "Succeeded":
+            outputs = _snapshot_document(templates, "settle-unnamed", CHECK, parameters)["outputs"]
+            assert outputs["status"] == "supported"
+        else:
+            result = _snapshot(templates, "settle-unnamed-updating", CHECK, parameters)
+            assert result.returncode != 0 and _unsettled(state) in result.stderr, result.stderr
+
+    @pytest.mark.parametrize("name", ["", "  "], ids=["empty", "whitespace"])
+    def test_a_snapshot_with_an_empty_name_is_named_by_the_extension_that_identity_names(self, templates, name):
+        """An empty name names no extension, so the refusal takes the name from identity.extensionId as it does
+        when the snapshot has none."""
+        aio = {**_writer("1.4.73", state="Updating")["aio"], "name": name}
+        result = _snapshot(templates, f"settle-empty-name-{len(name)}", CHECK, {
+            "aio": aio, "identity": IDENTITY, "broker": REPLICATED, "aioVersion": "1.4.112", "aioTrain": "stable",
+        })
+        assert result.returncode != 0 and _unsettled("Updating") in result.stderr, result.stderr
+
+    @pytest.mark.parametrize("template", [CHECK, TestWriter.TEMPLATE], ids=["check", "writer"])
+    def test_a_padded_name_is_named_without_its_whitespace(self, templates, template):
+        """Surrounding whitespace is not part of the extension's name, as it is not part of its state, so the
+        check and the writer quote the name alone."""
+        parameters = _writer("1.4.112", "1.4.73", state="Updating", aioVersion="1.4.112", aioTrain="stable")
+        parameters["aio"]["name"] = " azure-iot-operations-abcde\t"
+        if template == CHECK:
+            parameters = {key: parameters[key] for key in ("aio", "aioVersion", "aioTrain")}
+            parameters.update(identity=IDENTITY, broker=REPLICATED)
+        name = f"settle-padded-name-{Path(template).stem}"
+        result = _snapshot(templates, name, template, parameters)
+        assert result.returncode != 0 and _unsettled("Updating") in result.stderr, result.stderr
+        assert not (templates / f"{name}.snapshot.json").exists()
+
+    @pytest.mark.parametrize("guide", [
+        "docs/migrating.md", "docs/aio-releases.md", "workspaces/iot-operations/manifests/aio-upgrade/README.md",
+    ])
+    def test_every_guide_repairs_a_failed_change_with_the_sites_release(self, guide):
+        """aio-upgrade always has a target, the Site's AIO release, so a repair needs no other setting."""
+        text = " ".join((WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").replace("`", "").split())
+        assert "aio-upgrade again with the Site's AIO release" in text, guide
+        for old in ("release explicitly to repair", "explicit target repairs", "target selected explicitly repairs"):
+            assert old not in text, (guide, old)
+
+    def test_the_migration_entry_asks_for_one_writer_during_the_upgrade(self):
+        guide = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").split())
+        assert ("The check and the extension update decide on the same snapshot of the extension, taken before any "
+                "change, so make no other change to the cluster's extensions") in guide
+        assert "The check reads the extension once" not in guide
+
+    def test_the_guide_says_the_check_cannot_see_a_later_change(self, workspace):
+        """The check and the extension update decide on the same snapshot of the extension. The operation guide
+        says that a change starting after that snapshot goes unseen, and asks for no other writer until the
+        upgrade finishes."""
+        prose = " ".join((workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8").split())
+        assert ("The check stops for a change that is in progress when it reads the extension, not for one that "
+                "starts later, so until `aio-upgrade` finishes, make no other change to the cluster's extensions"
+                ) in prose
+
+    def test_a_snapshot_without_the_field_stops_the_check_and_the_writer(self, templates):
+        result = _snapshot(templates, "settle-check-missing", CHECK, {
+            "aio": _writer("1.4.73", state=None)["aio"], "identity": IDENTITY, "broker": REPLICATED,
+            "aioVersion": "1.4.112", "aioTrain": "stable",
+        })
+        assert result.returncode != 0 and _unsettled("") in result.stderr
+        result = _snapshot(templates, "settle-writer-missing", TestWriter.TEMPLATE, _writer(
+            "1.4.73", state=None, aioVersion="1.4.112", aioTrain="stable",
+        ))
+        assert result.returncode != 0 and _unsettled("") in result.stderr
+        assert not (templates / "settle-writer-missing.snapshot.json").exists()
+
+    def test_the_settle_refusal_follows_the_identity_and_precedes_every_decision(self, templates):
+        result = _snapshot(templates, "settle-after-identity", CHECK, {
+            "aio": _writer("1.4.73", state="Updating")["aio"], "broker": REPLICATED, "aioVersion": "1.4.112",
+            "aioTrain": "stable", "identity": _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"),
+        })
+        assert "The custom location's Arc cluster is" in result.stderr and "provisioning state" not in result.stderr
+        for name, parameters in {
+            "settle-before-target": {"aioVersion": "latest", "aioTrain": "stable", "broker": REPLICATED},
+            "settle-before-broker": {"aioVersion": "1.4.112", "aioTrain": "stable", "broker": SINGLE},
+            "settle-before-path": {"aioVersion": "1.4.41", "aioTrain": "stable", "broker": REPLICATED},
+        }.items():
+            result = _snapshot(templates, name, CHECK, {
+                "aio": _writer("1.4.73", state="Updating")["aio"], "identity": IDENTITY, **parameters,
+            })
+            assert result.returncode != 0 and _unsettled("Updating") in result.stderr, name
+            assert SINGLE_REPLICA not in result.stderr and DOWNGRADE not in result.stderr, name
+
+    def test_the_writer_refuses_a_change_in_progress_and_repairs_a_failed_one(self, templates):
+        result = _snapshot(templates, "settle-writer-updating", TestWriter.TEMPLATE, _writer(
+            "1.4.112", "1.4.73", state="Updating", aioVersion="1.4.112", aioTrain="stable",
+        ))
+        assert result.returncode != 0 and _unsettled("Updating") in result.stderr
+        assert not (templates / "settle-writer-updating.snapshot.json").exists()
+        document = _snapshot_document(templates, "settle-writer-failed", TestWriter.TEMPLATE, _writer(
+            "1.4.112", "1.4.73", state="Failed", aioVersion="1.4.112", aioTrain="stable",
+        ))
+        versions = {resource["name"]: resource["properties"]["version"] for resource in document["predictedResources"]}
+        assert versions["azure-iot-operations-abcde"] == "1.4.112"
+
+    def test_both_reads_carry_the_provisioning_state(self, templates):
+        for name, properties, expected in (
+            ("settle-snapshot-state", {"extensionType": "microsoft.iotoperations", "provisioningState": "Updating"},
+             "Updating"),
+            ("settle-snapshot-none", {"extensionType": "microsoft.iotoperations"}, ""),
+        ):
+            snapshot = _snapshot_document(templates, name, "snapshot.bicep", {"properties": properties})
+            assert snapshot["outputs"]["aio"]["provisioningState"] == expected, name
+
+
+class TestReadiness:
+    """check-upgrade-path refuses an Arc cluster that does not report connectivity status Connected and
+    provisioning state Succeeded, after the identity and before the settle refusal and every decision.
+    tests/workspace/test_arc_readiness.py covers each state's message."""
+
+    @pytest.mark.parametrize(("status", "state", "message"), [
+        pytest.param("Offline", "Succeeded",
+                     "Arc cluster 'plant-arc' reports connectivity status Offline, not Connected, so aio-upgrade stopped "
+                     "before any change. Check that the cluster's Arc agents are running and can reach Azure, then run "
+                     "aio-upgrade again when the cluster shows Connected.", id="offline"),
+        pytest.param("Connected", "Updating",
+                     "Arc cluster 'plant-arc' reports provisioning state Updating, not Succeeded, so aio-upgrade stopped "
+                     "before any change. Wait for the operation on the cluster to finish, or repair its Arc connection "
+                     "if it failed, then run aio-upgrade again.", id="updating"),
+        pytest.param(None, None,
+                     "Arc cluster 'plant-arc' reports no connectivity status, so aio-upgrade stopped before any change. "
+                     "Inspect the cluster in Azure, then run aio-upgrade again.", id="not-read"),
+        # Reconnecting an expired cluster deletes its extensions, AIO included, so an upgrade cannot resume.
+        pytest.param("Expired", "Succeeded",
+                     "Arc cluster 'plant-arc' reports connectivity status Expired, so aio-upgrade stopped before any "
+                     "change. Its Arc certificate expired. Connecting the cluster to Azure Arc again, as "
+                     "https://learn.microsoft.com/azure/azure-arc/kubernetes/faq#how-do-i-address-expired-azure-arc-"
+                     "enabled-kubernetes-resources describes, deletes the cluster's Arc extensions. AIO is one of them, "
+                     "so the instance then needs a new installation rather than an upgrade. Plan it with the cluster's "
+                     "owner, connect the cluster to Azure Arc again, then run aio-install.", id="expired"),
+    ])
+    def test_a_cluster_that_is_not_ready_stops_the_upgrade_before_any_change(self, templates, status, state, message):
+        identity = dict(IDENTITY)
+        if status is None:
+            del identity["clusterConnectivityStatus"], identity["clusterProvisioningState"]
+        else:
+            identity.update(clusterConnectivityStatus=status, clusterProvisioningState=state)
+        name = f"ready-{status}-{state}"
+        result = _snapshot(templates, name, CHECK, {
+            "aio": _writer("1.4.73", state="Updating")["aio"], "identity": identity, "broker": SINGLE,
+            "aioVersion": "latest", "aioTrain": "stable",
+        })
+        assert result.returncode != 0
+        assert message in result.stderr
+        assert "provisioning state Updating, so" not in result.stderr and SINGLE_REPLICA not in result.stderr
+        if status == "Expired":
+            assert "run aio-upgrade again" not in result.stderr
+        assert not (templates / f"{name}.snapshot.json").exists()
+
+    def test_the_identity_refusal_comes_first(self, templates):
+        result = _snapshot(templates, "ready-after-identity", CHECK, {
+            "aio": _writer("1.4.73")["aio"], "broker": REPLICATED, "aioVersion": "1.4.112", "aioTrain": "stable",
+            "identity": _with(hostResourceId=f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc",
+                              clusterConnectivityStatus="Offline"),
+        })
+        assert "The custom location's Arc cluster is" in result.stderr and "Offline" not in result.stderr
+
+    def test_the_identity_read_reports_the_clusters_readiness(self, workspace):
+        values = " ".join(_output_values(_compiled(workspace / IDENTITY_TEMPLATE)))
+        assert "'clusterConnectivityStatus'" in values and "'clusterProvisioningState'" in values
+        module = (workspace / UPGRADE / "modules" / "read-aio-extension.bicep").read_text(encoding="utf-8")
+        assert "output connectivityStatus string = cluster.properties.?connectivityStatus ?? ''" in module
+        assert "output provisioningState string = cluster.properties.?provisioningState ?? ''" in module
+
+    def test_the_migration_guide_names_each_cluster_field_that_custom_identity_needs(self, workspace):
+        """Custom content that passes its own identity without these fields meets the readiness refusal, so the
+        readiness entry names each field that the check reads."""
+        source = (workspace / CHECK).read_text(encoding="utf-8")
+        fields = re.findall(r"identity\.\?(\w+)", source)
+        assert fields
+        guide = " ".join((WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8").split())
+        section = guide.split("### Arc cluster readiness", 1)[1].split("### ", 1)[0]
+        assert "passes its own `identity` to `check-upgrade-path`" in section
+        for field in fields:
+            assert f"`{field}`" in section, field
+
+
+RELEASE_RESOURCES = (UPGRADE / "deploy-release-resources.bicep").as_posix()
+OTHER_LOCATION = f"{OTHER_SCOPE}/Microsoft.ExtendedLocation/customLocations/plant-location"
+
+
+def test_a_release_resource_step_writes_through_its_custom_location(templates):
+    """aio-upgrade chains the custom location that check-upgrade-path verified, and the step writes through it."""
+    document = _snapshot_document(templates, "release-write", RELEASE_RESOURCES, {
+        "aioInstanceName": "plant-aio", "aioApiVersion": "2026-07-01", "customLocationId": LOCATION,
+        "aioReleaseConfiguration": {"resources": {"opcUaConnector": {"version": "1.4.0"}}},
+    })
+    assert [resource["extendedLocation"]["name"] for resource in document["predictedResources"]] == [LOCATION]
+
+
 def test_the_early_check_and_the_writer_decide_from_the_same_versions(templates, workspace):
     cases = {
         ("1.4.112", "stable", "1.4.112", "", ""): "unchanged",
@@ -1323,7 +1671,7 @@ def _plan(workspace: Path, tmp_path: Path, monkeypatch, *, release: str = "2609"
     from siteops.models import Manifest
     from siteops.orchestrator import Orchestrator
     from siteops.planning import PlanIntent, PlanStatus
-    from tests.workspace.test_aio_extension_settings import _session
+    from tests.workspace.plan_helpers import _session
 
     project = tmp_path / "project"
     (project / "sites").mkdir(parents=True)
@@ -1348,7 +1696,7 @@ def _plan(workspace: Path, tmp_path: Path, monkeypatch, *, release: str = "2609"
 
 
 def _parameters(plan, step: str) -> dict:
-    from tests.workspace.test_aio_extension_settings import _parameters as parameters
+    from tests.workspace.plan_helpers import _parameters as parameters
 
     return parameters(plan, step)
 
@@ -1364,17 +1712,20 @@ def _reference(value) -> tuple[str, tuple[str, ...]]:
     pytest.param("old-arc", id="stale"), pytest.param("PLANT-ARC", id="differently-cased"), pytest.param(None, id="missing"),
 ])
 def test_the_cluster_name_on_the_site_cannot_change_the_checked_extension(workspace, tmp_path, monkeypatch, cluster):
-    """resolve-aio-extension finds the cluster through the instance's custom location, and the check
-    and the writer use the AIO extension and the cluster it found there. The dependency reads use
-    the cluster that resolve-aio finds through the same custom location."""
+    """resolve-aio-extension finds the cluster through the instance's custom location, and the check,
+    the dependency reads and the writer use the AIO extension and the cluster it found there."""
     plan = _plan(workspace, tmp_path, monkeypatch, cluster=cluster)
     identity = _parameters(plan, "resolve-aio-extension")
     resolve = _parameters(plan, "resolve-extensions")
     check = _parameters(plan, "check-upgrade-path")
     writer = _parameters(plan, "update-extensions")
+    release = _parameters(plan, "deploy-release-resources")
     assert set(identity) == {"aioInstanceName"}
     for name in ("connectedClusterName", "connectedClusterResourceId"):
-        assert _reference(resolve[name]) == ("resolve-aio", (name,)), name
+        assert _reference(resolve[name]) == ("resolve-aio-extension", (name,)), name
+    # The release resources are written through the custom location that the check verified.
+    assert _reference(release["customLocationId"]) == ("resolve-aio-extension", ("identity", "customLocationId"))
+    assert "resolvedClusterResourceId" not in resolve
     assert _reference(writer["connectedClusterName"]) == ("resolve-aio-extension", ("connectedClusterName",))
     assert "clusterName" not in check
     assert _reference(check["aio"]) == _reference(writer["aio"]) == ("resolve-aio-extension", ("aio",))
@@ -1480,3 +1831,67 @@ def test_the_broker_is_read_with_the_extension_before_any_write(workspace, tmp_p
     assert re.search(r"resource \w+ 'Microsoft\.IoTOperations/instances/brokers@[\w-]+' existing = \{\s*"
                      r"parent: instance\s*name: 'default'", identity)
     assert "properties.?cardinality.?backendChain.?redundancyFactor" in identity
+
+def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
+    """An agent that follows the troubleshooting reference finds exactly one entry for each refusal that
+    aio-install and aio-upgrade can now show, and the entry it finds is the one for that refusal."""
+
+    reference = (WORKSPACE_PATH.parents[1] / "plugins" / "siteops" / "skills" / "troubleshoot-siteops" / "references"
+                 / "errors.md").read_text(encoding="utf-8")
+    entries = {}
+    for heading in re.findall(r"^### (.+)$", reference, re.MULTILINE):
+        fragments = re.findall(r'"([^"]+)"', heading)
+        if fragments:
+            entries[heading] = [re.compile(".*?".join(map(re.escape, fragment.split("...")))) for fragment in fragments]
+    layout = ("Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and "
+              "resource group.")
+    other_cluster = f"{OTHER_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc"
+    outside = ("is outside the Site's subscription and resource group, so Site Ops stopped this Site before reading "
+               "it, and no later step ran.")
+    manage = "Manage this instance with the Azure CLI, such as az iot ops, or your own templates."
+    refusals = {
+        # The refusals before a read, from resolve-aio and from resolve-aio-extension, with each caller's support.
+        f"The instance's custom location {OTHER_LOCATION} {outside} {layout} {manage}": "is outside the Site's",
+        f"The custom location's Arc cluster {other_cluster} {outside} {layout} {manage}": "is outside the Site's",
+        f"The instance's custom location {OTHER_LOCATION} {outside} {SUPPORTED_IDENTITY} {manage}": "is outside the Site's",
+        f"The custom location's Arc cluster {other_cluster} {outside} {SUPPORTED_IDENTITY} {manage}": "is outside the Site's",
+        # The form checks of the IDs that the instance routes and Secret Sync read or write through.
+        ("The instance's custom location ID 'plant-location' does not have the form /subscriptions/<subscription>/"
+         "resourceGroups/<group>/providers/Microsoft.ExtendedLocation/customLocations/<name>, so Site Ops stopped this "
+         "Site before reading it, and no later step ran. Inspect the resource that names this ID in Azure."):
+            "does not have the form",
+        (f"'{SITE_SCOPE}/Microsoft.KeyVault/vaults/plant-kv/' is not a Key Vault resource ID, so Secret Sync "
+         "enablement stopped before it assigned any Key Vault role or wrote the Secret Provider Class. Set "
+         "existingKeyVaultResourceId to /subscriptions/"
+         "<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>."): "does not have the form",
+        ("keyVaultResourceId names the Key Vault other-kv, and keyVaultName is plant-kv, so Site Ops stopped before it "
+         "wrote any secret to a Key Vault. Set both to the same Key Vault."): "names the Key Vault",
+        # The identity refusals after the reads, as TestIdentity checks them.
+        (f"The AIO extension {SITE_SCOPE}/Microsoft.Kubernetes/connectedClusters/plant-arc-2/providers/"
+         f"Microsoft.KubernetesConfiguration/extensions/azure-iot-operations-abcde is not an extension of the cluster "
+         f"{CLUSTER}. {SUPPORTED_IDENTITY}"): "which is not",
+        (f"The extension {EXTENSIONS}/azure-iot-operations-abcde has the type microsoft.azure.secretstore, not "
+         f"microsoft.iotoperations. {SUPPORTED_IDENTITY}"): "which is not",
+        _readiness("Offline", "Succeeded"): "Arc cluster",
+        _readiness("Connected", "Updating"): "Arc cluster",
+        _readiness("", ""): "Arc cluster",
+        _unsettled("Updating"): "The AIO extension",
+        _unsettled(""): "The AIO extension",
+        _too_old("1.1.69"): "supports AIO 1.2",
+        _too_old("1.0.34"): "supports AIO 1.2",
+        (f"The custom location {LOCATION} does not list the AIO extension {EXTENSIONS}/azure-iot-operations-abcde "
+         f"among its cluster extensions. {SUPPORTED_IDENTITY}"): "among its cluster extensions",
+        (f"The custom location's Arc cluster is {other_cluster}, which is not {CLUSTER} in the Site's subscription and "
+         f"resource group. {SUPPORTED_IDENTITY}"): "which is not",
+    }
+    for message, entry in refusals.items():
+        found = [heading for heading, patterns in entries.items() if any(p.search(message) for p in patterns)]
+        assert len(found) == 1 and entry in found[0], (message, found)
+    assert f"--version {_table()['oldestSource']['upgradeWith']['aioCli'][1:]}\n" in reference.replace("\r\n", "\n")
+    # The AIO 1.1 entry gives the CLI commands only for the refusal that names a release, and Microsoft's
+    # paths for the one that names none.
+    floor = reference.replace("\r\n", "\n").split('### "supports AIO 1.2 and later"\n', 1)[1].split("\n### ", 1)[0]
+    assert "https://aka.ms/aio-versions" in floor and "When the message names an AIO release" in floor, floor
+    # The cause covers every version below the floor, not only AIO 1.1.
+    cause = " ".join(floor.split("Cause:", 1)[1].split("Fix:", 1)[0].split())
+    assert f"older than {_table()['oldestSource']['version'][:3]}" in cause, cause

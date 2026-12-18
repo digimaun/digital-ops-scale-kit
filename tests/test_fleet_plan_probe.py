@@ -1,6 +1,7 @@
 """Inspect real installed planning parameters without deploying or using source imports."""
 
 import hashlib
+import importlib.util
 import json
 import subprocess
 from pathlib import Path
@@ -39,14 +40,16 @@ def fleet_app(tmp_path_factory):
                             "certManagerVersion": "0.14.0" if release == "2607" else "1.1.2",
                             "secretStoreVersion": "1.5.1" if release == "2607" else "1.5.3"}),
         )
+    # The steps that tests/workspace/test_fleet_steps.py pins to aio-install, each skipped step behind
+    # a deploy option that the fleet Sites leave disabled.
+    probe = importlib.util.spec_from_file_location("probe_fleet_plan", ROOT / "scripts" / "probe-fleet-plan.py")
+    expected = importlib.util.module_from_spec(probe)
+    probe.loader.exec_module(expected)
     steps = []
-    for name in (
-        "global-edge-site", "edge-site", "schema-registry", "adr-ns", "aio-enablement",
-        "aio-instance", "schema-registry-role", "resolve-aio", "secretsync",
-    ):
+    for name, disposition in expected.EXPECTED_STEPS.items():
         row = {"name": name, "template": "templates/main.json",
                "scope": "subscription" if name == "global-edge-site" else "resourceGroup"}
-        if name in {"global-edge-site", "edge-site", "resolve-aio", "secretsync"}:
+        if disposition == "skip":
             row["when"] = "{{ site.properties.deployOptions.enableSecretSync }}"
         steps.append(row)
     (source / "manifests" / "aio-install.yaml").write_text(yaml.safe_dump({

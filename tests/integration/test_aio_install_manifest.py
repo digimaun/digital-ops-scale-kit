@@ -21,6 +21,7 @@ from tests.integration.helpers.assertions import (
 )
 from tests.integration.helpers.azure import run_az
 from tests.integration.helpers.kube import is_pod_ready, list_opcua_connector_templates, list_pods
+from tests.integration.helpers.readiness import check_install_readiness_output
 from tests.integration.helpers.releases import (
     EXTENSION_API_VERSION,
     installed_aio_version,
@@ -28,6 +29,13 @@ from tests.integration.helpers.releases import (
     opcua_connector_endpoint_types,
     opcua_endpoint_types,
     release_notices,
+)
+from tests.integration.helpers.roles import (
+    admitted_parameters,
+    assert_content_names,
+    content_grants,
+    deployed_install_grants,
+    published_failure,
 )
 
 pytestmark = [pytest.mark.integration]
@@ -79,6 +87,11 @@ class TestAioInstallDeployment:
                 f"Site '{site.target}' did not succeed: "
                 f"{site.failure_reason()}"
             )
+
+    def test_arc_cluster_readiness_check_passes(self, aio_install_result):
+        """check-aio-prerequisites reads the Arc cluster before any AIO write and returns its ID
+        only when the cluster is connected and provisioned."""
+        check_install_readiness_output(aio_install_result)
 
     def test_schema_registry_outputs(self, aio_install_result):
         for name in site_names(aio_install_result):
@@ -352,6 +365,26 @@ class TestAioInstallIdempotency:
                 f"reconciled. Every role assignment made to the previous "
                 f"principal no longer applies."
             )
+
+
+class TestAioInstallRoleAssignments:
+    """The content's role assignments keep the names they had before the role skips existed.
+
+    Another name would make a redeploy of an existing installation fail with
+    `RoleAssignmentExists`. A grant that the Site skips has no name from the
+    content to check.
+    """
+
+    def test_each_role_keeps_its_deterministic_name(self, orchestrator, aio_install_result):
+        with published_failure("The install role name check"):
+            checked = 0
+            for name in site_names(aio_install_result):
+                grants = content_grants(deployed_install_grants(aio_install_result, name),
+                                        admitted_parameters(orchestrator, name))
+                assert_content_names(grants, name)
+                checked += len(grants)
+        if not checked:
+            pytest.skip("The Sites under test skip both install roles.")
 
 
 class TestAioInstallClusterHealth:

@@ -352,6 +352,69 @@ def test_upgrade_skill_offers_its_saved_site_route_only_for_the_release_it_was_c
     assert not [name for name in names if name.endswith("inputs.yaml")]
 
 
+def test_upgrade_skill_states_the_cluster_readiness_and_one_writer_before_the_upgrade():
+    """The check and the extension update decide on a snapshot of the Arc cluster and the AIO extension, taken
+    before any change, so the skill states what it requires and asks the user for no other writer before the
+    user agrees to the plan."""
+    skill = " ".join(UPGRADE_SKILL.read_text(encoding="utf-8").replace("`", "").split())
+    plan = skill.split("## 4. Prepare and show the plan", 1)[1].split("## 5.", 1)[0]
+    assert ("unless the Arc cluster reports connectivity status Connected and provisioning state Succeeded"
+            in plan)
+    # The extension update reads the extension again for custom content, so the skill names the shared
+    # snapshot, not a single read.
+    assert "decide on the same snapshot of the extension, taken before any change" in plan
+    assert "reads the extension once" not in plan
+    assert "nobody should change the cluster's extensions" in plan.split("Executable: yes", 1)[1]
+
+
+# Reads the cluster's readiness without an Azure CLI extension. The ID carries the subscription.
+READINESS_COMMAND = ('az resource show --ids <cluster-ID> --query '
+                     '"[properties.connectivityStatus, properties.provisioningState]" --output tsv')
+
+
+@pytest.mark.parametrize(("skill", "qualification"), [
+    ("deploy-aio", "With v1.0.0b7, no step checks this, so read both states with this read only command before "
+                   "you plan"),
+    ("upgrade-aio", "With v1.0.0b7, aio-upgrade checks neither the cluster nor the extension, so before you show "
+                    "the plan, read each Site's Arc cluster and its states"),
+])
+def test_each_skill_qualifies_the_readiness_check_for_the_release_without_it(skill, qualification):
+    """Both skills also run against v1.0.0b7, whose content checks neither readiness nor settle, so each says
+    so and reads the cluster itself there."""
+    text = (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert qualification in " ".join(text.replace("`", "").split()), skill
+    assert READINESS_COMMAND in text, skill
+
+
+def test_upgrade_skill_reads_each_configured_sites_cluster_through_its_instance_on_v1_0_0b7():
+    """A configured Site names its instance, not the cluster that instance runs on, so on v1.0.0b7 the skill
+    finds each instance and reads its cluster through its custom location before it reads readiness."""
+    skill = UPGRADE_SKILL.read_text(encoding="utf-8")
+    note = " ".join(skill.split("With v1.0.0b7, `aio-upgrade` checks neither", 1)[1].split("Continue only when", 1)[0]
+                    .replace("`", "").split())
+    # The skill runs outside the project directory, so the read names the project.
+    assert ("its name is the Site's parameters.aioInstanceName when siteops --project \"<project>\" sites "
+            "<site-name> --output yaml shows one, and otherwise the Site name with -aio added") in note
+    assert "Do not take the cluster from the Site's clusterName" in note
+    for command in ("--resource-type Microsoft.IoTOperations/instances --name <instance-name> --query "
+                    "extendedLocation.name --output tsv",
+                    "az resource show --ids <custom-location-resource-ID> --query properties.hostResourceId --output tsv",
+                    READINESS_COMMAND.replace("`", "")):
+        assert command in note, command
+
+
+def test_the_error_reference_reads_the_cluster_and_extension_states_without_changing_them():
+    errors = (PLUGIN / "skills" / "troubleshoot-siteops" / "references" / "errors.md").read_text(encoding="utf-8")
+    assert READINESS_COMMAND in errors
+    assert ("az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> --resource-group "
+            "<resource-group> --subscription <subscription-ID> --name <extension> --query provisioningState") in errors
+    entry = " ".join(errors.split("### \"The AIO extension '...' reports\"", 1)[1].split("\n### ", 1)[0].split())
+    # A missing provisioning state shows only that the extension reported none, not that no change runs.
+    assert ("When it reports no provisioning state, its state is unknown, so do not assume that no change is "
+            "running.") in entry
+    assert "no change is running, so waiting" not in entry
+
+
 def test_upgrade_skill_states_the_typed_route_scope_and_cluster_check():
     skill = " ".join(UPGRADE_SKILL.read_text(encoding="utf-8").split())
     readme = " ".join((ROOT / "workspaces" / "iot-operations" / "manifests" / "aio-upgrade" / "README.md")

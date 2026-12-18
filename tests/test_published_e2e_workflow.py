@@ -28,6 +28,13 @@ from siteops.planning import PlanIntent, PlanProjection, serialize_plan_json
 from siteops.reporting import _KIND as DEPLOYMENT_KIND
 from tests.acceptance_helpers import calls, double_environment, install_doubles
 from tests.actions_expressions import dispatch_inputs, evaluate, job_runs, truthy
+from tests.e2e_workflow_helpers import (
+    _bash_executable,
+    _embedded_python,
+    _outputs,
+    _parse_inputs,
+    _workflow,
+)
 from tests.native_bundle import NETWORK_BLOCK, publish_assets
 from tests.native_bundle import bundle_factory as bundle_factory
 from tests.native_uv_consumers import MANAGED_PYTHON, linux_archives
@@ -35,13 +42,8 @@ from tests.shell_helpers import run_script, write_executable
 from tests.yaml_documents import cached_safe_load
 
 ROOT = Path(__file__).parent.parent
-WORKFLOW = ROOT / ".github" / "workflows" / "e2e-test.yaml"
 ACTION = ROOT / ".github" / "actions" / "setup-published-siteops" / "action.yaml"
 CI = ROOT / ".github" / "workflows" / "ci.yaml"
-
-
-def _workflow() -> str:
-    return WORKFLOW.read_text(encoding="utf-8")
 
 
 # The e2e job runs its steps only on the Ubuntu runner its workflow names, so a
@@ -67,54 +69,6 @@ def _step_run(name: str) -> str:
     )
 
 
-def _parse_inputs(**changes: str) -> subprocess.CompletedProcess[str]:
-    workflow = cached_safe_load(_workflow())
-    step = next(
-        item
-        for item in workflow["jobs"]["prep"]["steps"]
-        if item.get("name") == "Parse inputs"
-    )
-    match = re.search(r"<<'PY' >> \"\$GITHUB_OUTPUT\"\n(.*?)\n\s*PY", step["run"], re.S)
-    assert match is not None
-    environment = {
-        "INPUT_SCENARIO": "aio",
-        "INPUT_CANDIDATE_SET": "false",
-        "INPUT_RELEASES": "2609",
-        "INPUT_RG": "",
-        "INPUT_CLUSTER": "",
-        "INPUT_UPGRADE_TO": "",
-        "INPUT_UPGRADE_FIRST_HOP": "",
-        "INPUT_SECRET_SYNC_MODES": "enabled",
-        "INPUT_OPCUA_MODES": "Stable",
-        "INPUT_TESTS": "",
-        "INPUT_PUBLISHED_RELEASE": "",
-        "INPUT_PUBLISHED_SOURCE_SHA": "",
-        "INPUT_PUBLISHED_JOURNEY": "configured",
-        "INPUT_SKIP_TEARDOWN": "false",
-        "INPUT_KEEP_ALIVE": "0",
-        "RUN_ID": "42",
-        **changes,
-    }
-    target = {
-        "resource-group": environment.pop("INPUT_RG"),
-        "cluster-name": environment.pop("INPUT_CLUSTER"),
-        "custom-locations-oid": environment.pop("INPUT_OID", ""),
-    }
-    with tempfile.TemporaryDirectory() as directory:
-        event_path = Path(directory) / "event.json"
-        event_path.write_text(
-            json.dumps({"inputs": target}), encoding="utf-8",
-        )
-        return subprocess.run(
-            [sys.executable, "-c", match.group(1)],
-            cwd=ROOT,
-            env={**os.environ, **environment, "GITHUB_EVENT_PATH": str(event_path)},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-
 @pytest.mark.parametrize("value", ["rg/../other", "..", ".", "rg?api-version=1", "rg#x", "rg%2F..", "rg\\x",
                                    "/subscriptions/x"])
 @pytest.mark.parametrize("field", ["INPUT_RG", "INPUT_CLUSTER"])
@@ -131,22 +85,6 @@ def test_target_names_cannot_leave_the_resource_path(field, value):
 def test_valid_resource_names_with_periods_and_parentheses_stay_valid():
     result = _parse_inputs(INPUT_RG="rg.e2e_pool(1)-x", INPUT_CLUSTER="arc.e2e_cluster-1")
     assert result.returncode == 0, result.stderr
-
-def _embedded_python(run: str) -> list[str]:
-    return re.findall(r"<<'PY'\n(.*?)\n\s*PY(?:\n|$)", run, re.S)
-
-
-def _bash_executable() -> Path:
-    if os.name == "nt":
-        bash = Path(os.environ.get("ProgramFiles", "")) / "Git" / "bin" / "bash.exe"
-        if not bash.is_file():
-            pytest.skip("Git Bash is needed for Windows workflow checks.")
-        return bash
-    resolved = shutil.which("bash")
-    if resolved is None:
-        pytest.skip("Bash is needed for workflow checks.")
-    return Path(resolved)
-
 
 @pytest.mark.parametrize(("step", "minimum_python"), [
     ("Mask operator target inputs", 1),
@@ -1485,7 +1423,8 @@ def _content(request, b7_workspace):
 
 
 def _contract(content):
-    """The Secret Sync step set that prep decides from the content source, not from the plan."""
+    """The Secret Sync and installation check step sets that prep decides from the content source, not
+    from the plan."""
     inputs = (
         {"INPUT_CANDIDATE_SET": "true"} if content == "current" else {
             "INPUT_SECRET_SYNC_MODES": "disabled", "INPUT_TESTS": "aio-install", "INPUT_RG": "rg-example",
@@ -1494,7 +1433,8 @@ def _contract(content):
     )
     result = _parse_inputs(**inputs)
     assert result.returncode == 0, result.stderr
-    return {"E2E_SECRET_SYNC_STEPS": _outputs(result)["secret_sync_steps"]}
+    outputs = _outputs(result)
+    return {"E2E_SECRET_SYNC_STEPS": outputs["secret_sync_steps"], "E2E_INSTALL_CHECK_STEPS": outputs["install_check_steps"]}
 
 
 _GATE = "{{ site.properties.deployOptions.enableSecretSync }}"
@@ -1505,7 +1445,11 @@ def _mutated(document, change):
     changed = json.loads(json.dumps(document))
     plan = changed["plan"]
     operations = plan["targets"][0]["operations"]
-    if change == "fixed-steps-gated":
+    if change == "check-removed":
+        plan["steps"] = [step for step in plan["steps"] if step["name"] != "check-aio-prerequisites"]
+        plan["targets"][0]["operations"] = [item for item in operations if item["identity"]["step"] != "check-aio-prerequisites"]
+        changed["summary"]["operationCount"] = len(plan["targets"][0]["operations"])
+    elif change == "fixed-steps-gated":
         for step in plan["steps"]:
             if step["name"] in {"schema-registry-role", "aio-instance"}:
                 step["condition"] = _GATE
@@ -1521,7 +1465,7 @@ def _mutated(document, change):
     return changed
 
 
-@pytest.mark.parametrize(("content", "steps"), [("current", 10), ("b7", 9)])
+@pytest.mark.parametrize(("content", "steps"), [("current", 11), ("b7", 9)])
 def test_configured_published_plan_follows_the_selected_content(tmp_path, b7_workspace, content, steps):
     blocks = _embedded_python(_step_run("Render and plan the published-package operator Site"))
     assert len(blocks) == 1
@@ -1533,7 +1477,9 @@ def test_configured_published_plan_follows_the_selected_content(tmp_path, b7_wor
     assert _check(blocks[0], tmp_path, (str(plan), "test-build"), **contract).returncode == 0
     plan.write_text("safe progress\n" + json.dumps(document), encoding="utf-8")
     assert _check(blocks[0], tmp_path, (str(plan), "test-build"), **contract).returncode != 0
-    changes = ["intent", "operation", "count", "fixed-steps-gated"] + (["guard-removed"] if content == "current" else [])
+    changes = ["intent", "operation", "count", "fixed-steps-gated"] + (
+        ["guard-removed", "check-removed"] if content == "current" else []
+    )
     for change in changes:
         changed = json.loads(json.dumps(document))
         if change == "intent":
@@ -1560,7 +1506,7 @@ def test_guided_plan_check_follows_the_selected_content(tmp_path, b7_workspace, 
     assert selected.returncode == 0, selected.stderr
     operations = document["plan"]["targets"][0]["operations"]
     changes = ["gated-disposition", "missing-operation", "fixed-steps-gated"]
-    changes += ["guard-removed"] if content == "current" else []
+    changes += ["guard-removed", "check-removed"] if content == "current" else []
     for change in changes:
         changed = json.loads(json.dumps(document))
         if change == "gated-disposition":
@@ -1627,9 +1573,12 @@ def test_prep_decides_the_secret_sync_steps_from_the_content_source(inputs, guar
     expected = (["resolve-aio", "check-secretsync-prerequisites", "secretsync"] if guarded
                 else ["resolve-aio", "secretsync"])
     assert json.loads(_outputs(result)["secret_sync_steps"]) == expected
+    assert json.loads(_outputs(result)["install_check_steps"]) == (["check-aio-prerequisites"] if guarded else [])
     workflow = cached_safe_load(_workflow())
     assert workflow["jobs"]["prep"]["outputs"]["secret-sync-steps"] == "${{ steps.v.outputs.secret_sync_steps }}"
     assert workflow["jobs"]["e2e"]["env"]["E2E_SECRET_SYNC_STEPS"] == "${{ needs.prep.outputs.secret-sync-steps }}"
+    assert workflow["jobs"]["prep"]["outputs"]["install-check-steps"] == "${{ steps.v.outputs.install_check_steps }}"
+    assert workflow["jobs"]["e2e"]["env"]["E2E_INSTALL_CHECK_STEPS"] == "${{ needs.prep.outputs.install-check-steps }}"
 
 def test_guided_published_plan_waits_for_arc_and_keeps_private_data_local():
     workflow = _workflow()
@@ -2979,10 +2928,6 @@ def test_guided_answers_use_a_private_file_with_no_implicit_site(tmp_path, enabl
         assert (tmp_path / "published-answers.json").stat().st_mode & 0o777 == 0o600
 
 
-def _outputs(result):
-    return dict(line.split("=", 1) for line in result.stdout.splitlines())
-
-
 @pytest.mark.parametrize("scenario", ["release-acceptance", "aio"])
 def test_candidate_request_selects_three_parallel_guided_cases(scenario):
     result = _parse_inputs(INPUT_SCENARIO=scenario, INPUT_CANDIDATE_SET="true")
@@ -3111,6 +3056,7 @@ def test_candidate_guided_preparation_uses_fresh_policy_and_refuses_unready_secr
         "E2E_CLUSTER_NAME": "arc-private-marker", "E2E_AIO_RELEASE": "2608",
         "E2E_ENABLE_SECRET_SYNC": "false", "E2E_SECRET_SYNC_MODE": mode,
         "E2E_SECRET_SYNC_STEPS": json.dumps(["resolve-aio", "secretsync"]),
+        "E2E_INSTALL_CHECK_STEPS": json.dumps([]),
     })
     assert result.returncode == 0, result.stdout + result.stderr
     recorded = calls(tmp_path)
@@ -3236,7 +3182,7 @@ def test_candidate_deployment_receipt_names_prepublication_transport(tmp_path):
 
 def _select_site_groups(site="", fleet="", *, pool="", candidate="true", development="",
                         versions='["2609"]', modes='["disabled", "enabled", "existing"]', opcua='["Stable"]',
-                        max_parallel="3"):
+                        max_parallel="3", run_number="1"):
     workflow = cached_safe_load(_workflow())
     job = workflow["jobs"]["site-groups"]
     with tempfile.TemporaryDirectory() as directory:
@@ -3246,7 +3192,7 @@ def _select_site_groups(site="", fleet="", *, pool="", candidate="true", develop
             [sys.executable, "-c", job["steps"][0]["run"]],
             env={**os.environ, "SITE_GROUP": site, "FLEET_GROUPS": fleet, "POOL_GROUPS": pool,
                  "CANDIDATE_MODE": candidate, "VERSIONS": versions, "SECRET_SYNC_MODES": modes,
-                 "OPCUA_MODES": opcua, "MAX_PARALLEL": max_parallel, "RUN_ID": "42",
+                 "OPCUA_MODES": opcua, "MAX_PARALLEL": max_parallel, "RUN_ID": "42", "RUN_NUMBER": run_number,
                  "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_PATH": str(event)},
             capture_output=True, text=True, check=False,
         )
@@ -3335,12 +3281,14 @@ def _cell_contexts(groups: dict, *, release="2609", mode="enabled", opcua="Stabl
     }
 
 
+@pytest.mark.parametrize("run_number", [1, 2, 166])
 @pytest.mark.parametrize("candidate", ["true", "false"])
-def test_pool_assigns_each_cell_one_member_and_moves_a_retry_to_the_next(candidate):
+def test_pool_assigns_each_cell_one_member_and_moves_a_retry_to_the_next(candidate, run_number):
     modes = '["disabled", "enabled", "existing"]' if candidate == "true" else '["enabled", "disabled"]'
     result, values = _select_site_groups(
         "rg-single-site" if candidate == "true" else "", "rg-fleet-one,rg-fleet-two", pool=POOL,
         candidate=candidate, modes=modes, max_parallel="3" if candidate == "true" else "20",
+        run_number=str(run_number),
     )
     assert result.returncode == 0, result.stderr
     assert "pool-" not in (result.stdout + result.stderr).casefold() and "rg-single-site" not in json.dumps(values)
@@ -3349,8 +3297,22 @@ def test_pool_assigns_each_cell_one_member_and_moves_a_retry_to_the_next(candida
     assert values == {"groups": "persistent", "pool": "true", "max_parallel": "3"}
     for index, mode in enumerate(json.loads(modes)):
         attempts = assignments[f"2609|{mode}|Stable"]
-        assert attempts == {str(n): _member(members[(index + n - 1) % 3]) for n in range(1, 11)}
+        assert attempts == {str(n): _member(members[(run_number + index + n - 1) % 3]) for n in range(1, 11)}
     assert len({cell["1"] for cell in assignments.values()}) == len(assignments)
+
+
+def test_consecutive_runs_start_on_successive_pool_members():
+    starts = []
+    for run_number in range(165, 169):
+        result, values = _select_site_groups(pool=POOL, candidate="false", modes='["enabled"]',
+                                             max_parallel="20", run_number=str(run_number))
+        assert result.returncode == 0, result.stderr
+        starts.append(json.loads(values["members"])["2609|enabled|Stable"]["1"])
+    # Three consecutive one cell runs start on three different members, and the fourth wraps around.
+    assert set(starts[:3]) == {_member(name) for name in POOL.split(",")} and starts[3] == starts[0]
+    # A rerun keeps its run number, so every attempt of a run reads the same assignments.
+    step = cached_safe_load(_workflow())["jobs"]["site-groups"]["steps"][0]
+    assert step["env"]["RUN_NUMBER"] == "${{ github.run_number }}"
 
 
 def test_the_guide_states_the_attempt_limit_that_the_pool_assigns():
@@ -3423,7 +3385,7 @@ def test_pool_cells_lock_their_assigned_member_and_run_as_persistent_runs():
     _, values = _select_site_groups(pool=POOL, candidate="false", modes='["enabled"]', max_parallel="20")
     outputs = {"pool": values["pool"], "members": values["members"], "groups": values["groups"],
                "max-parallel": values["max_parallel"], "rg-key": ""}
-    for attempt, member in (("1", "rg-pool-alpha"), ("2", "RG-Pool-Beta"), ("4", "rg-pool-alpha")):
+    for attempt, member in (("1", "RG-Pool-Beta"), ("2", "rg-pool-gamma"), ("4", "RG-Pool-Beta")):
         contexts = _cell_contexts(outputs, attempt=attempt)
         # A pool member shares the lock that a persistent run on the same group takes.
         assert _template(job["concurrency"]["group"], contexts) == f"e2e-persistent-{_member(member)}-persistent"

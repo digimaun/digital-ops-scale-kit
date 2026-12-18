@@ -224,8 +224,9 @@ fi
 @pytest.mark.parametrize(
     ("mode", "expected_exit", "expected_message"),
     [
-        ("connected", 0, "Arc cluster is Connected"),
-        ("pending", 1, "Arc cluster did not reach Connected"),
+        ("connected", 0, "Arc cluster is Connected and Succeeded"),
+        ("updating", 1, "Arc cluster did not reach Connected and Succeeded"),
+        ("pending", 1, "Arc cluster did not reach Connected and Succeeded"),
         ("failed", 1, "Arc connectivity could not be queried"),
     ],
 )
@@ -244,7 +245,13 @@ az() {
   printf 'query\\n' >> "$FAKE_AZ_LOG"
   case "$FAKE_AZ_MODE" in
     connected)
-      printf 'Connected\\n'
+      [ "$8" = "join(' ', [connectivityStatus || '', provisioningState || ''])" ] || return 64
+      printf 'Connected Succeeded\\n'
+      return 0
+      ;;
+    updating)
+      printf 'Connected Updating\\n'
+      printf '%s\\n' "$PRIVATE_SENTINEL" >&2
       return 0
       ;;
     pending)

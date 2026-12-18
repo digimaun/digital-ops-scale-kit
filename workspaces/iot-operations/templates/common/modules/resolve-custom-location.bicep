@@ -6,18 +6,28 @@
 // parses the name, declares the custom location as an existing resource, and
 // outputs its key properties.
 //
+// The lookup is by name in the Site's subscription and resource group. The
+// module fails before it reads anything when the ID is not a custom location
+// ID, or names one in another subscription or resource group, so it never
+// reads a custom location with the same name in the Site's resource group.
+//
 // The module boundary converts the runtime resource ID into a compile-time
 // parameter, allowing the existing resource lookup that Bicep otherwise
 // prohibits on runtime values.
 // -------------------------------------------------------------------------------------
 
-@description('Full ARM resource ID of the custom location.')
+import { siteResourceProblem, supportedInstanceLayout } from '../site-scope.bicep'
+
+@description('Full ARM resource ID of the custom location, in the Site\'s subscription and resource group.')
 param customLocationResourceId string
 
-var customLocationName = last(split(customLocationResourceId, '/'))
+@description('What owns the ID, as a refusal names it, such as "instance\'s custom location".')
+param subject string = 'custom location'
+
+var siteProblem = siteResourceProblem(subject, customLocationResourceId, 'Microsoft.ExtendedLocation/customLocations', supportedInstanceLayout())
 
 resource customLocation 'Microsoft.ExtendedLocation/customLocations@2021-08-31-preview' existing = {
-  name: customLocationName
+  name: empty(siteProblem) ? last(split(customLocationResourceId, '/')) : fail(siteProblem)
 }
 
 @description('Custom location name (parsed from resource ID).')

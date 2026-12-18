@@ -60,12 +60,12 @@ location, then checks the path before any read that the target release
 selects. It stops before any change
 when the target's list does not include it, when the target is older, or
 when the version change switches between preview and GA. It also stops
-when the custom location, host cluster or AIO extension that it read is not
+when the custom location, Arc cluster or AIO extension that it read is not
 the instance's own in the Site's subscription and resource group. The message names the AIO release to upgrade to first when a release
 in this workspace offers a path, for example:
 
 ```text
-Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include AIO 1.1.69. Upgrade to AIO release 2606 first.
+Microsoft's supported upgrade list for AIO release 2610 (1.5.45) does not include AIO 1.2.189. Upgrade to AIO release 2609 first.
 ```
 
 Upgrade to the AIO release that the message names, then to your target.
@@ -83,6 +83,62 @@ that starts `update-extensions would apply AIO`. Set the AIO target on the
 Site, or on the `check-upgrade-path` step in custom content. To target an extension version or release train other than the
 AIO release's, see
 [Pin an extension version or train](../../../../docs/aio-releases.md#pin-an-extension-version-or-train).
+
+`aio-upgrade` upgrades instances on AIO 1.2 and later. An instance on AIO
+1.1 needs one time migrations that the AIO CLI runs, so the check stops for
+it whatever the target, even a rerun at its installed version:
+
+```text
+The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrade it to AIO release 2606 (1.3.137) with AIO CLI v2.7.0, which runs the migrations AIO 1.1 needs, then run aio-upgrade.
+```
+
+When AIO release 2606 lists the instance's exact version, upgrade it to
+2606 with AIO CLI v2.7.0, as Microsoft's
+[IoT Operations versions](https://aka.ms/aio-versions) page lists:
+
+```bash
+az extension add --upgrade --name azure-iot-ops --version 2.7.0
+az iot ops upgrade --resource-group <resource-group> --name <instance>
+```
+
+Then run `aio-upgrade` to your target. For a version that 2606 does not
+list, the message names no release, so choose a path on that page instead.
+
+The check also stops before any change when the Arc cluster does not report
+connectivity status `Connected` and provisioning state `Succeeded`, with the
+state and what to do. Run `aio-upgrade` again when the cluster shows both.
+An `Expired` cluster must connect to Azure Arc again, which deletes the
+cluster's Arc extensions, AIO included. The instance then needs a new
+installation with [`aio-install`](../aio-install/README.md), not an upgrade,
+so plan it with the cluster's owner.
+
+The check also stops before any change while the AIO extension reports a
+change in progress, such as `Creating`, `Updating` or `Deleting`, or no
+provisioning state:
+
+```text
+The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updating, so aio-upgrade stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.
+```
+
+Wait for the change to finish, then run `aio-upgrade` again. This shows the
+state of the extension that the message names:
+
+```bash
+az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> --resource-group <resource-group> --name <extension> --query provisioningState
+```
+
+A `Failed` or `Canceled` change is settled, so the check decides on it, and
+running `aio-upgrade` again with the Site's AIO release repairs it. The
+extension update applies the same rule to the same extension before it
+writes.
+
+The check stops for a change that is in progress when it reads the
+extension, not for one that starts later, so until `aio-upgrade` finishes,
+make no other change to the cluster's extensions, such as with
+`az iot ops upgrade` or the Azure portal.
+
+The extension updates use the Arc cluster that the check verified, and the
+release resources use its custom location.
 
 The check compares full resource IDs as ARM does, so IDs that differ only in
 letter case name the same resource. A resource URL, or an ID with a query

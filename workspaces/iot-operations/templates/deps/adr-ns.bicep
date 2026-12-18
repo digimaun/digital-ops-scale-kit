@@ -41,7 +41,7 @@ param adrApiVersion string
 // explicit positive equality check.
 
 module ns_2025 './modules/adr-ns-2025-10-01.bicep' = if (adrApiVersion == '2025-10-01') {
-  name: 'adr-ns-2025-10-01'
+  name: 'adr-ns-2025-10-01-${uniqueString(resourceGroup().id, adrNamespaceName)}'
   params: {
     adrNamespaceName: adrNamespaceName
     location: location
@@ -50,7 +50,7 @@ module ns_2025 './modules/adr-ns-2025-10-01.bicep' = if (adrApiVersion == '2025-
 }
 
 module ns_2026 './modules/adr-ns-2026-04-01.bicep' = if (adrApiVersion == '2026-04-01') {
-  name: 'adr-ns-2026-04-01'
+  name: 'adr-ns-2026-04-01-${uniqueString(resourceGroup().id, adrNamespaceName)}'
   params: {
     adrNamespaceName: adrNamespaceName
     location: location

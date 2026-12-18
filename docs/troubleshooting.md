@@ -34,8 +34,9 @@ Error: Manifest not found. Did you mean 'aio-install' (manifests/aio-install/man
 ```
 
 **Cause**: No manifest in the selected workspace or release has that name or
-path. When a manifest name is close, Site Ops suggests it. Redacted output
-omits the suggestion.
+path. When the name misspells one manifest's name, Site Ops suggests it. A
+name with another word, such as `aio-uninstall`, gets no suggestion.
+Redacted output omits the suggestion.
 
 **Solution**: Use the suggested name, list the manifests with
 `siteops browse`, or pass an explicit path such as
@@ -414,10 +415,16 @@ Error: Inline inputs contain an unknown input 'clster'. Did you mean 'cluster'?
 
 **Cause**: An `--input NAME=VALUE` name, or a name under `values:` in an
 `--input-file` (reported as `Input values contain ...`), is not declared by
-the manifest. Redacted output omits the name and the suggestion.
+the manifest. Site Ops suggests a declared name only when the typed name
+misspells it and keeps each of its words, and names two to four when they
+are equally close. A shortened or reworded name, such as
+`skipVaultRoleAssignments`, gets no suggestion, since the words it leaves
+out can name a broader input. Redacted output omits the name and the
+suggestion.
 
-**Solution**: Use the suggested name, or run `siteops inputs MANIFEST` to list
-the declared inputs.
+**Solution**: Use the suggested name, or run the `siteops inputs` command
+that the message names, with the options that chose the content, to list the
+declared inputs and what each one does.
 
 ### "Missing required input" or "so Site Ops can read the cluster's"
 
@@ -576,15 +583,21 @@ at that scope:
 
 - `Microsoft.Authorization/roleAssignments/write` or
   `Microsoft.Authorization/roleAssignments/delete`: the operation assigns or
-  removes roles, as `aio-install` does, and Secret Sync enablement and the
-  OPC UA solution sample do unless their skip setting is set. Delegate Role
+  removes roles, as `aio-install`, Secret Sync enablement and the OPC UA
+  solution sample do unless the Site's skip settings leave those grants to
+  you. Delegate Role
   Based Access Control Administrator with a condition that allows only the
   roles that operation writes. The condition limits this delegation to those
   roles, so a role that it omits is denied the same way. When
-  [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) lists an omitted
+  [Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists an omitted
   role for that operation, add it to the condition. Where the role table there
-  names a setting for that role, you can instead set that setting and grant
-  every role that the setting leaves to you. Role assignments are additive, so
+  names a setting for that role, you can instead set that setting and have an
+  administrator grant every role that the setting leaves to you. When the
+  identity cannot get role assignment rights at all, set
+  `skipAllRoleAssignments: true` with `aio.role-assignment-control/v1` in the
+  Site's `requiredFeatures`, as
+  [deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+  shows. Role assignments are additive, so
   Owner or User Access Administrator on the deployment identity would defeat
   the condition. Do not grant either as a workaround.
 - A resource write in a deployment at the Site's resource group: Contributor
@@ -594,6 +607,49 @@ at that scope:
 With v1.0.0b7, `aio-install` assigns Contributor to the AIO extension on the
 schema registry instead of Azure Device Registry Administrator, so the
 condition allows Contributor's ID in its place.
+
+### "RoleAssignmentExists"
+
+**Cause**: Each role assignment that the content writes has a fixed name, so
+a later deployment updates its own assignment rather than adding another.
+Azure refuses it when the principal already holds that role at that scope
+under another assignment, such as one an administrator granted, or one left
+after a Site dropped a skip.
+
+**Solution**: Keep the existing assignment, and leave that grant to it: set
+the failing step's setting on the Site, then review a new plan and deploy
+again. A skip set to `true` also needs `aio.role-assignment-control/v1` in
+the Site's `requiredFeatures`, which the typed `--input` adds. Check that the
+new plan lists the setting under the Site's
+`Settings changed from their defaults:`. A Site key that differs from it by a
+word, such as `skipSchemaRegistryRoleAssignments`, is not that setting and
+is ignored without a warning.
+
+| Failing step | Role it writes | Setting |
+|---|---|---|
+| `schema-registry` | Storage Blob Data Contributor, to the schema registry on its storage container | `skipSchemaRegistryStorageRoleAssignments: true` |
+| `schema-registry-role` | Azure Device Registry Administrator, to the AIO extension on the schema registry | `skipAioSchemaRegistryRoleAssignments: true` |
+| `secretsync` | Key Vault Secrets User and Key Vault Reader, to the Secret Sync managed identity on the Key Vault | `skipSecretSyncKeyVaultRoleAssignments: true` |
+| `opc-ua-solution` | Azure Event Hubs Data Sender, to the AIO extension on the sample's Event Hubs namespace | `createRoleAssignment: false` |
+
+`skipAllRoleAssignments: true` skips all of them, and any grant that later
+content adds. Each other setting skips only the grants in its own row, never
+another grant on the same kind of resource, as
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) states with the role
+IDs. Each `skip` setting names the identity that receives the grant and then
+the resource the grant is on, in the order the "Role it writes" column reads:
+the `schema-registry` step's grant, to the schema registry on its storage
+container, is `skipSchemaRegistryStorageRoleAssignments`, and the
+`schema-registry-role` step's grant, to the AIO extension on the schema
+registry, is `skipAioSchemaRegistryRoleAssignments`.
+
+`skipSecretSyncKeyVaultRoleAssignments` skips both Key Vault grants, and a
+refused assignment proves only that one of them exists. Before you rely on
+it, check that the Secret Sync managed identity holds both Key Vault Secrets
+User and Key Vault Reader on the vault, and have an administrator grant
+whichever is missing.
+[Deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows how to find the principal and scope and confirm the grants.
 
 ### A `kubectl` step fails with "is forbidden"
 
@@ -668,6 +724,172 @@ az deployment sub show --name <deployment> --subscription <subscription>
 
 For a kubectl or wait operation, inspect its resources or condition at the
 target. See [run-output.md](run-output.md).
+
+## Check step refusals
+
+AIO content checks the Arc cluster, the instance and the IDs it reads before
+it relies on them. A refusal names what it found, where the Site stopped and
+what to do next. Site Ops reports it in category
+[`provider.other`](diagnostics.md#providerother) or
+[`provider.template-invalid`](diagnostics.md#providertemplate-invalid). The
+category records how Azure reported the error. The operation's status
+records whether the deployment failed or its result is unknown, so confirm
+an `unknown` operation in Azure, as
+[an operation reports "unknown"](#an-operation-reports-unknown) shows,
+before another deployment.
+
+Local plain output prints the refusal. Redacted output, as in pipelines,
+and both JSON projections withhold it, so read it in Azure: in the failed
+deployment's error. The `local-private` JSON projection names each
+operation's deployment in `deploymentName`, so show that deployment's error
+directly. Redacted output and the `publishable` projection omit the
+deployment name, so list the newest failed deployments in the Site's
+resource group first, then show the error of the one for the step that
+failed:
+
+```bash
+az deployment group list --resource-group <resource-group> --subscription <subscription> --query "reverse(sort_by([?properties.provisioningState=='Failed'], &properties.timestamp))[:5].{name: name, time: properties.timestamp}" --output table
+az deployment group show --name <deployment> --resource-group <resource-group> --subscription <subscription> --query properties.error --output json
+```
+
+The list shows the five newest failed deployments. To see more, raise the
+5 in `[:5]`. A deployment name is `<manifest>-<Site>-<step>` followed by the
+run's UTC start time and the first eight characters of its run ID, such as
+`aio-install-munich-aio-instance-20261204120000-0a1b2c3d`. A prefix longer
+than 40 characters is cut to 29 characters and followed by a 10 character
+SHA-256 suffix, so the name may not show the whole step name. If Azure
+rejected the deployment as it validated it, read the error in the Azure
+activity log instead. A local run with `SITEOPS_REDACT_OUTPUT=0` also
+prints the refusal, but it repeats the steps before the check, so run it
+only where repeating those writes is safe.
+
+### "Arc cluster '...' reports"
+
+**Cause**: The Arc cluster does not report connectivity status `Connected`
+and provisioning state `Succeeded`. The installation stopped before any AIO
+write, and `aio-upgrade` before any change.
+
+**Solution**: Check both states with
+`az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv`,
+then deploy again once the cluster shows both. Connecting an `Expired`
+cluster to Azure Arc again deletes its Arc extensions, AIO included, so
+after an `aio-upgrade` refusal the instance needs a new installation. See
+[Arc cluster readiness](migrating.md#arc-cluster-readiness).
+
+### "The AIO extension '...' reports"
+
+**Cause**: `aio-upgrade` found the AIO extension in the middle of a change,
+such as `Updating`, or with no provisioning state, and stopped before any
+change.
+
+**Solution**: Wait for the change to finish, then run `aio-upgrade` again.
+With no provisioning state, the extension's state is unknown, so inspect it
+in Azure before you run `aio-upgrade` again. Until `aio-upgrade` finishes,
+make no other change to the cluster's extensions. See the
+[aio-upgrade guide](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "supports AIO 1.2 and later" or "Microsoft's supported upgrade list for AIO release"
+
+**Cause**: The installed AIO version cannot upgrade to the target: it is
+older than AIO 1.2, or the target's supported upgrade list does not include
+it. `aio-upgrade` stopped before any change.
+
+**Solution**: Follow the action that ends the message:
+
+- `Upgrade it to AIO release <release> (<version>) with AIO CLI <version>`:
+  upgrade the instance on AIO 1.1 with that AIO CLI version and
+  `az iot ops upgrade`, then run `aio-upgrade`.
+- `Upgrade to AIO release <release> first`: run `aio-upgrade` to that AIO
+  release first, then to the target that you chose.
+- `Choose a path at https://aka.ms/aio-versions`: no AIO release in this
+  content upgrades the installed version. Choose a supported path there,
+  then run `aio-upgrade` once the instance runs a version that the target
+  lists.
+
+See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "Switching between preview and GA" or "does not support a downgrade"
+
+**Cause**: The target is older than the installed AIO version, or one of
+them is a preview version and the other a GA version. Azure IoT Operations
+supports neither change as an upgrade, so `aio-upgrade` stopped before any
+change.
+
+**Solution**: Choose a target that the installed version can upgrade to. To
+move to that version anyway, uninstall Azure IoT Operations, then install
+the version with `aio-install`. A reinstall replaces the instance, so plan
+it with the instance's owner. See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "is outside the Site's subscription and resource group"
+
+**Cause**: The instance's custom location or Arc cluster is in another
+subscription or resource group than the Site. Site Ops stopped the Site
+before reading it.
+
+**Solution**: Manage that instance with the Azure CLI, such as
+`az iot ops`, or your own templates. See
+[instance resources in the Site's resource group](migrating.md#instance-resources-in-the-sites-resource-group).
+
+### "among its cluster extensions"
+
+**Cause**: The instance's custom location does not list the AIO extension
+that `aio-upgrade` read among its cluster extensions. `aio-upgrade` stopped
+before any change.
+
+**Solution**: Add the AIO extension's ID to the custom location's cluster
+extensions, or install AIO again. See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "which is not ... in the Site's subscription and resource group", "is not an extension of the cluster" or "not microsoft.iotoperations"
+
+**Cause**: `aio-upgrade` read the instance's custom location, its Arc
+cluster and the AIO extension, and one of them is not the instance's own:
+the custom location names another Arc cluster, the extension belongs to
+another cluster, or it has another type. `aio-upgrade` stopped before any
+change.
+
+**Solution**: `aio-upgrade` does not support this layout. Manage that
+instance with the Azure CLI, such as `az iot ops`, or your own templates.
+See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "does not have the form" or "is not a Key Vault resource ID"
+
+**Cause**: A custom location, Arc cluster, Key Vault or Secret Provider
+Class ID is not the full resource ID of its type. Site Ops stopped before it
+read or wrote through it.
+
+**Solution**: Set `existingKeyVaultResourceId` or `keyVaultResourceId` to the
+Key Vault's full resource ID, in the form that the message gives, and
+`keyVaultName` to the same vault. For a Secret Provider Class ID, follow the
+message. The instance names its custom location, and the custom location
+names its Arc cluster, so inspect the instance in Azure for a malformed
+custom location ID, and its custom location for a malformed Arc cluster ID.
+See
+[bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault).
+
+### "names the Key Vault ... and keyVaultName is"
+
+**Cause**: The `keyVaultResourceId` and `keyVaultName` of `sync-secrets`
+name different Key Vaults. Site Ops stopped before it wrote any secret to a
+Key Vault.
+
+**Solution**: Set both to the same Key Vault, normally the
+`keyVaultResourceId` and `keyVaultName` outputs of Secret Sync enablement,
+as the Secret Sync sample chains them. See
+[syncing secrets to the cluster](secret-sync.md#syncing-secrets-to-the-cluster).
+
+### "Secret Sync needs"
+
+**Cause**: The Arc cluster lacks a Secret Sync prerequisite: the OIDC
+issuer, workload identity, or an HTTPS issuer URL. Site Ops stopped before
+any Secret Sync write.
+
+**Solution**: Prepare the cluster as the message says, then run Secret Sync
+again. See
+[Secret Sync needs the OIDC issuer or workload identity](secret-sync.md#secret-sync-needs-the-oidc-issuer-or-workload-identity).
 
 ## Azure Pipelines templates
 

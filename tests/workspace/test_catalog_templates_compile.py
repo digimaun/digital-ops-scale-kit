@@ -185,6 +185,80 @@ def test_no_deployed_template_exceeds_the_arm_function_limit(workspace):
     assert not over, "\n".join(over)
 
 
+def _nested_deployments(template: dict, label: str):
+    """Each nested deployment of a compiled template and of its nested templates: where it is, its
+    name expression, and whether it sets its own resource group or subscription."""
+    resources = template.get("resources", [])
+    for key, resource in resources.items() if isinstance(resources, dict) else enumerate(resources):
+        if str(resource.get("type")).casefold() != "microsoft.resources/deployments":
+            continue
+        where = f"{label} > {key}"
+        yield where, str(resource.get("name", "")), "resourceGroup" in resource or "subscriptionId" in resource
+        properties = resource.get("properties")
+        inner = properties.get("template") if isinstance(properties, dict) else None
+        if isinstance(inner, dict):
+            yield from _nested_deployments(inner, where)
+
+
+def _shared_deployment_names(template: dict, label: str) -> list[str]:
+    """Nested deployment names that two Sites deploying at once could both use.
+
+    ARM keeps one deployment per name in a scope. While one Site's nested deployment runs, a second
+    Site's deployment with the same name fails, and once it ends, the next one replaces its record.
+    A name holds a `uniqueString` of what it deploys. A module scoped to another resource group or
+    subscription writes its deployment there, where Sites from several resource groups meet, so its
+    name also holds the caller's `resourceGroup().id`."""
+    shared = []
+    for where, name, elsewhere in _nested_deployments(template, label):
+        if "uniqueString(" not in name:
+            shared.append(f"{where}: {name} is the same for every Site")
+        elif elsewhere and "resourceGroup().id" not in name:
+            shared.append(f"{where}: {name} deploys to another scope without the caller's resourceGroup().id")
+    return shared
+
+
+def test_every_nested_deployment_name_is_unique_to_its_site(workspace):
+    templates = _step_templates(workspace)
+    with ThreadPoolExecutor(max_workers=min(8, len(templates))) as pool:
+        compiled = dict(zip(templates, pool.map(_compiled, templates)))
+    nested = [
+        where for template, document in compiled.items()
+        for where, _, _ in _nested_deployments(document, template.relative_to(workspace).as_posix())
+    ]
+    # Two levels deep: instance.bicep's per-API module composes the connector template, and
+    # enable-secretsync.bicep's instance update composes its per-API module.
+    assert any(where.count(" > ") >= 2 for where in nested), nested
+    shared = [
+        problem for template, document in compiled.items()
+        for problem in _shared_deployment_names(document, template.relative_to(workspace).as_posix())
+    ]
+    assert not shared, "\n".join(shared)
+
+
+def test_a_shared_nested_deployment_name_is_found_at_any_depth():
+    def deployment(name: str, template: dict | None = None, **scope) -> dict:
+        return {"type": "Microsoft.Resources/deployments", "apiVersion": "2022-09-01", "name": name, **scope,
+                "properties": {"mode": "Incremental", "template": template or {"resources": []}}}
+
+    inner = {"resources": {
+        "static": deployment("connector"),
+        "elsewhere": deployment("[format('roles-{0}', uniqueString(parameters('vault')))]", resourceGroup="rg-vault"),
+        "elsewhereSite": deployment(
+            "[format('roles-{0}', uniqueString(resourceGroup().id, parameters('vault')))]", subscriptionId="sub",
+        ),
+    }}
+    document = {"resources": [
+        deployment("[format('instance-{0}', uniqueString(parameters('cluster')))]", inner),
+        deployment("[format('update-{0}', uniqueString(parameters('instance')))]"),
+    ]}
+
+    assert _shared_deployment_names(document, "main") == [
+        "main > 0 > static: connector is the same for every Site",
+        "main > 0 > elsewhere: [format('roles-{0}', uniqueString(parameters('vault')))] deploys to another scope "
+        "without the caller's resourceGroup().id",
+    ]
+
+
 def _writes(template: dict, depth: int = 0) -> list[str]:
     """Name each resource a deployment of this compiled template would write."""
     resources = template.get("resources", [])

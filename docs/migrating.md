@@ -191,15 +191,18 @@ the same code and the third message, which names the file that sets the old
 name. With the feature, v1.0.0b7 refuses the Site, so keep the old name
 while any pipeline that reads the Site directory still uses v1.0.0b7. A
 v1.0.0b7 run that selects Sites by label with `-l` reads every Site there, including
-Sites it does not deploy. Site Ops reads `skipRoleAssignments` under the new
-name in manifest and step parameter files too, so a shared default in a
-manifest parameter file still yields to a Site's value, and a step parameter
-file still overrides the Site, whichever name each file uses. A Site file or
-parameter file that sets both names is refused with
+Sites it does not deploy. Manifest and step parameter files keep working
+under either name, including a name they compute from the Site, so a shared
+default in a manifest parameter file still yields to a Site's value, and a
+step parameter file still overrides the Site. The warning names only Site
+files. Rename `skipRoleAssignments` in a parameter file once every pipeline
+that reads the file uses content with the new name, since older content
+reads only the old name. A Site file or parameter file that sets both names,
+as written or once its templates resolve for a Site, is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict). If
 both names reach the template with different values, as in a deployment that
-does not use Site Ops, the deployment fails with the last message. Keep one
-name.
+does not use Site Ops or one where a prior step's output supplies a parameter
+name, the deployment fails with the last message. Keep one name.
 
 ### Templated parameter names
 
@@ -432,6 +435,12 @@ These need action only in uncommon cases.
 - `Parameter file '<path>' cannot be read:`: Site Ops now bounds the work
   that one parameter file can cause, so it refuses a file that refers to
   itself, nests deeper than 100 levels or holds more than 1,000,000 values.
+- `resolve to the same name`: a step parameter file now resolves the
+  parameter names it computes from the Site before the tiers merge, as a
+  manifest parameter file does, so such a name overrides the same name from
+  a lower tier rather than stopping with this error. Two names in one file
+  that resolve to the same string still stop, and so does a name that a Site
+  computes and another source also sets. Rename one.
 - `holds more than 100,000 values` or `contains itself`: Site Ops now reads
   each Site file in bounded memory and time as it loads, and the Site that
   its files merge into, so a Site file that holds more than 100,000 values,
@@ -439,7 +448,9 @@ These need action only in uncommon cases.
   to load with
   [`content.site-too-large`](diagnostics.md#contentsite-too-large), as does
   every Site that inherits it and a Site whose parents and overlays merge
-  past that many values. Like any Site file that fails to load, it
+  past that many values. A chain of parent templates that merges past that
+  many values fails too, even when the Site that inherits it clears some of
+  them. Like any Site file that fails to load, it
   stops a command that selects Sites by label with `-l`, even when the Site is not
   selected. Write repeated values with fewer YAML aliases, and remove any
   alias that refers back to the value that holds it.

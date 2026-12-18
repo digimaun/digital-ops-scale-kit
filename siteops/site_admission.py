@@ -6,8 +6,9 @@
 Admission checks the settings that the content lists or renamed, in each file
 of the Site, carries a renamed setting under its new name only, and requires
 the Site to list the feature of every listed setting that content without the
-feature would treat differently. Manifest and step parameter files carry a
-renamed parameter under its new name the same way. Once templates compile, a
+feature would treat differently. The parameter tiers merge with both names
+as their files wrote them, and the merged parameters settle each renamed
+parameter under its new name the same way. Once templates compile, a
 Site key close to a declared setting warns as a likely misspelling. The rules
 name no content. Their examples come from the interface document.
 """
@@ -703,7 +704,7 @@ def renamed_parameters(interface: ContentInterface) -> list[tuple[tuple[str, ...
 
 
 def renamed_parameter_conflicts(
-    data: Any, interface: ContentInterface, reference: str, source: Path | None = None,
+    data: Any, interface: ContentInterface, reference: str, source: Path | None = None, site: str | None = None,
 ) -> tuple[ContentDiagnostic, ...]:
     """Refuse a parameter file that sets a renamed parameter under both names, as admission refuses a Site file.
 
@@ -711,11 +712,13 @@ def renamed_parameter_conflicts(
     A file that sets the old name and, above the new name, a value other
     than a mapping is refused with `content.invalid-type`, since carrying the
     old name would replace that value. `reference` names the file as the
-    Manifest attaches it.
+    Manifest attaches it. `site` names the Site whose values resolved the
+    file's templates, when `data` is the file as they resolve.
     """
     if not isinstance(data, dict):
         return ()
     containers = {"parameters": data}
+    resolved = "" if site is None else f" once its templates resolve for Site '{site}'"
     diagnostics = []
     for old, new in renamed_parameters(interface):
         if read_site_value(containers, old) is SITE_VALUE_ABSENT:
@@ -724,8 +727,8 @@ def renamed_parameter_conflicts(
         if read_site_value(containers, new) is not SITE_VALUE_ABSENT:
             diagnostics.append(ContentDiagnostic(
                 "content.site-path-conflict",
-                f"Parameter file {reference} sets {old_name} and its new name {new_name}. Keep {new_name} and "
-                f"remove {old_name} in that file.",
+                f"Parameter file {reference} sets {old_name} and its new name {new_name}{resolved}. Keep "
+                f"{new_name} and remove {old_name} in that file.",
                 "parameters", source_path=source,
             ))
             continue
@@ -736,43 +739,107 @@ def renamed_parameter_conflicts(
             above = ".".join(new[1:depth])
             diagnostics.append(ContentDiagnostic(
                 "content.invalid-type",
-                f"Parameter file {reference} sets {above} to {'null' if value is None else _kind(value)}. It "
-                f"contains {new_name}, the new name of {old_name}, which the file also sets, so it takes a mapping.",
+                f"Parameter file {reference} sets {above} to {'null' if value is None else _kind(value)}"
+                f"{resolved}. It contains {new_name}, the new name of {old_name}, which the file also sets, so it "
+                "takes a mapping.",
                 "parameters", source_path=source,
             ))
             break
     return tuple(diagnostics)
 
 
-def carry_renamed_parameters(
-    data: dict[str, Any], interface: ContentInterface, reference: str, source: Path | None = None,
-) -> dict[str, Any]:
-    """Return a manifest or step parameter file's values with each renamed parameter under its new name only.
+def renamed_parameter_writes(data: Any, interface: ContentInterface) -> dict[tuple[str, ...], str]:
+    """Return the name, `old` or `new`, under which one parameter source sets each renamed parameter it sets.
 
-    Site Ops reads every parameter file this way before the tiers merge, as
-    admission reads a Site, so the merge order decides between the names
-    whichever name each file uses. A name written with a template is read as
-    written. The input is left unchanged.
+    The result is keyed by the segments of each new name. A source that
+    sets both names is refused first, by `renamed_parameter_conflicts`.
+    """
+    containers = {"parameters": data if isinstance(data, dict) else {}}
+    writes = {}
+    for old, new in renamed_parameters(interface):
+        if read_site_value(containers, old) is not SITE_VALUE_ABSENT:
+            writes[new] = "old"
+        elif read_site_value(containers, new) is not SITE_VALUE_ABSENT:
+            writes[new] = "new"
+    return writes
+
+
+def site_parameter_source(site: Site, interface: ContentInterface) -> tuple[dict[str, Any], dict[tuple[str, ...], str]]:
+    """Return an admitted Site's parameters as its files wrote them, and the name each renamed parameter took.
+
+    The parameter tiers merge the Site as its files wrote it, so a step file
+    that clears the mapping above an old name clears what the Site set under
+    it, as a later Site file would. Where the Site set a renamed parameter
+    under both names, its record says which name admission kept.
 
     Raises:
-        ContentError: The file sets a renamed parameter under both names, or
-            a value other than a mapping above the new name of one it sets,
-            as `renamed_parameter_conflicts` describes.
+        ContentError: `content.site-too-large`, as `written_site` describes.
     """
-    renamed = [
-        (old, new) for old, new in renamed_parameters(interface)
-        if read_site_value({"parameters": data}, old) is not SITE_VALUE_ABSENT
-    ]
-    if not renamed:
-        return data
-    conflicts = renamed_parameter_conflicts(data, interface, reference, source)
-    if conflicts:
-        raise ContentError(conflicts[0].private_detail, diagnostic=conflicts[0])
-    containers = {"parameters": copy.deepcopy(data)}
-    for old, new in renamed:
-        write_site_value(containers, new, read_site_value(containers, old))
+    parameters = written_site(site, interface).parameters if site._renamed else dict(site.parameters)
+    kept_new = {
+        (entry[0], entry[1]) for entry in site._renamed
+        if isinstance(entry, tuple) and len(entry) == 5 and entry[2] == 0
+    }
+    writes = renamed_parameter_writes(parameters, interface)
+    for old, new in renamed_parameters(interface):
+        if writes.get(new) == "old" and (old, new) in kept_new:
+            writes[new] = "new"
+    return parameters, writes
+
+
+def settle_renamed_parameters(
+    parameters: dict[str, Any], interface: ContentInterface, writes: dict[tuple[str, ...], str], owner: str,
+) -> dict[str, Any]:
+    """Return merged parameters with each renamed parameter under its new name only, as admission settles a Site.
+
+    The tiers merge with both names as their sources wrote them, so a
+    mapping or null above one name clears only what lower tiers set under
+    that name. Where both names keep a value, the name of the last source
+    that set either, from `writes`, decides, and otherwise the name that
+    keeps a value gives it. A `null` above the new name cleared only what
+    lower tiers set under it, so the old name's value replaces it. Only the
+    mappings along the two names are copied, so YAML aliases elsewhere keep
+    their values. `owner` names the Site in a refusal.
+
+    Raises:
+        ContentError: `content.invalid-type`, when a tier sets a value other
+            than a mapping or null above the new name of a parameter whose
+            old name keeps a value.
+    """
+    containers = {"parameters": dict(parameters)}
+    for old, new in renamed_parameters(interface):
+        value = read_site_value(containers, old)
+        if value is SITE_VALUE_ABSENT:
+            continue
+        if read_site_value(containers, new) is SITE_VALUE_ABSENT or writes.get(new) == "old":
+            for depth in range(2, len(new)):
+                above = read_site_value(containers, new[:depth])
+                if above is SITE_VALUE_ABSENT or above is None:
+                    break
+                if not isinstance(above, dict):
+                    raise ContentError(
+                        f"The parameters for {owner} set {'.'.join(new[1:depth])} to {_kind(above)}. It contains "
+                        f"{'.'.join(new[1:])}, the new name of {'.'.join(old[1:])}, which another parameter source "
+                        "sets, so it takes a mapping.",
+                        code="content.invalid-type", subject="parameters",
+                    )
+            _detach(containers, new)
+            _put(containers, new, value)
+        _detach(containers, old)
         remove_site_value(containers, old)
     return containers["parameters"]
+
+
+def _detach(containers: dict[str, Any], segments: tuple[str, ...]) -> None:
+    """Copy each mapping above a path, so a change at the path reaches no other path that shares one."""
+    node = containers
+    for part in segments[:-1]:
+        child = node.get(part)
+        if not isinstance(child, dict):
+            return
+        copied = dict(child)
+        node[part] = copied
+        node = copied
 
 
 def _kind(value: Any) -> str:

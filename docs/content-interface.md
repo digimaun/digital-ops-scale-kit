@@ -72,14 +72,23 @@ label the same way: the new name matches whichever name a Site sets, and the
 old name matches only Sites that still set it. The warning for a renamed label
 says to rename it in selectors first. See
 [renamed labels](targeting.md#renamed-labels).
-Site Ops also reads a renamed parameter under its new name in each manifest
-and step parameter file before the tiers merge, so the
-[merge order](parameter-resolution.md#merge-order) decides between a shared
-default and an override whichever name each file uses, and templates receive
-only the new name. A parameter name written with a template is read as
-written.
-One Site file or parameter file that sets both names is refused with
+The parameter tiers merge the same way. Each manifest and step parameter
+file keeps the names it writes, including a name it computes from the Site,
+and the Site keeps the names its files wrote, so a `null` above one name
+clears only what lower tiers set under that name. Where both names keep a
+value, the last file in the
+[merge order](parameter-resolution.md#merge-order) that set either gives
+it, and templates receive only the new name. A value other than a mapping
+or `null` above the new name, where the old name keeps a value, is refused
+with [`content.invalid-type`](diagnostics.md#contentinvalid-type). A
+parameter name that a prior step's output supplies resolves only at
+deployment, so Site Ops reads it as written.
+One Site file or parameter file that sets both names, as written or once
+its templates resolve for a Site, is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
+The rename warning names only Site files. Rename a parameter file once every
+pipeline that reads it uses content with the new name, since older content
+reads only the old name.
 A Site whose new name overrides a different value under the old name needs the
 feature, as when a child sets `skipVaultWidgetGrant: false` over a parent's
 `skipWidgetGrant: true`, since older content reads only the old name.

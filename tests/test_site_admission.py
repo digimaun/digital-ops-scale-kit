@@ -2006,17 +2006,21 @@ def test_setup_logging_filters_its_stderr_handler(monkeypatch):
 # The sources that supply a parameter, in merge order, so each overrides every one before it: two manifest
 # parameter files, a Site's parent template and its own file, and two step parameter files, the last in JSON.
 _TIERS = ("M1", "M2", "P", "S", "T1", "T2")
+# A parameter file can also compute a name from the Site, as `{{ site.labels.oldLeaf }}` does. A Site file cannot,
+# where the content declares parameter settings.
+_NAMINGS = {tier: ("old", "new", "old*", "new*") if tier[0] in "MT" else ("old", "new") for tier in _TIERS}
 
 
 def _tier_cases():
-    """Each source alone and each pair of sources under either name, and one source of each level under every
-    combination of names."""
+    """Each source alone and each pair of sources under every naming, and one source of each level under every
+    combination of namings."""
     cases = [
         tuple(zip(tiers, names))
         for size in (1, 2) for tiers in itertools.combinations(_TIERS, size)
-        for names in itertools.product(("old", "new"), repeat=size)
+        for names in itertools.product(*(_NAMINGS[tier] for tier in tiers))
     ]
-    return cases + [tuple(zip(("M1", "S", "T1"), names)) for names in itertools.product(("old", "new"), repeat=3)]
+    levels = ("M1", "S", "T1")
+    return cases + [tuple(zip(levels, names)) for names in itertools.product(*(_NAMINGS[tier] for tier in levels))]
 
 
 def _example_content():
@@ -2033,10 +2037,19 @@ _CONTENT = {
         (ROOT / "workspaces" / "iot-operations" / "contracts" / "content-interface.yaml").read_text(encoding="utf-8"),
     ),
 }
+# Each parameter that each content renamed, so each runs as its own case.
+_RENAMED = [
+    pytest.param(content, item.path, id=f"{content}, {item.path}")
+    for content, build in _CONTENT.items()
+    for item in parse_content_interface(build()).renamed if item.path.startswith("parameters.")
+]
 
 
-def _nested(segments, value):
-    for part in reversed(segments):
+def _nested(segments, value, leaf=None):
+    """A mapping that sets `segments` to `value`, with `leaf` written in place of the last name when given."""
+    *above, last = segments
+    value = {leaf or last: value}
+    for part in reversed(above):
         value = {part: value}
     return value
 
@@ -2061,8 +2074,13 @@ def _tier_workspace(root, document, interface):
 
 
 def _write_tier_case(root, name, case, old, new, values, features):
-    """Write a manifest and a Site where each source in `case` sets the parameter under its name and value."""
-    data = {tier: _nested(old if naming == "old" else new, values[tier]) for tier, naming in case}
+    """Write a manifest and a Site where each source in `case` sets the parameter under its name and value. A
+    computed name reads the last segment from a Site label."""
+    data = {
+        tier: _nested(old if naming.startswith("old") else new, values[tier],
+                      f"{{{{ site.labels.{naming[:3]}Leaf }}}}" if naming.endswith("*") else None)
+        for tier, naming in case
+    }
     files = {"M1": "m1.yaml", "M2": "m2.yaml", "T1": "t1.yaml", "T2": "t2.json"}
     for tier, file_name in files.items():
         if tier in data:
@@ -2070,7 +2088,8 @@ def _write_tier_case(root, name, case, old, new, values, features):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(data[tier]) if file_name.endswith(".json") else yaml.safe_dump(data[tier]),
                               encoding="utf-8")
-    fields = {"requiredFeatures": features, "parameters": data.get("S", {})}
+    fields = {"requiredFeatures": features, "parameters": data.get("S", {}),
+              "labels": {"environment": "dev", "oldLeaf": old[-1], "newLeaf": new[-1]}}
     if "P" in data:
         _write(root / "sites" / f"{name}-parent.yaml",
                {"apiVersion": "siteops/v1", "kind": "SiteTemplate", "parameters": data["P"]})
@@ -2093,42 +2112,42 @@ def _prepared_parameters(plan):
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
-@pytest.mark.parametrize("content", _CONTENT)
-def test_each_renamed_parameter_follows_the_tier_order_whichever_name_each_source_uses(tmp_path, content):
+@pytest.mark.parametrize("content,path", _RENAMED)
+def test_each_renamed_parameter_follows_the_tier_order_whichever_name_each_source_uses(tmp_path, content, path):
     """For every parameter the content renamed, a step file overrides the Site, the Site overrides a manifest
-    file, and a later file overrides an earlier one, whichever name each source uses. The template receives the
-    value under the new name only, as when every source uses one name."""
+    file, and a later file overrides an earlier one, whichever name each source writes or computes. The template
+    receives the value under the new name only, as when every source uses one name."""
+    assert {param.values[0] for param in _RENAMED} == set(_CONTENT), "A content renames no parameter."
     document = _CONTENT[content]()
     interface = parse_content_interface(document)
-    renamed = [item for item in interface.renamed if item.path.startswith("parameters.")]
-    assert renamed, "The content renames no parameter, so this test checks nothing."
+    item = next(item for item in interface.renamed if item.path == path)
     root = tmp_path / "workspace"
     _tier_workspace(root, document, interface)
     planned = []
-    for number, item in enumerate(renamed):
-        old, new = site_path_segments(item.path)[1:], site_path_segments(item.replacement)[1:]
-        neutral = interface.listed_paths[item.replacement][1]
-        pair = {bool: (True, False), int: (1, 2), str: ("first", "second")}[type(neutral)]
-        for index, case in enumerate(_tier_cases()):
-            # The source last in merge order wins. It holds one value and every other source the other, or with
-            # several sources, every source holds the same value.
-            last = max((tier for tier, _ in case), key=_TIERS.index)
-            polarities = [pair, pair[::-1]] + ([(pair[0], pair[0])] if len(case) > 1 else [])
-            for polarity, (winner, loser) in enumerate(polarities):
-                values = {tier: winner if tier == last else loser for tier, _ in case}
-                name = f"r{number}-c{index}-{polarity}"
-                manifest = _write_tier_case(root, name, case, old, new, values, sorted(interface.feature_names))
-                planned.append((item.path, case, manifest, ("parameters", *new), ("parameters", *old), winner))
+    old, new = site_path_segments(item.path)[1:], site_path_segments(item.replacement)[1:]
+    neutral = interface.listed_paths[item.replacement][1]
+    pair = {bool: (True, False), int: (1, 2), str: ("first", "second")}[type(neutral)]
+    for index, case in enumerate(_tier_cases()):
+        # The source last in merge order wins. It holds one value and every other source the other, or with
+        # several sources, every source holds the same value.
+        last = max((tier for tier, _ in case), key=_TIERS.index)
+        polarities = [pair, pair[::-1]] + ([(pair[0], pair[0])] if len(case) > 1 else [])
+        for polarity, (winner, loser) in enumerate(polarities):
+            values = {tier: winner if tier == last else loser for tier, _ in case}
+            name = f"c{index}-{polarity}"
+            manifest = _write_tier_case(root, name, case, old, new, values, sorted(interface.feature_names))
+            planned.append((case, manifest, winner))
     orchestrator = Orchestrator(root)
     found = []
-    for path, case, manifest, new, old, winner in planned:
+    for case, manifest, winner in planned:
         result = orchestrator.build_plan(manifest, intent=PlanIntent.EXECUTABLE)
         if result.status is not PlanStatus.PLANNED:
-            found.append((path, case, [item.code for item in result.diagnostics]))
+            found.append((case, [item.code for item in result.diagnostics]))
             continue
         parameters = {"parameters": _prepared_parameters(result.plan)}
-        found.append((path, case, read_site_value(parameters, new), read_site_value(parameters, old) is SITE_VALUE_ABSENT))
-    expected = [(path, case, winner, True) for path, case, _, _, _, winner in planned]
+        found.append((case, read_site_value(parameters, ("parameters", *new)),
+                      read_site_value(parameters, ("parameters", *old)) is SITE_VALUE_ABSENT))
+    expected = [(case, winner, True) for case, _, winner in planned]
     assert [row for row, want in zip(found, expected) if row != want] == []
 
 
@@ -2196,6 +2215,199 @@ def test_a_parameter_file_that_sets_a_value_above_a_nested_new_name_is_refused(r
         "Parameter file parameters/boxes.yaml sets newBox to null. It contains newBox.val, the new name of "
         "oldBox.val, which the file also sets, so it takes a mapping.",
     )]
+
+
+@pytest.mark.parametrize("names", [("computed", "written"), ("written", "computed"), ("computed", "computed")],
+                         ids=lambda names: f"old {names[0]}, new {names[1]}")
+@pytest.mark.parametrize("tier", ["manifest", "step", "selected step"])
+def test_a_parameter_file_whose_names_resolve_to_both_names_is_refused(root, names, tier):
+    """A name that a parameter file computes from the Site counts as the name it resolves to, so one file whose
+    names resolve to both names is refused for the Site they resolve for."""
+    old_name = "{{ site.labels.oldName }}" if names[0] == "computed" else OLD
+    new_name = "{{ site.labels.newName }}" if names[1] == "computed" else VAULT
+    reference = "parameters/dev-both.yaml" if tier == "selected step" else "parameters/both.yaml"
+    both = _write(root / reference, {old_name: True, new_name: True})
+    document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    if tier == "manifest":
+        document["parameters"] = [reference]
+    else:
+        document["steps"][0]["parameters"] = [
+            "parameters/{{ site.labels.environment }}-both.yaml" if tier == "selected step" else reference,
+        ]
+    manifest = _write(root / "manifests" / "widget.yaml", document)
+    for number in range(2):
+        _write(root / "sites" / f"plant-{number}.yaml", _site(
+            f"plant-{number}", labels={"environment": "dev", "oldName": OLD, "newName": VAULT}))
+    orchestrator = Orchestrator(root)
+    assert [(item.code, item.source_path, item.private_detail)
+            for item in orchestrator.validate(manifest).diagnostics] == [(
+        "content.site-path-conflict", both.resolve(),
+        f"Parameter file {reference} sets {OLD} and its new name {VAULT} once its templates resolve for "
+        f"Site 'plant-0'. Keep {VAULT} and remove {OLD} in that file.",
+    )]
+    assert orchestrator.build_plan(manifest).status is not PlanStatus.PLANNED
+    loaded = orchestrator.load_manifest(manifest)
+    with pytest.raises(ContentError) as raised:
+        orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-1"), loaded)
+    assert raised.value.diagnostic.code == "content.site-path-conflict"
+
+
+def _boxes(root):
+    """Content that renames oldBox.val to newBox.val, with a template that declares both boxes and another."""
+    _interface(root, {"parameters.newBox.val": "standard"}, [("parameters.oldBox.val", "parameters.newBox.val")])
+    _template_parameters(root, oldBox="object", newBox="object", unrelated="object")
+
+
+def _attach(root, manifest_level=(), step_level=(), site_parameters=None):
+    """Attach YAML texts as manifest and step parameter files, in order, and write the Site."""
+    document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    for key, texts in (("manifest", manifest_level), ("step", step_level)):
+        references = []
+        for index, text in enumerate(texts):
+            path = root / "parameters" / f"{key}-{index}.yaml"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            references.append(f"parameters/{key}-{index}.yaml")
+        if key == "manifest":
+            document["parameters"] = references
+        else:
+            document["steps"][0]["parameters"] = references
+    _write(root / "sites" / "plant-a.yaml", _site(parameters=site_parameters or {}))
+    return _write(root / "manifests" / "widget.yaml", document)
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("tier", ["manifest", "step"])
+@pytest.mark.parametrize("text,expected", [
+    pytest.param("oldBox: &box {val: custom, keep: keep}\nunrelated: *box\n",
+                 {"oldBox": {"keep": "keep"}, "newBox": {"val": "custom"},
+                  "unrelated": {"val": "custom", "keep": "keep"}}, id="old box aliased"),
+    pytest.param("oldBox: {val: custom}\nnewBox: &box {keep: keep}\nunrelated: *box\n",
+                 {"oldBox": {}, "newBox": {"keep": "keep", "val": "custom"}, "unrelated": {"keep": "keep"}},
+                 id="new box aliased"),
+])
+def test_carrying_a_nested_parameter_changes_no_other_use_of_a_yaml_alias(root, tier, text, expected):
+    """A YAML alias makes two parameters share one mapping, and carrying the renamed value changes only the old and
+    new names, as each parameter holds its own copy."""
+    _boxes(root)
+    manifest = _attach(root, **{f"{tier}_level": [text]})
+    result = Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _prepared_parameters(result.plan) == expected
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("lower,site,upper,expected", [
+    pytest.param(["oldBox: {val: one}\n"], None, ["oldBox: null\n"], {"oldBox": None}, id="manifest old, step clears"),
+    pytest.param(["oldBox: {val: one}\n"], {"oldBox": None}, [], {"oldBox": None}, id="manifest old, Site clears"),
+    pytest.param([], {"oldBox": {"val": "one"}}, ["oldBox: null\n"], {"oldBox": None}, id="Site old, step clears"),
+    pytest.param(["oldBox: {val: one}\n", "oldBox: 7\n"], None, [], {"oldBox": 7}, id="later manifest file sets a number"),
+    pytest.param(["newBox: {val: one}\n"], None, ["oldBox: null\n"], {"oldBox": None, "newBox": {"val": "one"}},
+                 id="manifest new, step clears the old box"),
+    pytest.param(["oldBox: {val: one}\n"], None, ["oldBox: {val: null}\n"], {"oldBox": {}, "newBox": {"val": None}},
+                 id="step null at the old name"),
+    pytest.param(["oldBox: {val: one}\n", "newBox: {val: two}\n"], None, ["oldBox: null\n"],
+                 {"oldBox": None, "newBox": {"val": "two"}}, id="new name written after the old survives"),
+    pytest.param(["newBox: {val: one}\n", "oldBox: {val: two}\n"], None, ["oldBox: null\n"],
+                 {"oldBox": None, "newBox": {"val": "one"}}, id="old name written after the new is cleared"),
+    pytest.param([], {"oldBox": {"val": "one"}}, ["newBox: {val: two}\n"], {"oldBox": {}, "newBox": {"val": "two"}},
+                 id="Site old, step new"),
+])
+def test_a_tier_that_clears_an_old_parent_clears_the_value_lower_tiers_set_under_it(root, lower, site, upper,
+                                                                                   expected):
+    """Across tiers, as across a Site's files, the last value under either name that the merge keeps gives the
+    value, so a tier that clears the mapping above the old name clears what lower tiers set under the old name, and
+    keeps what they set under the new name."""
+    _boxes(root)
+    manifest = _attach(root, lower, upper, site)
+    result = Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _prepared_parameters(result.plan) == expected
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("lower,upper,expected", [
+    pytest.param(["oldBox: '{{ site.properties.box }}'\n"], ["newBox: {val: step}\n"], "step",
+                 id="manifest template, step new"),
+    pytest.param(["newBox: {val: manifest}\n"], ["oldBox: '{{ site.properties.box }}'\n"], "custom",
+                 id="manifest new, step template"),
+    pytest.param(["newBox: {val: one}\n", "oldBox: '{{ site.properties.box }}'\n"], [], "custom",
+                 id="later manifest template"),
+    pytest.param(["oldBox: '{{ site.properties.box }}'\n", "newBox: {val: two}\n"], [], "two",
+                 id="earlier manifest template"),
+])
+def test_a_template_that_supplies_the_mapping_above_an_old_name_takes_its_tier_place(root, lower, upper,
+                                                                                    expected):
+    """A template that resolves to the mapping above an old name sets the old name in its own tier, so the tier
+    order decides between it and the new name."""
+    _boxes(root)
+    manifest = _attach(root, lower, upper)
+    _write(root / "sites" / "plant-a.yaml", _site(properties={"box": {"val": "custom"}}))
+    result = Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _prepared_parameters(result.plan)["newBox"] == {"val": expected}
+
+
+@pytest.mark.parametrize("value,expected", [
+    (None, {"oldBox": {}, "newBox": {"val": "one"}}),
+    ([1], "content.invalid-type"),
+], ids=["null", "list"])
+def test_a_value_above_a_new_name_from_another_tier_meets_the_old_name_as_in_a_site(root, value, expected):
+    """As across a Site's files, a null above the new name clears only what lower tiers set under it, so the old
+    name's value replaces it, and any other value there is refused, since the old name's value would replace it."""
+    _boxes(root)
+    manifest = _attach(root, ["oldBox: {val: one}\n"], [yaml.safe_dump({"newBox": value})])
+    result = Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    if isinstance(expected, dict):
+        assert result.status is PlanStatus.PLANNED, result.diagnostics
+        assert _prepared_parameters(result.plan) == expected
+        return
+    assert result.status is not PlanStatus.PLANNED
+    loaded = Orchestrator(root).load_manifest(manifest)
+    with pytest.raises(ContentError) as raised:
+        Orchestrator(root).resolve_parameters(loaded.steps[0], Orchestrator(root).load_site("plant-a"), loaded)
+    assert (raised.value.diagnostic.code, raised.value.diagnostic.private_detail) == (expected, (
+        "The parameters for Site 'plant-a' set newBox to a list. It contains newBox.val, the new name of oldBox.val, "
+        "which another parameter source sets, so it takes a mapping."))
+
+
+def test_settling_a_nested_parameter_changes_no_other_use_of_a_shared_mapping():
+    """Settling copies only the mappings along the two names, so a mapping that another parameter shares, as a YAML
+    alias makes it, keeps its value, and so does the input."""
+    interface = parse_content_interface({
+        "apiVersion": "siteops/v1", "kind": "ContentInterface",
+        "features": [{"name": FEATURE, "sitePaths": {"parameters.newBox.val": "standard"}}],
+        "deprecatedSitePaths": [{"path": "parameters.oldBox.val", "replacement": "parameters.newBox.val"}],
+    })
+    old_box, new_box = {"val": "custom", "keep": "keep"}, {"keep": "keep"}
+    parameters = {"oldBox": old_box, "newBox": new_box, "aliasOld": old_box, "aliasNew": new_box}
+    settled = site_admission.settle_renamed_parameters(parameters, interface, {}, "Site 'plant-a'")
+    assert settled == {"oldBox": {"keep": "keep"}, "newBox": {"keep": "keep", "val": "custom"},
+                       "aliasOld": {"val": "custom", "keep": "keep"}, "aliasNew": {"keep": "keep"}}
+    assert parameters == {"oldBox": {"val": "custom", "keep": "keep"}, "newBox": {"keep": "keep"},
+                          "aliasOld": {"val": "custom", "keep": "keep"}, "aliasNew": {"keep": "keep"}}
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_an_optional_label_in_a_step_file_still_resolves_after_the_tiers_merge(root):
+    """A step file resolves its names before the tiers merge, and an optional label member still resolves after
+    they merge, as before, so an absent label omits the member that lower tiers set."""
+    _template_parameters(root, tags="object")
+    manifest = _attach(root, ["tags: {environment: shared}\n"], ['tags: {environment: "{{ site.labels.missing? }}"}\n'])
+    result = Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _prepared_parameters(result.plan) == {"tags": {}}
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_name_a_step_file_computes_overrides_the_same_name_from_a_lower_tier(root):
+    """A step file resolves its parameter names before the tiers merge, as a manifest file does, so a computed name
+    takes its tier's place rather than colliding with a written one."""
+    manifest = _attach(root, ["widgetSize: 3\n"], ['"{{ site.labels.sizeName }}": 5\n'])
+    _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "sizeName": "widgetSize"}))
+    result = Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _prepared_parameters(result.plan) == {"widgetSize": 5}
 
 
 def _aliased(prefix, key):
@@ -2300,19 +2512,22 @@ def _composed_things(root, where):
         "collections": {"things": {"path": "things", "identity": {"name": "name"}}},
     })
     _write(root / "parameters" / "sets" / "one.yaml", {"things": [{"name": "one"}]})
-    _write(root / "parameters" / "flag.yaml", {"oldFlag": True})
+    _write(root / "parameters" / "flag.yaml", {"{{ site.labels.flagName }}" if "computed" in where else "oldFlag": True})
     document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
     document["parameterCompositions"] = ["contracts/things.yaml"]
     document["parameters"] = [{"path": "parameters/sets/one.yaml", "collections": ["things"]}]
-    if where == "manifest":
+    if where.startswith("manifest"):
         document["parameters"].append("parameters/flag.yaml")
-    elif where == "step":
+    elif where.startswith("step"):
         document["steps"][0]["parameters"] = ["parameters/flag.yaml"]
-    _write(root / "sites" / "plant-a.yaml", _site(parameters={"oldFlag": True} if where == "site" else {}))
+    _write(root / "sites" / "plant-a.yaml", _site(
+        parameters={"oldFlag": True} if where == "site" else {},
+        labels={"environment": "dev", "flagName": "oldFlag"},
+    ))
     return _write(root / "manifests" / "widget.yaml", document)
 
 
-@pytest.mark.parametrize("where", ["manifest", "site", "step"])
+@pytest.mark.parametrize("where", ["manifest", "site", "step", "manifest, computed", "step, computed"])
 def test_a_renamed_parameter_never_writes_into_a_composed_collection(root, where):
     """A rename whose new name lies inside a composed collection would replace the composed list, so a source that
     sets the old name is refused, as one that sets the collection itself is."""

@@ -1104,6 +1104,10 @@ def vault_tiers(tmp_path_factory) -> Path:
     return root
 
 
+# A parameter name that a parameter file computes from the Site, which resolves to the earlier vault skip name.
+COMPUTED_SKIP = "{{ site.labels.skipParameter }}"
+
+
 @pytest.mark.parametrize("shared,site,step,skipped", [
     pytest.param({OLD_VAULT_SKIP: False}, {OLD_VAULT_SKIP: True}, None, True, id="shared false, Site true"),
     pytest.param({OLD_VAULT_SKIP: True}, {OLD_VAULT_SKIP: False}, None, False, id="shared true, Site false"),
@@ -1111,12 +1115,14 @@ def vault_tiers(tmp_path_factory) -> Path:
     pytest.param({OLD_VAULT_SKIP: True}, {VAULT_SKIP: False}, None, False, id="shared old true, Site new false"),
     pytest.param(None, {OLD_VAULT_SKIP: False}, {OLD_VAULT_SKIP: True}, True, id="Site false, step file true"),
     pytest.param(None, {OLD_VAULT_SKIP: True}, {OLD_VAULT_SKIP: False}, False, id="Site true, step file false"),
+    pytest.param({COMPUTED_SKIP: False}, {OLD_VAULT_SKIP: True}, None, True, id="computed shared false, Site true"),
+    pytest.param(None, {OLD_VAULT_SKIP: True}, {COMPUTED_SKIP: False}, False, id="Site true, computed step false"),
 ])
 def test_a_vault_skip_from_any_tier_reaches_the_template_by_the_tier_order(vault_tiers, templates, tmp_path,
                                                                             monkeypatch, shared, site, step, skipped):
     """A shared default in a manifest parameter file and a Site's override, or a Site's value and a step file's
-    override, under either name, reach enable-secretsync.bicep as one value under the new name, and the
-    template assigns the vault roles as the tier with the highest precedence says."""
+    override, under either name, written or computed from the Site, reach enable-secretsync.bicep as one value
+    under the new name, and the template assigns the vault roles as the tier with the highest precedence says."""
     case = tmp_path.name
     attached = {}
     for tier, values in (("shared", shared), ("step", step)):
@@ -1136,7 +1142,7 @@ def test_a_vault_skip_from_any_tier_reaches_the_template_by_the_tier_order(vault
              "parameters": ["parameters/inputs/secretsync.yaml", *([attached["step"]] if "step" in attached else [])]},
         ],
     }), encoding="utf-8")
-    project = _project(tmp_path, _site(labels={"environment": "dev"},
+    project = _project(tmp_path, _site(labels={"environment": "dev", "skipParameter": OLD_VAULT_SKIP},
                                        parameters={"clusterName": "existing-arc", **site}))
     with monkeypatch.context() as patch:
         session = _session(tmp_path)

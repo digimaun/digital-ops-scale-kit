@@ -83,6 +83,15 @@ the file. Remove a `null` to inherit the value, or set the type the setting
 takes, such as `true` or `false` without quotes for a boolean, or a mapping
 above it.
 
+For a parameter the content renamed, it refuses a manifest or step parameter
+file that sets the old name and, above the new name, a value other than a
+mapping, as written or once its templates resolve for a Site. It also refuses
+preparation when one file sets such a value above the new name while the old
+name keeps a value from another file, since carrying the old name would
+replace it. Local output names the file, or the Site. Set a mapping above the
+new name, or keep one name. See
+[renamed settings](content-interface.md#renamed-settings).
+
 ## content.required-value-empty
 
 Give the required field a value. Remove an empty Site scalar when its value
@@ -180,9 +189,11 @@ need. A Site that sets a setting to the value it has when left out, such as
 ## content.site-path-conflict
 
 One Site file or one manifest or step parameter file sets a setting under both
-its old and its new name, which is refused even when the values are equal.
-Local output names the file. Keep the new name and remove the old one in that
-file. See [renamed settings](content-interface.md#renamed-settings).
+its old and its new name, which is refused even when the values are equal. A
+parameter file is also refused when its templates, once they resolve for a
+Site, give it both names. Local output names the file, and the Site in that
+case. Keep the new name and remove the old one in that file. See
+[renamed settings](content-interface.md#renamed-settings).
 
 ## content.site-path-templated
 

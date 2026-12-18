@@ -22,6 +22,7 @@ import yaml
 
 from siteops import cli, site_admission, yamlio
 from siteops import orchestrator as orchestrator_module
+from siteops.composition import CompositionError
 from siteops.content_interface import parse_content_interface, site_path_segments
 from siteops.diagnostics import (
     REGISTRY,
@@ -2541,6 +2542,28 @@ def test_a_renamed_parameter_never_writes_into_a_composed_collection(root, where
     assert orchestrator.build_plan(manifest).status is not PlanStatus.PLANNED
     loaded = orchestrator.load_manifest(manifest)
     with pytest.raises(ContentError):
+        orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-a"), loaded)
+
+
+@pytest.mark.parametrize("selected", [False, True], ids=["step file", "Site-selected step file"])
+def test_a_step_file_name_that_resolves_to_a_composed_collection_is_refused(root, selected):
+    """A step file resolves the names it computes before the tiers merge, so one that resolves to a composed
+    collection is refused, as a step file that writes the collection is, rather than replacing the composed list."""
+    manifest = _composed_things(root, "none")
+    reference = "parameters/dev-things.yaml" if selected else "parameters/things.yaml"
+    _write(root / reference, {"{{ site.labels.listName }}": [{"name": "two"}]})
+    document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    document["steps"][0]["parameters"] = [
+        "parameters/{{ site.labels.environment }}-things.yaml" if selected else reference,
+    ]
+    _write(manifest, document)
+    _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "listName": "things"}))
+    orchestrator = Orchestrator(root)
+    assert [item.code for item in orchestrator.validate(manifest).diagnostics] == ["composition.invalid"]
+    result = orchestrator.build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert result.status is not PlanStatus.PLANNED
+    loaded = orchestrator.load_manifest(manifest)
+    with pytest.raises(CompositionError, match=f"Step parameter file '{reference}' writes composed collection"):
         orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-a"), loaded)
 
 

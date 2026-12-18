@@ -2508,6 +2508,23 @@ class Orchestrator:
             raise ContentError(found[0].private_detail, diagnostic=found[0])
         return data, renamed_parameter_writes(data, interface)
 
+    def _refuse_step_composed_writes(self, data: dict[str, Any], reference: str, governed: set[str]) -> None:
+        """Refuse a step parameter file that writes a composed collection, by its names as they resolve.
+
+        Raises:
+            CompositionError: The file sets a collection, or a renamed
+                parameter whose new name lies inside one.
+        """
+        governed_step_keys = governed & set(data)
+        if governed_step_keys:
+            raise CompositionError(
+                f"Step parameter file '{reference}' writes "
+                f"composed collection(s) "
+                f"{sorted(governed_step_keys)}. Attach resource "
+                "definitions at manifest level."
+            )
+        self._refuse_renames_into_composed(data, f"Step parameter file '{reference}'", governed)
+
     def _refuse_renames_into_composed(self, data: Any, label: str, governed: set[str]) -> None:
         """Refuse a parameter source that sets a renamed parameter whose new name lies inside a composed collection.
 
@@ -3182,22 +3199,12 @@ class Orchestrator:
                         "`_siteops`. Composition metadata is allowed only in "
                         "manifest-level parameter sources."
                     )
-                governed_step_keys = governed_paths & set(file_params)
-                if governed_step_keys:
-                    raise CompositionError(
-                        f"Step parameter file '{resolved_path}' writes "
-                        f"composed collection(s) "
-                        f"{sorted(governed_step_keys)}. Attach resource "
-                        "definitions at manifest level."
-                    )
                 try:
                     named = self._resolve_template_strings(file_params, site, keep_optional=True)
                 except ValueError:
                     # Preparation reports a name that cannot resolve.
                     named = file_params
-                self._refuse_renames_into_composed(
-                    named, f"Step parameter file '{resolved_path}'", governed_paths,
-                )
+                self._refuse_step_composed_writes(named, resolved_path, governed_paths)
 
     def _validate_composition_step_coverage(
         self,
@@ -3279,12 +3286,11 @@ class Orchestrator:
         its new name by the last source that set it, as admission settles
         a Site's files.
         """
-        params, _, contract, writes = self._manifest_parameter_tier(
+        params, _, _, writes = self._manifest_parameter_tier(
             manifest,
             site,
         )
         interface = self.content_interface()
-        governed = {spec.path for spec in contract.collections.values()} if contract is not None else set()
         # 2. Merge site-level parameters (site-specific overrides), as the Site's files wrote them
         site_parameters, site_writes = site_parameter_source(site, interface)
         params = self._deep_merge(params, site_parameters)
@@ -3300,7 +3306,6 @@ class Orchestrator:
             )
             if full_path.exists():
                 file_params, file_writes = self._parameter_source(full_path, resolved_path, site, step=True)
-                self._refuse_renames_into_composed(file_params, f"Step parameter file '{resolved_path}'", governed)
                 params = self._deep_merge(params, file_params)
                 writes.update(file_writes)
             else:

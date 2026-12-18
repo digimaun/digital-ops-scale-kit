@@ -65,6 +65,8 @@ SIMULATOR_SERVICE_NAME = "opcplc-000000"
 SIMULATOR_SELECTOR = "app.kubernetes.io/component=opcplc-000000"
 # A later phase that runs its own simulator on the same node.
 LATER_SIMULATOR_MODULE = "test_resource_set_samples_manifest.py"
+# A kubectl read that fails, cannot start or does not finish.
+_READ_ERRORS = (KubectlError, subprocess.TimeoutExpired, OSError)
 UPSTREAM_FILES = WORKSPACE_PATH.parent.parent / "upstream-files.yaml"
 SIMULATOR_COPY = "workspaces/iot-operations/samples/opc-ua-solution/opc-plc-simulator.k8s"
 
@@ -425,7 +427,7 @@ class TestOpcUaSolutionSimulatorRuntime:
                     timeout=300,
                     interval=10,
                 )
-            except (TimeoutError, KubectlError) as e:
+            except _READ_ERRORS as e:
                 pytest.fail(
                     f"Site '{site_name_for_output(name)}': simulator deployment "
                     f"`{SIMULATOR_DEPLOYMENT_NAME}` in `{aio_namespace}` "
@@ -657,8 +659,12 @@ class TestOpcUaSolutionDataFlowing:
                         timeout=self.POD_TIMEOUT_SECONDS,
                         interval=10,
                     )
-                except (RuntimeError, TimeoutError) as e:
-                    logs = get_pod_logs(self.POD_NAME, aio_namespace)
+                except (RuntimeError, *_READ_ERRORS) as e:
+                    # Each diagnostic read stands alone, so one that fails leaves the others.
+                    try:
+                        logs = text_for_output(get_pod_logs(self.POD_NAME, aio_namespace), name)
+                    except _READ_ERRORS as read_error:
+                        logs = f"(subscriber log unavailable: {error_category(read_error)})"
                     connector_diag = dump_opc_ua_connector_status(
                         OVEN_ASSET_NAME,
                         OVEN_DATAFLOW_NAME,
@@ -670,7 +676,7 @@ class TestOpcUaSolutionDataFlowing:
                     pytest.fail(
                         f"Site '{site_name_for_output(name)}': MQTT subscriber pod did not "
                         f"Succeed. {text_for_output(str(e), name)}\nSubscriber pod logs:\n"
-                        f"{text_for_output(logs, name)}\n\n"
+                        f"{logs}\n\n"
                         f"OPC UA connector diagnostic:\n{connector_diag}"
                     )
                 logs = get_pod_logs(self.POD_NAME, aio_namespace).strip()
@@ -698,13 +704,25 @@ class TestOpcUaSolutionDataFlowing:
                     f"{sorted(EXPECTED_OVEN_DATA_KEYS)}, observed keys: "
                     f"{sorted(observed_keys)}."
                 )
-            finally:
-                delete_resource("pod", self.POD_NAME, aio_namespace)
-                delete_resource("serviceaccount", self.SA_NAME, aio_namespace)
+            except BaseException:
+                # A cleanup that fails must not replace the failure already on its way.
+                self._delete_subscriber(aio_namespace, quietly=True)
+                raise
+            self._delete_subscriber(aio_namespace)
             checked += 1
 
         if checked == 0:
             pytest.skip(" ".join(dict.fromkeys(skip_reasons)))
+
+    def _delete_subscriber(self, namespace: str, *, quietly: bool = False) -> None:
+        """Delete the subscriber pod and its service account. Quietly, each delete is tried
+        and a failed one is left for the run's teardown."""
+        for kind, name in (("pod", self.POD_NAME), ("serviceaccount", self.SA_NAME)):
+            try:
+                delete_resource(kind, name, namespace)
+            except _READ_ERRORS:
+                if not quietly:
+                    raise
 
     def test_the_schema_registry_accepts_a_write_after_deployment(
         self, aio_install_result, opc_ua_solution_result, orchestrator
@@ -844,8 +862,10 @@ class TestOpcUaSolutionIdempotency:
             step2 = find_step(result2, name, "opc-ua-solution")
             eh1 = assert_output_exists(step1, "eventHub")
             eh2 = assert_output_exists(step2, "eventHub")
+            # A key that one output lacks differs from one it holds as null.
+            missing = object()
             changed = sorted(
-                key for key in {*eh1, *eh2} if eh1.get(key) != eh2.get(key)
+                key for key in {*eh1, *eh2} if eh1.get(key, missing) != eh2.get(key, missing)
             ) if isinstance(eh1, dict) and isinstance(eh2, dict) else ["eventHub"]
             # A plain comparison would print both outputs, so a change names only its keys.
             if eh1 != eh2:

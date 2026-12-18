@@ -12,6 +12,7 @@ import yaml
 
 from tests.integration import test_opc_ua_solution_manifest as opc_ua
 from tests.integration import test_resource_set_samples_manifest as resource_set
+from tests.shell_helpers import run_script
 
 SAMPLES = Path(__file__).resolve().parents[2] / "workspaces" / "iot-operations" / "samples"
 COPIES = {
@@ -54,29 +55,65 @@ def test_the_simulator_is_ready_only_while_its_port_accepts_connections(copy):
     [container] = objects["Deployment"][0]["spec"]["template"]["spec"]["containers"]
     [service] = objects["Service"]
 
-    [port] = [item["containerPort"] for item in container["ports"]]
-    assert container["readinessProbe"]["tcpSocket"]["port"] == port
-    assert [item["targetPort"] for item in service["spec"]["ports"]] == [port]
-
-
-def test_both_simulators_request_and_limit_the_same_resources():
-    resources = []
-    for path, _ in COPIES.values():
-        [container] = _objects(path)["Deployment"][0]["spec"]["template"]["spec"]["containers"]
-        resources.append(container["resources"])
-
-    assert resources[0] == resources[1]
-    assert set(resources[0]) == {"requests", "limits"}
-    assert all(set(resources[0][kind]) == {"cpu", "memory"} for kind in ("requests", "limits"))
+    assert [item["containerPort"] for item in container["ports"]] == [50000]
+    assert container["readinessProbe"] == {
+        "tcpSocket": {"port": 50000}, "initialDelaySeconds": 5, "periodSeconds": 5,
+    }
+    assert [item["targetPort"] for item in service["spec"]["ports"]] == [50000]
 
 
 @pytest.mark.parametrize("copy", COPIES)
-def test_the_trust_job_waits_for_its_certificates_and_retries(copy):
+def test_each_simulator_requests_and_limits_the_reviewed_resources(copy):
+    [container] = _objects(COPIES[copy][0])["Deployment"][0]["spec"]["template"]["spec"]["containers"]
+
+    assert container["resources"] == {
+        "requests": {"cpu": "100m", "memory": "256Mi"},
+        "limits": {"cpu": "500m", "memory": "1Gi"},
+    }
+
+
+# Each copy's trust list and certificate. The connector's certificate and trust list are shared.
+TRUST = {
+    "opc-ua-solution": ("opc-plc-trust-list", "opc-plc-default-application-cert"),
+    "resource-set-composition": ("resource-set-opc-plc-trust", "resource-set-opc-plc-cert"),
+}
+CONNECTOR_CERTIFICATE = "aio-opc-opcuabroker-default-application-cert"
+CONNECTOR_TRUST = "aio-opc-ua-broker-trust-list"
+# A Secret is missing at its first read and present after that. Reads and patches are logged.
+KUBECTL = r"""
+kubectl() {
+  case "$*" in
+    *"get secret "*)
+      name=$(printf '%s\n' "$*" | sed -n 's/.*get secret \([^ ]*\).*/\1/p')
+      echo "read $name" >> calls.log
+      if [ ! -e "seen-$name" ]; then
+        : > "seen-$name"
+        case "$*" in *jsonpath*) return 0 ;; *) return 1 ;; esac
+      fi
+      case "$*" in *jsonpath*) printf 'Y2VydA==' ;; esac ;;
+    *"create secret generic temp "*) printf '{"cert":"Y2VydA=="}' ;;
+    *"patch secret "*)
+      echo "patch $(printf '%s\n' "$*" | sed -n 's/.*patch secret \([^ ]*\).*/\1/p')" >> calls.log ;;
+    *) echo "unexpected $*" >> calls.log; return 1 ;;
+  esac
+}
+sleep() { :; }
+"""
+
+
+@pytest.mark.parametrize("copy", COPIES)
+def test_the_trust_job_patches_each_trust_list_once_its_secrets_exist(copy, tmp_path):
     objects = _objects(COPIES[copy][0])
     [job], [script] = objects["Job"], objects["ConfigMap"]
     [body] = script["data"].values()
+    simulator_trust, simulator_certificate = TRUST[copy]
 
-    assert job["spec"]["backoffLimit"] == 6
-    lines = body.splitlines()
-    assert lines[:2] == ["#!/bin/sh", "set -eu"]
-    assert "wait_for_certificate() {" in lines and "wait_for_secret() {" in lines
+    result = run_script(body, tmp_path, {}, shell_options=(), functions=KUBECTL)
+
+    assert job["spec"]["backoffLimit"] == 6 and body.splitlines()[:2] == ["#!/bin/sh", "set -eu"]
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "calls.log").read_text(encoding="utf-8").splitlines() == [
+        *[f"read {CONNECTOR_CERTIFICATE}"] * 2, f"patch {simulator_trust}",
+        *[f"read {simulator_certificate}"] * 2, *[f"read {CONNECTOR_TRUST}"] * 2,
+        f"patch {CONNECTOR_TRUST}",
+    ]

@@ -27,27 +27,48 @@ misconfigured workflow does not silently lose the headline coverage.
 """
 
 import base64
+import functools
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
 from collections import Counter
+from pathlib import Path
 from typing import Any, Callable
 
+from siteops import sanitize
 from siteops.sanitize import (
     KUBECONFIG_PLACEHOLDER,
+    RESOURCE_GROUP_PLACEHOLDER,
+    SITE_PLACEHOLDER,
     is_redaction_enabled,
+    scrub,
     scrub_command,
-    scrub_for_output,
-    scrub_site_for_output,
 )
 
 # Hard timeout per kubectl call so a flaky API server cannot hang a test.
 KUBECTL_REQUEST_TIMEOUT = "10s"
 KUBECONFIG_ENV = "SITEOPS_TEST_KUBECONFIG"
+# The engine's scrub rules. `text_for_output` finds their matches in the same text as the known
+# values, so a rule cannot rewrite part of a known value before that value is found.
+SCRUB_RULES = (
+    sanitize._RESOURCE_ID_PATTERN,
+    sanitize._JWT_PATTERN,
+    sanitize._UPN_PATTERN,
+    sanitize._AZURE_HOST_PATTERN,
+    sanitize._RESOURCE_GROUP_PATTERN,
+    sanitize._GUID_PATTERN,
+)
+# The groups and values that the output masker reads from the environment. The helper takes them
+# and their encoded forms from the masker itself, so the two agree on what a value looks like.
+_CONFIGURED_ENV = ("MASK_RESOURCE_GROUPS", "MASK_VALUES", "SITE_OVERRIDES", "INTEGRATION_SELECTOR")
+_MASKER = Path(__file__).resolve().parents[3] / "scripts" / "mask-test-output.py"
+_SECRET_PLACEHOLDER = "<secret>"
 
 
 def _kubectl_base() -> list[str]:
@@ -64,23 +85,115 @@ def _kubectl_base() -> list[str]:
     return base
 
 
+@functools.cache
+def _masker() -> Any:
+    """The output masker, loaded from its script for its configured values and their forms."""
+    spec = importlib.util.spec_from_file_location("mask_test_output", _MASKER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@functools.lru_cache(maxsize=16)
+def _known_values(
+    kubeconfig: str, site_name: str, configured: tuple[str | None, ...]
+) -> tuple[re.Pattern[str] | None, dict[str, str]]:
+    """A pattern that finds each form of each known value, and the placeholder of each form.
+
+    Raises:
+        ValueError: the configured values cannot be read, as the masker would also refuse.
+    """
+    masker = _masker()
+    environment = {name: value for name, value in zip(_CONFIGURED_ENV, configured) if value is not None}
+    groups, values = masker.configured(environment)
+    forms: dict[str, str] = {}
+    placeholders: dict[str, str] = {}
+    # An earlier kind names a form that two kinds share.
+    for kind, placeholder in (
+        ([kubeconfig], KUBECONFIG_PLACEHOLDER), ([site_name], SITE_PLACEHOLDER),
+        (groups, RESOURCE_GROUP_PLACEHOLDER), (values, _SECRET_PLACEHOLDER),
+    ):
+        for value in kind:
+            for form in masker._forms(value) if value.strip() else ():
+                forms.setdefault(form, placeholder)
+                placeholders.setdefault(form.casefold(), placeholder)
+    return masker._literals(forms, ignore_case=True), placeholders
+
+
+def _replacement(text: str, start: int, end: int, overlap: list[tuple[int, int, str | None]]) -> str:
+    """The text for one overlap of rule matches and known values, given as spans of `text`.
+
+    A rule's own replacement stays when one rule match holds the whole overlap and the replacement
+    is the same with each known value's characters replaced by `x`, so it keeps no part of them,
+    as for a resource ID reduced to its type. Otherwise a known value's placeholder replaces the
+    whole overlap.
+    """
+    segment = text[start:end]
+    known = [span for span in overlap if span[2] is not None]
+    if not known:
+        return scrub(segment) or ""
+    if any(span[2] is None and span[:2] == (start, end) for span in overlap):
+        filled = list(segment)
+        for first, last, _ in known:
+            filled[first - start:last - start] = "x" * (last - first)
+        candidate = scrub(segment) or ""
+        if candidate == (scrub("".join(filled)) or ""):
+            return candidate
+    return min(known, key=lambda span: (span[0], -span[1]))[2]
+
+
 def text_for_output(text: str, site_name: str | None = None) -> str:
     """Scrub text that a published failure or warning carries.
 
-    When output is published, the engine's scrub replaces GUIDs, resource IDs,
-    tokens and Azure hosts, `site_name` becomes `<site>`, and the test
-    kubeconfig path becomes `<kubeconfig>`. A local run keeps the text whole.
+    When output is published, the engine's scrub rules replace GUIDs, resource IDs, tokens and
+    Azure hosts. The test kubeconfig path becomes `<kubeconfig>`, `site_name` becomes `<site>`,
+    and the groups and values that the output masker reads from the environment become
+    `<resource-group>` and `<secret>`, each also in the encoded forms the masker matches. As in
+    the masker, rule matches and known values are found in the original text and an overlap is
+    replaced whole, so no rule rewrites part of a known value and leaves the rest. Text whose
+    configured values cannot be read is withheld. A local run keeps the text whole.
     """
-    if not is_redaction_enabled():
+    if not is_redaction_enabled() or not text:
         return text
-    scrubbed = scrub_site_for_output(text, site_name) if site_name else scrub_for_output(text)
-    scrubbed = scrubbed or ""
-    kubeconfig = os.environ.get(KUBECONFIG_ENV)
-    if kubeconfig:
-        # A Python representation of an argument list doubles each backslash of a Windows path.
-        for form in sorted({kubeconfig, kubeconfig.replace("\\", "\\\\")}, key=len, reverse=True):
-            scrubbed = scrubbed.replace(form, KUBECONFIG_PLACEHOLDER)
-    return scrubbed
+    try:
+        pattern, placeholders = _known_values(
+            os.environ.get(KUBECONFIG_ENV, ""), site_name or "",
+            tuple(os.environ.get(name) for name in _CONFIGURED_ENV),
+        )
+    except ValueError:
+        return "(text withheld: the configured values could not be read)"
+    spans: list[tuple[int, int, str | None]] = [
+        (match.start(), match.start() + len(match[1]),
+         placeholders.get(match[1].casefold(), _SECRET_PLACEHOLDER))
+        for match in (pattern.finditer(text) if pattern else ())
+    ]
+    if not spans:
+        return scrub(text) or ""
+    spans += [(match.start(), match.end(), None) for rule in SCRUB_RULES for match in rule.finditer(text)]
+    spans.sort(key=lambda span: (span[0], -span[1]))
+    pieces, position, index = [], 0, 0
+    while index < len(spans):
+        start, end = spans[index][:2]
+        overlap = [spans[index]]
+        index += 1
+        while index < len(spans) and spans[index][0] < end:
+            end = max(end, spans[index][1])
+            overlap.append(spans[index])
+            index += 1
+        pieces += [text[position:start], _replacement(text, start, end, overlap)]
+        position = end
+    return "".join(pieces) + text[position:]
+
+
+# kubectl writes the error it failed with at the start of a line. That error's text can quote
+# another, such as a webhook's, so only the first such line names the failure.
+_SERVER_ERROR = re.compile(r"^Error from server \((\w+)\)", re.MULTILINE)
+
+
+def _primary_reason(stderr: Any) -> str | None:
+    """The reason of the error kubectl failed with, such as `NotFound`, or None."""
+    match = _SERVER_ERROR.search(stderr) if isinstance(stderr, str) else None
+    return match[1] if match else None
 
 
 def error_category(error: BaseException) -> str:
@@ -89,13 +202,10 @@ def error_category(error: BaseException) -> str:
         return "timeout"
     if isinstance(error, OSError):
         return "kubectl unavailable"
-    stderr = getattr(error, "stderr", "")
-    for reason, category in (
-        ("Forbidden", "forbidden"), ("NotFound", "not found"), ("BadRequest", "bad request"),
-    ):
-        if isinstance(stderr, str) and f"Error from server ({reason})" in stderr:
-            return category
-    return "failed"
+    reason = _primary_reason(getattr(error, "stderr", ""))
+    return {"Forbidden": "forbidden", "NotFound": "not found", "BadRequest": "bad request"}.get(
+        reason, "failed"
+    )
 
 
 def _run(full_args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
@@ -202,9 +312,8 @@ def list_opcua_connector_templates(namespace: str) -> list[str]:
 
 
 def _is_not_found(error: KubectlError) -> bool:
-    """True when the error is the standard kubectl NotFound diagnostic."""
-    text = error.stderr.lower()
-    return "notfound" in text or "not found" in text
+    """True when kubectl failed with NotFound, not when its error only quotes one."""
+    return _primary_reason(error.stderr) == "NotFound"
 
 
 def get_secret(name: str, namespace: str) -> dict[str, Any] | None:
@@ -534,27 +643,49 @@ def _last_termination(container: Any) -> str | None:
     return f"{reason}({code})" if valid else reason
 
 
+def _restart_count(container: dict[str, Any]) -> int | None:
+    count = container.get("restartCount")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+
+
 def restart_evidence(pod_list: Any) -> dict[str, Any]:
-    """Closed restart evidence for one workload's pods: their count, their containers' restarts
-    and the allowlisted reason and exit code of each container's last termination."""
+    """Closed restart evidence for one workload's pods: their count, their containers' restarts,
+    the allowlisted reason and exit code of each container's last termination, and how many pods
+    are unobserved.
+
+    A pod is unobserved when its status gives no restart counter for one of its containers, as
+    for a Pending pod with no container statuses yet, so its restarts are unknown rather than
+    zero. The evidence describes the pods that exist when it is read, not pods replaced earlier.
+    """
     pods = pod_list.get("items") if isinstance(pod_list, dict) else None
     pods = [pod for pod in pods if isinstance(pod, dict)] if isinstance(pods, list) else []
-    restarts = 0
+    restarts = unobserved = 0
     terminated: Counter[str] = Counter()
     for pod in pods:
-        status = pod.get("status")
+        spec, status = pod.get("spec"), pod.get("status")
+        declared = spec.get("containers") if isinstance(spec, dict) else None
+        expected = {item.get("name") for item in declared if isinstance(item, dict)} if isinstance(
+            declared, list
+        ) else set()
         containers = status.get("containerStatuses") if isinstance(status, dict) else None
-        for container in containers if isinstance(containers, list) else ():
-            if not isinstance(container, dict):
-                continue
-            count = container.get("restartCount")
-            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+        containers = [item for item in containers if isinstance(item, dict)] if isinstance(
+            containers, list
+        ) else []
+        counted, complete = set(), bool(containers)
+        for container in containers:
+            count = _restart_count(container)
+            if count is None:
+                complete = False
+            else:
                 restarts += count
+                counted.add(container.get("name"))
             termination = _last_termination(container)
             if termination is not None:
                 terminated[termination] += 1
+        unobserved += not (complete and expected <= counted)
     return {
         "pods": len(pods), "restarts": restarts, "terminatedReasons": _render_counts(terminated),
+        "unobserved": unobserved,
     }
 
 
@@ -962,11 +1093,11 @@ def delete_resource(
 def _is_not_found_text(text: str) -> bool:
     """True when the error is the standard kubectl NotFound diagnostic.
 
-    Anchored on the canonical kubectl message so admission-webhook errors
-    that happen to mention 'not found' in the reason string are not
-    swallowed by ignore-not-found delete flows.
+    Anchored on the error kubectl failed with, so an admission webhook
+    error that quotes a NotFound in its reason is not swallowed by
+    ignore-not-found delete flows.
     """
-    return "Error from server (NotFound)" in text or "NotFound" == text.strip()
+    return _primary_reason(text) == "NotFound" or "NotFound" == text.strip()
 
 
 def scale_deployment(name: str, namespace: str, replicas: int, *, timeout: int = 30) -> None:

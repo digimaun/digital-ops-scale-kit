@@ -297,7 +297,7 @@ def test_the_phase_records_its_simulator_restarts_at_its_end(monkeypatch, read):
 
     [(name, value)] = recorded
     expected = (
-        {"pods": 1, "restarts": 3, "terminatedReasons": "Error(139):1"}
+        {"pods": 1, "restarts": 3, "terminatedReasons": "Error(139):1", "unobserved": 0}
         if read == "pods" else {"unavailable": "forbidden"}
     )
     assert name == "simulator_restarts" and selectors == [sample._SIMULATOR_SELECTOR]

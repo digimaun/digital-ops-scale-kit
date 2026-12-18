@@ -696,12 +696,15 @@ test harness removes the first sample's dataflows, profiles, and endpoints
 after its module completes. It waits for their projected custom resources to
 disappear before the advanced resource set sample starts.
 
-When `resource-set-samples` runs after `opc-ua-solution`, as in the full suite,
-the test harness scales the OPC UA solution sample's simulator to zero once
-that phase's checks finish, so the resource set phase has the only running
-simulator on the node. A simulator that is already gone needs nothing, and one
-that does not scale down is reported as a warning that names the error's
-category.
+When the session collects the `resource-set-samples` module after the
+`opc-ua-solution` module, as in the full suite, the test harness asks
+Kubernetes to scale the OPC UA solution sample's simulator to zero replicas
+once that phase's checks finish. The harness does not wait for the simulator's
+pod to exit, so the resource set phase can start while that pod is still
+stopping. The request follows the collected module, so a filter that selects
+only the basic resource set class, which runs no simulator, also makes it. A
+simulator that is already gone needs nothing, and a request that fails is
+reported as a warning that names the error's category.
 
 A focused run that selects only one of these phases preserves that phase's
 resources for an optional inspection hold before teardown.
@@ -740,24 +743,31 @@ oven telemetry skip this check, as they skip the MQTT telemetry check.
 ### Diagnose a simulator or telemetry failure
 
 When the OPC UA solution sample's simulator never becomes Ready, or oven
-telemetry never reaches the broker, the failure message reports each simulator
-pod's phase, QoS class and the conditions that do not hold, and each
-container's restart count and state. It adds the reason, exit code, signal and
-times of the container's last termination, the last lines of its current and
-previous logs, each cut near a bounded length, and the node pressure
-conditions. A read that fails reports only its category, such as `forbidden`
-or `timeout`. In CI the message is scrubbed of GUIDs, resource IDs, tokens,
-the Site name and the kubeconfig path, and the output masker then reads it
-like the rest of the test output.
+telemetry never reaches the broker, the failure message adds what the harness
+can read about the simulator: each pod's phase, QoS class and the conditions
+that do not hold, and each container's restart count and state. It adds the
+reason, exit code, signal and times of the container's last termination, the
+last lines of its current and previous logs, each line cut near a bounded
+length, and the node pressure conditions. Each read stands alone, so one that
+is refused, times out or cannot start reports only its category, such as
+`forbidden` or `timeout`, and the others still report. In CI the message is
+scrubbed of GUIDs, resource IDs, tokens, the Site name, the kubeconfig path and
+the values that the output masker reads from the environment. These are found
+in the original text and an overlap is replaced whole, so no part of one is
+left. The output masker then reads the message like the rest of the test
+output.
 
 Each simulator's phase records the JUnit property `simulator_restarts` when it
 ends, before any scale down. It holds the Deployment's name, its pod count, its
-containers' restart count and the reason and exit code of each container's
-last termination, as in
-`{"deployment": "opc-plc-000000", "pods": 1, "restarts": 0, "terminatedReasons": "none"}`,
-or `unavailable` with a category when the pods cannot be read. When both
-properties read `"restarts": 0`, no container restarted in the simulator pods
-that the two phases ended with. The E2E workflow runs these phases without
+containers' restart count, the reason and exit code of each container's last
+termination, and the count of unobserved pods, whose status gives no restart
+counter for one of their containers, such as a Pending pod. An example is
+`{"deployment": "opc-plc-000000", "pods": 1, "restarts": 0, "terminatedReasons": "none", "unobserved": 0}`.
+A read that fails gives `unavailable` with a category instead. When both
+properties read `"pods": 1`, `"unobserved": 0` and `"restarts": 0`, no
+container restarted in the simulator pod that each phase ended with. The
+property describes the pods that exist when it is read, so a pod replaced
+earlier in the phase is not in it. The E2E workflow runs these phases without
 pytest-xdist, which drops testsuite properties.
 
 The resource set sample's probes and its dataflow health check end a failure
@@ -771,7 +781,9 @@ When the install phase tests fail, the step **Summarize runner memory after
 failed tests** prints the runner's memory, its memory pressure, and its out of
 memory kills since boot: the kernel's count, the host and cgroup kills in the
 kernel log, and the kills systemd-oomd logged. It prints fixed labels and
-numbers only, and it runs only before the pre-teardown deadline.
+numbers only. It starts only while time remains before the pre-teardown
+deadline. At the deadline it is interrupted, and it is killed if it is still
+running 5 seconds later.
 
 ### Check a Windows runner before installer qualification
 

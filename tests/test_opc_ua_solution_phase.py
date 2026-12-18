@@ -7,6 +7,7 @@ with kubectl replaced. Published output is on, as in CI, unless a test says othe
 import inspect
 import json
 import subprocess
+import sys
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,12 +24,15 @@ KUBECONFIG = "/private/kube/config"
 GUID = "0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e"
 HERE = Path(phase.__file__)
 LATER = HERE.with_name("test_resource_set_samples_manifest.py")
+MASKER = Path(__file__).resolve().parents[1] / "scripts" / "mask-test-output.py"
 
 
 @pytest.fixture(autouse=True)
 def published(monkeypatch):
     monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
     monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", KUBECONFIG)
+    for name in ("MASK_RESOURCE_GROUPS", "MASK_VALUES", "SITE_OVERRIDES", "INTEGRATION_SELECTOR"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _pod(*, name="opc-plc-000000-abc", phase_name="Running", restarts=6, conditions=()):
@@ -134,9 +138,10 @@ def test_the_phase_records_simulator_restarts_before_it_stops_the_simulator(monk
     [(name, value, made)] = recorded
     assert before == [] and name == "simulator_restarts" and made == 1 and calls[-1] == SCALE
     assert calls[0][3:9] == ["get", "pods", "-n", "namespace", "-l", phase.SIMULATOR_SELECTOR]
+    # The pod whose counter is not a number is not an observation of zero restarts.
     assert json.loads(value) == {
         "deployment": "opc-plc-000000", "pods": 2, "restarts": 2,
-        "terminatedReasons": "OOMKilled(137):2",
+        "terminatedReasons": "OOMKilled(137):2", "unobserved": 1,
     }
     assert PRIVATE not in value
 
@@ -151,7 +156,9 @@ def test_the_simulator_stops_only_when_a_later_phase_runs_another(monkeypatch, l
 @pytest.mark.parametrize("scale, category", [
     ((1, f"Error from server (Forbidden): {PRIVATE} {KUBECONFIG}"), "forbidden"),
     (subprocess.TimeoutExpired(["kubectl", "--kubeconfig", KUBECONFIG, "scale"], 30), "timeout"),
-], ids=["refused", "timeout"])
+    ((1, "Error from server (InternalError): admission webhook failed: "
+         'Error from server (NotFound): leases "opc-plc-000000" not found'), "failed"),
+], ids=["refused", "timeout", "not-found-inside-another-error"])
 def test_a_simulator_that_does_not_stop_is_a_warning_without_cluster_text(
     monkeypatch, scale, category
 ):
@@ -194,39 +201,109 @@ def test_a_simulator_that_never_becomes_ready_reports_its_state(monkeypatch):
     assert SITE not in message and GUID not in message and PRIVATE not in message
 
 
-def test_telemetry_that_never_reaches_the_broker_reports_the_simulator(monkeypatch):
-    selectors = []
+@pytest.mark.parametrize("error", [
+    subprocess.TimeoutExpired(["kubectl", "--kubeconfig", "<kubeconfig>", "get"], 30),
+    FileNotFoundError(2, "No such file or directory", "kubectl"),
+], ids=["kubectl-timeout", "kubectl-missing"])
+def test_a_readiness_read_that_cannot_run_still_reports_the_simulator(monkeypatch, error):
+    _cluster(monkeypatch)
+    monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
+
+    def cannot_run(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(phase, "wait_for_deployment_ready", cannot_run)
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        phase.TestOpcUaSolutionSimulatorRuntime().test_simulator_deployment_ready(
+            None, "namespace", None
+        )
+
+    assert f"[Simulator pods matching `{phase.SIMULATOR_SELECTOR}`]" in str(failure.value)
+
+
+def _subscriber(monkeypatch, *, poll, logs, deleted=None):
+    """Run the telemetry test with its subscriber pod failing as `poll` says. A log read or a
+    cleanup given as an exception raises it. Return the failure the test raised."""
+    selectors, applied = [], []
     _cluster(monkeypatch, selectors=selectors)
     monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
     monkeypatch.setattr(phase, "_telemetry_skip_reason", lambda *_args: None)
-    monkeypatch.setattr(phase, "apply_manifest", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(phase, "delete_resource", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(phase, "apply_manifest", lambda *_args, **_kwargs: applied.append(1))
     monkeypatch.setattr(phase, "time", SimpleNamespace(sleep=lambda _seconds: None))
-    monkeypatch.setattr(phase, "get_pod_logs", lambda *_args, **_kwargs: f"Timed out on {SITE}\n")
+
+    def delete(kind, *_args, **_kwargs):
+        if deleted is not None:
+            deleted.append(kind)
+            if applied and kind == "pod":
+                raise kube.KubectlError(PRIVATE, 1, f"Error from server (Forbidden): {PRIVATE}")
+
+    def read_logs(*_args, **_kwargs):
+        if isinstance(logs, BaseException):
+            raise logs
+        return logs
 
     def failed(*_args, **_kwargs):
-        raise RuntimeError(f"Pod of {SITE} entered failure phase `Failed`.")
+        raise poll
 
+    monkeypatch.setattr(phase, "delete_resource", delete)
+    monkeypatch.setattr(phase, "get_pod_logs", read_logs)
     monkeypatch.setattr(phase, "wait_for_pod_phase", failed)
 
     with pytest.raises(pytest.fail.Exception) as failure:
         phase.TestOpcUaSolutionDataFlowing().test_oven_telemetry_observed_on_mqtt(
             None, "namespace", None, None
         )
+    assert selectors == [phase.SIMULATOR_SELECTOR]
+    return str(failure.value)
 
-    message = str(failure.value)
+
+def test_telemetry_that_never_reaches_the_broker_reports_the_simulator(monkeypatch):
+    message = _subscriber(
+        monkeypatch, poll=RuntimeError(f"Pod of {SITE} entered failure phase `Failed`."),
+        logs=f"Timed out on {SITE}\n",
+    )
+
     assert message.startswith("Site '<site>': MQTT subscriber pod did not Succeed.")
+    assert "Subscriber pod logs:\nTimed out on <site>" in message
     assert f"[Simulator pods matching `{phase.SIMULATOR_SELECTOR}`]" in message
     assert "Container `opc-plc`: restartCount=6 ready=false" in message
-    assert selectors == [phase.SIMULATOR_SELECTOR]
     assert SITE not in message and PRIVATE not in message
 
 
-def test_a_changed_event_hub_output_names_the_changed_keys_only(monkeypatch):
-    outputs = {
-        "first": {"name": "eh-private", "namespace": "ns-private"},
-        "second": {"name": "eh-renamed", "namespace": "ns-private"},
-    }
+@pytest.mark.parametrize(("poll", "logs", "reported"), [
+    (RuntimeError("failed"), kube.KubectlError(PRIVATE, 1, "Error from server (Forbidden): x"),
+     "Subscriber pod logs:\n(subscriber log unavailable: forbidden)"),
+    (RuntimeError("failed"), subprocess.TimeoutExpired(["kubectl", "logs"], 30),
+     "Subscriber pod logs:\n(subscriber log unavailable: timeout)"),
+    (subprocess.TimeoutExpired(["kubectl", "get"], 30), "Timed out\n",
+     "Subscriber pod logs:\nTimed out"),
+], ids=["log-refused", "log-timeout", "poll-timeout"])
+def test_a_failed_subscriber_read_keeps_the_simulator_diagnosis(monkeypatch, poll, logs, reported):
+    message = _subscriber(monkeypatch, poll=poll, logs=logs)
+
+    assert reported in message and "Container `opc-plc`: restartCount=6" in message
+    assert PRIVATE not in message
+
+
+def test_a_cleanup_that_fails_after_a_failure_keeps_the_failure(monkeypatch):
+    deleted = []
+
+    message = _subscriber(monkeypatch, poll=RuntimeError("failed"), logs="", deleted=deleted)
+
+    assert message.startswith("Site '<site>': MQTT subscriber pod did not Succeed.")
+    assert deleted == ["pod", "pod", "serviceaccount"]
+
+
+@pytest.mark.parametrize(("first", "second", "changed"), [
+    ({"name": "eh-private", "namespace": "ns-private"},
+     {"name": "eh-renamed", "namespace": "ns-private"}, "['name']"),
+    ({"name": "eh-private", "namespace": None}, {"name": "eh-private"}, "['namespace']"),
+], ids=["renamed", "null-dropped"])
+def test_a_changed_event_hub_output_names_the_changed_keys_only(
+    monkeypatch, first, second, changed
+):
+    outputs = {"first": first, "second": second}
     monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
     monkeypatch.setattr(
         phase, "find_step", lambda result, *_args: "first" if result == "first" else "second"
@@ -241,7 +318,7 @@ def test_a_changed_event_hub_output_names_the_changed_keys_only(monkeypatch):
         )
 
     message = str(failure.value)
-    assert "Site '<site>': eventHub output changed on redeploy in ['name']" in message
+    assert f"Site '<site>': eventHub output changed on redeploy in {changed}." in message
     assert "eh-private" not in message and "ns-private" not in message and SITE not in message
 
 
@@ -276,6 +353,21 @@ def test_simulator_status_reports_container_state_and_bounded_logs(monkeypatch):
     assert kept[-3] == "a " * 140 + "<guid>"
     # A cut keeps whole words where the line has a space, and marks where it cut.
     assert kept[-2] == " ".join(["word"] * 60) + "..." and kept[-1] == "y" * 300 + "..."
+
+
+def test_a_cut_log_line_never_leaves_part_of_a_configured_group(monkeypatch):
+    group = "rg-munich-private-7"
+    monkeypatch.setenv("MASK_RESOURCE_GROUPS", group)
+    # No space to cut at, and the group straddles the bound.
+    _cluster(monkeypatch, logs="x" * 290 + group + "y" * 40 + "\n")
+
+    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    masked = subprocess.run(
+        [sys.executable, str(MASKER), "stream"], input=status + "\n",
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
+    ).stdout
+
+    assert "x" * 290 in masked and "rg-munich" not in masked
 
 
 def test_simulator_status_keeps_node_pressure_when_pods_cannot_be_read(monkeypatch):

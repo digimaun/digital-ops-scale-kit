@@ -12,12 +12,18 @@ patch, which lags a successful deploy by up to about two minutes.
 
 from __future__ import annotations
 
+import re
 import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from siteops import sanitize
 from tests.integration.helpers import kube
+
+MASKER = Path(__file__).resolve().parents[1] / "scripts" / "mask-test-output.py"
 
 
 def _cr(status: str | None = None, **fields):
@@ -470,6 +476,126 @@ def test_a_kubectl_timeout_names_the_command_without_its_kubeconfig(monkeypatch)
         kube.kubectl_text(["logs", "pod", "-n", "ns"])
 
     assert _KUBECONFIG not in str(timeout.value) and "<kubeconfig>" in str(timeout.value)
+
+
+_GUID = "0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e"
+_SITE = "e2e-12345678-1-2609-sync-on"
+
+
+@pytest.fixture
+def published(monkeypatch):
+    """Published output, as in CI, with no configured value unless a test sets one."""
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+    for name in ("MASK_RESOURCE_GROUPS", "MASK_VALUES", "SITE_OVERRIDES", "INTEGRATION_SELECTOR"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("folder", [_GUID, _SITE], ids=["guid", "site"])
+@pytest.mark.parametrize("form", [str, lambda path: repr(path)[1:-1]], ids=["plain", "escaped"])
+def test_a_kubeconfig_path_that_holds_an_identifier_is_hidden_whole(
+    monkeypatch, published, folder, form
+):
+    path = rf"C:\Users\private-account\{folder}\kube.yaml"
+    monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", path)
+
+    assert kube.text_for_output(f"error: open {form(path)}: denied", _SITE) == (
+        "error: open <kubeconfig>: denied"
+    )
+
+
+@pytest.mark.parametrize(("site", "text", "expected"), [
+    (f"munich-{_GUID}-prod", f"Site munich-{_GUID}-prod failed", "Site <site> failed"),
+    ("munich-0b5d4c1e", f"Site munich-{_GUID} failed", "Site <site> failed"),
+    (_SITE, f"/subscriptions/{_GUID}/resourceGroups/rg-{_SITE}/providers/Microsoft.Storage"
+     "/storageAccounts/acct: denied", "<Microsoft.Storage/storageAccounts>: denied"),
+    (_SITE, f"by bob.{_SITE}@contoso.com", "by <user>@contoso.com"),
+    (_SITE, f"by bob@{_SITE}.contoso.com", "by <site>"),
+    (_SITE, f"{_SITE}-acct.blob.core.windows.net refused", "<host>.blob.core.windows.net refused"),
+    (_SITE, f"resource group 'rg-{_SITE}' could not be found",
+     "resource group '<resource-group>' could not be found"),
+], ids=["guid-inside", "guid-across", "resource-id", "user", "user-domain", "host",
+        "resource-group"])
+def test_a_site_name_and_a_scrub_rule_match_are_hidden_together(published, site, text, expected):
+    """The Site name and each rule's match are found in the same text, so neither splits the other.
+    A rule's own replacement stays when it shows nothing of the Site name."""
+    assert kube.text_for_output(text, site) == expected
+
+
+def test_the_helper_finds_every_scrub_rule_of_the_engine():
+    rules = {
+        value.pattern for name, value in vars(sanitize).items()
+        if name.endswith("_PATTERN") and isinstance(value, re.Pattern)
+    }
+
+    assert {rule.pattern for rule in kube.SCRUB_RULES} == rules
+
+
+@pytest.mark.parametrize("variable", ["MASK_VALUES", "MASK_RESOURCE_GROUPS"])
+def test_a_configured_value_that_holds_a_guid_never_reaches_the_masker_in_parts(
+    monkeypatch, published, variable
+):
+    value = f"arc-private-{_GUID}-cluster"
+    monkeypatch.setenv(variable, value)
+
+    text = kube.text_for_output(f"cluster {value} refused the read")
+    masked = subprocess.run(
+        [sys.executable, str(MASKER), "stream"], input=text + "\n",
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
+    ).stdout
+
+    assert "arc-private" not in masked and "-cluster" not in masked
+    assert masked.startswith("cluster <") and masked.endswith("> refused the read\n")
+
+
+_NESTED = (
+    "Error from server (InternalError): Internal error occurred: failed calling webhook: "
+    'Error from server (NotFound): configmaps "trust" not found'
+)
+
+
+def test_only_the_primary_error_names_the_category():
+    warned = "Warning: deprecated\nError from server (NotFound): pods \"probe\" not found"
+    quoted = (
+        'Warning: webhook saw Error from server (NotFound): leases "probe" not found\n'
+        "Error from server (Forbidden): pods is forbidden"
+    )
+
+    assert kube.error_category(kube.KubectlError("", 1, _NESTED)) == "failed"
+    assert kube.error_category(kube.KubectlError("", 1, warned)) == "not found"
+    assert kube.error_category(kube.KubectlError("", 1, quoted)) == "forbidden"
+
+
+@pytest.mark.parametrize("call", [
+    lambda: kube.get_secret("trust", "ns"),
+    lambda: kube.get_custom_resource("x.io/v1", "Thing", "trust", "ns"),
+    lambda: kube.delete_resource("configmap", "trust", "ns"),
+    lambda: kube.wait_for_cr_deleted("things.x.io", "trust", "ns", timeout=3, interval=0),
+], ids=["secret", "custom-resource", "delete", "deleted"])
+def test_a_not_found_inside_another_error_does_not_read_as_absence(monkeypatch, call):
+    monkeypatch.setattr(kube, "subprocess", SimpleNamespace(
+        run=lambda args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr=_NESTED),
+        TimeoutExpired=subprocess.TimeoutExpired,
+    ))
+
+    with pytest.raises(kube.KubectlError):
+        call()
+
+
+@pytest.mark.parametrize(("pod", "unobserved"), [
+    ({"status": {"phase": "Pending"}}, 1),
+    ({"status": {"containerStatuses": []}}, 1),
+    ({"status": {"containerStatuses": [{"name": "opc-plc", "restartCount": True}]}}, 1),
+    ({"spec": {"containers": [{"name": "opc-plc"}, {"name": "sidecar"}]},
+      "status": {"containerStatuses": [{"name": "opc-plc", "restartCount": 0}]}}, 1),
+    ({"spec": {"containers": [{"name": "opc-plc"}]},
+      "status": {"containerStatuses": [{"name": "opc-plc", "restartCount": 0}]}}, 0),
+], ids=["no-status", "no-container-status", "invalid-counter", "missing-container", "complete"])
+def test_a_pod_without_a_restart_counter_for_each_container_is_unobserved(pod, unobserved):
+    evidence = kube.restart_evidence({"items": [pod]})
+
+    assert evidence == {
+        "pods": 1, "restarts": 0, "terminatedReasons": "none", "unobserved": unobserved,
+    }
 
 
 def test_never_reported_is_distinguished_from_unhealthy(monkeypatch, no_sleep):

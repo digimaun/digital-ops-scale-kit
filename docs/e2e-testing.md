@@ -694,9 +694,12 @@ within one attempt. Reconcile an earlier attempt whose cleanup did not complete.
 When an `aio` run selects both `dataflow-sample` and `resource-set-samples`, the
 test harness removes the first sample's dataflows, profiles, and endpoints
 after its module completes. It waits for their projected custom resources to
-disappear before the advanced resource set sample starts. A focused run that
-selects only one phase preserves that phase's resources for an optional
-inspection hold before teardown.
+disappear before the advanced resource set sample starts. The same run scales
+the OPC UA solution sample's simulator to zero once that phase's checks finish,
+so a resource set phase that runs after it, as in the full suite, has the only
+running simulator on the node. A simulator that does not scale down is reported
+as a warning. A focused run that selects only one phase preserves that phase's
+resources for an optional inspection hold before teardown.
 
 ### Check that OPC UA telemetry reaches the Event Hub
 
@@ -728,6 +731,29 @@ bodies or property values. A failure starts with its outcome:
 
 A failed deployment errors in the test fixture instead. Releases that send no
 oven telemetry skip this check, as they skip the MQTT telemetry check.
+
+### Diagnose a simulator or telemetry failure
+
+When the OPC UA solution sample's simulator never becomes Ready, or oven
+telemetry never reaches the broker, the failure message reports each simulator
+pod's phase and QoS class, and each container's restart count and state. It
+adds the reason, exit code, signal and times of the container's last
+termination, the last lines of its current and previous logs, each cut to a
+bounded length, and the node pressure conditions. The output masker reads the
+message like the rest of the test output.
+
+The resource set sample's probes and its dataflow health check end a failure
+with a runtime summary of allowlisted counts. `terminatedReasons` counts each
+container's last termination before a restart by reason and exit code, such as
+`OOMKilled(137)` when the kernel's out of memory killer stopped it, or
+`Error(1)` when the process exited with code 1. `nodePressure` counts the node
+conditions that hold, such as `MemoryPressure`.
+
+When the tests fail, the step **Summarize runner memory after failed tests**
+prints the runner's memory, its memory pressure, and its out of memory kills
+since boot: the kernel's count, the host and cgroup kills in the kernel log,
+and the kills systemd-oomd logged. It prints fixed labels and numbers only,
+and it runs only before the pre-teardown deadline.
 
 ### Check a Windows runner before installer qualification
 

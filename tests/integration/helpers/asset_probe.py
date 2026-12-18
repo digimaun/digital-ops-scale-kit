@@ -189,13 +189,21 @@ def _verdict(found: bool, stage: str, observed: int | None, minimum: int, sent: 
 
 
 def _diagnostics(namespace: str, profile_name: str) -> str:
-    """One pod and event snapshot under its own budget. Evidence is best effort, so a failure
-    leaves a short note and the verdict stands."""
+    """One pod, event and node snapshot under its own budget. Evidence is best effort, so a failure
+    leaves a short note and the verdict stands. Nodes that cannot be read leave the rest of the
+    summary in place."""
     ends = monotonic() + DIAGNOSTIC_SECONDS
     try:
         pods = _call(ends, kube.kubectl_json, ["get", "pods", "-n", namespace])
         events = _call(ends, kube.kubectl_json, ["get", "events", "-n", namespace])
-        return kube.runtime_summary(pods, events, profile_name)
+    except Exception:
+        return "Runtime summary unavailable."
+    try:
+        nodes = _call(ends, kube.kubectl_json, ["get", "nodes"])
+    except Exception:
+        nodes = None
+    try:
+        return kube.runtime_summary(pods, events, profile_name, nodes)
     except Exception:
         return "Runtime summary unavailable."
 

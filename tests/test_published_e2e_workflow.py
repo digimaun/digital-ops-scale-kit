@@ -3932,6 +3932,18 @@ def test_work_between_the_tests_and_teardown_fits_the_reserve():
     chain = [step for step in publication if "published-mode != 'true'" not in step["if"]]
     assert steps[install]["timeout-minutes"] * 60 + sum(step["timeout-minutes"] * 60 for step in chain) + teardown <= 2400
 
+
+@pytest.mark.parametrize(("left", "ran"), [(600, True), (-1, False)], ids=["before-the-deadline", "after"])
+def test_the_runner_memory_summary_after_failed_tests_stops_at_the_deadline(tmp_path, left, ran):
+    # The summary runs only before the deadline, so it takes nothing from the teardown reserve.
+    (tmp_path / "bin").mkdir()
+    write_executable(tmp_path / "bin" / "python3", '#!/usr/bin/env bash\necho "summary $*"\n')
+    result = run_script(_step_run("Summarize runner memory after failed tests"), tmp_path, {
+        "E2E_PRE_TEARDOWN_DEADLINE": str(int(time.time()) + left)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("summary -I -S -B scripts/summarize-runner-memory.py" in result.stdout) is ran
+    assert ("No time is left to summarize runner memory before teardown." in result.stdout) is not ran
+
 @pytest.mark.parametrize(("left", "held"), [(LEAD, True), (-60, False)])
 def test_keep_alive_holds_only_until_the_pre_teardown_deadline(tmp_path, left, held):
     began = time.monotonic()

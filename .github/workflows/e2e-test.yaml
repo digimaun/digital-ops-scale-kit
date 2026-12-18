@@ -2034,6 +2034,22 @@ jobs:
             --junitxml="$RUNNER_TEMP/test-reports/e2e-results-${AIO_RELEASE}-secretsync-${SECRET_SYNC_MODE}-opcua-${E2E_OPCUA_MODE}.xml" \
             2>&1 | python3 -I -S -B scripts/mask-test-output.py stream
 
+      # After failed tests, the runner's memory and its out of memory kills show whether memory
+      # pressure stopped a workload. The summary holds fixed labels and numbers only, and it runs
+      # only before the deadline, so teardown keeps its window.
+      - name: Summarize runner memory after failed tests
+        if: failure() && needs.prep.outputs.published-mode != 'true'
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          remaining=$(( E2E_PRE_TEARDOWN_DEADLINE - $(date +%s) ))
+          if (( remaining <= 0 )); then
+            echo "No time is left to summarize runner memory before teardown."
+            exit 0
+          fi
+          timeout --signal=INT --kill-after=5 "$remaining" python3 -I -S -B scripts/summarize-runner-memory.py
+
       # Deployment steps stop at the pre-teardown deadline, so cleanup keeps its window.
       - name: Deploy AIO through the published engine and package
         id: deploy

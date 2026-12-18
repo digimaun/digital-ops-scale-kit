@@ -47,8 +47,10 @@ class Cluster:
     """Answers kubectl calls on a fake clock and records when each one starts. An error given
     as a list is raised once per call until the list is empty."""
 
-    def __init__(self, monkeypatch, log="", *, ends_at=20.0, slow=(), pods=None, errors=None):
+    def __init__(self, monkeypatch, log="", *, ends_at=20.0, slow=(), pods=None, errors=None,
+                 nodes=None):
         self.now, self.log, self.ends_at, self.slow, self.pods = 0.0, log, ends_at, slow, pods
+        self.nodes = {"items": []} if nodes is None else nodes
         self.errors, self.calls, self.applied = errors or {}, [], []
         uuid = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex="abcdef0123"))
         for module, name, value in (
@@ -86,6 +88,8 @@ class Cluster:
             return {"status": {"phase": "Succeeded" if started >= self.ends_at else "Running"}}
         if kind == "events":
             return {"items": [{"type": "Warning", "reason": "FailedCreate", "message": PRIVATE}]}
+        if kind == "nodes":
+            return self.nodes
         return self.log if kind == "logs" else self.pods
 
     def kinds(self, *wanted):
@@ -249,7 +253,18 @@ def test_the_report_holds_only_closed_fields(monkeypatch):
 
     assert (
         "\nRuntime summary: profilePods=1, podPhases=Pending:1,Running:2, unschedulablePods=1, "
-        "waitingReasons=CrashLoopBackOff:1,Other:1, warningEvents=FailedCreate:1.\n"
+        "waitingReasons=CrashLoopBackOff:1,Other:1, terminatedReasons=none, warningEvents=FailedCreate:1, "
+        "nodePressure=none.\n"
+    ) in report
+    assert PRIVATE not in report
+
+
+def test_a_node_read_failure_leaves_the_runtime_summary(monkeypatch):
+    report = Cluster(monkeypatch, _log("telemetry"), errors={"nodes": FORBIDDEN}).run("telemetry")
+
+    assert (
+        "\nRuntime summary: profilePods=0, podPhases=none, unschedulablePods=0, waitingReasons=none, "
+        "terminatedReasons=none, warningEvents=FailedCreate:1, nodePressure=unavailable.\n"
     ) in report
     assert PRIVATE not in report
 

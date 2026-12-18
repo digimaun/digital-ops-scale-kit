@@ -442,10 +442,60 @@ _WARNING_EVENT_REASONS = {
     "NodeNotReady",
     "Unhealthy",
 }
+_CONTAINER_TERMINATED_REASONS = {
+    "Completed",
+    "ContainerCannotRun",
+    "DeadlineExceeded",
+    "Error",
+    "OOMKilled",
+    "StartError",
+}
+_NODE_PRESSURE_CONDITIONS = {
+    "DiskPressure",
+    "MemoryPressure",
+    "PIDPressure",
+}
 
 
 def _allowlisted_reason(value: Any, allowed: set[str]) -> str:
     return value if isinstance(value, str) and value in allowed else "Other"
+
+
+def _render_counts(counts: Counter[str]) -> str:
+    return ",".join(f"{name}:{counts[name]}" for name in sorted(counts)) or "none"
+
+
+def _last_termination(container: Any) -> str | None:
+    """The allowlisted reason for a container's last termination, with its exit code when valid."""
+    last = container.get("lastState") if isinstance(container, dict) else None
+    terminated = last.get("terminated") if isinstance(last, dict) else None
+    if not isinstance(terminated, dict):
+        return None
+    reason = _allowlisted_reason(terminated.get("reason"), _CONTAINER_TERMINATED_REASONS)
+    code = terminated.get("exitCode")
+    valid = isinstance(code, int) and not isinstance(code, bool) and 0 <= code <= 255
+    return f"{reason}({code})" if valid else reason
+
+
+def node_pressure(node_list: Any) -> str:
+    """Count the node pressure conditions that hold, or `unavailable` when the nodes were not read.
+
+    Only condition types and their count are reported, never a node name or message.
+    """
+    if not isinstance(node_list, dict):
+        return "unavailable"
+    counts: Counter[str] = Counter()
+    for node in node_list.get("items") or []:
+        status = node.get("status") if isinstance(node, dict) else None
+        conditions = status.get("conditions") if isinstance(status, dict) else None
+        for condition in conditions if isinstance(conditions, list) else ():
+            if (
+                isinstance(condition, dict)
+                and condition.get("status") == "True"
+                and condition.get("type") in _NODE_PRESSURE_CONDITIONS
+            ):
+                counts[condition["type"]] += 1
+    return _render_counts(counts)
 
 
 def dataflow_runtime_summary(
@@ -453,16 +503,28 @@ def dataflow_runtime_summary(
     namespace: str,
 ) -> str:
     """Return allowlisted workload counts for a failed dataflow profile."""
+    errors = (KubectlError, subprocess.TimeoutExpired, OSError)
     try:
         pod_list = kubectl_json(["get", "pods", "-n", namespace])
         event_list = kubectl_json(["get", "events", "-n", namespace])
-    except (KubectlError, subprocess.TimeoutExpired, OSError):
+    except errors:
         return "Runtime summary unavailable."
-    return runtime_summary(pod_list, event_list, profile_name)
+    try:
+        node_list = kubectl_json(["get", "nodes"])
+    except errors:
+        node_list = None
+    return runtime_summary(pod_list, event_list, profile_name, node_list)
 
 
-def runtime_summary(pod_list: Any, event_list: Any, profile_name: str) -> str:
-    """Return allowlisted workload counts from one pod and event snapshot."""
+def runtime_summary(
+    pod_list: Any, event_list: Any, profile_name: str, node_list: Any = None
+) -> str:
+    """Return allowlisted workload counts from one pod, event and node snapshot.
+
+    `terminatedReasons` counts each container's last termination before a restart by its reason
+    and exit code, so a memory kill reads apart from a crash. `nodePressure` reads `unavailable`
+    when `node_list` is None, as it is when the nodes could not be read.
+    """
     pods = pod_list.get("items", []) if isinstance(pod_list, dict) else []
     events = (
         event_list.get("items", [])
@@ -473,6 +535,7 @@ def runtime_summary(pod_list: Any, event_list: Any, profile_name: str) -> str:
     profile_pods = 0
     unschedulable = 0
     waiting_reasons: Counter[str] = Counter()
+    terminated_reasons: Counter[str] = Counter()
     for pod in pods:
         if not isinstance(pod, dict):
             continue
@@ -526,6 +589,9 @@ def runtime_summary(pod_list: Any, event_list: Any, profile_name: str) -> str:
                         _CONTAINER_WAIT_REASONS,
                     )
                 ] += 1
+            termination = _last_termination(container)
+            if termination is not None:
+                terminated_reasons[termination] += 1
 
     warning_reasons: Counter[str] = Counter()
     for event in events:
@@ -538,18 +604,14 @@ def runtime_summary(pod_list: Any, event_list: Any, profile_name: str) -> str:
             )
         ] += 1
 
-    def render(counts: Counter[str]) -> str:
-        return ",".join(
-            f"{name}:{counts[name]}"
-            for name in sorted(counts)
-        ) or "none"
-
     return (
         f"Runtime summary: profilePods={profile_pods}, "
-        f"podPhases={render(phase_counts)}, "
+        f"podPhases={_render_counts(phase_counts)}, "
         f"unschedulablePods={unschedulable}, "
-        f"waitingReasons={render(waiting_reasons)}, "
-        f"warningEvents={render(warning_reasons)}."
+        f"waitingReasons={_render_counts(waiting_reasons)}, "
+        f"terminatedReasons={_render_counts(terminated_reasons)}, "
+        f"warningEvents={_render_counts(warning_reasons)}, "
+        f"nodePressure={node_pressure(node_list)}."
     )
 
 
@@ -809,6 +871,18 @@ def _is_not_found_text(text: str) -> bool:
     swallowed by ignore-not-found delete flows.
     """
     return "Error from server (NotFound)" in text or "NotFound" == text.strip()
+
+
+def scale_deployment(name: str, namespace: str, replicas: int, *, timeout: int = 30) -> None:
+    """Set a Deployment's replica count.
+
+    Raises:
+        KubectlError: if kubectl returns non-zero.
+    """
+    kubectl_text(
+        ["scale", f"deployment/{name}", f"--replicas={replicas}", "-n", namespace],
+        timeout=timeout,
+    )
 
 
 def wait_for_deployment_ready(

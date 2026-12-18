@@ -333,6 +333,64 @@ def test_runtime_summary_maps_unrecognized_reasons_to_other(monkeypatch):
     assert "warningEvents=Other:1" in summary
 
 
+def test_runtime_summary_counts_last_terminations_and_node_pressure(monkeypatch):
+    """A restart's reason and exit code tell a memory kill from a crash, without free text."""
+    private = "private-node-or-message"
+
+    def restarted(reason, exit_code):
+        terminated = {"reason": reason, "exitCode": exit_code, "message": private}
+        return {"state": {"running": {}}, "lastState": {"terminated": terminated}}
+
+    lists = {
+        "pods": {"items": [{
+            "metadata": {"name": private},
+            "status": {
+                "phase": "Running",
+                "containerStatuses": [
+                    restarted("OOMKilled", 137),
+                    restarted("Error", 139),
+                    restarted(private, 1),
+                    restarted("Error", "137"),
+                    {"state": {"running": {}}, "lastState": {}},
+                ],
+            },
+        }]},
+        "events": {"items": []},
+        "nodes": {"items": [{
+            "metadata": {"name": private},
+            "status": {"conditions": [
+                {"type": "MemoryPressure", "status": "True", "message": private},
+                {"type": "DiskPressure", "status": "False"},
+                {"type": private, "status": "True"},
+                {"type": "Ready", "status": "True"},
+            ]},
+        }]},
+    }
+    monkeypatch.setattr(kube, "kubectl_json", lambda args, **_kwargs: lists[args[1]])
+
+    summary = kube.dataflow_runtime_summary("catalog-profile", "namespace")
+
+    assert "terminatedReasons=Error:1,Error(139):1,OOMKilled(137):1,Other(1):1," in summary
+    assert summary.endswith(", nodePressure=MemoryPressure:1.")
+    assert private not in summary
+
+
+def test_runtime_summary_reports_nodes_it_cannot_read_as_unavailable(monkeypatch):
+    """A namespaced binding cannot list nodes, and the rest of the summary still reports."""
+
+    def read(args, **_kwargs):
+        if args[1] == "nodes":
+            raise kube.KubectlError("forbidden", 1, "Error from server (Forbidden): nodes")
+        return {"items": []}
+
+    monkeypatch.setattr(kube, "kubectl_json", read)
+
+    summary = kube.dataflow_runtime_summary("catalog-profile", "namespace")
+
+    assert summary.startswith("Runtime summary: profilePods=0, podPhases=none,")
+    assert summary.endswith(", nodePressure=unavailable.")
+
+
 def test_never_reported_is_distinguished_from_unhealthy(monkeypatch, no_sleep):
     """Nothing reported and reported-unhealthy are different faults.
 

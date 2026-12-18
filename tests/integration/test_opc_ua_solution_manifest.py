@@ -1,7 +1,9 @@
 """Integration tests for the opc-ua-solution sample manifest."""
 
 import json
+import subprocess
 import time
+import warnings
 
 import pytest
 import yaml
@@ -17,6 +19,7 @@ from tests.integration.helpers.assertions import (
     site_results,
 )
 from tests.integration.helpers.azure import poll_az_observation, run_az
+from tests.integration.helpers.dataflow_sample import phase_isolation_enabled
 from tests.integration.helpers.eventhub import (
     CliTokenCredential,
     ReaderAccess,
@@ -38,12 +41,13 @@ from tests.integration.helpers.kube import (
     get_pod_logs,
     kubectl_json,
     list_pods,
+    scale_deployment,
     wait_for_deployment_ready,
     wait_for_pod_phase,
     wait_for_service_endpoints,
 )
 from tests.integration.helpers.mqtt import mqtt_subscriber_pod_manifest
-from tests.integration.helpers.opcua import dump_opc_ua_connector_status
+from tests.integration.helpers.opcua import dump_opc_ua_connector_status, dump_simulator_status
 from tests.integration.helpers.releases import load_aio_release
 
 pytestmark = [pytest.mark.integration]
@@ -56,6 +60,7 @@ OPC_UA_SOLUTION_MANIFEST = WORKSPACE_PATH / "samples" / "opc-ua-solution" / "man
 # change when the copy is updated to another upstream commit.
 SIMULATOR_DEPLOYMENT_NAME = "opc-plc-000000"
 SIMULATOR_SERVICE_NAME = "opcplc-000000"
+SIMULATOR_SELECTOR = "app.kubernetes.io/component=opcplc-000000"
 UPSTREAM_FILES = WORKSPACE_PATH.parent.parent / "upstream-files.yaml"
 SIMULATOR_COPY = "workspaces/iot-operations/samples/opc-ua-solution/opc-plc-simulator.k8s"
 
@@ -211,6 +216,26 @@ def event_hub_readers(orchestrator, opc_ua_solution_result):
     assert not errors, f"The Event Hub reader was not removed: {' '.join(errors)}"
 
 
+@pytest.fixture(scope="module", autouse=True)
+def stop_simulator_after_phase(aio_namespace):
+    """Scale the simulator to zero once this module's checks have run.
+
+    Only when the run isolates its profile heavy phases, so the resource set sample later runs its
+    own simulator alone on the node. A focused run keeps the simulator for an inspection hold. A
+    simulator that does not stop is a warning, since its checks have already run.
+    """
+    yield
+    if not phase_isolation_enabled():
+        return
+    try:
+        scale_deployment(SIMULATOR_DEPLOYMENT_NAME, aio_namespace, 0)
+    except (KubectlError, subprocess.TimeoutExpired, OSError) as error:
+        warnings.warn(
+            f"The simulator `{SIMULATOR_DEPLOYMENT_NAME}` was not scaled to zero: {error}",
+            stacklevel=1,
+        )
+
+
 def _schema_count(registry_id: str, timeout: float) -> int:
     """The number of schemas on the first page of one registry's listing.
 
@@ -314,72 +339,6 @@ class TestOpcUaSolutionSimulator:
             )
 
 
-class TestOpcUaSolutionIdempotency:
-    """Validate that re-deploying produces the same results."""
-
-    def test_redeploy_preserves_outputs(
-        self, orchestrator, selector, opc_ua_solution_result
-    ):
-        """Event Hub name and namespace stay stable across redeploys.
-
-        Both are derived from configuration, so this catches a rename or a
-        relocation rather than a recreate. The projected dataflow below is what
-        shows the AIO resources survived.
-        """
-        result2 = orchestrator.deploy(
-            manifest_path=OPC_UA_SOLUTION_MANIFEST,
-            selector=selector,
-        )
-        assert result2.status is RunStatus.SUCCEEDED
-
-        for name in site_names(opc_ua_solution_result):
-            step1 = find_step(opc_ua_solution_result, name, "opc-ua-solution")
-            step2 = find_step(result2, name, "opc-ua-solution")
-            eh1 = assert_output_exists(step1, "eventHub")
-            eh2 = assert_output_exists(step2, "eventHub")
-            assert eh1 == eh2, (
-                f"Site '{name}': eventHub output changed on redeploy "
-                f"({eh1!r} -> {eh2!r})"
-            )
-
-    def test_redeploy_does_not_recreate_the_projected_dataflow(
-        self, orchestrator, selector, opc_ua_solution_result, aio_namespace, kubectl_available
-    ):
-        """The dataflow survives a second deploy as the same cluster object.
-
-        The deploy's own outputs echo configuration both runs read, so they
-        cannot show this. `metadata.uid` is assigned when Kubernetes creates the
-        object and kept for its lifetime, so an unchanged uid is what separates
-        a reconcile from a delete and recreate. A recreate drops data in flight
-        and still reports a successful deploy.
-
-        Scoped to the dataflow because its namespace is the one the projection
-        assertions in this module already read. The asset and device are looked
-        up across namespaces elsewhere, so they are not asserted here.
-        """
-        before = cr_identity(
-            "dataflows.connectivity.iotoperations.azure.com",
-            OVEN_DATAFLOW_NAME,
-            aio_namespace,
-        )
-
-        result2 = orchestrator.deploy(
-            manifest_path=OPC_UA_SOLUTION_MANIFEST,
-            selector=selector,
-        )
-        assert result2.status is RunStatus.SUCCEEDED
-
-        after = cr_identity(
-            "dataflows.connectivity.iotoperations.azure.com",
-            OVEN_DATAFLOW_NAME,
-            aio_namespace,
-        )
-        assert after == before, (
-            f"Dataflow '{OVEN_DATAFLOW_NAME}' was recreated by the redeploy "
-            f"rather than reconciled. Before: {before}. After: {after}."
-        )
-
-
 class TestOpcUaSolutionCrossManifestJoin:
     """Validate the sample resolves to the AIO instance produced by this
     run's aio-install, not some pre-existing instance in the resource
@@ -443,7 +402,8 @@ class TestOpcUaSolutionSimulatorRuntime:
                 pytest.fail(
                     f"Site '{name}': simulator deployment "
                     f"`{SIMULATOR_DEPLOYMENT_NAME}` in `{aio_namespace}` "
-                    f"never became Ready: {e}"
+                    f"never became Ready: {e}\n\n"
+                    f"{dump_simulator_status(aio_namespace, SIMULATOR_SELECTOR)}"
                 )
 
     def test_simulator_service_has_endpoints(
@@ -631,8 +591,8 @@ class TestOpcUaSolutionDataFlowing:
     # first, so the connector is already sampling when the schema read starts.
     SCHEMA_WAIT_SECONDS = 180
     SCHEMA_POLL_SECONDS = 10
-    # The receipt check runs last, after the reader role was granted early in
-    # this module and after the telemetry test saw data at the broker.
+    # The receipt check runs last in this class, after the reader role was granted
+    # early in this module and after the telemetry test saw data at the broker.
     EVENT_HUB_WAIT_SECONDS = 300
 
     def test_oven_telemetry_observed_on_mqtt(
@@ -677,6 +637,7 @@ class TestOpcUaSolutionDataFlowing:
                         OVEN_DATAFLOW_NAME,
                         aio_namespace,
                         OVEN_DEVICE_NAME,
+                        simulator_selector=SIMULATOR_SELECTOR,
                     )
                     pytest.fail(
                         f"Site '{name}': MQTT subscriber pod did not "
@@ -818,3 +779,73 @@ class TestOpcUaSolutionDataFlowing:
                 pytest.fail(
                     f"Site '{label}': {receipt_failure(check, self.EVENT_HUB_WAIT_SECONDS)}"
                 )
+
+
+class TestOpcUaSolutionIdempotency:
+    """Validate that re-deploying produces the same results.
+
+    Runs after the runtime and telemetry checks, since each redeploy runs Azure
+    CLI, Bicep and the Arc proxy on the runner that also hosts the cluster.
+    """
+
+    def test_redeploy_preserves_outputs(
+        self, orchestrator, selector, opc_ua_solution_result
+    ):
+        """Event Hub name and namespace stay stable across redeploys.
+
+        Both are derived from configuration, so this catches a rename or a
+        relocation rather than a recreate. The projected dataflow below is what
+        shows the AIO resources survived.
+        """
+        result2 = orchestrator.deploy(
+            manifest_path=OPC_UA_SOLUTION_MANIFEST,
+            selector=selector,
+        )
+        assert result2.status is RunStatus.SUCCEEDED
+
+        for name in site_names(opc_ua_solution_result):
+            step1 = find_step(opc_ua_solution_result, name, "opc-ua-solution")
+            step2 = find_step(result2, name, "opc-ua-solution")
+            eh1 = assert_output_exists(step1, "eventHub")
+            eh2 = assert_output_exists(step2, "eventHub")
+            assert eh1 == eh2, (
+                f"Site '{name}': eventHub output changed on redeploy "
+                f"({eh1!r} -> {eh2!r})"
+            )
+
+    def test_redeploy_does_not_recreate_the_projected_dataflow(
+        self, orchestrator, selector, opc_ua_solution_result, aio_namespace, kubectl_available
+    ):
+        """The dataflow survives a second deploy as the same cluster object.
+
+        The deploy's own outputs echo configuration both runs read, so they
+        cannot show this. `metadata.uid` is assigned when Kubernetes creates the
+        object and kept for its lifetime, so an unchanged uid is what separates
+        a reconcile from a delete and recreate. A recreate drops data in flight
+        and still reports a successful deploy.
+
+        Scoped to the dataflow because its namespace is the one the projection
+        assertions in this module already read. The asset and device are looked
+        up across namespaces elsewhere, so they are not asserted here.
+        """
+        before = cr_identity(
+            "dataflows.connectivity.iotoperations.azure.com",
+            OVEN_DATAFLOW_NAME,
+            aio_namespace,
+        )
+
+        result2 = orchestrator.deploy(
+            manifest_path=OPC_UA_SOLUTION_MANIFEST,
+            selector=selector,
+        )
+        assert result2.status is RunStatus.SUCCEEDED
+
+        after = cr_identity(
+            "dataflows.connectivity.iotoperations.azure.com",
+            OVEN_DATAFLOW_NAME,
+            aio_namespace,
+        )
+        assert after == before, (
+            f"Dataflow '{OVEN_DATAFLOW_NAME}' was recreated by the redeploy "
+            f"rather than reconciled. Before: {before}. After: {after}."
+        )

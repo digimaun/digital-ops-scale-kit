@@ -696,7 +696,7 @@ def _carry_renamed(
     return carried, used, sealed
 
 
-def _renamed_parameters(interface: ContentInterface) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+def renamed_parameters(interface: ContentInterface) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
     """Return the segments of each renamed parameter's old and new names, from `parameters`."""
     pairs = [(site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed]
     return [(old, new) for old, new in pairs if old[0] == "parameters"]
@@ -717,7 +717,7 @@ def renamed_parameter_conflicts(
         return ()
     containers = {"parameters": data}
     diagnostics = []
-    for old, new in _renamed_parameters(interface):
+    for old, new in renamed_parameters(interface):
         if read_site_value(containers, old) is SITE_VALUE_ABSENT:
             continue
         old_name, new_name = ".".join(old[1:]), ".".join(new[1:])
@@ -760,7 +760,7 @@ def carry_renamed_parameters(
             as `renamed_parameter_conflicts` describes.
     """
     renamed = [
-        (old, new) for old, new in _renamed_parameters(interface)
+        (old, new) for old, new in renamed_parameters(interface)
         if read_site_value({"parameters": data}, old) is not SITE_VALUE_ABSENT
     ]
     if not renamed:

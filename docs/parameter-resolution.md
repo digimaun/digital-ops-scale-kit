@@ -36,6 +36,9 @@ Resource collections governed by a `ParameterComposition` contract are the
 exception to ordinary tier precedence. They compose only from sources at manifest
 level. Change them by selecting resource sets under `site.properties`, not by
 writing the collection array in `site.parameters` or a step parameter file.
+A parameter that the selected content renamed into a composed collection is
+refused under its old name in a Site and in every parameter file, since
+carrying it to the new name would replace the composed list.
 
 When a manifest pulls in others via `include:` (see [manifest-includes.md](manifest-includes.md)), each included manifest's `parameters:` at manifest level are appended after the parent's. Duplicate strings compare by normalized path. Source objects compare by normalized `path` and `forEach`, and their `collections` metadata must agree. The first occurrence keeps its position. That is not the same as the parent winning on a parameter key: different files still load in order, so the later file's scalar or ungoverned list value survives.
 

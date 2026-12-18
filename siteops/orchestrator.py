@@ -81,6 +81,7 @@ from siteops.models import (
     CONDITION_PATTERN,
     SITE_PARAMETERS_PATTERN,
     SITE_PROPERTIES_PATTERN,
+    SITE_VALUE_ABSENT,
     AnyCondition,
     ArmTagCondition,
     DeploymentStep,
@@ -106,6 +107,7 @@ from siteops.models import (
     property_path_segments,
     read_property_path,
     read_site_features,
+    read_site_value,
     without_site_features,
 )
 from siteops.planning import (
@@ -189,6 +191,7 @@ from siteops.site_admission import (
     carry_renamed_parameters,
     changed_settings,
     renamed_parameter_conflicts,
+    renamed_parameters,
     selection_labels,
     site_near_misses,
     written_site,
@@ -2487,6 +2490,24 @@ class Orchestrator:
         """
         return carry_renamed_parameters(self.load_parameters(path), self.content_interface(), reference, path)
 
+    def _refuse_renames_into_composed(self, data: Any, label: str, governed: set[str]) -> None:
+        """Refuse a parameter source that sets a renamed parameter whose new name lies inside a composed collection.
+
+        Carrying the old name would replace the composed list when the tiers
+        merge, so the source is refused as one that sets the collection is.
+
+        Raises:
+            CompositionError: The source sets such a parameter's old name.
+        """
+        if not governed or not isinstance(data, dict):
+            return
+        for old, new in renamed_parameters(self.content_interface()):
+            if new[1] in governed and read_site_value({"parameters": data}, old) is not SITE_VALUE_ABSENT:
+                raise CompositionError(
+                    f"{label} sets {'.'.join(old[1:])}, which the content renamed {'.'.join(new[1:])}, inside "
+                    f"the composed collection '{new[1]}'. Select a manifest-level resource set instead."
+                )
+
     def _resolve_template_strings(
         self, value: Any, site: Site, step_outputs: dict[str, dict[str, Any]] | None = None
     ) -> Any:
@@ -3019,6 +3040,11 @@ class Orchestrator:
                         f"Manifest parameter file not found: {full_path}"
                     )
                     continue
+                if contract is not None:
+                    self._refuse_renames_into_composed(
+                        self.load_parameters(full_path), f"Manifest parameter file '{resolved_path}'",
+                        {spec.path for spec in contract.collections.values()},
+                    )
                 file_parameters = self._carried_parameters(full_path, resolved_path)
                 resolved_parameters = self._resolve_template_strings(
                     file_parameters,
@@ -3121,6 +3147,9 @@ class Orchestrator:
                         f"{sorted(governed_step_keys)}. Attach resource "
                         "definitions at manifest level."
                     )
+                self._refuse_renames_into_composed(
+                    file_params, f"Step parameter file '{resolved_path}'", governed_paths,
+                )
 
     def _validate_composition_step_coverage(
         self,

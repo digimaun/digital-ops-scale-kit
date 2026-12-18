@@ -2280,3 +2280,59 @@ def test_a_site_file_read_on_its_own_is_read_under_the_value_limit(tmp_path):
     with pytest.raises(ContentError, match="holds more than 100,000 values") as refused:
         Site.from_file(path)
     assert (refused.value.diagnostic.code, refused.value.diagnostic.source_path) == ("content.site-too-large", path)
+
+
+def _template_parameters(root, **parameters):
+    """Declare more parameters in the example template, each nullable."""
+    path = root / "templates" / "widget.template.json"
+    template = json.loads(path.read_text(encoding="utf-8"))
+    template["parameters"].update({name: {"type": kind, "nullable": True} for name, kind in parameters.items()})
+    path.write_text(json.dumps(template), encoding="utf-8")
+
+
+def _composed_things(root, where):
+    """A manifest that composes the `things` list from a resource set, with content that renames oldFlag to
+    things.live, and a source at `where` that sets oldFlag."""
+    _interface(root, {"parameters.things.live": False}, [("parameters.oldFlag", "parameters.things.live")])
+    _template_parameters(root, things="array")
+    _write(root / "contracts" / "things.yaml", {
+        "apiVersion": "siteops/v1", "kind": "ParameterComposition", "name": "things",
+        "collections": {"things": {"path": "things", "identity": {"name": "name"}}},
+    })
+    _write(root / "parameters" / "sets" / "one.yaml", {"things": [{"name": "one"}]})
+    _write(root / "parameters" / "flag.yaml", {"oldFlag": True})
+    document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    document["parameterCompositions"] = ["contracts/things.yaml"]
+    document["parameters"] = [{"path": "parameters/sets/one.yaml", "collections": ["things"]}]
+    if where == "manifest":
+        document["parameters"].append("parameters/flag.yaml")
+    elif where == "step":
+        document["steps"][0]["parameters"] = ["parameters/flag.yaml"]
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={"oldFlag": True} if where == "site" else {}))
+    return _write(root / "manifests" / "widget.yaml", document)
+
+
+@pytest.mark.parametrize("where", ["manifest", "site", "step"])
+def test_a_renamed_parameter_never_writes_into_a_composed_collection(root, where):
+    """A rename whose new name lies inside a composed collection would replace the composed list, so a source that
+    sets the old name is refused, as one that sets the collection itself is."""
+    manifest = _composed_things(root, where)
+    orchestrator = Orchestrator(root)
+    result = orchestrator.validate(manifest)
+    assert [item.code for item in result.diagnostics] == ["composition.invalid"], result.diagnostics
+    if where != "site":
+        assert "sets oldFlag, which the content renamed things.live, inside the composed collection 'things'." in (
+            result.diagnostics[0].private_detail)
+    assert orchestrator.build_plan(manifest).status is not PlanStatus.PLANNED
+    loaded = orchestrator.load_manifest(manifest)
+    with pytest.raises(ContentError):
+        orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-a"), loaded)
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_composed_collection_keeps_its_list_beside_a_renamed_parameter(root):
+    """Without a source that sets the old name, the composed list reaches the template as composed."""
+    manifest = _composed_things(root, "none")
+    result = Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED, result.diagnostics
+    assert _prepared_parameters(result.plan)["things"] == [{"name": "one"}]

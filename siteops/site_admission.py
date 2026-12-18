@@ -609,10 +609,11 @@ def selection_labels(site: Site, interface: ContentInterface) -> dict[str, Any]:
     Site, so a selector reaches a refused Site by the value admission gives
     it, and validation reports why it is refused. An admitted Site is read
     as its files wrote it, as admission reads it, so it is selected as the
-    Site it came from. A Site built in Python past the value limit is read
-    by its labels as written, so it fails no selection, and validation
-    refuses it once it is selected. A Site file past the limit fails to
-    load instead.
+    Site it came from. Loading refuses a Site file past the value limit, and
+    a Site whose files merge past it, so a Site that loading built is always
+    read here. Only a Site built or changed in Python can be past the limit.
+    It is read by its labels as written, so it fails no selection, and
+    validation refuses it once it is selected.
     """
     if not any(site_path_segments(item.path)[0] == "labels" for item in interface.renamed):
         return site.labels

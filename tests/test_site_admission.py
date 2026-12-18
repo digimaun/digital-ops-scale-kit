@@ -1492,11 +1492,12 @@ def test_yaml_pairs_count_toward_the_value_limit(root):
 
 
 def test_the_value_limit_guidance_says_each_site_file_is_checked_as_it_loads():
-    """The bound applies when a Site file loads, not at validation, so a run that loads every Site reports a Site
-    it does not select."""
+    """The bound applies when a Site file loads, and to the Site its files merge into, not at validation, so a
+    run that loads every Site reports a Site it does not select."""
     entry = public_entry(REGISTRY["content.site-too-large"].member, "site")
     assert "validation" not in entry.summary
-    assert entry.guidance.startswith("Site Ops checks each Site file as it loads, so the Site fails to load")
+    assert entry.guidance.startswith(
+        "Site Ops checks each Site file as it loads, and the Site that its files merge into, so the Site fails to load")
 
 
 def test_the_published_rename_guidance_names_the_engine_a_feature_needs():
@@ -1987,3 +1988,87 @@ def test_setup_logging_filters_its_stderr_handler(monkeypatch):
     cli.setup_logging()
     (handler,) = root_logger.handlers
     assert [type(item) for item in handler.filters] == [cli._StderrWarnings]
+
+
+def _aliased(prefix, key):
+    """YAML for a mapping under `key` that holds 61,774 values once its aliases expand."""
+    numbers = ", ".join(str(number) for number in range(100))
+    return (f"  {key}:\n    a: &{prefix}a [{numbers}]\n    b: &{prefix}b [{', '.join([f'*{prefix}a'] * 10)}]\n"
+            f"    c: [{', '.join([f'*{prefix}b'] * 60)}]\n")
+
+
+_SITE_X = ("apiVersion: siteops/v1\nkind: Site\nname: plant-x\nsubscription: 00000000-0000-0000-0000-000000000001\n"
+           "resourceGroup: rg-plant-x\nlocation: eastus\nlabels: {environment: dev, tier: gold}\n")
+# Each route merges files that each hold fewer than 100,000 values into a Site that holds more, and names the
+# merge that loading refuses and the file it reports.
+_MERGED_ROUTES = {
+    "inherited": ({"sites/fleet.yaml": TEMPLATE_HEADER + "properties:\n" + _aliased("f", "fleetBox"),
+                   "sites/plant-x.yaml": _SITE_X + "inherits: fleet.yaml\nproperties:\n" + _aliased("x", "siteBox")},
+                  "Site 'plant-x', merged from sites/fleet.yaml and sites/plant-x.yaml,", "sites/plant-x.yaml"),
+    "chained": ({"sites/base.yaml": TEMPLATE_HEADER + "properties:\n" + _aliased("b", "baseBox"),
+                 "sites/fleet.yaml": TEMPLATE_HEADER + "inherits: base.yaml\nproperties:\n" + _aliased("f", "fleetBox"),
+                 "sites/plant-x.yaml": _SITE_X + "inherits: fleet.yaml\n"},
+                "sites/fleet.yaml, merged with the templates it inherits,", "sites/fleet.yaml"),
+    "sites.local overlay": ({"sites/plant-x.yaml": _SITE_X + "properties:\n" + _aliased("x", "siteBox"),
+                             "sites.local/plant-x.yaml": "properties:\n" + _aliased("o", "overlayBox")},
+                            "Site 'plant-x', merged from sites/plant-x.yaml and sites.local/plant-x.yaml,",
+                            "sites/plant-x.yaml"),
+    "extra directory overlay": ({"sites/plant-x.yaml": _SITE_X + "properties:\n" + _aliased("x", "siteBox"),
+                                 "extra/plant-x.yaml": "properties:\n" + _aliased("o", "overlayBox")},
+                                "Site 'plant-x', merged from sites/plant-x.yaml and extra/plant-x.yaml,",
+                                "sites/plant-x.yaml"),
+}
+
+
+@pytest.mark.parametrize("route", _MERGED_ROUTES)
+def test_a_site_whose_files_merge_past_the_value_limit_is_reported_and_never_left_out(root, monkeypatch, capsys,
+                                                                                     route):
+    """A configured Site whose files merge past the limit fails to load, as one file past it does, so a run that
+    selects Sites by label reports it with the incomplete target set, whether or not the selector would match it
+    and whether or not the content renamed the label it would match on."""
+    files, owner, source = _MERGED_ROUTES[route]
+    manifest = _tiered(root)
+    for name in ("plant-a", "plant-c"):
+        (root / "sites" / f"{name}.yaml").unlink()
+    _cyclic_files(root, files)
+    (root / "extra").mkdir(exist_ok=True)
+    orchestrator = Orchestrator(root, extra_trusted_sites_dirs=[root / "extra"])
+    message = (f"{owner} holds more than 100,000 values, counting each use of a YAML alias. Write repeated values "
+               "with fewer aliases.")
+    for load in (orchestrator.load_site, orchestrator.load_site_with_provenance):
+        with pytest.raises(ContentError) as refused:
+            load("plant-x")
+        assert (refused.value.diagnostic.code, refused.value.diagnostic.source_path) == (
+            "content.site-too-large", root / source)
+        assert str(refused.value).startswith(message)
+    for selector in ("widgetTier=gold", "tier=gold", "environment=dev", "environment=prod"):
+        assert _codes(orchestrator.validate(manifest, selector)) == [
+            "content.site-too-large", "plan.target-set-incomplete"], selector
+        result = orchestrator.build_plan(manifest, selector)
+        assert result.status is not PlanStatus.PLANNED, selector
+        assert _codes(result)[:2] == ["content.site-too-large", "plan.target-set-incomplete"], selector
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "0")
+    assert _inputs(monkeypatch, "-w", str(root), "--extra-sites-dir", str(root / "extra"), "sites") == 1
+    assert message in " ".join(capsys.readouterr().err.split())
+
+
+def test_a_site_loads_when_a_later_file_replaces_a_large_value_it_inherits(root):
+    """The limit reads the Site its files merge into, so a child that replaces a parent's large value loads even
+    when the two files together hold more than the limit."""
+    manifest = _tiered(root)
+    _cyclic_files(root, {
+        "sites/fleet.yaml": TEMPLATE_HEADER + "properties:\n" + _aliased("f", "box"),
+        "sites/plant-x.yaml": _SITE_X + "inherits: fleet.yaml\nproperties:\n  box: small\n" + _aliased("x", "siteBox"),
+    })
+    orchestrator = Orchestrator(root)
+    assert orchestrator.load_site("plant-x").properties["box"] == "small"
+    assert _selected(orchestrator, manifest, "widgetTier=gold") == ["plant-a", "plant-b", "plant-x"]
+
+
+def test_a_site_file_read_on_its_own_is_read_under_the_value_limit(tmp_path):
+    levels = "".join(f"  v{n}: &v{n} {{left: *v{n - 1}, right: *v{n - 1}}}\n" for n in range(1, 18))
+    path = tmp_path / "plant-a.yaml"
+    path.write_text(SITE_HEADER + "properties:\n  v0: &v0 {k: v}\n" + levels, encoding="utf-8")
+    with pytest.raises(ContentError, match="holds more than 100,000 values") as refused:
+        Site.from_file(path)
+    assert (refused.value.diagnostic.code, refused.value.diagnostic.source_path) == ("content.site-too-large", path)

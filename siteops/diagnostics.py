@@ -160,8 +160,9 @@ _CONTENT = (
      "which setting the Site sets."),
     ("site-too-large", "A Site, or a file it merges, holds more values than Site Ops reads, counting each use "
      "of a YAML alias, or a value that contains itself.",
-     "Site Ops checks each Site file as it loads, so the Site fails to load, and a command that loads every "
-     "Site, such as one that selects Sites by label with `-l`, reports it even when it does not select that Site. Write "
+     "Site Ops checks each Site file as it loads, and the Site that its files merge into, so the Site fails to "
+     "load, and a command that loads every Site, such as one that selects Sites by label with `-l`, reports it "
+     "even when it does not select that Site. Write "
      "repeated values with fewer YAML aliases, and remove any alias that refers back to the value that holds it."),
     ("step-type-unsupported", "A step names a type that this engine does not support.",
      "Use a supported step type, or omit type for a deployment step. Content written for a newer "

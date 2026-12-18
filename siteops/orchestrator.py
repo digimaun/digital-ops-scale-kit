@@ -1829,6 +1829,8 @@ class Orchestrator:
             FileNotFoundError: If inherited file doesn't exist
             ValueError: If circular inheritance is detected, kind is invalid,
                 or a file's `requiredFeatures` is malformed or needs a later engine
+            ContentError: `content.site-too-large`, when a file, or the
+                chain the files merge into, holds more than 100,000 values
         """
         if seen is None:
             seen = []
@@ -1886,6 +1888,8 @@ class Orchestrator:
                 )
             else:
                 data = self._deep_merge(parent_data, child_data)
+            # Each file was read under the value limit, and so is the chain they merge into.
+            bounded_site_value(data, f"{self._origin_label(path)}, merged with the templates it inherits,", path)
         else:
             layers = (layer,)
             # Remove metadata fields from leaf template
@@ -1940,6 +1944,11 @@ class Orchestrator:
         `requiredFeatures` is the one list that every file adds to rather
         than replaces, so a child cannot drop a feature its parent needs.
 
+        Each file is read under the value limit as it loads, and so is the
+        Site its files merge into, so a Site that holds more than 100,000
+        values only once its parents and overlays merge fails to load as one
+        file past the limit does.
+
         Args:
             name: Site name (filename without extension).
             prov: Optional provenance dict. When supplied, every leaf key
@@ -1958,6 +1967,8 @@ class Orchestrator:
             ValueError: If inheritance creates a cycle, references invalid
                 kind, an overlay tries to set `name`/`metadata.name`, or a
                 file's `requiredFeatures` is malformed or needs a later engine.
+            ContentError: `content.site-too-large`, when a file, or what the
+                files merge into, holds more than 100,000 values.
         """
         site_dirs = [
             *self._trusted_sites_dirs,
@@ -1968,6 +1979,7 @@ class Orchestrator:
         layers: list[SiteLayer] = []
         found = False
         is_base_file = True  # First file found establishes the inheritance chain
+        base_path: Path | None = None
 
         for sites_dir in site_dirs:
             for ext in (".yaml", ".yml"):
@@ -2044,6 +2056,7 @@ class Orchestrator:
                         merged_data = self._deep_merge(merged_data, data)
                     found = True
                     if is_base_file:
+                        base_path = path
                         logger.debug("Loaded Site data." if is_redaction_enabled() else f"Loaded site data from: {path}")
                     else:
                         # DEBUG: avoids per-overlay noise across large fleets.
@@ -2059,6 +2072,10 @@ class Orchestrator:
             raise FileNotFoundError(f"Site '{name}' not found in {where}")
 
         merged_data = self._attach_site_features(name, merged_data, layers, prov)
+        if len(layers) > 1:
+            origins = [layer.origin for layer in layers]
+            merged_from = ", ".join(origins[:-1]) + " and " + origins[-1]
+            bounded_site_value(merged_data, f"Site '{name}', merged from {merged_from},", base_path)
         return merged_data, tuple(layers)
 
     def _origin_label(self, path: Path) -> str:

@@ -429,11 +429,13 @@ These need action only in uncommon cases.
   that one parameter file can cause, so it refuses a file that refers to
   itself, nests deeper than 100 levels or holds more than 1,000,000 values.
 - `holds more than 100,000 values` or `contains itself`: Site Ops now reads
-  each Site file in bounded memory and time as it loads, so a Site file that
-  holds more than 100,000 values, counting each use of a YAML alias, or a
-  value that contains itself, fails to load with
+  each Site file in bounded memory and time as it loads, and the Site that
+  its files merge into, so a Site file that holds more than 100,000 values,
+  counting each use of a YAML alias, or a value that contains itself, fails
+  to load with
   [`content.site-too-large`](diagnostics.md#contentsite-too-large), as does
-  every Site that inherits it. Like any Site file that fails to load, it
+  every Site that inherits it and a Site whose parents and overlays merge
+  past that many values. Like any Site file that fails to load, it
   stops a command that selects Sites by label with `-l`, even when the Site is not
   selected. Write repeated values with fewer YAML aliases, and remove any
   alias that refers back to the value that holds it.

@@ -19,9 +19,11 @@ from pathlib import Path
 
 MEMINFO_FIELDS = ("MemTotal", "MemAvailable", "MemFree", "SwapTotal", "SwapFree")
 JOURNAL_SECONDS = 20
-_KIB = re.compile(r"(\d+) kB")
-_PRESSURE = re.compile(r"(some|full) (avg10=\d+\.\d\d avg60=\d+\.\d\d avg300=\d+\.\d\d total=\d+)")
-_COUNT = re.compile(r"\d+")
+_KIB = re.compile(r"(\d+) kB", re.ASCII)
+_PRESSURE = re.compile(
+    r"(some|full) (avg10=\d+\.\d\d avg60=\d+\.\d\d avg300=\d+\.\d\d total=\d+)", re.ASCII
+)
+_COUNT = re.compile(r"\d+", re.ASCII)
 # The kernel writes these when its out of memory killer stops a process, for the whole host and for
 # one memory cgroup, such as a container that reached its limit.
 _KERNEL_GLOBAL = "Out of memory: Killed process"

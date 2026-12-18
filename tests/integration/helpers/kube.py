@@ -37,8 +37,17 @@ import time
 from collections import Counter
 from typing import Any, Callable
 
+from siteops.sanitize import (
+    KUBECONFIG_PLACEHOLDER,
+    is_redaction_enabled,
+    scrub_command,
+    scrub_for_output,
+    scrub_site_for_output,
+)
+
 # Hard timeout per kubectl call so a flaky API server cannot hang a test.
 KUBECTL_REQUEST_TIMEOUT = "10s"
+KUBECONFIG_ENV = "SITEOPS_TEST_KUBECONFIG"
 
 
 def _kubectl_base() -> list[str]:
@@ -49,14 +58,60 @@ def _kubectl_base() -> list[str]:
     kubeconfig discovery.
     """
     base = ["kubectl"]
-    override = os.environ.get("SITEOPS_TEST_KUBECONFIG")
+    override = os.environ.get(KUBECONFIG_ENV)
     if override:
         base.extend(["--kubeconfig", override])
     return base
 
 
+def text_for_output(text: str, site_name: str | None = None) -> str:
+    """Scrub text that a published failure or warning carries.
+
+    When output is published, the engine's scrub replaces GUIDs, resource IDs,
+    tokens and Azure hosts, `site_name` becomes `<site>`, and the test
+    kubeconfig path becomes `<kubeconfig>`. A local run keeps the text whole.
+    """
+    if not is_redaction_enabled():
+        return text
+    scrubbed = scrub_site_for_output(text, site_name) if site_name else scrub_for_output(text)
+    scrubbed = scrubbed or ""
+    kubeconfig = os.environ.get(KUBECONFIG_ENV)
+    if kubeconfig:
+        # A Python representation of an argument list doubles each backslash of a Windows path.
+        for form in sorted({kubeconfig, kubeconfig.replace("\\", "\\\\")}, key=len, reverse=True):
+            scrubbed = scrubbed.replace(form, KUBECONFIG_PLACEHOLDER)
+    return scrubbed
+
+
+def error_category(error: BaseException) -> str:
+    """A closed category for a failed kubectl call, for a report that holds no cluster text."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "timeout"
+    if isinstance(error, OSError):
+        return "kubectl unavailable"
+    stderr = getattr(error, "stderr", "")
+    for reason, category in (
+        ("Forbidden", "forbidden"), ("NotFound", "not found"), ("BadRequest", "bad request"),
+    ):
+        if isinstance(stderr, str) and f"Error from server ({reason})" in stderr:
+            return category
+    return "failed"
+
+
+def _run(full_args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+    """Run kubectl. A timeout names the command with its kubeconfig path replaced."""
+    try:
+        return subprocess.run(full_args, **kwargs)
+    except subprocess.TimeoutExpired as error:
+        raise subprocess.TimeoutExpired(scrub_command(full_args), error.timeout) from None
+
+
 class KubectlError(RuntimeError):
-    """Raised when a kubectl invocation fails for any reason other than NotFound."""
+    """Raised when a kubectl invocation fails for any reason other than NotFound.
+
+    The message carries kubectl's error output scrubbed by `text_for_output`, and
+    `stderr` keeps it whole for code that classifies the failure.
+    """
 
     def __init__(self, message: str, returncode: int, stderr: str) -> None:
         super().__init__(message)
@@ -85,10 +140,11 @@ def kubectl_json(args: list[str], *, timeout: int = 30) -> Any:
         "-o=json",
         f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}",
     ]
-    proc = subprocess.run(full_args, capture_output=True, text=True, timeout=timeout)
+    proc = _run(full_args, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
+        detail = text_for_output(proc.stderr.strip())
         raise KubectlError(
-            f"kubectl {' '.join(args)} failed (exit {proc.returncode}): {proc.stderr.strip()}",
+            f"kubectl {' '.join(args)} failed (exit {proc.returncode}): {detail}",
             proc.returncode,
             proc.stderr,
         )
@@ -118,10 +174,11 @@ def kubectl_text(args: list[str], *, timeout: int = 30) -> str:
         *args,
         f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}",
     ]
-    proc = subprocess.run(full_args, capture_output=True, text=True, timeout=timeout)
+    proc = _run(full_args, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
+        detail = text_for_output(proc.stderr.strip())
         raise KubectlError(
-            f"kubectl {' '.join(args)} failed (exit {proc.returncode}): {proc.stderr.strip()}",
+            f"kubectl {' '.join(args)} failed (exit {proc.returncode}): {detail}",
             proc.returncode,
             proc.stderr,
         )
@@ -223,7 +280,7 @@ def wait_for_secret(
             else:
                 last_error = "Secret not yet present"
         except KubectlError as e:
-            last_error = f"kubectl error during poll: {e}"
+            last_error = f"kubectl error during poll: {error_category(e)}"
         time.sleep(interval)
     raise TimeoutError(
         f"Timed out after {timeout}s waiting for Secret `{name}` in namespace "
@@ -469,12 +526,50 @@ def _last_termination(container: Any) -> str | None:
     """The allowlisted reason for a container's last termination, with its exit code when valid."""
     last = container.get("lastState") if isinstance(container, dict) else None
     terminated = last.get("terminated") if isinstance(last, dict) else None
-    if not isinstance(terminated, dict):
+    if not isinstance(terminated, dict) or not terminated:
         return None
     reason = _allowlisted_reason(terminated.get("reason"), _CONTAINER_TERMINATED_REASONS)
     code = terminated.get("exitCode")
     valid = isinstance(code, int) and not isinstance(code, bool) and 0 <= code <= 255
     return f"{reason}({code})" if valid else reason
+
+
+def restart_evidence(pod_list: Any) -> dict[str, Any]:
+    """Closed restart evidence for one workload's pods: their count, their containers' restarts
+    and the allowlisted reason and exit code of each container's last termination."""
+    pods = pod_list.get("items") if isinstance(pod_list, dict) else None
+    pods = [pod for pod in pods if isinstance(pod, dict)] if isinstance(pods, list) else []
+    restarts = 0
+    terminated: Counter[str] = Counter()
+    for pod in pods:
+        status = pod.get("status")
+        containers = status.get("containerStatuses") if isinstance(status, dict) else None
+        for container in containers if isinstance(containers, list) else ():
+            if not isinstance(container, dict):
+                continue
+            count = container.get("restartCount")
+            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+                restarts += count
+            termination = _last_termination(container)
+            if termination is not None:
+                terminated[termination] += 1
+    return {
+        "pods": len(pods), "restarts": restarts, "terminatedReasons": _render_counts(terminated),
+    }
+
+
+def workload_restarts(name: str, namespace: str, label_selector: str) -> str:
+    """JSON restart evidence for the pods of workload `name`, closed values only.
+
+    A read that fails gives `unavailable` with the error's category instead.
+    """
+    try:
+        evidence = restart_evidence(
+            kubectl_json(["get", "pods", "-n", namespace, "-l", label_selector])
+        )
+    except (KubectlError, subprocess.TimeoutExpired, OSError) as error:
+        evidence = {"unavailable": error_category(error)}
+    return json.dumps({"deployment": name, **evidence}, sort_keys=True)
 
 
 def node_pressure(node_list: Any) -> str:
@@ -794,7 +889,7 @@ def is_available() -> bool:
     if shutil.which("kubectl") is None:
         return False
     try:
-        proc = subprocess.run(
+        proc = _run(
             [*_kubectl_base(), "version", f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}"],
             capture_output=True,
             text=True,
@@ -815,7 +910,7 @@ def apply_manifest(manifest_yaml: str, *, timeout: int = 30) -> None:
     Raises:
         KubectlError: if kubectl returns non-zero.
     """
-    proc = subprocess.run(
+    proc = _run(
         [*_kubectl_base(), "apply", "-f", "-", f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}"],
         input=manifest_yaml,
         capture_output=True,
@@ -824,7 +919,8 @@ def apply_manifest(manifest_yaml: str, *, timeout: int = 30) -> None:
     )
     if proc.returncode != 0:
         raise KubectlError(
-            f"kubectl apply failed (exit {proc.returncode}): {proc.stderr.strip()}",
+            f"kubectl apply failed (exit {proc.returncode}): "
+            f"{text_for_output(proc.stderr.strip())}",
             proc.returncode,
             proc.stderr,
         )
@@ -853,11 +949,11 @@ def delete_resource(
         args.append("--ignore-not-found=true")
     if not wait:
         args.append("--wait=false")
-    proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    proc = _run(args, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0 and not (ignore_not_found and _is_not_found_text(proc.stderr)):
         raise KubectlError(
             f"kubectl delete {kind}/{name} failed (exit {proc.returncode}): "
-            f"{proc.stderr.strip()}",
+            f"{text_for_output(proc.stderr.strip())}",
             proc.returncode,
             proc.stderr,
         )
@@ -920,7 +1016,7 @@ def wait_for_deployment_ready(
             if ready >= min_ready_replicas:
                 return deploy
         except KubectlError as e:
-            last_error = f"kubectl error during poll: {e}"
+            last_error = f"kubectl error during poll: {error_category(e)}"
         time.sleep(interval)
     if last_error and last_status:
         observation = (
@@ -954,7 +1050,7 @@ def wait_for_job_complete(
         f"--timeout={timeout}s",
         f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}",
     ]
-    proc = subprocess.run(
+    proc = _run(
         args,
         capture_output=True,
         text=True,
@@ -963,7 +1059,7 @@ def wait_for_job_complete(
     if proc.returncode != 0:
         raise KubectlError(
             f"kubectl wait for job/{name} failed (exit {proc.returncode}): "
-            f"{proc.stderr.strip()}",
+            f"{text_for_output(proc.stderr.strip())}",
             proc.returncode,
             proc.stderr,
         )
@@ -1043,7 +1139,7 @@ def wait_for_service_endpoints(
             if len(last_observed) >= min_addresses:
                 return last_observed
         except KubectlError as e:
-            last_error = f"kubectl error during poll: {e}"
+            last_error = f"kubectl error during poll: {error_category(e)}"
         time.sleep(interval)
     if last_error and last_observed:
         observation = (
@@ -1102,7 +1198,7 @@ def wait_for_pod_phase(
                     f"`{last_phase}` before reaching {target_phases}."
                 )
         except KubectlError as e:
-            last_error = f"kubectl error during poll: {e}"
+            last_error = f"kubectl error during poll: {error_category(e)}"
         time.sleep(interval)
     if last_error and last_phase != "<unknown>":
         observation = (

@@ -81,16 +81,7 @@ def _call(deadline: float, call, *args, **kwargs):
     return result
 
 
-def _category(error: BaseException) -> str:
-    if isinstance(error, subprocess.TimeoutExpired):
-        return "timeout"
-    if isinstance(error, OSError):
-        return "kubectl unavailable"
-    stderr = getattr(error, "stderr", "")
-    for reason, category in (("Forbidden", "forbidden"), ("NotFound", "not found")):
-        if isinstance(stderr, str) and f"Error from server ({reason})" in stderr:
-            return category
-    return "failed"
+_category = kube.error_category
 
 
 def _run(name: str, namespace: str, manifest: str, deadline: float, errors: Counter):

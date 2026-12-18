@@ -8,6 +8,7 @@ stand-ins for the MQTT clients, the package manager, `stdbuf`, `timeout` and the
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from types import SimpleNamespace
@@ -267,6 +268,41 @@ def test_a_node_read_failure_leaves_the_runtime_summary(monkeypatch):
         "terminatedReasons=none, warningEvents=FailedCreate:1, nodePressure=unavailable.\n"
     ) in report
     assert PRIVATE not in report
+
+
+@pytest.mark.parametrize("read", ["pods", "refused"])
+def test_the_phase_records_its_simulator_restarts_at_its_end(monkeypatch, read):
+    container = {
+        "restartCount": 3,
+        "lastState": {"terminated": {"reason": "Error", "exitCode": 139, "message": PRIVATE}},
+    }
+    pod = {"metadata": {"name": PRIVATE}, "status": {"containerStatuses": [container]}}
+    pods = {"items": [pod]}
+    selectors, recorded = [], []
+
+    def read_pods(args, **_kwargs):
+        selectors.append(args[args.index("-l") + 1])
+        if read == "refused":
+            raise FORBIDDEN
+        return pods
+
+    monkeypatch.setattr(kube, "kubectl_json", read_pods)
+    fixture = sample.record_simulator_restarts.__wrapped__(
+        "ns", lambda name, value: recorded.append((name, value))
+    )
+    next(fixture)
+    assert selectors == [] and recorded == []
+    with pytest.raises(StopIteration):
+        next(fixture)
+
+    [(name, value)] = recorded
+    expected = (
+        {"pods": 1, "restarts": 3, "terminatedReasons": "Error(139):1"}
+        if read == "pods" else {"unavailable": "forbidden"}
+    )
+    assert name == "simulator_restarts" and selectors == [sample._SIMULATOR_SELECTOR]
+    assert json.loads(value) == {"deployment": "resource-set-opc-plc", **expected}
+    assert PRIVATE not in value
 
 
 def _shell(tmp_path, check, head, rest, *, until=1000, wait="true", apk_exit=0, refused="none"):

@@ -80,3 +80,20 @@ def test_sources_that_cannot_be_read_print_as_unavailable(tmp_path, monkeypatch,
         "Out of memory kills since boot: kernel=unavailable, kernelLogGlobal=unavailable, "
         "kernelLogCgroup=unavailable, systemdOomd=unavailable.",
     ]
+
+
+def test_digits_outside_ascii_are_not_numbers(tmp_path):
+    """Only the digits the kernel writes count, so a look-alike digit never reaches the log."""
+    digits = "\u0661\u0660\u0662\u0664"
+    (tmp_path / "pressure").mkdir()
+    (tmp_path / "meminfo").write_text(f"MemTotal: {digits} kB\n", encoding="utf-8")
+    (tmp_path / "vmstat").write_text("oom_kill \u0663\n", encoding="utf-8")
+    (tmp_path / "pressure" / "memory").write_text(
+        f"some avg10=\u0661.\u0662\u0665 avg60=0.00 avg300=0.00 total={digits}\n", encoding="utf-8"
+    )
+
+    lines = _module().summary(tmp_path, lambda _args: "")
+
+    assert lines[0].startswith("Runner memory: MemTotal=unavailable,")
+    assert lines[1] == "Memory pressure: some unavailable, full unavailable."
+    assert lines[2].startswith("Out of memory kills since boot: kernel=unavailable,")

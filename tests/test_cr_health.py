@@ -12,6 +12,7 @@ patch, which lags a successful deploy by up to about two minutes.
 
 from __future__ import annotations
 
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -389,6 +390,86 @@ def test_runtime_summary_reports_nodes_it_cannot_read_as_unavailable(monkeypatch
 
     assert summary.startswith("Runtime summary: profilePods=0, podPhases=none,")
     assert summary.endswith(", nodePressure=unavailable.")
+
+
+@pytest.mark.parametrize(("terminated", "counted"), [
+    ({"reason": "Error", "exitCode": 0}, "Error(0):1"),
+    ({"reason": "Error", "exitCode": 255}, "Error(255):1"),
+    ({"reason": "Error", "exitCode": True}, "Error:1"),
+    ({"reason": "Error", "exitCode": -1}, "Error:1"),
+    ({"reason": "Error", "exitCode": 256}, "Error:1"),
+    ({}, "none"),
+], ids=["zero", "highest", "bool", "negative", "too-large", "empty"])
+def test_a_last_termination_keeps_only_exit_codes_a_process_returns(terminated, counted):
+    container = {"lastState": {"terminated": terminated}}
+    pods = {"items": [{"status": {"containerStatuses": [container]}}]}
+
+    summary = kube.runtime_summary(pods, {"items": []}, "profile", {"items": []})
+
+    assert f"terminatedReasons={counted}," in summary
+
+
+_PRIVATE = "private-cluster-value"
+_KUBECONFIG = "/private/kube/config"
+_REFUSED = kube.KubectlError(_PRIVATE, 1, f"Error from server (Forbidden): {_PRIVATE}")
+
+
+@pytest.mark.parametrize("wait", [
+    lambda: kube.wait_for_deployment_ready("simulator", "ns", timeout=10, interval=0),
+    lambda: kube.wait_for_service_endpoints("simulator", "ns", timeout=10, interval=0),
+    lambda: kube.wait_for_pod_phase("probe", "ns", timeout=10, interval=0),
+], ids=["deployment", "service", "pod"])
+def test_a_poll_that_times_out_names_the_last_read_error_by_category(monkeypatch, wait):
+    def refused(*_args, **_kwargs):
+        raise _REFUSED
+
+    monkeypatch.setattr(kube, "kubectl_json", refused)
+
+    with pytest.raises(TimeoutError) as timeout:
+        wait()
+
+    assert "kubectl error during poll: forbidden" in str(timeout.value)
+    assert _PRIVATE not in str(timeout.value)
+
+
+@pytest.mark.parametrize("call", [
+    lambda: kube.kubectl_json(["get", "pods", "-n", "ns"]),
+    lambda: kube.kubectl_text(["get", "pods", "-n", "ns"]),
+    lambda: kube.apply_manifest("kind: ConfigMap\n"),
+    lambda: kube.delete_resource("job", "trust", "ns"),
+    lambda: kube.wait_for_job_complete("trust", "ns", timeout=1),
+], ids=["json", "text", "apply", "delete", "wait-for-job"])
+def test_kubectl_failures_carry_scrubbed_text_when_output_is_published(monkeypatch, call):
+    guid = "0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e"
+    stderr = f"error: open {_KUBECONFIG}: denied for {guid}"
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+    monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", _KUBECONFIG)
+    monkeypatch.setattr(kube, "subprocess", SimpleNamespace(
+        run=lambda args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr=stderr),
+        TimeoutExpired=subprocess.TimeoutExpired,
+    ))
+
+    with pytest.raises(kube.KubectlError) as failure:
+        call()
+
+    assert str(failure.value).endswith("(exit 1): error: open <kubeconfig>: denied for <guid>")
+    assert failure.value.stderr == stderr
+
+
+def test_a_kubectl_timeout_names_the_command_without_its_kubeconfig(monkeypatch):
+    monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", _KUBECONFIG)
+
+    def run(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(
+        kube, "subprocess", SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
+    )
+
+    with pytest.raises(subprocess.TimeoutExpired) as timeout:
+        kube.kubectl_text(["logs", "pod", "-n", "ns"])
+
+    assert _KUBECONFIG not in str(timeout.value) and "<kubeconfig>" in str(timeout.value)
 
 
 def test_never_reported_is_distinguished_from_unhealthy(monkeypatch, no_sleep):

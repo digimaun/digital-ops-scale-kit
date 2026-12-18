@@ -34,6 +34,7 @@ from tests.integration.helpers.kube import (
     wait_for_job_complete,
     wait_for_pod_phase,
     wait_for_service_endpoints,
+    workload_restarts,
 )
 from tests.integration.helpers.mqtt import mqtt_roundtrip_pod_manifest
 from tests.integration.helpers.releases import load_aio_release
@@ -78,6 +79,21 @@ _ADVANCED_DATAFLOW = "catalog-routing"
 _SIMULATOR_DEPLOYMENT = "resource-set-opc-plc"
 _SIMULATOR_SERVICE = "resource-set-opc-plc"
 _SIMULATOR_TRUST_JOB = "resource-set-opc-plc-trust"
+_SIMULATOR_SELECTOR = "app.kubernetes.io/component=resource-set-opc-plc"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def record_simulator_restarts(aio_namespace, record_testsuite_property):
+    """Record the simulator's restarts once this module's checks have run.
+
+    The JUnit property `simulator_restarts` holds the simulator's pod count, its restart count and
+    the allowlisted reason and exit code of each container's last termination, closed values only.
+    """
+    yield
+    record_testsuite_property(
+        "simulator_restarts",
+        workload_restarts(_SIMULATOR_DEPLOYMENT, aio_namespace, _SIMULATOR_SELECTOR),
+    )
 
 
 def _deploy_with_committed_sample_selection(

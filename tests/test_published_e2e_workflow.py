@@ -2072,6 +2072,7 @@ def test_default_source_e2e_remains_separate():
     ) in workflow
     assert (
         "- name: Run E2E integration tests\n"
+        "        id: e2e-tests\n"
         "        if: needs.prep.outputs.published-mode != 'true'\n"
     ) in workflow
     assert (
@@ -3933,16 +3934,54 @@ def test_work_between_the_tests_and_teardown_fits_the_reserve():
     assert steps[install]["timeout-minutes"] * 60 + sum(step["timeout-minutes"] * 60 for step in chain) + teardown <= 2400
 
 
-@pytest.mark.parametrize(("left", "ran"), [(600, True), (-1, False)], ids=["before-the-deadline", "after"])
+_MEMORY_SUMMARY = "Summarize runner memory after failed tests"
+
+
+@pytest.mark.parametrize(("earlier", "tests", "runs"), [
+    pytest.param("failure", "skipped", False, id="earlier-step-failed"),
+    pytest.param("success", "skipped", False, id="published-mode"),
+    pytest.param("success", "success", False, id="tests-passed"),
+    pytest.param("failure", "failure", True, id="tests-failed"),
+])
+def test_the_runner_memory_summary_runs_only_after_the_tests_themselves_fail(earlier, tests, runs):
+    # A step that fails before the tests, such as the job clock, the checkout or a refused pool
+    # member, leaves them skipped, and then the summary has neither its deadline nor its script.
+    steps = cached_safe_load(_workflow())["jobs"]["e2e"]["steps"]
+    names = [step.get("name") for step in steps]
+    summary = steps[names.index(_MEMORY_SUMMARY)]
+    assert names.index(_MEMORY_SUMMARY) == names.index("Run E2E integration tests") + 1
+    referenced = re.search(r"steps\.([\w-]+)\.outcome", summary["if"])[1]
+    assert referenced == steps[names.index("Run E2E integration tests")]["id"]
+    contexts = {"steps": {referenced: {"outcome": tests}}, "needs": {"prep": {"outputs": {}}}}
+    needs = {"earlier": {"result": earlier}}
+    assert truthy(evaluate(summary["if"], contexts, needs=needs)) is runs
+
+
+def _memory_summary(tmp_path, left, script):
+    (tmp_path / "bin").mkdir()
+    write_executable(tmp_path / "bin" / "python3", f"#!/usr/bin/env bash\n{script}\n")
+    return run_script(_step_run(_MEMORY_SUMMARY), tmp_path, {
+        "E2E_PRE_TEARDOWN_DEADLINE": str(int(time.time()) + left)})
+
+
+@pytest.mark.parametrize(("left", "ran"), [(600, True), (0, False), (-1, False)],
+                         ids=["before-the-deadline", "at-the-deadline", "after"])
 def test_the_runner_memory_summary_after_failed_tests_stops_at_the_deadline(tmp_path, left, ran):
     # The summary runs only before the deadline, so it takes nothing from the teardown reserve.
-    (tmp_path / "bin").mkdir()
-    write_executable(tmp_path / "bin" / "python3", '#!/usr/bin/env bash\necho "summary $*"\n')
-    result = run_script(_step_run("Summarize runner memory after failed tests"), tmp_path, {
-        "E2E_PRE_TEARDOWN_DEADLINE": str(int(time.time()) + left)})
+    result = _memory_summary(tmp_path, left, 'echo "summary $*"')
     assert result.returncode == 0, result.stdout + result.stderr
     assert ("summary -I -S -B scripts/summarize-runner-memory.py" in result.stdout) is ran
     assert ("No time is left to summarize runner memory before teardown." in result.stdout) is not ran
+
+
+def test_a_runner_memory_summary_still_running_at_the_deadline_is_stopped(tmp_path):
+    # A few seconds of lead keep a slow shell start before the deadline.
+    began = time.monotonic()
+    result = _memory_summary(tmp_path, 5, "sleep 60\necho finished > finished")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "The runner memory summary stopped at the pre-teardown deadline." in result.stdout
+    assert not (tmp_path / "finished").exists() and time.monotonic() - began < 45
+
 
 @pytest.mark.parametrize(("left", "held"), [(LEAD, True), (-60, False)])
 def test_keep_alive_holds_only_until_the_pre_teardown_deadline(tmp_path, left, held):

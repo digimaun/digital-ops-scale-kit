@@ -1,23 +1,82 @@
 """Fast contracts for the OPC UA solution phase of the live suite.
 
-The phase needs a live cluster, so these run its simulator fixture and its simulator diagnostic
-with kubectl replaced.
+The phase needs a live cluster, so these run its tests, its simulator fixture and its diagnostics
+with kubectl replaced. Published output is on, as in CI, unless a test says otherwise.
 """
 
-import importlib.util
 import inspect
+import json
 import subprocess
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from siteops.results import RunStatus
 from tests.integration import test_opc_ua_solution_manifest as phase
-from tests.integration.helpers import dataflow_sample, kube, opcua
+from tests.integration.helpers import kube, opcua
 
-ROOT = Path(__file__).resolve().parent.parent
 PRIVATE = "private-cluster-value"
+SITE = "e2e-12345678-1-2609-sync-on"
+KUBECONFIG = "/private/kube/config"
 GUID = "0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e"
+HERE = Path(phase.__file__)
+LATER = HERE.with_name("test_resource_set_samples_manifest.py")
+
+
+@pytest.fixture(autouse=True)
+def published(monkeypatch):
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+    monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", KUBECONFIG)
+
+
+def _pod(*, name="opc-plc-000000-abc", phase_name="Running", restarts=6, conditions=()):
+    terminated = {
+        "reason": "OOMKilled", "exitCode": 137, "signal": 9, "message": PRIVATE,
+        "startedAt": "2026-12-17T01:33:05Z", "finishedAt": "2026-12-17T01:33:15Z",
+    }
+    statuses = [] if phase_name == "Pending" else [{
+        "name": "opc-plc", "restartCount": restarts, "ready": False,
+        "state": {"waiting": {"reason": "CrashLoopBackOff", "message": PRIVATE}},
+        "lastState": {"terminated": terminated},
+    }]
+    return {
+        "metadata": {"name": name, "annotations": {"note": PRIVATE}},
+        "spec": {"containers": [{"name": "opc-plc", "env": [{"name": "NOTE", "value": PRIVATE}]}]},
+        "status": {
+            "phase": phase_name, "qosClass": "Burstable", "message": PRIVATE,
+            "conditions": list(conditions), "containerStatuses": statuses,
+        },
+    }
+
+
+NODES = {"items": [{"metadata": {"name": PRIVATE}, "status": {"conditions": [
+    {"type": "MemoryPressure", "status": "True", "message": PRIVATE},
+]}}]}
+
+
+def _cluster(monkeypatch, *, pods=None, logs="", selectors=None):
+    """Answer the diagnostics' kubectl reads. A read given as an exception raises it."""
+
+    def read_json(args, **_kwargs):
+        if args[1] == "pods":
+            if selectors is not None:
+                selectors.append(args[args.index("-l") + 1])
+            if isinstance(pods, BaseException):
+                raise pods
+            return {"items": [_pod()]} if pods is None else pods
+        return NODES
+
+    def read_text(args, **_kwargs):
+        if args[0] == "logs":
+            if "--previous" in args:
+                return logs
+            raise kube.KubectlError(PRIVATE, 1, f"Error from server (BadRequest): {PRIVATE}")
+        return f"status of {SITE}"
+
+    monkeypatch.setattr(opcua, "kubectl_json", read_json)
+    monkeypatch.setattr(opcua, "kubectl_text", read_text)
 
 
 def test_redeploys_run_after_the_runtime_and_telemetry_checks():
@@ -32,92 +91,173 @@ def test_redeploys_run_after_the_runtime_and_telemetry_checks():
     assert redeploys > order.index("TestOpcUaSolutionDataFlowing")
 
 
-def _finish_phase(monkeypatch, isolate, returncode=0):
-    """Run the phase's simulator fixture around an empty phase, and return kubectl's calls before
-    and after the phase."""
-    calls = []
+def _finish_phase(monkeypatch, *, later=True, scale=(0, ""), pods=None):
+    """Run the phase's simulator fixture around an empty phase. Return kubectl's calls before and
+    after the phase, and each recorded property with the number of calls made before it."""
+    calls, recorded = [], []
 
     def run(args, **_kwargs):
         calls.append(args)
-        stderr = f"Error from server (Forbidden): {PRIVATE}"
-        return SimpleNamespace(returncode=returncode, stdout="", stderr=stderr)
+        if "scale" not in args:
+            stdout = json.dumps(pods or {"items": []})
+            return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+        if isinstance(scale, BaseException):
+            raise scale
+        return SimpleNamespace(returncode=scale[0], stdout="", stderr=scale[1])
 
-    monkeypatch.delenv("SITEOPS_TEST_KUBECONFIG", raising=False)
-    monkeypatch.setenv(dataflow_sample.ISOLATE_PHASE_ENV, isolate)
     monkeypatch.setattr(
         kube, "subprocess", SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
     )
-    fixture = phase.stop_simulator_after_phase.__wrapped__("namespace")
+    items = [SimpleNamespace(path=HERE)] + [SimpleNamespace(path=LATER)] * later
+    request = SimpleNamespace(session=SimpleNamespace(items=items), node=SimpleNamespace(path=HERE))
+    fixture = phase.finish_simulator_phase.__wrapped__(
+        request, "namespace", lambda name, value: recorded.append((name, value, len(calls)))
+    )
     next(fixture)
     before = list(calls)
     with pytest.raises(StopIteration):
         next(fixture)
-    return before, calls
+    return before, calls, recorded
 
 
-@pytest.mark.parametrize("isolate", ["true", "false"])
-def test_the_simulator_stops_after_the_phase_only_when_phases_are_isolated(monkeypatch, isolate):
-    before, calls = _finish_phase(monkeypatch, isolate)
-
-    scale = [
-        "kubectl", "scale", "deployment/opc-plc-000000", "--replicas=0", "-n", "namespace",
-        "--request-timeout=10s",
-    ]
-    assert before == []
-    assert calls == ([scale] if isolate == "true" else [])
+SCALE = [
+    "kubectl", "--kubeconfig", KUBECONFIG, "scale", "deployment/opc-plc-000000", "--replicas=0",
+    "-n", "namespace", "--request-timeout=10s",
+]
 
 
-def test_a_simulator_that_does_not_stop_is_a_warning(monkeypatch):
-    with pytest.warns(UserWarning, match="opc-plc-000000"):
-        _, calls = _finish_phase(monkeypatch, "true", returncode=1)
+def test_the_phase_records_simulator_restarts_before_it_stops_the_simulator(monkeypatch):
+    pods = {"items": [_pod(name=PRIVATE, restarts=2), _pod(restarts=True)]}
 
-    assert len(calls) == 1
+    before, calls, recorded = _finish_phase(monkeypatch, pods=pods)
+
+    [(name, value, made)] = recorded
+    assert before == [] and name == "simulator_restarts" and made == 1 and calls[-1] == SCALE
+    assert calls[0][3:9] == ["get", "pods", "-n", "namespace", "-l", phase.SIMULATOR_SELECTOR]
+    assert json.loads(value) == {
+        "deployment": "opc-plc-000000", "pods": 2, "restarts": 2,
+        "terminatedReasons": "OOMKilled(137):2",
+    }
+    assert PRIVATE not in value
 
 
-def _masker():
-    spec = importlib.util.spec_from_file_location(
-        "mask_test_output", ROOT / "scripts" / "mask-test-output.py"
+@pytest.mark.parametrize("later", [True, False], ids=["later-simulator", "last-simulator"])
+def test_the_simulator_stops_only_when_a_later_phase_runs_another(monkeypatch, later):
+    _, calls, recorded = _finish_phase(monkeypatch, later=later)
+
+    assert (SCALE in calls) is later and len(recorded) == 1
+
+
+@pytest.mark.parametrize("scale, category", [
+    ((1, f"Error from server (Forbidden): {PRIVATE} {KUBECONFIG}"), "forbidden"),
+    (subprocess.TimeoutExpired(["kubectl", "--kubeconfig", KUBECONFIG, "scale"], 30), "timeout"),
+], ids=["refused", "timeout"])
+def test_a_simulator_that_does_not_stop_is_a_warning_without_cluster_text(
+    monkeypatch, scale, category
+):
+    with pytest.warns(UserWarning) as caught:
+        _finish_phase(monkeypatch, scale=scale)
+
+    [warning] = [str(item.message) for item in caught]
+    assert warning == f"The simulator `opc-plc-000000` was not scaled to zero ({category})."
+
+
+def test_a_simulator_that_is_already_gone_needs_no_warning(monkeypatch):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _, calls, _ = _finish_phase(
+            monkeypatch, scale=(1, 'Error from server (NotFound): deployments "opc-plc-000000"')
+        )
+
+    assert calls[-1] == SCALE
+
+
+def test_a_simulator_that_never_becomes_ready_reports_its_state(monkeypatch):
+    selectors = []
+    _cluster(monkeypatch, selectors=selectors)
+    monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
+
+    def never_ready(*_args, **_kwargs):
+        raise TimeoutError(f"Deployment of {SITE} at {GUID} never ready. Last error: forbidden")
+
+    monkeypatch.setattr(phase, "wait_for_deployment_ready", never_ready)
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        phase.TestOpcUaSolutionSimulatorRuntime().test_simulator_deployment_ready(
+            None, "namespace", None
+        )
+
+    message = str(failure.value)
+    assert message.startswith("Site '<site>': simulator deployment `opc-plc-000000`")
+    assert "lastState: terminated reason=OOMKilled exitCode=137" in message
+    assert selectors == [phase.SIMULATOR_SELECTOR]
+    assert SITE not in message and GUID not in message and PRIVATE not in message
+
+
+def test_telemetry_that_never_reaches_the_broker_reports_the_simulator(monkeypatch):
+    selectors = []
+    _cluster(monkeypatch, selectors=selectors)
+    monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
+    monkeypatch.setattr(phase, "_telemetry_skip_reason", lambda *_args: None)
+    monkeypatch.setattr(phase, "apply_manifest", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(phase, "delete_resource", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(phase, "time", SimpleNamespace(sleep=lambda _seconds: None))
+    monkeypatch.setattr(phase, "get_pod_logs", lambda *_args, **_kwargs: f"Timed out on {SITE}\n")
+
+    def failed(*_args, **_kwargs):
+        raise RuntimeError(f"Pod of {SITE} entered failure phase `Failed`.")
+
+    monkeypatch.setattr(phase, "wait_for_pod_phase", failed)
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        phase.TestOpcUaSolutionDataFlowing().test_oven_telemetry_observed_on_mqtt(
+            None, "namespace", None, None
+        )
+
+    message = str(failure.value)
+    assert message.startswith("Site '<site>': MQTT subscriber pod did not Succeed.")
+    assert f"[Simulator pods matching `{phase.SIMULATOR_SELECTOR}`]" in message
+    assert "Container `opc-plc`: restartCount=6 ready=false" in message
+    assert selectors == [phase.SIMULATOR_SELECTOR]
+    assert SITE not in message and PRIVATE not in message
+
+
+def test_a_changed_event_hub_output_names_the_changed_keys_only(monkeypatch):
+    outputs = {
+        "first": {"name": "eh-private", "namespace": "ns-private"},
+        "second": {"name": "eh-renamed", "namespace": "ns-private"},
+    }
+    monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
+    monkeypatch.setattr(
+        phase, "find_step", lambda result, *_args: "first" if result == "first" else "second"
     )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.Masker()
+    monkeypatch.setattr(phase, "assert_output_exists", lambda step, _key: outputs[step])
+    redeployed = SimpleNamespace(status=RunStatus.SUCCEEDED)
+    orchestrator = SimpleNamespace(deploy=lambda **_kwargs: redeployed)
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        phase.TestOpcUaSolutionIdempotency().test_redeploy_preserves_outputs(
+            orchestrator, None, "first"
+        )
+
+    message = str(failure.value)
+    assert "Site '<site>': eventHub output changed on redeploy in ['name']" in message
+    assert "eh-private" not in message and "ns-private" not in message and SITE not in message
 
 
 def test_simulator_status_reports_container_state_and_bounded_logs(monkeypatch):
-    terminated = {
-        "reason": "OOMKilled", "exitCode": 137, "signal": 9, "message": PRIVATE,
-        "startedAt": "2026-12-17T01:33:05Z", "finishedAt": "2026-12-17T01:33:15Z",
-    }
-    pod = {
-        "metadata": {"name": "opc-plc-000000-abc", "annotations": {"note": PRIVATE}},
-        "spec": {"containers": [{"name": "opc-plc", "env": [{"name": "NOTE", "value": PRIVATE}]}]},
-        "status": {
-            "phase": "Running", "qosClass": "Burstable", "message": PRIVATE,
-            "containerStatuses": [{
-                "name": "opc-plc", "restartCount": 6, "ready": False,
-                "state": {"waiting": {"reason": "CrashLoopBackOff", "message": PRIVATE}},
-                "lastState": {"terminated": terminated},
-            }],
-        },
-    }
-    pressure = {"type": "MemoryPressure", "status": "True", "message": PRIVATE}
-    lists = {
-        "pods": {"items": [pod]},
-        "nodes": {"items": [{"metadata": {"name": PRIVATE}, "status": {"conditions": [pressure]}}]},
-    }
-    # The last line runs past the bound in the middle of a GUID.
-    previous = "".join(f"line {index}\n" for index in range(100)) + "x" * 290 + GUID + "\n"
+    spaced = " ".join(["word"] * 80)
+    # Scrubbed before the cut, the GUID fits within the bound, so the line stays whole.
+    straddling = "a " * 140 + GUID
+    previous = "".join(f"line {index}\n" for index in range(100)) + "".join([
+        f"connected to {SITE} with {KUBECONFIG}\n",
+        straddling + "\n",
+        spaced + "\n",
+        "y" * 400 + "\n",
+    ])
+    _cluster(monkeypatch, logs=previous)
 
-    def logs(args, **_kwargs):
-        if "--previous" in args:
-            return previous
-        error = "kubectl logs failed (exit 1): the container has not started"
-        raise kube.KubectlError(error, 1, "")
-
-    monkeypatch.setattr(opcua, "kubectl_json", lambda args, **_kwargs: lists[args[1]])
-    monkeypatch.setattr(opcua, "kubectl_text", logs)
-
-    status = opcua.dump_simulator_status("namespace", "app=simulator")
+    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
 
     assert "Pod `opc-plc-000000-abc`: phase=Running qosClass=Burstable" in status
     assert "Container `opc-plc`: restartCount=6 ready=false" in status
@@ -126,11 +266,55 @@ def test_simulator_status_reports_container_state_and_bounded_logs(monkeypatch):
         "lastState: terminated reason=OOMKilled exitCode=137 signal=9 "
         "startedAt=2026-12-17T01:33:05Z finishedAt=2026-12-17T01:33:15Z"
     ) in status
-    assert "the container has not started" in status
+    assert "(current log unavailable: bad request)" in status
     assert "nodePressure=MemoryPressure:1" in status
-    assert PRIVATE not in status
-    kept = [line for line in status.splitlines() if line.startswith(("line ", "x"))]
-    assert len(kept) == opcua.SIMULATOR_LOG_LINES and kept[0] == "line 61"
-    assert all(len(line) <= opcua.SIMULATOR_LOG_LINE_CHARS + len("...") for line in kept)
-    # A line cut inside a GUID ends with `...`, so the output masker hides the part that remains.
-    assert GUID[:8] in status and GUID[:8] not in _masker()(status)
+    for value in (PRIVATE, SITE, KUBECONFIG, GUID[:8]):
+        assert value not in status
+    kept = status.split(", last 40 lines:\n", 1)[1].split("\n  Current log", 1)[0].splitlines()
+    assert len(kept) == opcua.SIMULATOR_LOG_LINES and kept[0] == "line 64"
+    assert kept[-4] == "connected to <site> with <kubeconfig>"
+    assert kept[-3] == "a " * 140 + "<guid>"
+    # A cut keeps whole words where the line has a space, and marks where it cut.
+    assert kept[-2] == " ".join(["word"] * 60) + "..." and kept[-1] == "y" * 300 + "..."
+
+
+def test_simulator_status_keeps_node_pressure_when_pods_cannot_be_read(monkeypatch):
+    refused = kube.KubectlError(PRIVATE, 1, f"Error from server (Forbidden): {KUBECONFIG}")
+    _cluster(monkeypatch, pods=refused)
+
+    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+
+    assert status.splitlines()[1:] == [
+        "(pods unavailable: forbidden)", "[Node pressure]", "nodePressure=MemoryPressure:1",
+    ]
+
+
+def test_simulator_status_reports_why_a_pod_is_pending(monkeypatch):
+    conditions = [
+        {"type": "PodScheduled", "status": "False", "reason": "Unschedulable", "message": PRIVATE},
+        {"type": "Initialized", "status": "True"},
+    ]
+    _cluster(monkeypatch, pods={"items": [_pod(phase_name="Pending", conditions=conditions)]})
+
+    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+
+    assert "Pod `opc-plc-000000-abc`: phase=Pending qosClass=Burstable" in status
+    assert "  conditions: PodScheduled=False(Unschedulable)" in status
+    assert PRIVATE not in status and "Initialized" not in status
+
+
+def test_connector_status_reports_refused_reads_by_category(monkeypatch):
+    def refused(*_args, **_kwargs):
+        raise kube.KubectlError(PRIVATE, 1, f"Error from server (Forbidden): {KUBECONFIG}")
+
+    monkeypatch.setattr(opcua, "kubectl_text", refused)
+    monkeypatch.setattr(opcua, "kubectl_json", refused)
+
+    status = opcua.dump_opc_ua_connector_status(
+        "oven", "flow", "namespace", "device", site_name=SITE
+    )
+
+    assert "(cluster-wide query failed: forbidden. Fallback also failed: forbidden)" in status
+    assert "(diagnostic query failed: forbidden)" in status
+    assert "[Simulator pods" not in status
+    assert PRIVATE not in status and KUBECONFIG not in status

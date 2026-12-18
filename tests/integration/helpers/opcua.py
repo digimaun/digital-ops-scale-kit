@@ -12,20 +12,30 @@ into the group `namespaces.deviceregistry.microsoft.com` (kinds `Asset`
 and `Device`). The diagnostic prefers `-A` across all namespaces so the
 helper is robust to projection-namespace changes between AIO releases, and
 falls back to the AIO namespace for a caller that holds only a namespace-scoped
-binding. The fallback reports the original error when it finds nothing, since a
-bare empty result would read as "the resource does not exist" when the truth is
-"the query was refused, and the fallback looked in one namespace".
+binding. The fallback reports the original error's category when it finds
+nothing, since a bare empty result would read as "the resource does not exist"
+when the truth is "the query was refused, and the fallback looked in one
+namespace".
 """
 
 import subprocess
 from typing import Any
 
-from tests.integration.helpers.kube import KubectlError, kubectl_json, kubectl_text, node_pressure
+from tests.integration.helpers.kube import (
+    KubectlError,
+    error_category,
+    kubectl_json,
+    kubectl_text,
+    node_pressure,
+    text_for_output,
+)
 
 _READ_ERRORS = (KubectlError, subprocess.TimeoutExpired, OSError)
 
-# A failure message carries each simulator log's last lines, each cut to a bounded length. A cut
-# line ends with `...`, so the output masker also hides the part of a GUID that the cut leaves.
+# A failure message carries each simulator log's last lines. Each line is scrubbed whole, then cut
+# to a bounded length at its last space within the bound where it has one, so a name that the
+# output masker knows reaches it in one piece unless a single word runs past the bound. A cut
+# line ends with `...`.
 SIMULATOR_LOG_LINES = 40
 SIMULATOR_LOG_LINE_CHARS = 300
 
@@ -58,38 +68,66 @@ def _state(state: Any) -> str:
     return "none"
 
 
-def _bounded_log(text: str) -> str:
+def _conditions(conditions: Any) -> str:
+    """Each pod condition that does not hold, or that names the pod unschedulable, as
+    `type=status(reason)`. A condition message is free text, so it is left out."""
+    rendered = []
+    for condition in conditions if isinstance(conditions, list) else ():
+        if not isinstance(condition, dict):
+            continue
+        kind, status = condition.get("type"), condition.get("status")
+        reason = condition.get("reason")
+        if not isinstance(kind, str) or not isinstance(status, str):
+            continue
+        if status != "True" or reason == "Unschedulable":
+            rendered.append(f"{kind}={status}" + (f"({reason})" if isinstance(reason, str) else ""))
+    return " ".join(rendered)
+
+
+def _cut(line: str) -> str:
+    if len(line) <= SIMULATOR_LOG_LINE_CHARS:
+        return line
+    head = line[:SIMULATOR_LOG_LINE_CHARS]
+    space = max(head.rfind(" "), head.rfind("\t"))
+    return f"{head[:space] if space > 0 else head}..."
+
+
+def _bounded_log(text: str, site_name: str | None) -> str:
     lines = text.splitlines()[-SIMULATOR_LOG_LINES:]
-    return "\n".join(
-        line if len(line) <= SIMULATOR_LOG_LINE_CHARS else f"{line[:SIMULATOR_LOG_LINE_CHARS]}..."
-        for line in lines
-    ) or "(empty)"
+    return "\n".join(_cut(text_for_output(line, site_name)) for line in lines) or "(empty)"
 
 
-def dump_simulator_status(namespace: str, label_selector: str) -> str:
-    """Return each simulator container's state and recent logs, and the nodes' pressure conditions.
+def dump_simulator_status(namespace: str, label_selector: str, site_name: str | None = None) -> str:
+    """Return each simulator pod's state, its containers' state and recent logs, and the nodes'
+    pressure conditions.
 
-    A container reports its restart count, its state and the reason, exit code, signal and times
-    of its last termination, which tell a memory kill from a crash. Each of its current and
-    previous logs keeps its last `SIMULATOR_LOG_LINES` lines, each cut to
-    `SIMULATOR_LOG_LINE_CHARS` characters. The simulator logs its own configuration and
-    connections, and a failure message reaches the job log through the output masker.
+    A pod reports its phase, its QoS class and each condition that does not hold. A container
+    reports its restart count, its state and the reason, exit code, signal and times of its last
+    termination, which tell a memory kill from a crash. Each of its current and previous logs
+    keeps its last `SIMULATOR_LOG_LINES` lines, each cut near `SIMULATOR_LOG_LINE_CHARS`
+    characters. A read that fails reports its category, and the node pressure conditions are
+    read in any case. When output is published, the text is scrubbed with `text_for_output`
+    for `site_name`, and the failure message then reaches the job log through the output
+    masker.
     """
     parts = [f"[Simulator pods matching `{label_selector}`]"]
     try:
         pods = kubectl_json(["get", "pods", "-n", namespace, "-l", label_selector])
+        items = pods.get("items") if isinstance(pods, dict) else None
+        if not items:
+            parts.append("(no pod matches)")
     except _READ_ERRORS as e:
-        return "\n".join([*parts, f"(diagnostic query failed: {e})"])
-    items = pods.get("items") if isinstance(pods, dict) else None
-    if not items:
-        parts.append("(no pod matches)")
-    for pod in items or ():
+        items = None
+        parts.append(f"(pods unavailable: {error_category(e)})")
+    for pod in items if isinstance(items, list) else ():
         metadata = pod.get("metadata") if isinstance(pod, dict) else None
         status = pod.get("status") if isinstance(pod, dict) else None
         name = metadata.get("name") if isinstance(metadata, dict) else None
         if not isinstance(name, str) or not isinstance(status, dict):
             continue
         parts.append(" ".join([f"Pod `{name}`:", *_fields(status, ("phase", "qosClass"))]))
+        if conditions := _conditions(status.get("conditions")):
+            parts.append(f"  conditions: {conditions}")
         for container in status.get("containerStatuses") or ():
             if not isinstance(container, dict) or not isinstance(container.get("name"), str):
                 continue
@@ -108,15 +146,15 @@ def dump_simulator_status(namespace: str, label_selector: str) -> str:
                     f"--tail={SIMULATOR_LOG_LINES}", *flags,
                 ]
                 try:
-                    parts.append(_bounded_log(kubectl_text(args)))
+                    parts.append(_bounded_log(kubectl_text(args), site_name))
                 except _READ_ERRORS as e:
-                    parts.append(f"(unavailable: {e})")
+                    parts.append(f"({label.lower()} unavailable: {error_category(e)})")
     try:
         nodes = kubectl_json(["get", "nodes"])
     except _READ_ERRORS:
         nodes = None
     parts.extend(["[Node pressure]", f"nodePressure={node_pressure(nodes)}"])
-    return "\n".join(parts)
+    return text_for_output("\n".join(parts), site_name)
 
 
 def dump_opc_ua_connector_status(
@@ -125,6 +163,7 @@ def dump_opc_ua_connector_status(
     namespace: str,
     device_name: str,
     simulator_selector: str | None = None,
+    site_name: str | None = None,
 ) -> str:
     """Return the .status of the OPC UA device, asset, and dataflow plus AIO pod phases.
 
@@ -142,9 +181,12 @@ def dump_opc_ua_connector_status(
         simulator_selector: label selector of the simulator pods the
             device's endpoint reaches. When given, `dump_simulator_status`
             adds their state, logs and the node pressure conditions.
+        site_name: the Site the failure is for. When output is published,
+            the text is scrubbed with `text_for_output` for it.
 
     Returns the diagnostic text. Status fields, broad listings and bounded
     simulator logs, for a `pytest.fail` message that the output masker reads.
+    A query that fails reports its error's category, never kubectl's text.
     """
     assets = "assets.namespaces.deviceregistry.microsoft.com"
     devices = "devices.namespaces.deviceregistry.microsoft.com"
@@ -197,14 +239,15 @@ def dump_opc_ua_connector_status(
     def _text(args: list[str], fallback: list[str] | None) -> str:
         try:
             return kubectl_text(args).strip()
-        except KubectlError as e:
+        except _READ_ERRORS as e:
             if fallback is None:
-                return f"(diagnostic query failed: {e})"
-            first = e
+                return f"(diagnostic query failed: {error_category(e)})"
+            first = error_category(e)
         try:
             out = kubectl_text(fallback).strip()
-        except KubectlError as e:
-            return f"(cluster-wide query failed: {first}. Fallback also failed: {e})"
+        except _READ_ERRORS as e:
+            second = error_category(e)
+            return f"(cluster-wide query failed: {first}. Fallback also failed: {second})"
         # An empty fallback result is ambiguous on its own, so it carries the
         # reason the broader query was not available.
         return out or (
@@ -218,5 +261,5 @@ def dump_opc_ua_connector_status(
         parts.append(_text(args, fallback) or "(empty)")
         parts.append("")
     if simulator_selector is not None:
-        parts.append(dump_simulator_status(namespace, simulator_selector))
-    return "\n".join(parts).rstrip()
+        parts.append(dump_simulator_status(namespace, simulator_selector, site_name))
+    return text_for_output("\n".join(parts).rstrip(), site_name)

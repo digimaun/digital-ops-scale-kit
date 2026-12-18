@@ -70,9 +70,9 @@ def check_arc_cluster_ready(result) -> None:
         step = assert_step_succeeded(result, name, "resolve-aio-extension")
         identity = assert_output_exists(step, "identity")
         problem = _state_problem(identity, "clusterConnectivityStatus", ("Connected",), CLUSTER_CONNECTIVITY,
-                                 "the Arc cluster's connectivity status") or _state_problem(
+                                 "the Arc cluster's connectivity status", trim=True) or _state_problem(
             identity, "clusterProvisioningState", ("Succeeded",), CLUSTER_PROVISIONING,
-            "the Arc cluster's provisioning state")
+            "the Arc cluster's provisioning state", trim=True)
         if problem:
             raise AssertionError(f"Site '{site_name_for_output(name)}': {problem}")
 

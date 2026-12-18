@@ -32,10 +32,10 @@ resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-07-15-pre
   name: empty(siteProblem) ? last(split(connectedClusterResourceId, '/')) : fail(siteProblem)
 }
 
-@description('Connected cluster name (parsed from resource ID).')
+@description('Arc cluster name (parsed from resource ID).')
 output name string = connectedCluster.name
 
-@description('Full ARM resource ID of the connected cluster. Used by upgrade flow to compute the AIO Arc extension name via aioExtensionName(clusterResourceId), mirroring the install-time derivation.')
+@description('Full ARM resource ID of the Arc cluster.')
 output id string = connectedCluster.id
 
 @description('Public OIDC issuer URL for workload identity federation. Empty when the cluster has no OIDC issuer profile.')

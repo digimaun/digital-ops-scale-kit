@@ -1433,6 +1433,20 @@ class TestSettle:
         })
         assert result.returncode != 0 and _unsettled("Updating") in result.stderr, result.stderr
 
+    @pytest.mark.parametrize("template", [CHECK, TestWriter.TEMPLATE], ids=["check", "writer"])
+    def test_a_padded_name_is_named_without_its_whitespace(self, templates, template):
+        """Surrounding whitespace is not part of the extension's name, as it is not part of its state, so the
+        check and the writer quote the name alone."""
+        parameters = _writer("1.4.112", "1.4.73", state="Updating", aioVersion="1.4.112", aioTrain="stable")
+        parameters["aio"]["name"] = " azure-iot-operations-abcde\t"
+        if template == CHECK:
+            parameters = {key: parameters[key] for key in ("aio", "aioVersion", "aioTrain")}
+            parameters.update(identity=IDENTITY, broker=REPLICATED)
+        name = f"settle-padded-name-{Path(template).stem}"
+        result = _snapshot(templates, name, template, parameters)
+        assert result.returncode != 0 and _unsettled("Updating") in result.stderr, result.stderr
+        assert not (templates / f"{name}.snapshot.json").exists()
+
     @pytest.mark.parametrize("guide", [
         "docs/migrating.md", "docs/aio-releases.md", "workspaces/iot-operations/manifests/aio-upgrade/README.md",
     ])

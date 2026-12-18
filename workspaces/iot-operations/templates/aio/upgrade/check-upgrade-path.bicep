@@ -64,7 +64,7 @@ var readinessRefusal = arcReadinessProblem(
   'run aio-upgrade again',
   'AIO is one of them, so the instance then needs a new installation rather than an upgrade. Plan it with the cluster\'s owner, connect the cluster to Azure Arc again, then run aio-install.'
 )
-var settleRefusal = settleProblem(empty(trim(aio.?name ?? '')) ? last(split(identity.extensionId, '/')) : aio.name, aio.?provisioningState ?? '')
+var settleRefusal = settleProblem(empty(trim(aio.?name ?? '')) ? last(split(identity.extensionId, '/')) : trim(aio.name), aio.?provisioningState ?? '')
 var decision = checkDecision(installedVersion, installedTrain, aio.?version ?? '', aioVersion, aioTrain, broker, upgradePaths)
 
 @description('Decision: unchanged, supported or unverified. A refusal fails the deployment with the reason.')

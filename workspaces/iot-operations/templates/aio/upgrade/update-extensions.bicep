@@ -208,7 +208,7 @@ var upgradePath = targetDecision(installedAioVersion, aio.releaseTrain, aio.vers
 // target that check-upgrade-path did not decide on, so this step stops instead.
 var appliesCheckedTarget = empty(checkedAioVersion) || (effectiveAioVersion == checkedAioVersion && toLower(effectiveAioTrain) == toLower(checkedAioTrain))
 var uncheckedTarget = 'update-extensions would apply AIO ${effectiveAioVersion}${onTrain(effectiveAioTrain)}, but check-upgrade-path checked AIO ${checkedAioVersion}${onTrain(checkedAioTrain)}. Set the AIO target on the Site, or on the check-upgrade-path step in custom content, not on update-extensions.'
-var settleRefusal = settleProblem(aio.name, aio.?provisioningState ?? '')
+var settleRefusal = settleProblem(trim(aio.name), aio.?provisioningState ?? '')
 var upgradeRefused = !empty(settleRefusal) || !appliesCheckedTarget || upgradePath.status == 'refused'
 var refusal = !empty(settleRefusal) ? settleRefusal : appliesCheckedTarget ? upgradePath.message : uncheckedTarget
 var guardedAioVersion = upgradeRefused ? fail(refusal) : effectiveAioVersion

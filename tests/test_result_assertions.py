@@ -168,6 +168,26 @@ def test_live_settle_check_accepts_the_states_that_the_upgrade_accepts():
     assert "uPdAtInG" not in str(error.value)
 
 
+def test_live_cluster_check_reads_the_states_as_the_readiness_check_does():
+    """arcReadinessProblem, which check-aio-prerequisites and check-upgrade-path run, compares the Arc cluster's
+    states without regard to surrounding whitespace or letter case. The live check reads them the same way, and
+    names a refused state by its documented label."""
+    source = (ROOT / "workspaces" / "iot-operations" / "templates" / "common" / "arc-readiness.bicep")
+    assert "readinessProblem(clusterName, trim(connectivityStatus), trim(provisioningState)," in source.read_text(
+        encoding="utf-8")
+    check = readiness.check_arc_cluster_ready
+    check(_step_run("resolve-aio-extension", {"identity": {
+        "clusterConnectivityStatus": " cOnNeCtEd\t", "clusterProvisioningState": "\nsUcCeEdEd "}}))
+    for key, state, message in (
+        ("clusterConnectivityStatus", "\u00a0oFfLiNe\t", "connectivity status is Offline, not Connected."),
+        ("clusterProvisioningState", " uPdAtInG\n", "provisioning state is Updating, not Succeeded."),
+    ):
+        identity = {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Succeeded", key: state}
+        with pytest.raises(AssertionError, match=rf"{re.escape(message)}$") as error:
+            check(_step_run("resolve-aio-extension", {"identity": identity}))
+        assert state.strip() not in str(error.value)
+
+
 def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
     """An unexpected value in a readiness output can be a name that no masker knows. Each published check
     fails on it with fixed text, and prints neither that name nor the Site in its run result, in pytest's

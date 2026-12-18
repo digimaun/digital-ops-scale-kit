@@ -458,7 +458,7 @@ def test_kubectl_failures_carry_scrubbed_text_when_output_is_published(monkeypat
     with pytest.raises(kube.KubectlError) as failure:
         call()
 
-    assert str(failure.value).endswith("(exit 1): error: open <kubeconfig>: denied for <guid>")
+    assert str(failure.value).endswith("(exit 1): error: open <secret>: denied for <guid>")
     assert failure.value.stderr == stderr
 
 
@@ -499,26 +499,71 @@ def test_a_kubeconfig_path_that_holds_an_identifier_is_hidden_whole(
     monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", path)
 
     assert kube.text_for_output(f"error: open {form(path)}: denied", _SITE) == (
-        "error: open <kubeconfig>: denied"
+        "error: open <secret>: denied"
     )
 
 
 @pytest.mark.parametrize(("site", "text", "expected"), [
-    (f"munich-{_GUID}-prod", f"Site munich-{_GUID}-prod failed", "Site <site> failed"),
-    ("munich-0b5d4c1e", f"Site munich-{_GUID} failed", "Site <site> failed"),
+    (f"munich-{_GUID}-prod", f"Site munich-{_GUID}-prod failed", "Site <secret> failed"),
+    ("munich-0b5d4c1e", f"Site munich-{_GUID} failed", "Site <secret> failed"),
     (_SITE, f"/subscriptions/{_GUID}/resourceGroups/rg-{_SITE}/providers/Microsoft.Storage"
-     "/storageAccounts/acct: denied", "<Microsoft.Storage/storageAccounts>: denied"),
-    (_SITE, f"by bob.{_SITE}@contoso.com", "by <user>@contoso.com"),
-    (_SITE, f"by bob@{_SITE}.contoso.com", "by <site>"),
-    (_SITE, f"{_SITE}-acct.blob.core.windows.net refused", "<host>.blob.core.windows.net refused"),
-    (_SITE, f"resource group 'rg-{_SITE}' could not be found",
-     "resource group '<resource-group>' could not be found"),
+     "/storageAccounts/acct: denied", "<secret>: denied"),
+    (_SITE, f"by bob.{_SITE}@contoso.com", "by <secret>"),
+    (_SITE, f"by bob@{_SITE}.contoso.com", "by <secret>"),
+    (_SITE, f"{_SITE}-acct.blob.core.windows.net refused", "<secret> refused"),
+    (_SITE, f"resource group 'rg-{_SITE}' could not be found", "<secret>' could not be found"),
 ], ids=["guid-inside", "guid-across", "resource-id", "user", "user-domain", "host",
         "resource-group"])
 def test_a_site_name_and_a_scrub_rule_match_are_hidden_together(published, site, text, expected):
-    """The Site name and each rule's match are found in the same text, so neither splits the other.
-    A rule's own replacement stays when it shows nothing of the Site name."""
+    """The Site name and each rule's match are found in the same text, and an overlap that holds
+    the Site name is hidden whole."""
     assert kube.text_for_output(text, site) == expected
+
+
+@pytest.mark.parametrize("text", [
+    f"/subscriptions/{_GUID}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/acct: no",
+    "token eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.c2ln refused",
+    "by alice@contoso.com and alice@acct.blob.core.windows.net",
+    "acct.privatelink.blob.core.windows.net refused",
+    "resource group 'rg-private' could not be found",
+    f"id {_GUID.upper()} done",
+], ids=["resource-id", "token", "user", "host", "resource-group", "guid"])
+def test_without_a_known_value_the_engine_rules_decide(published, text):
+    assert kube.text_for_output(text) == sanitize.scrub(text)
+
+
+def _stream(text: str) -> str:
+    """The real job log masker's output for the text, with this process's configured values."""
+    return subprocess.run(
+        [sys.executable, str(MASKER), "stream"], input=text + "\n",
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
+    ).stdout
+
+
+@pytest.mark.parametrize(("configured", "text", "hidden"), [
+    ("account", "AccountKey=private-key-value", "private-key-value"),
+    ("account", "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=private-key-value;"
+     "EndpointSuffix=core.windows.net", "private-key-value"),
+    ("account", "AccountKey\\u003dprivate-key-value", "private-key-value"),
+    ("acct", "retry with bearer abc.acct.private-suffix", "private-suffix"),
+    ("acct", "token=bearer%20abc.acct.private-suffix&x=1", "private-suffix"),
+    ("acct", "auth SharedKey storage:sig-acct-private-suffix done", "private-suffix"),
+    ("acct", "https://acct.blob.core.windows.net/c?sv=1&sig=sig-acct-private-suffix", "private-suffix"),
+    ("", f"retry with bearer abc-{_GUID}-private-suffix", "private-suffix"),
+], ids=["account-key", "connection-string", "json-escaped-account-key", "bearer",
+        "url-encoded-bearer", "shared-key", "sas", "guid-in-bearer"])
+def test_a_configured_value_in_or_beside_a_credential_leaves_the_credential_masked(
+    monkeypatch, published, configured, text, hidden
+):
+    """Credentials, configured values and the engine's rules are found in the same text, so a
+    configured value or a rule match that is part of a credential cannot leave the credential for
+    the job log."""
+    monkeypatch.setenv("MASK_VALUES", configured)
+
+    published_text = kube.text_for_output(text)
+
+    for output in (published_text, _stream(published_text)):
+        assert hidden not in output and (not configured or configured not in output.casefold())
 
 
 def test_the_helper_finds_every_scrub_rule_of_the_engine():
@@ -537,11 +582,7 @@ def test_a_configured_value_that_holds_a_guid_never_reaches_the_masker_in_parts(
     value = f"arc-private-{_GUID}-cluster"
     monkeypatch.setenv(variable, value)
 
-    text = kube.text_for_output(f"cluster {value} refused the read")
-    masked = subprocess.run(
-        [sys.executable, str(MASKER), "stream"], input=text + "\n",
-        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
-    ).stdout
+    masked = _stream(kube.text_for_output(f"cluster {value} refused the read"))
 
     assert "arc-private" not in masked and "-cluster" not in masked
     assert masked.startswith("cluster <") and masked.endswith("> refused the read\n")

@@ -207,9 +207,15 @@ def configured(environ=os.environ) -> tuple[list[str], list[str]]:
 
 
 class Masker:
-    """Mask text, numbering each distinct GUID and group in the order it first appears."""
+    """Mask text, numbering each distinct GUID and group in the order it first appears.
 
-    def __init__(self, groups=(), secrets=()) -> None:
+    A caller can add `rules`, patterns whose matches are found in the same pass as everything else,
+    and `rewrite`, which replaces an overlap of rule matches and GUIDs that holds no credential and no
+    configured value. The test helpers pass the engine's scrub rules and its scrub this way.
+    """
+
+    def __init__(self, groups=(), secrets=(), rules=(), rewrite=None) -> None:
+        self.rules, self.rewrite = rules, rewrite
         self.guids: dict[str, str] = {}
         self.groups: dict[str, str] = {}
         # A group also matches in its encoded forms, and shares one placeholder with them. Each folded form
@@ -232,6 +238,8 @@ class Masker:
         credentials = [span for span in spans if span[2].startswith("<")]
         if credentials:
             return min(credentials, key=lambda span: (span[0], -span[1]))[2]
+        if self.rewrite and all(span[2] in ("guid", "rule") for span in spans):
+            return self.rewrite(value)
         # A GUID or group that covers the whole overlap keeps its numbered placeholder.
         whole = [span for span in spans if span[:2] == (start, end)]
         if any(span[2] == "guid" for span in whole):
@@ -261,6 +269,7 @@ class Masker:
         spans = sorted([
             *_credentials(text),
             *((match.start(), match.end(), "guid", 0, "") for match in GUID.finditer(text)),
+            *((match.start(), match.end(), "rule", 0, "") for rule in self.rules for match in rule.finditer(text)),
             *((match.start(), match.start() + len(match[1]), kind, 0, self._key(kind, match[1].casefold()))
               for pattern, kind in self.exact if pattern for match in pattern.finditer(text)),
             *((first, last, kind, rank, self._key(kind, match[1]))

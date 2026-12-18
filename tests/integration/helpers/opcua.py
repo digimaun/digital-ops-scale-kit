@@ -32,10 +32,10 @@ from tests.integration.helpers.kube import (
 
 _READ_ERRORS = (KubectlError, subprocess.TimeoutExpired, OSError)
 
-# A failure message carries each simulator log's last lines. Each line is scrubbed whole, with the
-# values that the output masker reads from the environment, then cut to a bounded length at its
-# last space within the bound where it has one. So the cut cannot leave part of a value that only
-# the masker would have known. A cut line ends with `...`.
+# A failure message carries each simulator log's last lines. Each line is masked whole by the
+# output masker's own pass, credentials and configured values included, then cut to a bounded
+# length at its last space within the bound where it has one. So the cut cannot leave part of a
+# credential or a value that only the masker would have known. A cut line ends with `...`.
 SIMULATOR_LOG_LINES = 40
 SIMULATOR_LOG_LINE_CHARS = 300
 

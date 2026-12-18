@@ -750,12 +750,14 @@ reason, exit code, signal and times of the container's last termination, the
 last lines of its current and previous logs, each line cut near a bounded
 length, and the node pressure conditions. Each read stands alone, so one that
 is refused, times out or cannot start reports only its category, such as
-`forbidden` or `timeout`, and the others still report. In CI the message is
-scrubbed of GUIDs, resource IDs, tokens, the Site name, the kubeconfig path and
-the values that the output masker reads from the environment. These are found
-in the original text and an overlap is replaced whole, so no part of one is
-left. The output masker then reads the message like the rest of the test
-output.
+`forbidden` or `timeout`, and the others still report. In CI each log line,
+before it is cut, and then the whole message go through the output masker's
+own pass, with the Site name, the kubeconfig path and the engine's scrub rules
+added. The credential formats the masker knows, GUIDs, the values it reads
+from the environment, the Site name, the path, resource IDs, tokens, addresses
+and Azure hosts are all found in the original text, and an overlap is replaced
+once, so no part of one is left. The job log's masker then reads the message
+like the rest of the test output.
 
 Each simulator's phase records the JUnit property `simulator_restarts` when it
 ends, before any scale down. It holds the Deployment's name, its pod count, its

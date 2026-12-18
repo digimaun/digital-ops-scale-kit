@@ -265,7 +265,7 @@ def test_telemetry_that_never_reaches_the_broker_reports_the_simulator(monkeypat
     )
 
     assert message.startswith("Site '<site>': MQTT subscriber pod did not Succeed.")
-    assert "Subscriber pod logs:\nTimed out on <site>" in message
+    assert "Subscriber pod logs:\nTimed out on <secret>" in message
     assert f"[Simulator pods matching `{phase.SIMULATOR_SELECTOR}`]" in message
     assert "Container `opc-plc`: restartCount=6 ready=false" in message
     assert SITE not in message and PRIVATE not in message
@@ -349,7 +349,7 @@ def test_simulator_status_reports_container_state_and_bounded_logs(monkeypatch):
         assert value not in status
     kept = status.split(", last 40 lines:\n", 1)[1].split("\n  Current log", 1)[0].splitlines()
     assert len(kept) == opcua.SIMULATOR_LOG_LINES and kept[0] == "line 64"
-    assert kept[-4] == "connected to <site> with <kubeconfig>"
+    assert kept[-4] == "connected to <secret> with <secret>"
     assert kept[-3] == "a " * 140 + "<guid>"
     # A cut keeps whole words where the line has a space, and marks where it cut.
     assert kept[-2] == " ".join(["word"] * 60) + "..." and kept[-1] == "y" * 300 + "..."
@@ -368,6 +368,20 @@ def test_a_cut_log_line_never_leaves_part_of_a_configured_group(monkeypatch):
     ).stdout
 
     assert "x" * 290 in masked and "rg-munich" not in masked
+
+
+def test_a_cut_log_line_never_leaves_part_of_a_credential(monkeypatch):
+    monkeypatch.setenv("MASK_VALUES", "account")
+    # The configured value is part of the key's keyword, and the key straddles the bound.
+    _cluster(monkeypatch, logs="x" * 280 + "AccountKey=" + "private-key-value-" * 3 + "\n")
+
+    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    masked = subprocess.run(
+        [sys.executable, str(MASKER), "stream"], input=status + "\n",
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
+    ).stdout
+
+    assert "x" * 280 in masked and "private" not in status and "private" not in masked
 
 
 def test_simulator_status_keeps_node_pressure_when_pods_cannot_be_read(monkeypatch):

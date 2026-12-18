@@ -370,6 +370,20 @@ def _masker():
     return module, module.Masker(*module.configured(CORPUS_ENVIRONMENT))
 
 
+def test_a_caller_rule_meets_credentials_and_values_in_the_same_pass():
+    """A caller's rule is found with everything else. Its overlap with a credential takes the
+    credential's placeholder, one with a configured value is hidden as that value, and an overlap of
+    rule matches and GUIDs alone takes the caller's rewrite."""
+    module, _ = _masker()
+    rule = re.compile(r"/subscriptions/[^\s:]+")
+    mask = module.Masker(secrets=["acct-private"], rules=(rule,), rewrite=lambda text: "<resource>")
+
+    assert mask(f"/subscriptions/{TENANT}/x: denied") == "<resource>: denied"
+    assert mask("/subscriptions/acct-private/x: denied") == "<secret>: denied"
+    assert mask("retry bearer /subscriptions/x/y") == "retry bearer <token>"
+    assert mask(f"tenant {TENANT}") == "tenant <resource>"
+
+
 def _assert_masked(tmp_path, environment, text, hidden, kept):
     """Mask the text as a log and as a report, and check both outputs."""
     module, _ = _masker()

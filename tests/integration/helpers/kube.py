@@ -42,20 +42,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from siteops import sanitize
-from siteops.sanitize import (
-    KUBECONFIG_PLACEHOLDER,
-    RESOURCE_GROUP_PLACEHOLDER,
-    SITE_PLACEHOLDER,
-    is_redaction_enabled,
-    scrub,
-    scrub_command,
-)
+from siteops.sanitize import is_redaction_enabled, scrub, scrub_command
 
 # Hard timeout per kubectl call so a flaky API server cannot hang a test.
 KUBECTL_REQUEST_TIMEOUT = "10s"
 KUBECONFIG_ENV = "SITEOPS_TEST_KUBECONFIG"
-# The engine's scrub rules. `text_for_output` finds their matches in the same text as the known
-# values, so a rule cannot rewrite part of a known value before that value is found.
+# The engine's scrub rules. `text_for_output` passes them to the output masker, which finds their
+# matches in the same pass as credentials and known values.
 SCRUB_RULES = (
     sanitize._RESOURCE_ID_PATTERN,
     sanitize._JWT_PATTERN,
@@ -64,11 +57,9 @@ SCRUB_RULES = (
     sanitize._RESOURCE_GROUP_PATTERN,
     sanitize._GUID_PATTERN,
 )
-# The groups and values that the output masker reads from the environment. The helper takes them
-# and their encoded forms from the masker itself, so the two agree on what a value looks like.
+# The groups and values that the output masker reads from the environment.
 _CONFIGURED_ENV = ("MASK_RESOURCE_GROUPS", "MASK_VALUES", "SITE_OVERRIDES", "INTEGRATION_SELECTOR")
 _MASKER = Path(__file__).resolve().parents[3] / "scripts" / "mask-test-output.py"
-_SECRET_PLACEHOLDER = "<secret>"
 
 
 def _kubectl_base() -> list[str]:
@@ -87,7 +78,7 @@ def _kubectl_base() -> list[str]:
 
 @functools.cache
 def _masker() -> Any:
-    """The output masker, loaded from its script for its configured values and their forms."""
+    """The output masker's module, loaded from its script."""
     spec = importlib.util.spec_from_file_location("mask_test_output", _MASKER)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -95,94 +86,45 @@ def _masker() -> Any:
 
 
 @functools.lru_cache(maxsize=16)
-def _known_values(
+def _output_masker(
     kubeconfig: str, site_name: str, configured: tuple[str | None, ...]
-) -> tuple[re.Pattern[str] | None, dict[str, str]]:
-    """A pattern that finds each form of each known value, and the placeholder of each form.
+) -> Callable[[str], str]:
+    """The output masker for the configured values, the kubeconfig path and the Site name, with the
+    engine's scrub rules in its pass.
+
+    Groups pass as values, so this masker numbers nothing that the job log's masker numbers again.
 
     Raises:
-        ValueError: the configured values cannot be read, as the masker would also refuse.
+        ValueError: the configured values cannot be read, as the job log's masker would refuse.
     """
-    masker = _masker()
+    module = _masker()
     environment = {name: value for name, value in zip(_CONFIGURED_ENV, configured) if value is not None}
-    groups, values = masker.configured(environment)
-    forms: dict[str, str] = {}
-    placeholders: dict[str, str] = {}
-    # An earlier kind names a form that two kinds share.
-    for kind, placeholder in (
-        ([kubeconfig], KUBECONFIG_PLACEHOLDER), ([site_name], SITE_PLACEHOLDER),
-        (groups, RESOURCE_GROUP_PLACEHOLDER), (values, _SECRET_PLACEHOLDER),
-    ):
-        for value in kind:
-            for form in masker._forms(value) if value.strip() else ():
-                forms.setdefault(form, placeholder)
-                placeholders.setdefault(form.casefold(), placeholder)
-    return masker._literals(forms, ignore_case=True), placeholders
-
-
-def _replacement(text: str, start: int, end: int, overlap: list[tuple[int, int, str | None]]) -> str:
-    """The text for one overlap of rule matches and known values, given as spans of `text`.
-
-    A rule's own replacement stays when one rule match holds the whole overlap and the replacement
-    is the same with each known value's characters replaced by `x`, so it keeps no part of them,
-    as for a resource ID reduced to its type. Otherwise a known value's placeholder replaces the
-    whole overlap.
-    """
-    segment = text[start:end]
-    known = [span for span in overlap if span[2] is not None]
-    if not known:
-        return scrub(segment) or ""
-    if any(span[2] is None and span[:2] == (start, end) for span in overlap):
-        filled = list(segment)
-        for first, last, _ in known:
-            filled[first - start:last - start] = "x" * (last - first)
-        candidate = scrub(segment) or ""
-        if candidate == (scrub("".join(filled)) or ""):
-            return candidate
-    return min(known, key=lambda span: (span[0], -span[1]))[2]
+    groups, values = module.configured(environment)
+    known = [value for value in (*groups, *values, kubeconfig, site_name) if value.strip()]
+    return module.Masker(secrets=known, rules=SCRUB_RULES, rewrite=lambda segment: scrub(segment) or "")
 
 
 def text_for_output(text: str, site_name: str | None = None) -> str:
-    """Scrub text that a published failure or warning carries.
+    """Mask text that a published failure or warning carries.
 
-    When output is published, the engine's scrub rules replace GUIDs, resource IDs, tokens and
-    Azure hosts. The test kubeconfig path becomes `<kubeconfig>`, `site_name` becomes `<site>`,
-    and the groups and values that the output masker reads from the environment become
-    `<resource-group>` and `<secret>`, each also in the encoded forms the masker matches. As in
-    the masker, rule matches and known values are found in the original text and an overlap is
-    replaced whole, so no rule rewrites part of a known value and leaves the rest. Text whose
-    configured values cannot be read is withheld. A local run keeps the text whole.
+    When output is published, the output masker's own pass masks it, with the test kubeconfig
+    path, `site_name` and the engine's scrub rules added. Credentials, GUIDs, configured values,
+    the path, the Site name and the rules' matches (resource IDs, tokens, addresses, Azure hosts
+    and quoted resource groups) are all found in the original text, and each overlap is replaced
+    once. An overlap with a credential takes the credential's placeholder, one with a known value
+    becomes `<secret>`, and one of rule matches and GUIDs alone takes the engine's replacement.
+    Text whose configured values cannot be read is withheld. A local run keeps the text whole.
     """
     if not is_redaction_enabled() or not text:
         return text
     try:
-        pattern, placeholders = _known_values(
+        mask = _output_masker(
             os.environ.get(KUBECONFIG_ENV, ""), site_name or "",
             tuple(os.environ.get(name) for name in _CONFIGURED_ENV),
         )
     except ValueError:
         return "(text withheld: the configured values could not be read)"
-    spans: list[tuple[int, int, str | None]] = [
-        (match.start(), match.start() + len(match[1]),
-         placeholders.get(match[1].casefold(), _SECRET_PLACEHOLDER))
-        for match in (pattern.finditer(text) if pattern else ())
-    ]
-    if not spans:
-        return scrub(text) or ""
-    spans += [(match.start(), match.end(), None) for rule in SCRUB_RULES for match in rule.finditer(text)]
-    spans.sort(key=lambda span: (span[0], -span[1]))
-    pieces, position, index = [], 0, 0
-    while index < len(spans):
-        start, end = spans[index][:2]
-        overlap = [spans[index]]
-        index += 1
-        while index < len(spans) and spans[index][0] < end:
-            end = max(end, spans[index][1])
-            overlap.append(spans[index])
-            index += 1
-        pieces += [text[position:start], _replacement(text, start, end, overlap)]
-        position = end
-    return "".join(pieces) + text[position:]
+    return mask(text)
 
 
 # kubectl writes the error it failed with at the start of a line. That error's text can quote

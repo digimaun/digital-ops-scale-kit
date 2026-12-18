@@ -2482,7 +2482,8 @@ class Orchestrator:
         """Load a manifest or step parameter file with each parameter that the content renamed under its new name.
 
         Raises:
-            ContentError: The file sets a renamed parameter under both names.
+            ContentError: The file sets a renamed parameter under both names,
+                or a value other than a mapping above its new name.
         """
         return carry_renamed_parameters(self.load_parameters(path), self.content_interface(), reference, path)
 
@@ -3889,7 +3890,8 @@ class Orchestrator:
         - Governed collections and composition metadata stay at manifest level
         - Template files exist
         - Parameter files exist and are valid YAML (manifest and step level)
-        - No parameter file sets a parameter the content renamed under both names
+        - No parameter file sets a parameter the content renamed under both names, or a value other than a
+          mapping above the new name
         - Authored kubectl paths stay in the workspace
         - Trusted local URLs use HTTPS and acquired remote URLs are rejected
         - Applicable site-resolved kubectl files exist
@@ -3997,7 +3999,7 @@ class Orchestrator:
         refused: set[Path] = set()
 
         def refuse_renamed(params: Any, reference: str, path: Path) -> bool:
-            """Report a parameter file that sets a renamed parameter under both names, once, and say whether it does."""
+            """Report the refusals of a parameter file's renamed parameters, once for the file, and say whether it has any."""
             nonlocal errors
             found = renamed_parameter_conflicts(params, interface, reference, path)
             if found and path not in refused:

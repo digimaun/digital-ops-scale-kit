@@ -707,10 +707,11 @@ def renamed_parameter_conflicts(
 ) -> tuple[ContentDiagnostic, ...]:
     """Refuse a parameter file that sets a renamed parameter under both names, as admission refuses a Site file.
 
-    The refusal holds even with equal values. A file that sets the old name
-    and, above the new name, a value other than a mapping is refused too,
-    since carrying the old name would replace that value. `reference` names
-    the file as the Manifest attaches it.
+    The refusal, `content.site-path-conflict`, holds even with equal values.
+    A file that sets the old name and, above the new name, a value other
+    than a mapping is refused with `content.invalid-type`, since carrying the
+    old name would replace that value. `reference` names the file as the
+    Manifest attaches it.
     """
     if not isinstance(data, dict):
         return ()
@@ -721,25 +722,25 @@ def renamed_parameter_conflicts(
             continue
         old_name, new_name = ".".join(old[1:]), ".".join(new[1:])
         if read_site_value(containers, new) is not SITE_VALUE_ABSENT:
-            detail = (
+            diagnostics.append(ContentDiagnostic(
+                "content.site-path-conflict",
                 f"Parameter file {reference} sets {old_name} and its new name {new_name}. Keep {new_name} and "
-                f"remove {old_name} in that file."
-            )
-        else:
-            for depth in range(2, len(new)):
-                value = read_site_value(containers, new[:depth])
-                if value is SITE_VALUE_ABSENT or isinstance(value, dict):
-                    continue
-                above = ".".join(new[1:depth])
-                detail = (
-                    f"Parameter file {reference} sets {old_name} and sets {above}, above its new name {new_name}, "
-                    f"to {'null' if value is None else _kind(value)}. Write {above} as a mapping that holds "
-                    f"{new_name}, and remove {old_name} in that file."
-                )
-                break
-            else:
+                f"remove {old_name} in that file.",
+                "parameters", source_path=source,
+            ))
+            continue
+        for depth in range(2, len(new)):
+            value = read_site_value(containers, new[:depth])
+            if value is SITE_VALUE_ABSENT or isinstance(value, dict):
                 continue
-        diagnostics.append(ContentDiagnostic("content.site-path-conflict", detail, "parameters", source_path=source))
+            above = ".".join(new[1:depth])
+            diagnostics.append(ContentDiagnostic(
+                "content.invalid-type",
+                f"Parameter file {reference} sets {above} to {'null' if value is None else _kind(value)}. It "
+                f"contains {new_name}, the new name of {old_name}, which the file also sets, so it takes a mapping.",
+                "parameters", source_path=source,
+            ))
+            break
     return tuple(diagnostics)
 
 
@@ -754,9 +755,9 @@ def carry_renamed_parameters(
     written. The input is left unchanged.
 
     Raises:
-        ContentError: `content.site-path-conflict`, when the file sets a
-            renamed parameter under both names, as `renamed_parameter_conflicts`
-            describes.
+        ContentError: The file sets a renamed parameter under both names, or
+            a value other than a mapping above the new name of one it sets,
+            as `renamed_parameter_conflicts` describes.
     """
     renamed = [
         (old, new) for old, new in _renamed_parameters(interface)

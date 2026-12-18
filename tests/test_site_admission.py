@@ -2183,7 +2183,8 @@ def test_a_parameter_file_that_sets_both_names_is_refused_once(root, values, tie
 
 
 def test_a_parameter_file_that_sets_a_value_above_a_nested_new_name_is_refused(root):
-    """Carrying the old name would replace what the file sets above the new name, so the file is refused."""
+    """Carrying the old name would replace what the file sets above the new name, so the file is refused, as a
+    Site file that sets a value above a listed setting is."""
     _interface(root, {"parameters.newBox.val": "standard"}, [("parameters.oldBox.val", "parameters.newBox.val")])
     _write(root / "parameters" / "boxes.yaml", {"oldBox": {"val": "custom"}, "newBox": None})
     document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
@@ -2191,9 +2192,9 @@ def test_a_parameter_file_that_sets_a_value_above_a_nested_new_name_is_refused(r
     manifest = _write(root / "manifests" / "widget.yaml", document)
     _write(root / "sites" / "plant-a.yaml", _site())
     assert [(item.code, item.private_detail) for item in Orchestrator(root).validate(manifest).diagnostics] == [(
-        "content.site-path-conflict",
-        "Parameter file parameters/boxes.yaml sets oldBox.val and sets newBox, above its new name newBox.val, to "
-        "null. Write newBox as a mapping that holds newBox.val, and remove oldBox.val in that file.",
+        "content.invalid-type",
+        "Parameter file parameters/boxes.yaml sets newBox to null. It contains newBox.val, the new name of "
+        "oldBox.val, which the file also sets, so it takes a mapping.",
     )]
 
 

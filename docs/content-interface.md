@@ -72,17 +72,24 @@ label the same way: the new name matches whichever name a Site sets, and the
 old name matches only Sites that still set it. The warning for a renamed label
 says to rename it in selectors first. See
 [renamed labels](targeting.md#renamed-labels).
-The parameter tiers merge the same way. Each manifest and step parameter
-file keeps the names it writes, including a name it computes from the Site,
-and the Site keeps the names its files wrote, so a `null` above one name
-clears only what lower tiers set under that name. Where both names keep a
-value, the last file in the
-[merge order](parameter-resolution.md#merge-order) that set either gives
-it, and templates receive only the new name. A value other than a mapping
-or `null` above the new name, where the old name keeps a value, is refused
-with [`content.invalid-type`](diagnostics.md#contentinvalid-type). A
-parameter name that a prior step's output supplies resolves only at
-deployment, so Site Ops reads it as written.
+The parameter tiers merge and resolve in their documented order, with each
+name as its sources wrote it, so a `null` above one name clears only what
+lower tiers set under that name. Site Ops then settles each renamed
+parameter under its new name from the last source in the
+[merge order](parameter-resolution.md#merge-order) that set either name, and
+templates receive only the new name. That holds for a name written in a
+manifest parameter file, Site file or step parameter file, for a name that a
+manifest parameter file computes from the Site, and for a name that a step
+parameter file computes when no other source sets the parameter. A step
+parameter file resolves its names only once the tiers merge, so when it
+computes the name of a renamed parameter that another source also sets,
+under either name, preparation stops with `both resolve to the same name`,
+as it does for any other parameter. When the old name keeps a value and
+another source sets a value other than a mapping or `null` above the new
+name, `plan` and `deploy` refuse the parameters with
+[`content.invalid-type`](diagnostics.md#contentinvalid-type). A parameter
+name that a prior step's output supplies resolves only at deployment, so
+Site Ops reads it as written.
 One Site file or parameter file that sets both names, as written or once
 its templates resolve for a Site, is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).

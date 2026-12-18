@@ -192,9 +192,12 @@ name. With the feature, v1.0.0b7 refuses the Site, so keep the old name
 while any pipeline that reads the Site directory still uses v1.0.0b7. A
 v1.0.0b7 run that selects Sites by label with `-l` reads every Site there, including
 Sites it does not deploy. Manifest and step parameter files keep working
-under either name, including a name they compute from the Site, so a shared
-default in a manifest parameter file still yields to a Site's value, and a
-step parameter file still overrides the Site. The warning names only Site
+under either name, so a shared default in a manifest parameter file still
+yields to a Site's value, and a step parameter file still overrides the
+Site. That includes a name that a manifest parameter file computes from the
+Site. A step parameter file that computes the name while another source
+sets the parameter stops with `resolve to the same name`, under either name,
+as for any other parameter. The warning names only Site
 files. Rename `skipRoleAssignments` in a parameter file once every pipeline
 that reads the file uses content with the new name, since older content
 reads only the old name. A Site file or parameter file that sets both names,
@@ -435,12 +438,6 @@ These need action only in uncommon cases.
 - `Parameter file '<path>' cannot be read:`: Site Ops now bounds the work
   that one parameter file can cause, so it refuses a file that refers to
   itself, nests deeper than 100 levels or holds more than 1,000,000 values.
-- `resolve to the same name`: a step parameter file now resolves the
-  parameter names it computes from the Site before the tiers merge, as a
-  manifest parameter file does, so such a name overrides the same name from
-  a lower tier rather than stopping with this error. Two names in one file
-  that resolve to the same string still stop, and so does a name that a Site
-  computes and another source also sets. Rename one.
 - `holds more than 100,000 values` or `contains itself`: Site Ops now reads
   each Site file in bounded memory and time as it loads, and the Site that
   its files merge into, so a Site file that holds more than 100,000 values,

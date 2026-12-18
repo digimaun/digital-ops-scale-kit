@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -748,79 +749,183 @@ def renamed_parameter_conflicts(
     return tuple(diagnostics)
 
 
-def renamed_parameter_writes(data: Any, interface: ContentInterface) -> dict[tuple[str, ...], str]:
-    """Return the name, `old` or `new`, under which one parameter source sets each renamed parameter it sets.
+# Where a parameter value came from: the number of its source in merge order, and the template of a key above it
+# that resolved only as the merged parameters resolved, or None.
+ParameterOrigin = tuple[int, str | None]
 
-    The result is keyed by the segments of each new name. A source that
-    sets both names is refused first, by `renamed_parameter_conflicts`.
+
+def tag_provenance(value: Any, origin: ParameterOrigin) -> Any:
+    """Return a tree that mirrors each mapping in `value`, with `origin` in place of every other value."""
+    if isinstance(value, dict):
+        return {key: tag_provenance(item, origin) for key, item in value.items()}
+    return origin
+
+
+def merge_provenance(
+    base: dict[Any, Any], base_provenance: dict[Any, Any], override: dict[Any, Any], override_provenance: Any,
+) -> dict[Any, Any]:
+    """Merge the provenance of `override` onto that of `base` as `Orchestrator._deep_merge` merges the values.
+
+    A mapping merges into a mapping, and any other value replaces what was
+    there, so each value keeps the origin of the source that set it last.
+    The inputs are left unchanged.
     """
-    containers = {"parameters": data if isinstance(data, dict) else {}}
-    writes = {}
-    for old, new in renamed_parameters(interface):
-        if read_site_value(containers, old) is not SITE_VALUE_ABSENT:
-            writes[new] = "old"
-        elif read_site_value(containers, new) is not SITE_VALUE_ABSENT:
-            writes[new] = "new"
-    return writes
+    result = dict(base_provenance)
+    for key, value in override.items():
+        child = override_provenance.get(key) if isinstance(override_provenance, dict) else override_provenance
+        if key in base and isinstance(base[key], dict) and isinstance(value, dict):
+            existing = result.get(key)
+            result[key] = merge_provenance(base[key], existing if isinstance(existing, dict) else {}, value, child)
+        else:
+            result[key] = child if isinstance(child, dict) else tag_provenance(value, child)
+    return result
 
 
-def site_parameter_source(site: Site, interface: ContentInterface) -> tuple[dict[str, Any], dict[tuple[str, ...], str]]:
-    """Return an admitted Site's parameters as its files wrote them, and the name each renamed parameter took.
+def mark_dynamic_provenance(provenance: Any, template: str) -> Any:
+    """Return provenance whose every origin records `template` as the key above it, unless one nearer already is."""
+    if isinstance(provenance, dict):
+        return {key: mark_dynamic_provenance(item, template) for key, item in provenance.items()}
+    if isinstance(provenance, tuple):
+        return (provenance[0], provenance[1] or template)
+    return provenance
+
+
+def resolved_provenance(
+    merged: Any, resolved: Any, provenance: Any, resolve_key: Callable[[str], Any],
+) -> Any:
+    """Return the provenance of merged parameters under the names they took as they resolved.
+
+    `merged` holds the parameters as the tiers merged them, `resolved` the
+    same parameters once their templates resolved, and `resolve_key` gives
+    the name that a templated key resolved to. A key with a template marks
+    the origins below it with that template. A mapping member that the pass
+    left out, as it leaves out an absent optional label, has no provenance.
+    A value that resolved to a mapping keeps one origin for all of it.
+    """
+    if not isinstance(merged, dict) or not isinstance(resolved, dict) or not isinstance(provenance, dict):
+        return provenance
+    result = {}
+    for key, item in merged.items():
+        child = provenance.get(key)
+        name = key
+        if isinstance(key, str) and "{{" in key:
+            name = resolve_key(key)
+            child = mark_dynamic_provenance(child, key)
+        if name in resolved:
+            result[name] = resolved_provenance(item, resolved[name], child, resolve_key)
+    return result
+
+
+def _origin(provenance: Any, segments: tuple[str, ...]) -> ParameterOrigin | None:
+    """Return the origin of the value at `segments`, or of the value above it that resolved to a mapping."""
+    node = provenance
+    for part in segments:
+        if isinstance(node, tuple):
+            return node
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node if isinstance(node, tuple) else None
+
+
+def site_parameter_provenance(
+    site: Site, interface: ContentInterface, lower: int, higher: int,
+) -> tuple[dict[str, Any], dict[Any, Any]]:
+    """Return an admitted Site's parameters as its files wrote them, with their provenance for the tier merge.
 
     The parameter tiers merge the Site as its files wrote it, so a step file
     that clears the mapping above an old name clears what the Site set under
-    it, as a later Site file would. Where the Site set a renamed parameter
-    under both names, its record says which name admission kept.
+    it, as a later Site file would. Every value takes the origin `higher`.
+    Where the Site sets a renamed parameter under both names, the name that
+    admission did not keep takes `lower`, so the settle keeps the same one.
 
     Raises:
         ContentError: `content.site-too-large`, as `written_site` describes.
     """
     parameters = written_site(site, interface).parameters if site._renamed else dict(site.parameters)
+    provenance = tag_provenance(parameters, (higher, None))
     kept_new = {
         (entry[0], entry[1]) for entry in site._renamed
         if isinstance(entry, tuple) and len(entry) == 5 and entry[2] == 0
     }
-    writes = renamed_parameter_writes(parameters, interface)
+    containers = {"parameters": parameters}
     for old, new in renamed_parameters(interface):
-        if writes.get(new) == "old" and (old, new) in kept_new:
-            writes[new] = "new"
-    return parameters, writes
+        if (
+            read_site_value(containers, old) is not SITE_VALUE_ABSENT
+            and read_site_value(containers, new) is not SITE_VALUE_ABSENT
+        ):
+            write_site_value({"parameters": provenance}, old if (old, new) in kept_new else new, (lower, None))
+    return parameters, provenance
 
 
 def settle_renamed_parameters(
-    parameters: dict[str, Any], interface: ContentInterface, writes: dict[tuple[str, ...], str], owner: str,
+    parameters: dict[str, Any],
+    interface: ContentInterface,
+    provenance: dict[Any, Any],
+    sources: dict[int, tuple[str, Path | None]],
+    site: str,
 ) -> dict[str, Any]:
-    """Return merged parameters with each renamed parameter under its new name only, as admission settles a Site.
+    """Return resolved parameters with each renamed parameter under its new name only, as admission settles a Site.
 
-    The tiers merge with both names as their sources wrote them, so a
-    mapping or null above one name clears only what lower tiers set under
-    that name. Where both names keep a value, the name of the last source
-    that set either, from `writes`, decides, and otherwise the name that
-    keeps a value gives it. A `null` above the new name cleared only what
-    lower tiers set under it, so the old name's value replaces it. Only the
-    mappings along the two names are copied, so YAML aliases elsewhere keep
-    their values. `owner` names the Site in a refusal.
+    The tiers merge and resolve in their documented order, with both names
+    as their sources wrote them, so a mapping or null above one name clears
+    only what lower tiers set under that name. `provenance` gives the origin
+    of each resolved value, and `sources` names each parameter file by its
+    origin number. Where only one name keeps a value, it gives the value.
+    Where both do:
+
+    - When one file set both, it is refused with `content.site-path-conflict`.
+    - When either came from a key that resolved only as the merged
+      parameters resolved, it is refused as the merge refuses two keys that
+      resolve to one name, so the outcome is the same whichever name each
+      source used.
+    - Otherwise the source later in merge order gives the value.
+
+    A `null` above the new name cleared only what lower tiers set under it,
+    so the old name's value replaces it. Only the mappings along the two
+    names are copied, so YAML aliases elsewhere keep their values. `site`
+    names the Site in a refusal.
 
     Raises:
-        ContentError: `content.invalid-type`, when a tier sets a value other
-            than a mapping or null above the new name of a parameter whose
-            old name keeps a value.
+        ContentError: As above, and `content.invalid-type` when a source sets
+            a value other than a mapping or null above the new name of a
+            parameter whose old name keeps a value.
     """
     containers = {"parameters": dict(parameters)}
     for old, new in renamed_parameters(interface):
         value = read_site_value(containers, old)
         if value is SITE_VALUE_ABSENT:
             continue
-        if read_site_value(containers, new) is SITE_VALUE_ABSENT or writes.get(new) == "old":
+        old_name, new_name = ".".join(old[1:]), ".".join(new[1:])
+        old_source, old_key = _origin(provenance, old[1:]) or (None, None)
+        new_source, new_key = _origin(provenance, new[1:]) or (None, None)
+        keep_old = True
+        if read_site_value(containers, new) is not SITE_VALUE_ABSENT:
+            if old_source is not None and old_source == new_source and old_source in sources:
+                reference, path = sources[old_source]
+                conflict = ContentDiagnostic(
+                    "content.site-path-conflict",
+                    f"Parameter file {reference} sets {old_name} and its new name {new_name} once its templates "
+                    f"resolve for Site '{site}'. Keep {new_name} and remove {old_name} in that file.",
+                    "parameters", source_path=path,
+                )
+                raise ContentError(conflict.private_detail, diagnostic=conflict)
+            if old_key is not None or new_key is not None:
+                raise ContentError(
+                    f"Parameter names '{old_key or old_name}' and '{new_key or new_name}' both resolve to the same "
+                    "name. Rename one, since keeping either would drop the other."
+                )
+            keep_old = old_source is not None and (new_source is None or old_source > new_source)
+        if keep_old:
             for depth in range(2, len(new)):
                 above = read_site_value(containers, new[:depth])
                 if above is SITE_VALUE_ABSENT or above is None:
                     break
                 if not isinstance(above, dict):
                     raise ContentError(
-                        f"The parameters for {owner} set {'.'.join(new[1:depth])} to {_kind(above)}. It contains "
-                        f"{'.'.join(new[1:])}, the new name of {'.'.join(old[1:])}, which another parameter source "
-                        "sets, so it takes a mapping.",
+                        f"The parameters for Site '{site}' set {'.'.join(new[1:depth])} to {_kind(above)}. It "
+                        f"contains {new_name}, the new name of {old_name}, which another parameter source sets, so "
+                        "it takes a mapping.",
                         code="content.invalid-type", subject="parameters",
                     )
             _detach(containers, new)

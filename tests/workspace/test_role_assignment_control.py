@@ -1104,8 +1104,12 @@ def vault_tiers(tmp_path_factory) -> Path:
     return root
 
 
-# A parameter name that a parameter file computes from the Site, which resolves to the earlier vault skip name.
+# A parameter name that a parameter file computes from the Site, which resolves to the earlier vault skip name, and
+# one that resolves to that template, so only a second pass would resolve it.
 COMPUTED_SKIP = "{{ site.labels.skipParameter }}"
+TWICE_COMPUTED_SKIP = "{{ site.properties.skipAlias }}"
+# The refusal of two keys that resolve to one name, which a step file's computed name meets under either name.
+SAME_NAME = "both resolve to the same name"
 
 
 @pytest.mark.parametrize("shared,site,step,skipped", [
@@ -1116,13 +1120,20 @@ COMPUTED_SKIP = "{{ site.labels.skipParameter }}"
     pytest.param(None, {OLD_VAULT_SKIP: False}, {OLD_VAULT_SKIP: True}, True, id="Site false, step file true"),
     pytest.param(None, {OLD_VAULT_SKIP: True}, {OLD_VAULT_SKIP: False}, False, id="Site true, step file false"),
     pytest.param({COMPUTED_SKIP: False}, {OLD_VAULT_SKIP: True}, None, True, id="computed shared false, Site true"),
-    pytest.param(None, {OLD_VAULT_SKIP: True}, {COMPUTED_SKIP: False}, False, id="Site true, computed step false"),
+    pytest.param(None, {}, {COMPUTED_SKIP: True}, True, id="computed step true alone"),
+    pytest.param(None, {OLD_VAULT_SKIP: True}, {COMPUTED_SKIP: False}, SAME_NAME, id="Site old true, computed step"),
+    pytest.param(None, {VAULT_SKIP: True}, {COMPUTED_SKIP: False}, SAME_NAME, id="Site new true, computed step"),
+    pytest.param(None, {VAULT_SKIP: True}, {TWICE_COMPUTED_SKIP: False}, "unresolved or unsupported template",
+                 id="Site new true, step name computed twice"),
 ])
 def test_a_vault_skip_from_any_tier_reaches_the_template_by_the_tier_order(vault_tiers, templates, tmp_path,
                                                                             monkeypatch, shared, site, step, skipped):
     """A shared default in a manifest parameter file and a Site's override, or a Site's value and a step file's
-    override, under either name, written or computed from the Site, reach enable-secretsync.bicep as one value
-    under the new name, and the template assigns the vault roles as the tier with the highest precedence says."""
+    override, under either name, reach enable-secretsync.bicep as one value under the new name, and the template
+    assigns the vault roles as the tier with the highest precedence says. So does a name that a manifest file, or a
+    step file alone, computes from the Site. A step file that computes the name over a Site that sets it, under
+    either name, stops executable preparation as for any other parameter, and so does a step file name that needs
+    two passes to resolve."""
     case = tmp_path.name
     attached = {}
     for tier, values in (("shared", shared), ("step", step)):
@@ -1142,8 +1153,11 @@ def test_a_vault_skip_from_any_tier_reaches_the_template_by_the_tier_order(vault
              "parameters": ["parameters/inputs/secretsync.yaml", *([attached["step"]] if "step" in attached else [])]},
         ],
     }), encoding="utf-8")
+    properties = {**_site()["properties"], "skipAlias": COMPUTED_SKIP}
+    features = {"requiredFeatures": [FEATURE]} if site.get(VAULT_SKIP) else {}
     project = _project(tmp_path, _site(labels={"environment": "dev", "skipParameter": OLD_VAULT_SKIP},
-                                       parameters={"clusterName": "existing-arc", **site}))
+                                       properties=properties, parameters={"clusterName": "existing-arc", **site},
+                                       **features))
     with monkeypatch.context() as patch:
         session = _session(tmp_path)
         patch.setattr("siteops.orchestrator.TemplateCompilationSession", lambda: session)
@@ -1151,6 +1165,10 @@ def test_a_vault_skip_from_any_tier_reaches_the_template_by_the_tier_order(vault
         orchestrator = Orchestrator(vault_tiers, site_config_root=project)
         assert orchestrator.validate(manifest).diagnostics == ()
         result = orchestrator.build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    if isinstance(skipped, str):
+        assert result.status is not PlanStatus.PLANNED
+        assert skipped in " ".join(diagnostic.detail or "" for diagnostic in result.diagnostics)
+        return
     assert result.status is PlanStatus.PLANNED, result.diagnostics
     operation = next(item for item in result.plan.targets[0].operations if item.identity.step == "secretsync")
     skips = {

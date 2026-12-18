@@ -85,11 +85,12 @@ above it.
 
 For a parameter the content renamed, it refuses a manifest or step parameter
 file that sets the old name and, above the new name, a value other than a
-mapping, as written or once its templates resolve for a Site. It also refuses
-preparation when one file sets such a value above the new name while the old
-name keeps a value from another file, since carrying the old name would
-replace it. Local output names the file, or the Site. Set a mapping above the
-new name, or keep one name. See
+mapping, as written or once its templates resolve for a Site. Executable
+`plan` and `deploy` also refuse the parameters when one source sets such a
+value above the new name while the old name keeps a value from another
+source, since carrying the old name would replace it. `validate` checks each
+file on its own, so it reports only the first case. Local output names the
+file, or the Site. Set a mapping above the new name, or keep one name. See
 [renamed settings](content-interface.md#renamed-settings).
 
 ## content.required-value-empty

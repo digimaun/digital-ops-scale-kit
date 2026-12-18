@@ -441,6 +441,7 @@ ARC_PROXY_EXIT_UNCONFIRMED = "warning.arc-proxy-exit-unconfirmed"
 STEP_REPORTED = "warning.step-reported"
 STEP_REPORT_INVALID = "warning.step-report-invalid"
 SITE_PATH_RENAMED = "deprecation.site-path-renamed"
+PARAMETER_PATH_RENAMED = "deprecation.parameter-path-renamed"
 SITE_PATH_NEAR_MISS = "warning.site-path-near-miss"
 _WARNINGS = (
     ("deprecation.manifest-site-selector", "manifest", "A Manifest uses the deprecated siteSelector field.",
@@ -452,6 +453,12 @@ _WARNINGS = (
      "that output names a feature, use the new name in that file, and add any feature that output names to its "
      "requiredFeatures.\n"
      "Run `siteops validate <manifest>` locally to see the Site file on stderr. " + _SAME_SELECTION
+     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
+    (PARAMETER_PATH_RENAMED, "parameters",
+     "A parameter file uses a parameter name that the selected content has renamed.",
+     "The old name still works, and content from before the rename reads only it. Once every pipeline that reads "
+     "the file that the local output names uses content with the new name, use the new name in that file.\n"
+     "Run `siteops validate <manifest>` locally to see the parameter file on stderr. " + _SAME_SELECTION
      + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
     ("warning.manifest-site-repeated", "manifest", "A Manifest lists the same Site more than once.",
      "Remove the repeated Site name from sites. Site Ops deploys each Site once.\n"

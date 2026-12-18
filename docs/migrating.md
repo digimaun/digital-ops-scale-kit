@@ -197,15 +197,19 @@ yields to a Site's value, and a step parameter file still overrides the
 Site. That includes a name that a manifest parameter file computes from the
 Site. A step parameter file that computes the name while another source
 sets the parameter stops with `resolve to the same name`, under either name,
-as for any other parameter. The warning names only Site
-files. Rename `skipRoleAssignments` in a parameter file once every pipeline
-that reads the file uses content with the new name, since older content
-reads only the old name. A Site file or parameter file that sets both names,
-as written or once its templates resolve for a Site, is refused with
-[`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict). If
-both names reach the template with different values, as in a deployment that
-does not use Site Ops or one where a prior step's output supplies a parameter
-name, the deployment fails with the last message. Keep one name.
+as for any other parameter. Each manifest or step parameter file that sets
+`skipRoleAssignments` warns once with
+[`deprecation.parameter-path-renamed`](diagnostics.md#deprecationparameter-path-renamed).
+Rename it in that file once every pipeline that reads the file uses content
+with the new name, since older content reads only the old name. A parameter
+file needs no `requiredFeatures`. A Site file or parameter file that sets
+both names, as written or once its templates resolve for a Site, is refused
+with [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
+Site Ops does not settle a parameter name that a prior step's output
+supplies, so the template refuses a disagreement itself. If both names reach
+the template with different values, as in a deployment that does not use
+Site Ops or one where a prior step's output supplies a parameter name, the
+deployment fails with the last message. Keep one name.
 
 ### Templated parameter names
 

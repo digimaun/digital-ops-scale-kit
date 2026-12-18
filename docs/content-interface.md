@@ -63,8 +63,10 @@ setting it uses with
 Sites that share the warning's text, such as Sites that inherit the old name
 from one template, print it once.
 Across a Site's files, the last value under either name that the merge keeps
-gives the value, so a file that clears a mapping with `null` also clears an
-old name that earlier files set under it.
+gives the value. A file that sets a key above either name to `null`, or to
+any other value than a mapping, clears what earlier files set under both
+names, as the merge clears what they set under one, and keeps the other
+members of the other name's mapping.
 Site Ops passes the value to templates under the new name only, and a
 `{{ site.* }}` reference or a step condition that names the old name still
 reads it. A label selector on `validate`, `plan` and `deploy` reads a renamed
@@ -73,32 +75,45 @@ old name matches only Sites that still set it. The warning for a renamed label
 says to rename it in selectors first. See
 [renamed labels](targeting.md#renamed-labels).
 The parameter tiers merge and resolve in their documented order, with each
-name as its sources wrote it, so a `null` above one name clears only what
-lower tiers set under that name. Site Ops then settles each renamed
-parameter under its new name from the last source in the
+name as its sources wrote it. Site Ops then settles each renamed parameter
+under its new name from the last source in the
 [merge order](parameter-resolution.md#merge-order) that set either name, and
-templates receive only the new name. That holds for a name written in a
-manifest parameter file, Site file or step parameter file, for a name that a
-manifest parameter file computes from the Site, and for a name that a step
-parameter file computes when no other source sets the parameter. A step
-parameter file resolves its names only once the tiers merge, so when it
-computes the name of a renamed parameter that another source also sets,
-under either name, preparation stops with `both resolve to the same name`,
-as it does for any other parameter. When the old name keeps a value and
-another source sets a value other than a mapping or `null` above the new
-name, `plan` and `deploy` refuse the parameters with
-[`content.invalid-type`](diagnostics.md#contentinvalid-type). A parameter
-name that a prior step's output supplies resolves only at deployment, so
-Site Ops reads it as written.
+templates receive only the new name. A source that sets a key above either
+name to `null`, or to any other value than a mapping, clears what lower
+sources set under both names. That holds for a name written in a manifest
+parameter file, Site file or step parameter file, for a name that a manifest
+parameter file computes from the Site, and for a name that a step parameter
+file computes when no other source sets the parameter. A step parameter file
+resolves its names only once the tiers merge, so when it computes the name of
+a renamed parameter that another source also sets, under either name,
+preparation stops with `both resolve to the same name`, as it does for any
+other parameter. When the old name keeps a value and a lower source sets a
+value other than a mapping or `null` above the new name, `validate`, `plan`
+and `deploy` refuse the parameters with
+[`content.invalid-type`](diagnostics.md#contentinvalid-type).
 One Site file or parameter file that sets both names, as written or once
 its templates resolve for a Site, is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
-The rename warning names only Site files. Rename a parameter file once every
-pipeline that reads it uses content with the new name, since older content
-reads only the old name.
+A manifest or step parameter file that sets an old name warns once on
+`validate`, `plan` and `deploy` with
+[`deprecation.parameter-path-renamed`](diagnostics.md#deprecationparameter-path-renamed),
+and the warning reaches JSON results and pipeline summaries. Rename the old
+name in that file once every pipeline that reads it uses content with the new
+name, since older content reads only the old name. A parameter file has no
+`requiredFeatures`, so the warning names none.
+A parameter name that a prior step's output supplies, and a mapping that an
+output supplies above an old nested name, resolve only at deployment, so Site
+Ops passes them to the template as the output gives them and settles neither.
+Content that keeps an old parameter name in a template, so that its rename
+works for deployments outside Site Ops, refuses a disagreement between the
+two names in that template, as the shipped AIO content's
+`enable-secretsync.bicep` does.
 A Site whose new name overrides a different value under the old name needs the
 feature, as when a child sets `skipVaultWidgetGrant: false` over a parent's
 `skipWidgetGrant: true`, since older content reads only the old name.
+So does a Site whose `null` above a new name clears a value other than the
+neutral one that another of its files sets under the old name, since older
+content still reads that value.
 
 Keep each `deprecatedSitePaths` entry in every later release of the content.
 Without it, Site Ops no longer carries a Site's value under the old name to

@@ -23,7 +23,7 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from siteops import name_matching
 from siteops.content_interface import ContentInterface, RenamedSitePath, site_path_segments
@@ -169,6 +169,24 @@ def _merged(files: list[dict[str, Any]], segments: tuple[str, ...]) -> tuple[Any
     return value, writer
 
 
+def _replaces(containers: dict[str, Any], segments: tuple[str, ...]) -> bool:
+    """Whether a source sets a key above a Site path to null or anything else but a mapping."""
+    return any(
+        read_site_value(containers, segments[:depth]) is not SITE_VALUE_ABSENT
+        and not isinstance(read_site_value(containers, segments[:depth]), dict)
+        for depth in range(2, len(segments))
+    )
+
+
+def _last_clear(files: list[dict[str, Any]], segments: tuple[str, ...]) -> int | None:
+    """Return the last file that sets a key above a Site path to anything but a mapping, as the merge clears it."""
+    cleared: int | None = None
+    for index, containers in enumerate(files):
+        if _replaces(containers, segments):
+            cleared = index
+    return cleared
+
+
 def _agrees(replayed: Any, actual: Any) -> bool:
     """Whether a replayed value matches the Site's. Mappings merge, so only their kind is compared."""
     if isinstance(replayed, dict) or isinstance(actual, dict):
@@ -238,9 +256,12 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
             if not any((old, new) == pair for pair in declared):
                 continue
             value = read_site_value(containers, new)
+            # A record of a clear left no value under the new name, so it signs None.
+            cleared = depth in (_CLEARED_OLD, _CLEARED_NEW)
             if (
-                value is not SITE_VALUE_ABSENT and isinstance(seal, str) and seal.isascii()
-                and hmac.compare_digest(seal, _seal(old, new, depth, held, value))
+                (value is SITE_VALUE_ABSENT if cleared else value is not SITE_VALUE_ABSENT)
+                and isinstance(seal, str) and seal.isascii()
+                and hmac.compare_digest(seal, _seal(old, new, depth, held, None if cleared else value))
                 and read_site_value(containers, old) is SITE_VALUE_ABSENT
             ):
                 _undo(containers, old, new, depth, held)
@@ -248,6 +269,10 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
         replace(layer, data=bounded_site_value(layer.data, layer.origin, layer.path)) for layer in site._layers
     )
     return replace(site, **containers, _layers=layers, _renamed=())
+
+
+# The depths of a record whose old name, or new name, a later value above the other name cleared.
+_CLEARED_OLD, _CLEARED_NEW = -1, -2
 
 
 # Signs each record that admission writes, so a record that a caller wrote,
@@ -335,9 +360,12 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
 
 def _undo(containers: dict[str, Any], old: tuple[str, ...], new: tuple[str, ...], depth: int, held: Any) -> bool:
     """Undo one rename that `_carry_renamed` recorded, and return False, changing nothing, when it cannot."""
-    if not depth:
-        # The new name kept the value its own file set, beside the old name's value.
+    if depth in (0, _CLEARED_OLD):
+        # The new name kept the value its own file set beside the old name's, or a value above it cleared the old.
         return write_site_value(containers, old, copy.deepcopy(held))
+    if depth == _CLEARED_NEW:
+        # A value above the old name cleared the value that an earlier file set under the new name.
+        return write_site_value(containers, new, copy.deepcopy(held))
     if not write_site_value(containers, old, read_site_value(containers, new)):
         return False
     remove_site_value(containers, new)
@@ -379,8 +407,9 @@ def _layers(
 def _put(containers: dict[str, Any], segments: tuple[str, ...], value: Any) -> None:
     """Set a Site path in admitted values, adding each missing mapping above it.
 
-    A `null` above the path cleared only what earlier files set under it, so
-    the value replaces it. Admission has refused any other value there.
+    A value other than a mapping above the path came from a file before the
+    one that set the value, since a later one clears the value, so the value
+    replaces it, as the merge would under one name.
     """
     node = containers
     for part in segments[:-1]:
@@ -450,8 +479,10 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
        them.
     3. For each renamed setting, the last file whose value survives the merge
        under either name gives the value, and the admitted Site carries only
-       the new name. A file that clears a mapping clears what earlier files
-       set under it, as the merge does.
+       the new name. A file that sets a key above either name to null, or to
+       anything else but a mapping, clears what earlier files set under both
+       names, as the merge clears what they set under one, and keeps the
+       other members of the other mapping.
     4. Every listed feature is an engine feature or one the content provides.
     5. A listed setting whose value differs from what content without its
        feature would use needs that feature. Content without it reads the
@@ -664,10 +695,12 @@ def _carry_renamed(
     name only, the renamed settings the Site uses, and the record of each
     that an admitted Site keeps in `_renamed`. A record is the old and new
     segments, then what `written_site` needs to undo the rename: depth 0
-    and the old name's value when the new name kept its own value, or else
-    the shallowest depth along the new name where the Site held no mapping,
-    and what it held there, if anything, as a tuple of one value. Last is
-    a seal over the record and the value the new name holds.
+    and the old name's value when the new name kept its own value, depth -1
+    and the old name's value, or depth -2 and the new name's value, when a
+    later value above the other name cleared it, or else the shallowest depth
+    along the new name where the Site held no mapping, and what it held
+    there, if anything, as a tuple of one value. Last is a seal over the
+    record and the value the new name holds, None for a clear.
     """
     carried = copy.deepcopy(merged)
     used = []
@@ -675,9 +708,20 @@ def _carry_renamed(
     for item in interface.renamed:
         old, new = segments[item.path], segments[item.replacement]
         old_writer = _merged(files, old)[1]
-        if old_writer is None:
-            continue
         new_writer = _merged(files, new)[1]
+        clears = [writer for writer in (_last_clear(files, old), _last_clear(files, new)) if writer is not None]
+        cleared = max(clears, default=None)
+        if old_writer is None:
+            if new_writer is not None and cleared is not None and cleared > new_writer:
+                # A later value above the old name clears the new name too.
+                applied.append((old, new, _CLEARED_NEW, copy.deepcopy(read_site_value(merged, new))))
+                remove_site_value(carried, new)
+            continue
+        if cleared is not None and cleared > old_writer and (new_writer is None or cleared > new_writer):
+            # A later value above the new name clears the old name too.
+            applied.append((old, new, _CLEARED_OLD, copy.deepcopy(read_site_value(merged, old))))
+            remove_site_value(carried, old)
+            continue
         if new_writer is None or new_writer < old_writer:
             depth = next(
                 depth for depth in range(2, len(new) + 1)
@@ -692,16 +736,65 @@ def _carry_renamed(
         used.append(item)
         applied.append((old, new, *undo))
     sealed = tuple(
-        (old, new, depth, held, _seal(old, new, depth, held, read_site_value(carried, new)))
+        (old, new, depth, held, _seal(
+            old, new, depth, held,
+            None if depth in (_CLEARED_OLD, _CLEARED_NEW) else read_site_value(carried, new),
+        ))
         for old, new, depth, held in applied
     )
     return carried, used, sealed
+
+
+def renamed_path_origin(site: Site, interface: ContentInterface, path: str) -> str | None:
+    """Return the file of an admitted Site that gives a renamed setting its value, whichever name `path` uses.
+
+    Returns None when the content renamed no setting at `path`, or no file of
+    the Site sets either name.
+    """
+    item = next((entry for entry in interface.renamed if path in (entry.path, entry.replacement)), None)
+    if item is None:
+        return None
+    written = written_site(site, interface)
+    old, new = site_path_segments(item.path), site_path_segments(item.replacement)
+    layers, files = _layers(written, [old, new], [])
+    writers = [writer for writer in (_merged(files, old)[1], _merged(files, new)[1]) if writer is not None]
+    return layers[max(writers)].origin if writers else None
 
 
 def renamed_parameters(interface: ContentInterface) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
     """Return the segments of each renamed parameter's old and new names, from `parameters`."""
     pairs = [(site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed]
     return [(old, new) for old, new in pairs if old[0] == "parameters"]
+
+
+def renamed_parameter_warnings(
+    data: Any, interface: ContentInterface, reference: str, site: str | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """Return the old name and the local warning for each renamed parameter that a parameter file sets.
+
+    A parameter file carries no `requiredFeatures`, and content from before
+    the rename reads only the old name, so the advice waits for every
+    pipeline that reads the file. `site` names the Site whose values
+    resolved the file's templates, when `data` is the file as they resolve.
+    """
+    if not isinstance(data, dict):
+        return ()
+    containers = {"parameters": data}
+    return tuple(
+        (".".join(old[1:]), parameter_rename_warning(reference, ".".join(old[1:]), ".".join(new[1:]), site))
+        for old, new in renamed_parameters(interface)
+        if read_site_value(containers, old) is not SITE_VALUE_ABSENT
+    )
+
+
+def parameter_rename_warning(reference: str, old_name: str, new_name: str, site: str | None = None) -> str:
+    """The local warning for a parameter file that sets a renamed parameter under its old name."""
+    resolved = "" if site is None else f" once its templates resolve for Site '{site}'"
+    return (
+        f"Parameter file {reference} sets {old_name}{resolved}, renamed {new_name}. The old name still works, and "
+        "content from before the rename reads only it. Once every pipeline that reads that file uses content "
+        "with the new name, use the new name in that file."
+    )
 
 
 def renamed_parameter_conflicts(
@@ -792,27 +885,32 @@ def mark_dynamic_provenance(provenance: Any, template: str) -> Any:
 
 def resolved_provenance(
     merged: Any, resolved: Any, provenance: Any, resolve_key: Callable[[str], Any],
+    omitted: Callable[[Any], bool],
 ) -> Any:
     """Return the provenance of merged parameters under the names they took as they resolved.
 
     `merged` holds the parameters as the tiers merged them, `resolved` the
     same parameters once their templates resolved, and `resolve_key` gives
     the name that a templated key resolved to. A key with a template marks
-    the origins below it with that template. A mapping member that the pass
-    left out, as it leaves out an absent optional label, has no provenance.
-    A value that resolved to a mapping keeps one origin for all of it.
+    the origins below it with that template. `omitted` says whether the
+    pass left a mapping member out, as it leaves out an absent optional
+    label, so that member gives no provenance, even when another member
+    resolves to its name. A value that resolved to a mapping keeps one
+    origin for all of it.
     """
     if not isinstance(merged, dict) or not isinstance(resolved, dict) or not isinstance(provenance, dict):
         return provenance
     result = {}
     for key, item in merged.items():
+        if omitted(item):
+            continue
         child = provenance.get(key)
         name = key
         if isinstance(key, str) and "{{" in key:
             name = resolve_key(key)
             child = mark_dynamic_provenance(child, key)
         if name in resolved:
-            result[name] = resolved_provenance(item, resolved[name], child, resolve_key)
+            result[name] = resolved_provenance(item, resolved[name], child, resolve_key, omitted)
     return result
 
 
@@ -828,6 +926,22 @@ def _origin(provenance: Any, segments: tuple[str, ...]) -> ParameterOrigin | Non
     return node if isinstance(node, tuple) else None
 
 
+def record_clears(data: Any, interface: ContentInterface, source: int, clears: dict[tuple[str, ...], int]) -> None:
+    """Record `source` in `clears`, by new name, for each renamed parameter that `data` sets a key above.
+
+    A key above either name set to null, or to anything else but a mapping,
+    clears what lower sources set under both names, as the merge clears what
+    they set under one. The merge keeps only the last such value, so each
+    source is recorded as it merges, in order.
+    """
+    if not isinstance(data, dict):
+        return
+    containers = {"parameters": data}
+    for old, new in renamed_parameters(interface):
+        if _replaces(containers, old) or _replaces(containers, new):
+            clears[new] = max(source, clears.get(new, source))
+
+
 def site_parameter_provenance(
     site: Site, interface: ContentInterface, lower: int, higher: int,
 ) -> tuple[dict[str, Any], dict[Any, Any]]:
@@ -836,26 +950,39 @@ def site_parameter_provenance(
     The parameter tiers merge the Site as its files wrote it, so a step file
     that clears the mapping above an old name clears what the Site set under
     it, as a later Site file would. Every value takes the origin `higher`.
-    Where the Site sets a renamed parameter under both names, the name that
-    admission did not keep takes `lower`, so the settle keeps the same one.
+    Where admission kept one name of a renamed parameter over a value under
+    the other, that value takes `lower`, so the settle keeps the same one. A
+    value that a later Site file cleared under the other name is left out,
+    as the Site's files merge before the tiers do.
 
     Raises:
         ContentError: `content.site-too-large`, as `written_site` describes.
     """
     parameters = written_site(site, interface).parameters if site._renamed else dict(site.parameters)
-    provenance = tag_provenance(parameters, (higher, None))
-    kept_new = {
-        (entry[0], entry[1]) for entry in site._renamed
-        if isinstance(entry, tuple) and len(entry) == 5 and entry[2] == 0
+    records = {
+        (entry[0], entry[1]): entry[2] for entry in site._renamed if isinstance(entry, tuple) and len(entry) == 5
     }
     containers = {"parameters": parameters}
+    for old, new in renamed_parameters(interface):
+        depth = records.get((old, new))
+        if depth in (_CLEARED_OLD, _CLEARED_NEW):
+            remove_site_value(containers, old if depth == _CLEARED_OLD else new)
+    provenance = tag_provenance(parameters, (higher, None))
     for old, new in renamed_parameters(interface):
         if (
             read_site_value(containers, old) is not SITE_VALUE_ABSENT
             and read_site_value(containers, new) is not SITE_VALUE_ABSENT
         ):
-            write_site_value({"parameters": provenance}, old if (old, new) in kept_new else new, (lower, None))
+            write_site_value({"parameters": provenance}, old if records.get((old, new)) == 0 else new, (lower, None))
     return parameters, provenance
+
+
+class SettledParameters(NamedTuple):
+    """Parameters with each renamed parameter under its new name, and the old names their sources set."""
+
+    parameters: dict[str, Any]
+    # The origin number, old name and new name of each renamed parameter that a source set under its old name.
+    renamed: tuple[tuple[int | None, str, str], ...]
 
 
 def settle_renamed_parameters(
@@ -864,15 +991,21 @@ def settle_renamed_parameters(
     provenance: dict[Any, Any],
     sources: dict[int, tuple[str, Path | None]],
     site: str,
-) -> dict[str, Any]:
-    """Return resolved parameters with each renamed parameter under its new name only, as admission settles a Site.
+    clears: dict[tuple[str, ...], int],
+) -> SettledParameters:
+    """Settle resolved parameters with each renamed parameter under its new name only, as admission settles a Site.
 
     The tiers merge and resolve in their documented order, with both names
-    as their sources wrote them, so a mapping or null above one name clears
-    only what lower tiers set under that name. `provenance` gives the origin
-    of each resolved value, and `sources` names each parameter file by its
-    origin number. Where only one name keeps a value, it gives the value.
-    Where both do:
+    as their sources wrote them, so the merge clears only what lower tiers
+    set under the name a source wrote. `provenance` gives the origin of each
+    resolved value, `sources` names each parameter file by its origin
+    number, and `clears` gives, by new name, the last source that set a key
+    above either name to null or anything else but a mapping, as
+    `record_clears` records it. A value that resolved there also clears.
+
+    A value from a source before the last clear is removed under both names,
+    as the merge removes it under one. Where only one name keeps a value, it
+    gives the value. Where both do:
 
     - When one file set both, it is refused with `content.site-path-conflict`.
     - When either came from a key that resolved only as the merged
@@ -881,24 +1014,39 @@ def settle_renamed_parameters(
       source used.
     - Otherwise the source later in merge order gives the value.
 
-    A `null` above the new name cleared only what lower tiers set under it,
-    so the old name's value replaces it. Only the mappings along the two
-    names are copied, so YAML aliases elsewhere keep their values. `site`
-    names the Site in a refusal.
+    Only the mappings along the two names are copied, so YAML aliases
+    elsewhere keep their values. `site` names the Site in a refusal.
 
     Raises:
-        ContentError: As above, and `content.invalid-type` when a source sets
-            a value other than a mapping or null above the new name of a
-            parameter whose old name keeps a value.
+        ContentError: As above, and `content.invalid-type` when a source
+            before the one that set the old name sets a value other than a
+            mapping or null above the new name.
     """
     containers = {"parameters": dict(parameters)}
+    renamed = []
     for old, new in renamed_parameters(interface):
-        value = read_site_value(containers, old)
-        if value is SITE_VALUE_ABSENT:
-            continue
         old_name, new_name = ".".join(old[1:]), ".".join(new[1:])
+        value = read_site_value(containers, old)
         old_source, old_key = _origin(provenance, old[1:]) or (None, None)
         new_source, new_key = _origin(provenance, new[1:]) or (None, None)
+        cleared = clears.get(new)
+        for path in (old, new):
+            for depth in range(2, len(path)):
+                above = read_site_value(containers, path[:depth])
+                origin = _origin(provenance, path[1:depth])
+                if above is not SITE_VALUE_ABSENT and not isinstance(above, dict) and origin is not None:
+                    cleared = origin[0] if cleared is None else max(cleared, origin[0])
+        if (
+            read_site_value(containers, new) is not SITE_VALUE_ABSENT
+            and cleared is not None and new_source is not None and cleared > new_source
+        ):
+            _remove(containers, new)
+        if value is SITE_VALUE_ABSENT:
+            continue
+        renamed.append((old_source, old_name, new_name))
+        if cleared is not None and old_source is not None and cleared > old_source:
+            _remove(containers, old)
+            continue
         keep_old = True
         if read_site_value(containers, new) is not SITE_VALUE_ABSENT:
             if old_source is not None and old_source == new_source and old_source in sources:
@@ -930,9 +1078,14 @@ def settle_renamed_parameters(
                     )
             _detach(containers, new)
             _put(containers, new, value)
-        _detach(containers, old)
-        remove_site_value(containers, old)
-    return containers["parameters"]
+        _remove(containers, old)
+    return SettledParameters(containers["parameters"], tuple(renamed))
+
+
+def _remove(containers: dict[str, Any], segments: tuple[str, ...]) -> None:
+    """Remove a parameter, copying the mappings above it first."""
+    _detach(containers, segments)
+    remove_site_value(containers, segments)
 
 
 def _detach(containers: dict[str, Any], segments: tuple[str, ...]) -> None:

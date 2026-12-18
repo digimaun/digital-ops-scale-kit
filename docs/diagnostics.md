@@ -85,13 +85,13 @@ above it.
 
 For a parameter the content renamed, it refuses a manifest or step parameter
 file that sets the old name and, above the new name, a value other than a
-mapping, as written or once its templates resolve for a Site. Executable
-`plan` and `deploy` also refuse the parameters when one source sets such a
-value above the new name while the old name keeps a value from another
-source, since carrying the old name would replace it. `validate` checks each
-file on its own, so it reports only the first case. Local output names the
-file, or the Site. Set a mapping above the new name, or keep one name. See
-[renamed settings](content-interface.md#renamed-settings).
+mapping, as written or once its templates resolve for a Site. `validate`,
+`plan` and `deploy` also refuse the parameters when a lower source sets such
+a value above the new name while the old name keeps a value from a later
+source, since carrying the old name would replace it. Such a value from a
+later source clears what lower sources set under both names instead. Local
+output names the file, or the Site. Set a mapping above the new name, or keep
+one name. See [renamed settings](content-interface.md#renamed-settings).
 
 ## content.required-value-empty
 
@@ -276,6 +276,23 @@ that value needs it. Run
 the Site file in the command log on stderr. A file
 that sets both names is refused with
 [`content.site-path-conflict`](#contentsite-path-conflict).
+
+## deprecation.parameter-path-renamed
+
+A manifest or step parameter file sets a parameter under a name that the
+selected content has renamed. The old name still works and keeps its meaning:
+Site Ops carries the value under the new name by the documented precedence,
+whether the file writes the name or computes it from the Site. Each parameter
+file warns once for each renamed
+parameter it sets, on `validate`, `plan` and `deploy`, and the warning reaches
+JSON results and pipeline summaries. Content from before the rename reads only
+the old name, so once every pipeline that reads the file that the local output
+names uses content with the new name, use the new name in that file. A
+parameter file carries no `requiredFeatures`, so the advice names none. Run
+`validate` locally, with the options that chose the content and Sites, to see
+the parameter file in the command log on stderr. A file that sets both names
+is refused with [`content.site-path-conflict`](#contentsite-path-conflict),
+and then does not also warn.
 
 ## warning.manifest-site-repeated
 

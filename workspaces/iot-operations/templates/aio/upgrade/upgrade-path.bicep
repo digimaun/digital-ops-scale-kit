@@ -41,13 +41,15 @@
 // check-upgrade-path and update-extensions apply it to the same snapshot,
 // before the decision.
 //
-// checkDecision adds the default broker that resolve-aio-extension read.
-// After the target's own refusals, for no target to keep, an invalid version
-// or a train that contradicts it, a version change stops when the broker runs
-// a single backend replica, which Azure IoT Operations cannot upgrade, ahead
-// of any downgrade or next hop advice. It warns when the broker reports no
-// factor. Only a settled rerun at the installed version and train, with no
-// other pending version request, is not a version change.
+// checkDecision adds the default broker that resolve-aio-extension read. A
+// target with no version to keep, an invalid version or a train that
+// contradicts it keeps targetDecision's refusal, which for a contradicting
+// train names the recorded train instead when that contradicts the installed
+// version too. Otherwise a version change stops when the broker runs a single
+// backend replica, which Azure IoT Operations cannot upgrade, ahead of any
+// downgrade or next hop advice. It warns when the broker reports no factor.
+// Only a settled rerun at the installed version and train, with no other
+// pending version request, is not a version change.
 //
 // Decision, first match wins. Every refusal that the target alone, or the
 // target and a readable installed version, establishes comes before a warning:
@@ -121,7 +123,7 @@ func targetDecision(installedVersion string, installedTrain string, requestedVer
   )
 
 @export()
-@description('targetDecision, with the default broker that resolve-aio-extension read. After a target that is missing, invalid or contradicts its train, and before every other refusal, it refuses a version change when the broker runs a single backend replica, and warns when the broker reports no factor. Only a settled rerun at the installed version and train is not a version change.')
+@description('targetDecision, with the default broker that resolve-aio-extension read. A target that is missing, invalid or contradicts its train keeps targetDecision\'s refusal, which for a contradicting train names the recorded train instead when that contradicts the installed version too. Otherwise it refuses a version change when the broker runs a single backend replica, before every other refusal, and warns when the broker reports no factor. Only a settled rerun at the installed version and train is not a version change.')
 func checkDecision(installedVersion string, installedTrain string, requestedVersion string, aioVersion string, aioTrain string, broker object, paths object) object =>
   withBroker(
     targetDecision(installedVersion, installedTrain, requestedVersion, aioVersion, aioTrain, paths),
@@ -137,8 +139,11 @@ func checkDecision(installedVersion string, installedTrain string, requestedVers
 // Microsoft does not support broker upgrades for a single replica, and the
 // default broker cannot change after deployment, so only a reinstall helps,
 // and no next hop or downgrade advice fits. A target that is missing,
-// invalid or contradicts its train names no usable version, so its own
-// refusal comes first. A refusal leads with the pending change, if any.
+// invalid or contradicts its train names no usable version, so
+// targetDecision's refusal comes first: the target's own, or, for a target
+// train that contradicts the target version, the recorded train's when that
+// contradicts the installed version too. A refusal leads with the pending
+// change, if any.
 func withBroker(decision object, targetProblem bool, moves bool, broker object, pending string) object =>
   !targetProblem && moves && broker.?redundancyFactor == 1
     ? {
@@ -156,9 +161,10 @@ func withBroker(decision object, targetProblem bool, moves bool, broker object, 
         }
       : decision
 
-// The target refusals that targetDecision makes before it reads the installed
-// state: no target to keep, a target that is not a semantic version, and a
-// target train that contradicts the target version.
+// The target problems that keep targetDecision's refusal ahead of the broker:
+// no target to keep, a target that is not a semantic version, and a target
+// train that contradicts the target version. For the last, targetDecision
+// refuses a recorded train that contradicts the installed version first.
 func hasTargetProblem(installed string, installedTrain string, requested string, aioVersion string, aioTrain string) bool =>
   (empty(aioVersion) && !isSettled(installed, requested)) || !isReadableVersion(preserved(aioVersion, installed)) || contradicts(preserved(aioVersion, installed), toLower(preserved(aioTrain, installedTrain)))
 

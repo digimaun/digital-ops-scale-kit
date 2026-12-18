@@ -2110,9 +2110,11 @@ def test_each_renamed_parameter_follows_the_tier_order_whichever_name_each_sourc
         neutral = interface.listed_paths[item.replacement][1]
         pair = {bool: (True, False), int: (1, 2), str: ("first", "second")}[type(neutral)]
         for index, case in enumerate(_tier_cases()):
-            # The source last in merge order wins, so it holds one value and every other source the other.
+            # The source last in merge order wins. It holds one value and every other source the other, or with
+            # several sources, every source holds the same value.
             last = max((tier for tier, _ in case), key=_TIERS.index)
-            for polarity, (winner, loser) in enumerate((pair, pair[::-1])):
+            polarities = [pair, pair[::-1]] + ([(pair[0], pair[0])] if len(case) > 1 else [])
+            for polarity, (winner, loser) in enumerate(polarities):
                 values = {tier: winner if tier == last else loser for tier, _ in case}
                 name = f"r{number}-c{index}-{polarity}"
                 manifest = _write_tier_case(root, name, case, old, new, values, sorted(interface.feature_names))

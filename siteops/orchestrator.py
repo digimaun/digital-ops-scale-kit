@@ -4267,7 +4267,8 @@ class Orchestrator:
                     continue
                 try:
                     self._resolve_manifest_parameters(manifest, site)
-                    held.extend(self._manifest_parameter_tier(manifest, site).renamed)
+                    if renames:
+                        held.extend(self._manifest_parameter_tier(manifest, site).renamed)
                 except CompositionError as e:
                     errors = errors.error(e, subject="composition", fallback_code="composition.invalid")
                 except ParameterSelectionError as e:

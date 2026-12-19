@@ -3067,3 +3067,24 @@ def test_the_name_reader_gives_only_string_names(root):
     names = Orchestrator(root)._top_level_parameter_keys(
         {LISTED: 1, "{{ site.properties.box }}": 2, 3: 4, "{{ site.labels.old }}": 5, "plain": 6}, site)
     assert names == {"{{ site.labels.old }}": "oldFlag", "plain": "plain"}
+
+
+def test_validate_reads_the_manifest_tier_once_for_each_site_when_the_content_renames_no_parameter(root, monkeypatch):
+    """With no parameter rename, validate reads the manifest parameter tier once for each Site, as before."""
+    _no_renames(root)
+    _write(root / "sites" / "plant-a.yaml", _site())
+    calls = {"tier": 0, "resolve": 0}
+    tier, resolve = Orchestrator._manifest_parameter_tier, Orchestrator._resolve_manifest_parameters
+
+    def counted_tier(self, *arguments, **options):
+        calls["tier"] += 1
+        return tier(self, *arguments, **options)
+
+    def counted_resolve(self, *arguments, **options):
+        calls["resolve"] += 1
+        return resolve(self, *arguments, **options)
+
+    monkeypatch.setattr(Orchestrator, "_manifest_parameter_tier", counted_tier)
+    monkeypatch.setattr(Orchestrator, "_resolve_manifest_parameters", counted_resolve)
+    assert _codes(Orchestrator(root).validate(root / "manifests" / "widget.yaml")) == []
+    assert calls == {"tier": 1, "resolve": 1}

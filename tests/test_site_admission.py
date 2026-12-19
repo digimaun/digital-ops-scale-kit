@@ -2849,11 +2849,14 @@ def test_a_site_value_overrides_a_shared_old_name_under_either_name_and_from_pyt
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("computed", [OLD, VAULT], ids=["computes the old name", "computes the new name"])
 @pytest.mark.parametrize("lower,authored", [
     pytest.param({"m": [{OLD: False}]}, OLD, id="manifest old name"),
     pytest.param({"s": {VAULT: False}}, VAULT, id="Site new name"),
+    pytest.param({"s": {OLD: False}}, OLD, id="Site old name"),
+    pytest.param({"m": [{OLD: False}], "s": {VAULT: True}}, VAULT, id="manifest old name, Site new name"),
 ])
-def test_a_computed_step_name_beside_another_source_names_each_key_as_written(root, lower, authored):
+def test_a_computed_step_name_beside_another_source_names_each_key_as_written(root, lower, authored, computed):
     """A step file's computed name that resolves to either name of a setting another source sets is refused as the
     merge refuses two keys that resolve to one name, naming the keys as their files wrote them."""
     document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
@@ -2863,7 +2866,7 @@ def test_a_computed_step_name_beside_another_source_names_each_key_as_written(ro
     document["steps"][0]["parameters"] = ["parameters/computed.yaml"]
     manifest = _write(root / "manifests" / "widget.yaml", document)
     _write(root / "sites" / "plant-a.yaml", _site(
-        labels={"environment": "dev", "name": OLD}, parameters=lower.get("s", {}), requiredFeatures=[FEATURE]))
+        labels={"environment": "dev", "name": computed}, parameters=lower.get("s", {}), requiredFeatures=[FEATURE]))
     assert (f"Parameter names '{authored}' and '{{{{ site.labels.name }}}}' both resolve to the same name. Rename one, "
             "since keeping either would drop the other.") in _prepared_or_refused(root, manifest)
 

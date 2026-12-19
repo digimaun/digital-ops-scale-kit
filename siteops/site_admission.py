@@ -813,41 +813,18 @@ def renamed_parameter_conflicts(
 
 
 def carry_parameter_names(parameters: dict[Any, Any], interface: ContentInterface) -> dict[Any, Any]:
-    """Return one file's parameters with each renamed parameter under its new name, in the order the file wrote them.
+    """Return parameters with each renamed parameter under its new name, in the order they were written.
 
     Parameter files carry a rename before the tiers merge, as admission
     carries one in a Site's files, so the merge reads one setting under one
     name and keeps its documented precedence. A top-level name survives every
     merge, so carrying it in each file gives what merging under one name
-    gives. The caller refuses a file that sets both names first.
+    gives. The merged parameters carry once more after they resolve, for a
+    name that only a key with a template gives. The caller first refuses
+    parameters that set both names.
     """
     renamed = renamed_parameters(interface)
     if not any(isinstance(key, str) and key in renamed for key in parameters):
         return parameters
     return {renamed.get(key, key) if isinstance(key, str) else key: value for key, value in parameters.items()}
 
-
-def settle_computed_names(
-    parameters: dict[Any, Any], interface: ContentInterface, authored: dict[Any, Any],
-) -> dict[Any, Any]:
-    """Carry an old name that only a computed key gave, once the merged parameters resolve.
-
-    Each file's written names were carried before the merge, so an old name
-    here came from a key that resolved with the merged parameters, as a step
-    file's keys do. Beside the new name it is refused as the merge refuses two
-    keys that resolve to one name, naming each key as its file wrote it from
-    `authored`, so the outcome is the same whichever name each source used.
-
-    Raises:
-        ContentError: An old and a new name both reached the parameters.
-    """
-    for old, new in renamed_parameters(interface).items():
-        if old not in parameters:
-            continue
-        if new in parameters:
-            raise ContentError(
-                f"Parameter names '{authored.get(new, new)}' and '{authored.get(old, old)}' both resolve to the "
-                "same name. Rename one, since keeping either would drop the other."
-            )
-        parameters = {new if key == old else key: value for key, value in parameters.items()}
-    return parameters

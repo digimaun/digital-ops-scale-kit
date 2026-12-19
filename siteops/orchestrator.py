@@ -194,7 +194,6 @@ from siteops.site_admission import (
     renamed_parameters,
     renamed_path_origin,
     selection_labels,
-    settle_computed_names,
     site_near_misses,
     written_site,
 )
@@ -3347,7 +3346,15 @@ class Orchestrator:
         if renames:
             self._warn_renamed_parameters(tier.renamed)
         # 2. Merge site-level parameters (site-specific overrides)
-        params = self._deep_merge(params, site.get_all_parameters())
+        site_parameters = site.get_all_parameters()
+        if renames:
+            # Admission carried each old name the Site wrote, and depth 0 marks a new name that kept its own value.
+            site_old = {
+                new[1]: old[1] for old, new, depth, *_ in site._renamed
+                if old[0] == new[0] == "parameters" and len(old) == len(new) == 2 and depth
+            }
+            authored.update({key: site_old.get(key, key) for key in site_parameters})
+        params = self._deep_merge(params, site_parameters)
 
         # 3. Merge step-level parameter files (step-specific overrides)
         for param_path in step.parameters:
@@ -3377,18 +3384,30 @@ class Orchestrator:
                 logger.warning("Step parameter file not found." if is_redaction_enabled() else f"Step parameter file not found: {full_path}")
 
         # 4. Resolve template variables ({{ site.X }})
-        resolved = self._resolve_template_strings(params, site)
         if not renames:
-            return resolved
+            return self._resolve_template_strings(params, site)
+        # Two keys that give one renamed setting are refused as the merge refuses two keys that resolve to one name,
+        # naming each key as its file wrote it.
+        renamed = renamed_parameters(interface)
+        settings: dict[Any, Any] = {}
         for key, name in self._top_level_parameter_keys(params, site).items():
-            if key != name:
-                authored[name] = key
+            setting = renamed.get(name, name) if isinstance(name, str) else None
+            if setting not in renamed.values():
+                continue
+            written = key if isinstance(key, str) and "{{" in key else authored.get(key, key)
+            if setting in settings:
+                raise ContentError(
+                    f"Parameter names '{settings[setting]}' and '{written}' both resolve to the same name. Rename "
+                    "one, since keeping either would drop the other."
+                )
+            settings[setting] = written
+        resolved = self._resolve_template_strings(params, site)
         if tier.contract is not None:
             self._refuse_renamed_into_composed(
                 resolved, f"The parameters for Site '{site.name}'",
                 {spec.path for spec in tier.contract.collections.values()},
             )
-        return settle_computed_names(resolved, interface, authored)
+        return carry_parameter_names(resolved, interface)
 
     def resolve_parameters(
         self,

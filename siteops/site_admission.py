@@ -332,20 +332,30 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
 
 
 def _undo(containers: dict[str, Any], old: tuple[str, ...], new: tuple[str, ...], depth: int, held: Any) -> bool:
-    """Undo one rename that `_carry_renamed` recorded, and return False, changing nothing, when it cannot."""
+    """Undo one rename that `_carry_renamed` recorded, and return False, changing nothing, when it cannot.
+
+    What the Site held at new[:depth] goes back to its own place, so a Site
+    read back from its admitted copy keeps the order its files wrote.
+    """
     if not depth:
         # The new name kept the value its own file set, beside the old name's value.
         return write_site_value(containers, old, copy.deepcopy(held))
     if not write_site_value(containers, old, read_site_value(containers, new)):
         return False
+    if held and depth == len(new):
+        write_site_value(containers, new, copy.deepcopy(held[0]))
+        return True
     remove_site_value(containers, new)
     # Carrying the value replaced what the Site held at new[:depth], with mappings down to the new name.
-    for above in range(len(new) - 1, depth - 1, -1):
+    for above in range(len(new) - 1, depth, -1):
         if read_site_value(containers, new[:above]) != {}:
             break
         remove_site_value(containers, new[:above])
-    if held and read_site_value(containers, new[:depth]) is SITE_VALUE_ABSENT:
-        write_site_value(containers, new[:depth], copy.deepcopy(held[0]))
+    if read_site_value(containers, new[:depth]) == {}:
+        if held:
+            write_site_value(containers, new[:depth], copy.deepcopy(held[0]))
+        else:
+            remove_site_value(containers, new[:depth])
     return True
 
 

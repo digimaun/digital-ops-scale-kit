@@ -3152,3 +3152,33 @@ def test_a_manifest_files_second_pass_names_are_read_from_its_first_pass(root, t
         assert _prepared_or_refused(root, manifest) == planned
     else:
         assert planned in _codes(Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE))
+
+
+@pytest.mark.parametrize("container,parent,child,renamed", [
+    pytest.param("parameters", {VAULT: False, "widgetName": "c1"}, {OLD: True}, None, id="parameter"),
+    pytest.param("labels", {"widgetTier": "gold", "environment": "dev"}, {"tier": "silver"},
+                 ("labels.tier", "labels.widgetTier", "basic"), id="label"),
+    pytest.param("properties", {"newBox": None, "other": 1}, {"oldBox": {"val": "y"}},
+                 ("properties.oldBox.val", "properties.newBox.val", "x"), id="property under a null"),
+])
+def test_an_admitted_site_reads_back_in_the_order_its_files_wrote(root, caplog, container, parent, child, renamed):
+    """A parent sets the new name, or a null above it, before another key, and a child sets the old name.
+    Admission replaces the parent's value in place, and reading the admitted Site back restores it in place, so
+    the Site reads back in its own order, admitting it again gives the same Site in the same order, and its
+    warning logs once."""
+    if renamed:
+        _interface(root, {renamed[1]: renamed[2]}, [(renamed[0], renamed[1])])
+    _fleet(root, **{container: parent})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", requiredFeatures=[FEATURE],
+                                                  **{container: child}))
+    orchestrator = Orchestrator(root)
+    site = orchestrator.load_site("plant-a")
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        admitted = orchestrator.admitted_site(site)
+        again = orchestrator.admitted_site(admitted)
+        cold = Orchestrator(root).admitted_site(admitted)
+    interface = orchestrator.content_interface()
+    assert list(getattr(site_admission.written_site(admitted, interface), container)) == list(
+        getattr(site, container))
+    assert list(getattr(again, container)) == list(getattr(cold, container)) == list(getattr(admitted, container))
+    assert len([record for record in caplog.records if "renamed" in record.getMessage()]) == 2

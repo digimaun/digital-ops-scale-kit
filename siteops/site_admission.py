@@ -30,9 +30,11 @@ from siteops.models import (
     SITE_VALUE_ABSENT,
     Site,
     SiteLayer,
+    move_site_key,
     read_site_value,
     remove_site_value,
     site_containers,
+    value_digest,
     write_site_value,
 )
 from siteops.workspace_compatibility import (
@@ -184,16 +186,15 @@ def _agrees(replayed: Any, actual: Any, whole: bool) -> bool:
     """Whether a replayed value matches the Site's.
 
     At a setting's own path, `whole`, admission reads all of the value, so it
-    must match type for type inside every collection, as the seal compares
-    it. Above the path, admission reads only whether a mapping leads to the
-    setting, so any mapping matches a mapping there, and a change to a key
-    that admission does not read keeps the Site's files.
+    must be the same value, compared as the seal compares it, type for type
+    and in order. Above the path, admission reads only whether a mapping
+    leads to the setting, so any mapping matches a mapping there, and a
+    change to a key that admission does not read keeps the Site's files.
+    Any other value there must be the same value.
     """
-    if whole:
-        return _frozen(replayed) == _frozen(actual)
-    if isinstance(replayed, dict) or isinstance(actual, dict):
+    if not whole and (isinstance(replayed, dict) or isinstance(actual, dict)):
         return isinstance(replayed, dict) and isinstance(actual, dict)
-    return _same(replayed, actual)
+    return value_digest(replayed) == value_digest(actual)
 
 
 def _templated(node: Any) -> frozenset[str]:
@@ -251,19 +252,20 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
         declared = [
             (site_path_segments(item.path), site_path_segments(item.replacement)) for item in interface.renamed
         ]
-        for entry in site._renamed:
-            if not isinstance(entry, tuple) or len(entry) != 5:
+        # The last rename first, so each record finds the Site as its own rename left it.
+        for entry in reversed(site._renamed):
+            if not isinstance(entry, tuple) or len(entry) != 6:
                 continue
-            old, new, depth, held, seal = entry
+            old, new, depth, held, places, seal = entry
             if not any((old, new) == pair for pair in declared):
                 continue
             value = read_site_value(containers, new)
             if (
                 value is not SITE_VALUE_ABSENT and isinstance(seal, str) and seal.isascii()
-                and hmac.compare_digest(seal, _seal(old, new, depth, held, value))
+                and hmac.compare_digest(seal, _seal(old, new, depth, held, places, value))
                 and read_site_value(containers, old) is SITE_VALUE_ABSENT
             ):
-                _undo(containers, old, new, depth, held)
+                _undo(containers, old, new, depth, held, places)
     layers = tuple(
         replace(layer, data=bounded_site_value(layer.data, layer.origin, layer.path)) for layer in site._layers
     )
@@ -276,25 +278,9 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
 _RECORD_KEY = secrets.token_bytes(32)
 
 
-def _seal(old: tuple[str, ...], new: tuple[str, ...], depth: Any, held: Any, value: Any) -> str:
-    """Sign a record of one rename together with the value that admission gave the new name."""
-    message = repr(_frozen((old, new, depth, held, value))).encode("utf-8")
-    return hmac.new(_RECORD_KEY, message, hashlib.sha256).hexdigest()
-
-
-def _frozen(value: Any) -> Any:
-    """Return a value as nested tuples that tell types apart, with each mapping's keys in a fixed order.
-
-    A set's members take a fixed order too, since a copy of a set can iterate in another order, and so print
-    another repr, without changing its value.
-    """
-    if isinstance(value, dict):
-        return ("mapping", tuple(sorted(((_frozen(key), _frozen(item)) for key, item in value.items()), key=repr)))
-    if isinstance(value, (set, frozenset)):
-        return (type(value).__name__, tuple(sorted((_frozen(item) for item in value), key=repr)))
-    if isinstance(value, (list, tuple)):
-        return (type(value).__name__, tuple(_frozen(item) for item in value))
-    return (type(value).__name__, repr(value))
+def _seal(old: tuple[str, ...], new: tuple[str, ...], depth: Any, held: Any, places: Any, value: Any) -> str:
+    """Sign a record of one rename together with the value that the rename gave the new name."""
+    return hmac.new(_RECORD_KEY, value_digest((old, new, depth, held, places, value)), hashlib.sha256).hexdigest()
 
 
 # Far above the values any Site holds, so a value that YAML aliases repeat
@@ -359,12 +345,50 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
     return copied(value)
 
 
-def _undo(containers: dict[str, Any], old: tuple[str, ...], new: tuple[str, ...], depth: int, held: Any) -> bool:
+def _place(containers: dict[str, Any], segments: tuple[str, ...]) -> int | None:
+    """Return where the last segment of a Site path sits among its mapping's keys, or None when it is not set."""
+    node = read_site_value(containers, segments[:-1])
+    return list(node).index(segments[-1]) if isinstance(node, dict) and segments[-1] in node else None
+
+
+def _undo(
+    containers: dict[str, Any], old: tuple[str, ...], new: tuple[str, ...], depth: int, held: Any, places: Any,
+) -> bool:
     """Undo one rename that `_carry_renamed` recorded, and return False, changing nothing, when it cannot.
 
-    What the Site held at new[:depth] goes back to its own place, so a Site
-    read back from its admitted copy keeps the order its files wrote.
+    Each name goes back to the place it held before the rename, so a Site
+    read back from its admitted copy keeps the order its files wrote, once
+    the renames after it are undone.
     """
+    old_place, new_place = places if isinstance(places, tuple) and len(places) == 2 else (None, None)
+    parent = read_site_value(containers, old[:-1])
+    if old[:-1] == new[:-1] and isinstance(parent, dict):
+        if new[-1] not in parent:
+            return False
+        now = parent[new[-1]]
+        if depth:
+            restored = [(old_place, old[-1], now)]
+            if held:
+                restored.append((new_place, new[-1], copy.deepcopy(held[0])))
+        else:
+            # The new name kept the value its own file set, beside the old name's value.
+            restored = [(old_place, old[-1], copy.deepcopy(held)), (new_place, new[-1], now)]
+        items = [(key, item) for key, item in parent.items() if key != new[-1]]
+        for place, key, item in sorted(restored, key=lambda entry: entry[0] if isinstance(entry[0], int) else len(items)):
+            items.insert(min(place, len(items)) if isinstance(place, int) else len(items), (key, item))
+        parent.clear()
+        parent.update(items)
+        return True
+    if not _undo_across(containers, old, new, depth, held):
+        return False
+    parent = read_site_value(containers, old[:-1])
+    if isinstance(old_place, int) and isinstance(parent, dict):
+        move_site_key(parent, old[-1], old_place)
+    return True
+
+
+def _undo_across(containers: dict[str, Any], old: tuple[str, ...], new: tuple[str, ...], depth: int, held: Any) -> bool:
+    """Undo a rename into another mapping, putting back what the Site held at new[:depth] in its own place."""
     if not depth:
         # The new name kept the value its own file set, beside the old name's value.
         return write_site_value(containers, old, copy.deepcopy(held))
@@ -705,8 +729,16 @@ def _carry_renamed(
     segments, then what `written_site` needs to undo the rename: depth 0
     and the old name's value when the new name kept its own value, or else
     the shallowest depth along the new name where the Site held no mapping,
-    and what it held there, if anything, as a tuple of one value. Last is
-    a seal over the record and the value the new name holds.
+    and what it held there, if anything, as a tuple of one value. Then the
+    place each name held among its mapping's keys before the rename, or
+    None. Last is a seal over the record and the value the rename gave the
+    new name.
+
+    The setting keeps the first place that either name holds in a mapping
+    they share, as merging the Site's files under one name keeps it, since
+    labels resolve in order and a mapping embedded in text keeps its order.
+    A rename into another mapping puts the mapping it creates right after
+    the old name's.
     """
     carried = copy.deepcopy(merged)
     used = []
@@ -717,24 +749,43 @@ def _carry_renamed(
         if old_writer is None:
             continue
         new_writer = _merged(files, new)[1]
+        # Each step reads the Site as the renames before it left it, so undoing them from the last restores it.
+        places = (_place(carried, old), _place(carried, new))
         if new_writer is None or new_writer < old_writer:
             depth = next(
                 depth for depth in range(2, len(new) + 1)
-                if depth == len(new) or not isinstance(read_site_value(merged, new[:depth]), dict)
+                if depth == len(new) or not isinstance(read_site_value(carried, new[:depth]), dict)
             )
-            held = read_site_value(merged, new[:depth])
+            held = read_site_value(carried, new[:depth])
             undo = (depth, () if held is SITE_VALUE_ABSENT else (copy.deepcopy(held),))
-            _put(carried, new, copy.deepcopy(read_site_value(merged, old)))
+            value = copy.deepcopy(read_site_value(carried, old))
         else:
-            undo = (0, copy.deepcopy(read_site_value(merged, old)))
-        remove_site_value(carried, old)
+            undo = (0, copy.deepcopy(read_site_value(carried, old)))
+            value = read_site_value(carried, new)
+        parent = read_site_value(carried, old[:-1])
+        if old[:-1] == new[:-1] and isinstance(parent, dict):
+            first = min(place for place in places if place is not None)
+            items = [(key, entry) for key, entry in parent.items() if key not in (old[-1], new[-1])]
+            items.insert(first, (new[-1], value))
+            parent.clear()
+            parent.update(items)
+        else:
+            branch = next(
+                (index for index, (part, other) in enumerate(zip(old, new)) if part != other), min(len(old), len(new))
+            )
+            created = branch < len(new) and read_site_value(carried, new[:branch + 1]) is SITE_VALUE_ABSENT
+            if undo[0]:
+                _put(carried, new, value)
+            remove_site_value(carried, old)
+            shared = read_site_value(carried, old[:branch])
+            if created and isinstance(shared, dict) and new[branch] in shared:
+                after = list(shared).index(old[branch]) + 1 if old[branch] in shared else places[0]
+                if after is not None:
+                    move_site_key(shared, new[branch], after)
         used.append(item)
-        applied.append((old, new, *undo))
-    sealed = tuple(
-        (old, new, depth, held, _seal(old, new, depth, held, read_site_value(carried, new)))
-        for old, new, depth, held in applied
-    )
-    return carried, used, sealed
+        record = (old, new, *undo, places)
+        applied.append((*record, _seal(*record, read_site_value(carried, new))))
+    return carried, used, tuple(applied)
 
 
 def _kind(value: Any) -> str:

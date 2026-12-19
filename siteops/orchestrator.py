@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple
@@ -107,6 +107,7 @@ from siteops.models import (
     property_path_segments,
     read_property_path,
     read_site_features,
+    value_digest,
     without_site_features,
 )
 from siteops.planning import (
@@ -208,49 +209,9 @@ from siteops.workspace_package import MaterializedPackageBinding, workspace_payl
 logger = logging.getLogger(__name__)
 
 
-def _freeze_cache_state(value: Any) -> Any:
-    """Convert nested runtime state into a deterministic, type-aware value.
-
-    A mapping keeps its order, since label templates resolve in label order
-    and a mapping inside text keeps its order, so two states that differ
-    only in order can resolve differently.
-    """
-    if is_dataclass(value) and not isinstance(value, type):
-        return (
-            "dataclass",
-            f"{type(value).__module__}.{type(value).__qualname__}",
-            tuple(
-                (item.name, _freeze_cache_state(getattr(value, item.name)))
-                for item in fields(value)
-            ),
-        )
-    if isinstance(value, dict):
-        return (
-            "mapping",
-            tuple((_freeze_cache_state(key), _freeze_cache_state(item)) for key, item in value.items()),
-        )
-    if isinstance(value, list):
-        return ("list", tuple(_freeze_cache_state(item) for item in value))
-    if isinstance(value, tuple):
-        return ("tuple", tuple(_freeze_cache_state(item) for item in value))
-    if isinstance(value, (set, frozenset)):
-        # A set and a frozenset each resolve as given, so a cache hit must not give one for the other.
-        frozen = [_freeze_cache_state(item) for item in value]
-        return ("set", f"{type(value).__module__}.{type(value).__qualname__}", tuple(sorted(frozen, key=repr)))
-    if isinstance(value, Path):
-        return ("path", str(value))
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return (type(value).__name__, value)
-    return (
-        "object",
-        f"{type(value).__module__}.{type(value).__qualname__}",
-        repr(value),
-    )
-
-
 def _cache_state_digest(value: Any) -> str:
-    frozen = repr(_freeze_cache_state(value)).encode("utf-8")
-    return hashlib.sha256(frozen).hexdigest()
+    """Key a cache on runtime state, in the value form that admission compares and seals."""
+    return value_digest(value).hex()
 
 
 
@@ -4628,10 +4589,9 @@ class Orchestrator:
         try:
             loaded_site, provenance = self.load_site_with_provenance(site.name)
             admitted = admit_site(loaded_site, interface, interface.feature_names).site or loaded_site
-            runtime_override = (
-                admitted.properties != site.properties
-                or admitted.parameters != site.parameters
-                or admitted.labels != site.labels
+            # Compared as admission compares values, so a changed type, set kind or mapping order counts too.
+            runtime_override = value_digest((admitted.properties, admitted.parameters, admitted.labels)) != (
+                value_digest((site.properties, site.parameters, site.labels))
             )
         except (FileNotFoundError, ValueError):
             provenance = {}

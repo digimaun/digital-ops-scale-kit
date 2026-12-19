@@ -65,6 +65,9 @@ from one template, print it once.
 Across a Site's files, the last value under either name that the merge keeps
 gives the value, so a file that clears a mapping with `null` also clears an
 old name that earlier files set under it.
+The setting keeps the first place that either name holds in those files, as
+it would under one name, so labels, which resolve in order, and a mapping
+embedded in text keep the order that the files gave them.
 Site Ops passes the value to templates under the new name only, and a
 `{{ site.* }}` reference or a step condition that names the old name still
 reads it. A label selector on `validate`, `plan` and `deploy` reads a renamed

@@ -15,10 +15,11 @@ Resources support K8s-style apiVersion/kind validation:
 """
 
 import copy
+import hashlib
 import re
 import unicodedata
 from collections.abc import Callable, Iterable
-from dataclasses import MISSING, dataclass, field, fields, replace
+from dataclasses import MISSING, dataclass, field, fields, is_dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, TypeVar
@@ -1170,6 +1171,72 @@ def remove_site_value(containers: dict[str, Any], segments: tuple[str, ...]) -> 
         node.pop(segments[-1], None)
 
 
+def move_site_key(mapping: dict[Any, Any], key: Any, index: int) -> None:
+    """Move a key that a mapping holds to `index` among its keys, or to the end when it holds fewer."""
+    items = [(other, item) for other, item in mapping.items() if other != key]
+    items.insert(min(index, len(items)), (key, mapping[key]))
+    mapping.clear()
+    mapping.update(items)
+
+
+class _Collected:
+    """A collection whose members' digests wait on the stack to be combined."""
+
+    __slots__ = ("count", "identity", "kind", "unordered")
+
+    def __init__(self, kind: bytes, count: int, unordered: bool, identity: int) -> None:
+        self.kind, self.count, self.unordered, self.identity = kind, count, unordered, identity
+
+
+def value_digest(value: Any) -> bytes:
+    """Return a digest that two values share only when they are the same, built without recursion.
+
+    Types count at every level. A mapping's keys count in their order, since
+    labels resolve in order and a mapping embedded in text keeps it, and a
+    set's members count in no order. A dataclass reads as its fields in
+    order, a path as its text, and any other value as its type and `repr`.
+
+    Raises:
+        ValueError: The value contains itself.
+    """
+    finished: list[bytes] = []
+    pending: list[Any] = [value]
+    opened: set[int] = set()
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _Collected):
+            members = finished[len(finished) - node.count:]
+            del finished[len(finished) - node.count:]
+            if node.unordered:
+                members.sort()
+            opened.discard(node.identity)
+            finished.append(_digest(b"C", node.kind, node.count.to_bytes(8, "big") + b"".join(members)))
+            continue
+        kind = f"{type(node).__module__}.{type(node).__qualname__}".encode()
+        if is_dataclass(node) and not isinstance(node, type):
+            parts = [part for item in fields(node) for part in (item.name, getattr(node, item.name))]
+        elif isinstance(node, dict):
+            parts = [part for pair in node.items() for part in pair]
+        elif isinstance(node, (list, tuple, set, frozenset)):
+            parts = list(node)
+        else:
+            text = str(node) if isinstance(node, Path) else repr(node)
+            finished.append(_digest(b"L", kind, text.encode("utf-8", "surrogatepass")))
+            continue
+        if id(node) in opened:
+            raise ValueError("The value contains itself.")
+        opened.add(id(node))
+        pending.append(_Collected(kind, len(parts), isinstance(node, (set, frozenset)), id(node)))
+        pending.extend(reversed(parts))
+    return finished[0]
+
+
+def _digest(tag: bytes, kind: bytes, payload: bytes) -> bytes:
+    return hashlib.sha256(
+        tag + len(kind).to_bytes(4, "big") + kind + len(payload).to_bytes(8, "big") + payload
+    ).digest()
+
+
 @dataclass
 class Site:
     """Deployment target representing an Azure subscription/resource group.
@@ -1198,9 +1265,10 @@ class Site:
     # Python, which admission reads as one layer of its own values.
     _layers: tuple["SiteLayer", ...] = field(default=(), compare=False, repr=False)
     # Old and new segments of each setting admission renamed, so a reference
-    # to the old name still reads the value, then what the rename replaced
-    # and a seal over the record and the new name's value, so admission can
-    # read the Site as its files wrote it while that value is unchanged.
+    # to the old name still reads the value, then what the rename replaced,
+    # where each name sat before it, and a seal over the record and the new
+    # name's value, so admission can read the Site as its files wrote it
+    # while that value is unchanged.
     _renamed: tuple[tuple[Any, ...], ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -1213,16 +1281,28 @@ class Site:
 
         Admission carries a renamed setting under its new name only, so the old
         name never reaches a template parameter on its own. A reference to the
-        old name still reads the value, through its replacement.
+        old name still reads the value, through its replacement. The old name
+        sits right after the new name, or back in its own place when the new
+        name is in another mapping, so labels, which resolve in order, and a
+        mapping embedded in text keep the order the Site's files gave them.
         """
         if not self._renamed:
             return self
         containers = copy.deepcopy(site_containers(self))
-        for old, new, *_ in self._renamed:
+        # The last rename first, as admission undoes them, so each recorded place is where the old name sat before
+        # its own rename.
+        for entry in reversed(self._renamed):
+            old, new = entry[0], entry[1]
             value = read_site_value(containers, new)
             if value is SITE_VALUE_ABSENT or read_site_value(containers, old) is not SITE_VALUE_ABSENT:
                 continue
-            write_site_value(containers, old, copy.deepcopy(value))
+            if not write_site_value(containers, old, copy.deepcopy(value)):
+                continue
+            parent = read_site_value(containers, old[:-1])
+            if old[:-1] == new[:-1]:
+                move_site_key(parent, old[-1], list(parent).index(new[-1]) + 1)
+            elif len(entry) == 6 and isinstance(entry[4], tuple) and isinstance(entry[4][0], int):
+                move_site_key(parent, old[-1], entry[4][0])
         return replace(self, **containers, _renamed=())
 
     def matches_selector(self, selector: dict[str, list[str]]) -> bool:

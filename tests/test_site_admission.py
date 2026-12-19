@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 import tracemalloc
 from collections import OrderedDict, deque, namedtuple
 from collections.abc import Collection, Mapping, Sequence
@@ -592,6 +593,31 @@ def test_composition_origins_compare_the_admitted_site_with_the_admitted_site(ro
     }
 
 
+@pytest.mark.parametrize("edit,origin", [
+    pytest.param(lambda properties: properties.update(count=2), "<runtime site state>", id="1 to 2"),
+    pytest.param(lambda properties: properties.update(count=True), "<runtime site state>", id="1 to true"),
+    pytest.param(lambda properties: properties.update(tags=frozenset({1})), "<runtime site state>",
+                 id="a set to a frozenset"),
+    pytest.param(lambda properties: properties.update(box={"b": 2, "a": 1}), "<runtime site state>",
+                 id="a mapping reordered"),
+    pytest.param(lambda properties: None, "sites/plant-a.yaml", id="unchanged"),
+])
+def test_composition_origins_name_runtime_state_for_any_change_to_a_site_value(root, edit, origin):
+    """The plan names a composition file that a Site value chose as runtime state when the Site differs from its
+    file in any way the value form tells apart: a value, a type, a set's kind or a mapping's order."""
+    _write(root / "parameters" / "sets" / "one.yaml", {"widgetSize": 2})
+    (root / "sites").mkdir(exist_ok=True)
+    (root / "sites" / "plant-a.yaml").write_text(yaml.safe_dump(_site(), sort_keys=False) + (
+        "properties:\n  sets: [one]\n  count: 1\n  tags: !!set {1: null}\n  box: {a: 1, b: 2}\n"), encoding="utf-8")
+    orchestrator = Orchestrator(root)
+    site = orchestrator.admitted_site(orchestrator.load_site("plant-a"))
+    edit(site.properties)
+    manifest = Manifest(name="widget", description="", sites=["plant-a"], steps=[], parameters=[
+        ParameterSource("parameters/sets/{{ item }}.yaml", "{{ site.properties.sets }}", ("sets",)),
+    ])
+    assert orchestrator._composition_source_origins(manifest, site) == {Path("parameters/sets/one.yaml"): origin}
+
+
 def test_composition_origins_log_no_second_warning_for_a_site_read_from_its_file(root, caplog):
     _write(root / "parameters" / "sets" / "one.yaml", {"widgetSize": 2})
     path = _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True}, properties={"sets": ["one"]}))
@@ -802,6 +828,7 @@ def _bag_site(root, written):
     pytest.param("{a: 1}", lambda bag: bag["oldBag"].update(a=2), id="mapping, inside"),
     pytest.param("{a: 1}", lambda bag: bag["oldBag"].update(a=True), id="mapping, inside, 1 to true"),
     pytest.param("{a: 1}", lambda bag: bag.update(oldBag={"b": 1}), id="mapping, at"),
+    pytest.param("{a: 1, b: 2}", lambda bag: bag.update(oldBag={"b": 2, "a": 1}), id="mapping, reordered"),
     pytest.param("[{a: 1}]", lambda bag: bag["oldBag"][0].update(a=True), id="mapping in a list, 1 to true"),
     pytest.param("[1]", lambda bag: bag["oldBag"].append(2), id="list, inside"),
     pytest.param("[1]", lambda bag: bag["oldBag"].__setitem__(0, True), id="list, inside, 1 to true"),
@@ -876,6 +903,272 @@ def test_a_caller_change_to_templated_names_is_read_by_the_names(root, written, 
             admit_site(loaded, INTERFACE, INTERFACE.feature_names).diagnostics] == [
         ("content.site-path-templated", origin),
     ]
+
+
+TIER_OLD, TIER_NEW = "labels.tier", "labels.widgetTier"
+ENVIRONMENT = "{{ site.labels.environment }}"
+# Each case is the template's labels and the Site file's labels, in order, with `T` for the renamed label under its
+# old name, `W` for it under its new name, and `{T}` for a reference to it. Then the label a path reads, and whether
+# the chain resolves when every file uses one name, which a Site that mixes the names must match.
+LABEL_CHAINS = {
+    "the renamed label reads a later label": ((), (("T", ENVIRONMENT), ("environment", "gold")), "T", True),
+    "a later label reads the renamed label": ((), (("T", "gold"), ("path", "{{ site.labels.{T} }}")), "path", False),
+    "an earlier label reads the renamed label": ((), (("path", "{{ site.labels.{T} }}"), ("T", "gold")), "path", True),
+    "the renamed label reads an earlier label": ((), (("region", "eu"), ("T", "{{ site.labels.region }}")), "T", False),
+    "the old name in a template, the new name in the Site": (
+        (("T", ENVIRONMENT),), (("environment", "gold"), ("W", ENVIRONMENT)), "T", True),
+    "the new name in a template, the old name in the Site": (
+        (("W", ENVIRONMENT),), (("environment", "gold"), ("T", ENVIRONMENT)), "T", True),
+    "the new name in a template, a label between reads the renamed label": (
+        (("W", "silver"),), (("region", "{{ site.labels.{T} }}"), ("T", "gold")), "region", False),
+}
+
+
+def _spelled(labels, keys, reference):
+    """Write `T` and `W` as the label names `keys` gives them, and `{T}` as `reference`."""
+    names = {"T": "tier", "W": "widgetTier"} if keys == "as written" else dict.fromkeys("TW", keys)
+    return {names.get(key, key): value.replace("{T}", reference) for key, value in labels}
+
+
+def _chain_cases():
+    for case, (template, _own, _read, _resolves) in LABEL_CHAINS.items():
+        for keys in (("as written",) if template else ()) + ("tier", "widgetTier"):
+            for reference in ("tier", "widgetTier"):
+                # A Site that holds only the new name has no old name for a reference to read.
+                if not (keys == "widgetTier" and reference == "tier"):
+                    yield pytest.param(case, keys, reference, id=f"{case}, keys {keys}, reads {reference}")
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("case,keys,reference", list(_chain_cases()))
+def test_a_renamed_label_keeps_the_first_place_either_name_holds(root, case, keys, reference):
+    """Labels substitute in one pass, in order, so a label resolves a chain only through labels after it. The renamed
+    label keeps the first place that either name holds in the Site's files, as merging them under one name keeps it,
+    so a chain resolves through a parameter file path and a parameter value as it does when every file uses one
+    name, old or new."""
+    template, own, read, resolves = LABEL_CHAINS[case]
+    _interface(root, {TIER_NEW: "standard"}, [(TIER_OLD, TIER_NEW)])
+    read = reference if read == "T" else read
+    manifest_path = _attach(root, (), [f'widgetName: "v-{{{{ site.labels.{read} }}}}"\n'])
+    if template:
+        _fleet(root, labels=_spelled(template, keys, reference))
+    _write(root / "sites" / "plant-a.yaml", _site(
+        requiredFeatures=[FEATURE], labels=_spelled(own, keys, reference),
+        **({"inherits": "fleet.yaml"} if template else {}),
+    ))
+    orchestrator = Orchestrator(root)
+    manifest = orchestrator.load_manifest(manifest_path)
+    loaded = orchestrator.load_site("plant-a")
+    path = manifest.resolve_parameter_path(f"p/{{{{ site.labels.{read} }}}}.json", orchestrator.admitted_site(loaded))
+    assert (path == "p/gold.json") is resolves, path
+    if resolves:
+        assert orchestrator.resolve_parameters(manifest.steps[0], loaded, manifest)["widgetName"] == "v-gold"
+    else:
+        with pytest.raises(ValueError, match="unresolved or unsupported template"):
+            orchestrator.resolve_parameters(manifest.steps[0], loaded, manifest)
+
+
+def _ordered(root, listed, renamed, layers):
+    """Load a Site from a template and the Site's own file, each a dictionary of containers."""
+    interface = _interface(root, listed, renamed)
+    template, own = layers
+    if template:
+        _fleet(root, **template)
+    _write(root / "sites" / "plant-a.yaml", _site(
+        requiredFeatures=[FEATURE], **own, **({"inherits": "fleet.yaml"} if template else {}),
+    ))
+    if "labels" not in own:
+        document = yaml.safe_load((root / "sites" / "plant-a.yaml").read_text(encoding="utf-8"))
+        document["labels"] = {"environment": "dev"}
+        _write(root / "sites" / "plant-a.yaml", document)
+    return interface, Orchestrator(root).load_site("plant-a")
+
+
+TWO_LABELS = ({"labels.new1": "a", "labels.new2": "b"},
+              [("labels.old1", "labels.new1"), ("labels.old2", "labels.new2")])
+TWO_IN_BOX = ({"properties.box.new1": 0, "properties.box.new2": 0},
+              [("properties.box.old1", "properties.box.new1"), ("properties.box.old2", "properties.box.new2")])
+TWO_FROM_OLD_BOX = ({"properties.newBox.b": 0, "properties.newBox.a": 0},
+                    [("properties.oldBox.b", "properties.newBox.b"), ("properties.oldBox.a", "properties.newBox.a")])
+
+
+@pytest.mark.parametrize("listed,renamed,layers,container,path,admitted,view", [
+    pytest.param({TIER_NEW: "standard"}, [(TIER_OLD, TIER_NEW)],
+                 ({}, {"labels": {"tier": ENVIRONMENT, "environment": "gold"}}), "labels", (),
+                 ["widgetTier", "environment"], ["widgetTier", "tier", "environment"], id="one renamed label"),
+    pytest.param(*TWO_LABELS, ({"labels": {"new2": "p2", "old1": "p1", "mid": "m"}},
+                               {"labels": {"environment": "dev", "new1": "c1", "old2": "c2", "tail": "t"}}), "labels",
+                 (), ["new2", "new1", "mid", "environment", "tail"],
+                 ["new2", "old2", "new1", "old1", "mid", "environment", "tail"],
+                 id="two renamed labels, each name in another file"),
+    pytest.param(*TWO_IN_BOX, ({"properties": {"box": {"new2": 2, "old1": 1, "mid": 0}}},
+                               {"properties": {"box": {"new1": 10, "old2": 20, "tail": 3}}}), "properties", ("box",),
+                 ["new2", "new1", "mid", "tail"], ["new2", "old2", "new1", "old1", "mid", "tail"],
+                 id="two renamed properties in one mapping, each name in another file"),
+    pytest.param(*TWO_FROM_OLD_BOX, ({}, {"properties": {"oldBox": {"a": 1, "b": 2, "mid": 0}}}), "properties",
+                 ("oldBox",), ["mid"], ["a", "b", "mid"], id="two properties renamed into another mapping"),
+])
+def test_an_admitted_site_reads_back_in_its_authored_order_whatever_it_renamed(
+        root, listed, renamed, layers, container, path, admitted, view):
+    """The carry keeps each setting at the first place either name holds, the reference view puts each old name
+    beside its new name, or back at its own place in another mapping, and reading the admitted Site back undoes
+    the renames from the last to the first, so the Site reads back in its authored order and admits again as it
+    was admitted."""
+    interface, loaded = _ordered(root, listed, renamed, layers)
+
+    def keys(site):
+        node = getattr(site, container)
+        for part in path:
+            node = node[part]
+        return list(node)
+
+    first = admit_site(loaded, interface, interface.feature_names)
+    assert first.diagnostics == ()
+    assert keys(first.site) == admitted
+    assert keys(first.site.reference_view()) == view
+    assert keys(site_admission.written_site(first.site, interface)) == keys(loaded)
+    again = admit_site(first.site, interface, interface.feature_names).site
+    assert keys(again) == admitted and again.reference_view() == first.site.reference_view()
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("renamed,properties,embedded,rendered,admitted", [
+    pytest.param(("properties.box.old", "properties.box.new"), {"box": {"old": 1, "other": 2}}, "box",
+                 '{"new": 1, "old": 1, "other": 2}', ["box"], id="in one mapping"),
+    pytest.param(("properties.oldBox.val", "properties.newBox.val"), {"oldBox": {"val": 1, "other": 2}, "x": 3}, "oldBox",
+                 '{"val": 1, "other": 2}', ["oldBox", "newBox", "x"], id="into another mapping"),
+])
+def test_a_mapping_that_holds_a_renamed_setting_renders_in_its_authored_order(
+        root, renamed, properties, embedded, rendered, admitted):
+    """A mapping embedded in text renders in its authored order, with the new name in the old name's place and the
+    old name beside it, or back in its own place when the new name is in another mapping, which the rename creates
+    right after the old one."""
+    _interface(root, {renamed[1]: 1}, [renamed])
+    manifest_path = _attach(root, (), [f'widgetName: "x-{{{{ site.properties.{embedded} }}}}"\n'])
+    _write(root / "sites" / "plant-a.yaml", _site(requiredFeatures=[FEATURE], properties=properties))
+    orchestrator = Orchestrator(root)
+    manifest = orchestrator.load_manifest(manifest_path)
+    loaded = orchestrator.load_site("plant-a")
+    site = orchestrator.admitted_site(loaded)
+    assert list(site.properties) == admitted
+    assert orchestrator.resolve_parameters(manifest.steps[0], loaded, manifest)["widgetName"] == f"x-{rendered}"
+    assert manifest.resolve_parameter_path(f"p/{{{{ site.properties.{embedded} }}}}", site) == (
+        "p/" + str(json.loads(rendered)))
+
+
+def test_a_renamed_parameter_keeps_its_place_among_the_site_parameters(root):
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True, "widgetName": "c1"}, requiredFeatures=[FEATURE]))
+    assert list(_admitted(root).parameters) == [VAULT, "widgetName"]
+
+
+@pytest.mark.parametrize("template,own", [
+    pytest.param({}, {"tier": ENVIRONMENT, "environment": "gold"}, id="one file"),
+    pytest.param({"tier": ENVIRONMENT}, {"environment": "gold", "widgetTier": ENVIRONMENT},
+                 id="the old name in a template, the new name in the Site"),
+    pytest.param({"widgetTier": ENVIRONMENT}, {"environment": "gold", "tier": ENVIRONMENT},
+                 id="the new name in a template, the old name in the Site"),
+])
+def test_a_saved_site_keeps_a_renamed_label_where_its_chain_resolves(root, template, own):
+    """`inputs --save-site` writes the admitted Site, so the renamed label keeps its first place there, and a later
+    run that reads the saved file resolves the chain."""
+    _interface(root, {TIER_NEW: "standard"}, [(TIER_OLD, TIER_NEW)])
+    if template:
+        _fleet(root, labels=template)
+    _write(root / "sites" / "plant-a.yaml", _site(
+        requiredFeatures=[FEATURE], labels=own, **({"inherits": "fleet.yaml"} if template else {}),
+    ))
+    orchestrator = Orchestrator(root)
+    saved = orchestrator.site_to_save(orchestrator.load_site("plant-a"))
+    assert list(saved.labels) == ["widgetTier", "environment"]
+    reread = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels=dict(saved.labels))
+    assert Manifest.resolve_parameter_path(None, "p/{{ site.labels.widgetTier }}.json", reread) == "p/gold.json"
+
+
+def test_a_reordered_value_at_the_new_name_is_read_as_the_site_now_holds_it(root):
+    """Order is part of a value, as a mapping embedded in text shows, so a caller that reorders the mapping that
+    admission carried to the new name changes it, and the rename is no longer undone."""
+    interface = _interface(root, {"properties.newBag": False}, [("properties.oldBag", "properties.newBag")])
+    _write(root / "sites" / "plant-a.yaml", _site(requiredFeatures=[FEATURE], properties={"oldBag": {"a": 1, "b": 2}}))
+    admitted = _admitted(root)
+    assert site_admission.written_site(admitted, interface).properties == {"oldBag": {"a": 1, "b": 2}}
+    admitted.properties["newBag"] = {"b": 2, "a": 1}
+    assert site_admission.written_site(admitted, interface).properties == {"newBag": {"b": 2, "a": 1}}
+
+
+def test_a_caller_change_of_type_above_a_listed_setting_reads_the_site_as_one_layer(root):
+    """Above a setting, a value that is not a mapping is compared type for type too, so `[1]` changed to `[true]`
+    reads the Site as one layer of its own values."""
+    interface = _interface(root, {"properties.widget.mode": "standard"})
+    _fleet(root, properties={"widget": [1]})
+    _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml"))
+    loaded = Orchestrator(root).load_site("plant-a")
+    origin = [item.private_detail.split(" sets")[0] for item in
+              admit_site(loaded, interface, interface.feature_names).diagnostics]
+    loaded.properties["widget"] = [True]
+    assert [origin, [item.private_detail.split(" sets")[0] for item in
+                     admit_site(loaded, interface, interface.feature_names).diagnostics]] == [
+        ["sites/fleet.yaml"], ["Site 'plant-a'"]]
+
+
+def test_a_deep_value_under_a_renamed_setting_is_admitted_without_recursion(root):
+    """The value form that admission compares and seals is built without recursion, so a value that nests 400
+    mappings is admitted, and a wide nested value costs about its size rather than its size times its depth."""
+    interface = _interface(root, {"properties.newBag": False}, [("properties.oldBag", "properties.newBag")])
+    node: dict = {"n": 1}
+    for depth in range(400):
+        node = {f"n{depth}": node}
+    wide = {f"k{index}": index for index in range(20000)}
+    for depth in range(200):
+        wide = {f"n{depth}": wide}
+    for deep in (node, wide):
+        layers = (SiteLayer("sites/fleet.yaml", {"properties": {"oldBag": copy.deepcopy(deep)}}),
+                  SiteLayer("sites/plant-a.yaml", {"properties": {"newBag": False}}))
+        site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                    properties={"oldBag": copy.deepcopy(deep), "newBag": False}, required_features=(FEATURE,),
+                    _layers=layers)
+        started = time.perf_counter()
+        admission = admit_site(site, interface, interface.feature_names)
+        assert (admission.diagnostics, admission.site.properties) == ((), {"newBag": False})
+        assert time.perf_counter() - started < 5
+
+
+def test_the_value_form_tells_types_order_and_members_apart():
+    """One ordered value form serves the seal, the reuse check, the cache key and the runtime-state check."""
+    from siteops.models import value_digest
+
+    point = namedtuple("point", "x")
+    pairs = [({"a": 1, "b": 2}, {"b": 2, "a": 1}), ({"a": 1}, OrderedDict(a=1)), ((1,), point(1)), (0.0, -0.0),
+             (1, True), (1, 1.0), ("x", Path("x")), ({1}, frozenset({1})), ([1], (1,))]
+    assert all(value_digest(first) != value_digest(second) for first, second in pairs)
+    colliding = {1 + index * (2 ** 61 - 1) for index in range(5)}
+    assert value_digest(colliding) == value_digest(copy.deepcopy(colliding))
+    nested = frozenset({1})
+    pairs: list = [("n", 1)]
+    for depth in range(2000):
+        nested = frozenset({nested})
+        pairs = [(f"n{depth}", pairs)]
+    assert value_digest(nested) != value_digest(frozenset({nested}))
+    assert value_digest(pairs) != value_digest([("n", pairs)])
+    cyclic: list = []
+    cyclic.append(cyclic)
+    with pytest.raises(ValueError, match="contains itself"):
+        value_digest(cyclic)
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_sites_that_differ_only_in_where_a_renamed_label_sits_prepare_as_their_order_says(root):
+    """The composition cache keys on the admitted Site, whose order is its authored order, so two Sites that hold
+    a renamed label in a chain in different places prepare differently through one Orchestrator, each as alone."""
+    _interface(root, {TIER_NEW: "standard"}, [(TIER_OLD, TIER_NEW)])
+    manifest = _attach(root, (), ['widgetName: "v-{{ site.labels.tier }}"\n'])
+    sites = [_typed(labels=dict(order), required_features=(FEATURE,))
+             for order in ([("tier", ENVIRONMENT), ("environment", "gold")],
+                           [("environment", "gold"), ("tier", ENVIRONMENT)])]
+    cold = [_prepared_by(Orchestrator(root), manifest, site) for site in sites]
+    assert cold[0] == {"widgetName": "v-gold"} and cold[0] != cold[1]
+    for order in ((0, 1), (1, 0)):
+        engine = Orchestrator(root)
+        assert [_prepared_by(engine, manifest, sites[index]) for index in order] == [cold[index] for index in order]
 
 
 BOX_OLD, BOX_NEW = "properties.oldBox.val", "properties.newBox.val"
@@ -1825,6 +2118,7 @@ def test_a_value_a_caller_sets_at_the_new_name_of_an_admitted_site_is_checked_as
 
 @pytest.mark.parametrize("record", [
     "unsealed", "forged seal", "seal that is not text", "seal that is not ASCII", "sealed for another value",
+    "tampered places", "a record without places",
 ])
 def test_a_site_cannot_claim_that_admission_carried_its_new_name(root, record):
     """A Site built in Python with the new name is checked as written, whatever rename record it carries, and no
@@ -1832,8 +2126,9 @@ def test_a_site_cannot_claim_that_admission_carried_its_new_name(root, record):
     orchestrator = Orchestrator(root)
     genuine = orchestrator.admitted_site(_skip({OLD: False}))._renamed[0]
     claimed = {
-        "unsealed": genuine[:4], "forged seal": (*genuine[:4], "0" * 64), "seal that is not text": (*genuine[:4], 0),
-        "seal that is not ASCII": (*genuine[:4], "\u00e9" * 64), "sealed for another value": genuine,
+        "unsealed": genuine[:-1], "forged seal": (*genuine[:-1], "0" * 64), "seal that is not text": (*genuine[:-1], 0),
+        "seal that is not ASCII": (*genuine[:-1], "\u00e9" * 64), "sealed for another value": genuine,
+        "tampered places": (*genuine[:-2], (0, 0), genuine[-1]), "a record without places": (*genuine[:4], genuine[-1]),
     }[record]
     native = _skip({VAULT: True}, _renamed=(claimed,))
     interface = orchestrator.content_interface()

@@ -3061,12 +3061,15 @@ def test_a_parameter_name_that_resolves_to_a_list_or_mapping_is_read_as_for_cont
 
 def test_the_name_reader_gives_only_string_names(root):
     """A key that is not a string, or whose template resolves to a list or a mapping, gives no name, so no reader
-    of names can hash one. The merge refuses such a template with `content.invalid-type`."""
+    of names can hash one, and a reader given one ignores it. The merge refuses such a template with
+    `content.invalid-type`."""
     site = Site("plant-typed", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
                 labels={"environment": "dev", "old": "oldFlag"}, properties={"names": ["one"], "box": {"a": "b"}})
     names = Orchestrator(root)._top_level_parameter_keys(
         {LISTED: 1, "{{ site.properties.box }}": 2, 3: 4, "{{ site.labels.old }}": 5, "plain": 6}, site)
     assert names == {"{{ site.labels.old }}": "oldFlag", "plain": "plain"}
+    interface = Orchestrator(root).content_interface()
+    assert site_admission.renamed_parameter_conflicts([["one"], {"a": "b"}, OLD], interface, "p.yaml") == ()
 
 
 def test_validate_reads_the_manifest_tier_once_for_each_site_when_the_content_renames_no_parameter(root, monkeypatch):

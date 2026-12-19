@@ -23,7 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
 import yaml
 
@@ -82,7 +82,6 @@ from siteops.models import (
     CONDITION_PATTERN,
     SITE_PARAMETERS_PATTERN,
     SITE_PROPERTIES_PATTERN,
-    SITE_VALUE_ABSENT,
     AnyCondition,
     ArmTagCondition,
     DeploymentStep,
@@ -108,7 +107,6 @@ from siteops.models import (
     property_path_segments,
     read_property_path,
     read_site_features,
-    read_site_value,
     without_site_features,
 )
 from siteops.planning import (
@@ -187,23 +185,17 @@ from siteops.sanitize import (
 from siteops.site_admission import (
     SITE_TOO_LARGE,
     Admission,
-    SettledParameters,
     admit_site,
     bounded_site_value,
+    carry_parameter_names,
     changed_settings,
-    merge_provenance,
     parameter_rename_warning,
-    record_clears,
     renamed_parameter_conflicts,
-    renamed_parameter_warnings,
     renamed_parameters,
     renamed_path_origin,
-    resolved_provenance,
     selection_labels,
-    settle_renamed_parameters,
+    settle_computed_names,
     site_near_misses,
-    site_parameter_provenance,
-    tag_provenance,
     written_site,
 )
 from siteops.step_reports import publish_step_warnings
@@ -544,6 +536,19 @@ def _resolve_parameter_mapping(
         resolved[new_key] = resolve(value)
 
     return resolved
+
+
+class _ManifestParameterTier(NamedTuple):
+    """The manifest parameter tier for one Site, as `Orchestrator._manifest_parameter_tier` resolves it."""
+
+    parameters: dict[str, Any]
+    result: CompositionResult | None
+    contract: CompositionContract | None
+    # The key each carried name was last written under, for a refusal to name it.
+    authored: dict[Any, Any]
+    # Each old parameter name a file set: the file's path and reference, the old and new name, and the Site the
+    # name resolved for, or None when the file wrote it.
+    renamed: tuple[tuple[Path, str, str, str, str | None], ...]
 
 
 def _carries_template(text: str) -> bool:
@@ -2493,16 +2498,51 @@ class Orchestrator:
 
         return copy.deepcopy(result)
 
-    def _warn_renamed_parameters(
-        self, found: Iterable[tuple[str, str]], path: Path | None, reference: str, site: str | None = None,
-    ) -> None:
-        """Warn with `deprecation.parameter-path-renamed` once per parameter file and old name.
+    def _top_level_parameter_keys(self, data: Any, site: Site | None = None, passes: int = 1) -> dict[Any, Any]:
+        """Return the name that each top-level key of one parameter file gives, by the key as the file wrote it.
 
-        `found` holds each old name with its local warning, as
-        `site_admission.renamed_parameter_warnings` returns them.
+        With a Site, a key with a template resolves as a name only, up to
+        `passes` times, so no value is read, and a value that cannot resolve,
+        or that a later file replaces, changes nothing. A key that cannot
+        resolve keeps its template, for the merge to report, and a member
+        that an absent optional label leaves out gives no name, as the merge
+        leaves it out.
         """
-        for old_name, message in found:
-            key = (str(path.resolve()) if path is not None else reference, old_name)
+        if not isinstance(data, dict):
+            return {}
+        labels = site.reference_view().labels if site is not None else {}
+        names: dict[Any, Any] = {}
+        for key, value in data.items():
+            name = key
+            if site is not None:
+                optional = OPTIONAL_LABEL_VALUE_PATTERN.fullmatch(value.strip()) if isinstance(value, str) else None
+                if optional is not None and optional.group(1) not in labels:
+                    continue
+                for _ in range(passes):
+                    if not (isinstance(name, str) and "{{" in name):
+                        break
+                    try:
+                        name = self._resolve_template_strings(name, site)
+                    except ValueError:
+                        break
+            names[key] = name
+        return names
+
+    def _renamed_names(
+        self, names: dict[Any, Any], path: Path, reference: str, site: Site | None,
+    ) -> tuple[tuple[Path, str, str, str, str | None], ...]:
+        """Return each old parameter name among one file's names, with the file, its new name and the Site it
+        resolved for, or None when the file wrote it."""
+        renamed = renamed_parameters(self.content_interface())
+        return tuple(
+            (path, reference, name, renamed[name], None if key == name or site is None else site.name)
+            for key, name in names.items() if isinstance(name, str) and name in renamed
+        )
+
+    def _warn_renamed_parameters(self, found: Iterable[tuple[Path, str, str, str, str | None]]) -> None:
+        """Warn with `deprecation.parameter-path-renamed` once per parameter file and old name."""
+        for path, reference, old, new, site in found:
+            key = (str(path), old)
             with self._admission_lock:
                 if key in self._warned_parameter_renames:
                     continue
@@ -2513,38 +2553,25 @@ class Orchestrator:
                 "works, and content from before the rename reads only it. Once every pipeline that reads the "
                 "file uses content with the new name, use the new name, and run `siteops validate` locally "
                 "without redaction to see the file."
-                if is_redaction_enabled() else message,
+                if is_redaction_enabled() else parameter_rename_warning(reference, old, new, site),
                 site=site,
             )
 
-    def _warn_settled_renames(
-        self, settled: SettledParameters, sources: dict[int, tuple[str, Path | None]], site: str,
-    ) -> None:
-        """Warn for each renamed parameter that a parameter file set under its old name, as the settle read it."""
-        for source, old_name, new_name in settled.renamed:
-            if source in sources:
-                reference, path = sources[source]
-                self._warn_renamed_parameters(
-                    ((old_name, parameter_rename_warning(reference, old_name, new_name, site)),),
-                    path, reference, site,
-                )
-
-    def _refuse_renames_into_composed(self, data: Any, label: str, governed: set[str]) -> None:
-        """Refuse a parameter source that sets a renamed parameter whose new name lies inside a composed collection.
+    def _refuse_renamed_into_composed(self, names: Iterable[Any], label: str, governed: set[str]) -> None:
+        """Refuse a parameter file whose names carry a renamed parameter into a composed collection.
 
         Carrying the old name would replace the composed list when the tiers
-        merge, so the source is refused as one that sets the collection is.
+        merge, so the file is refused as one that sets the collection is.
 
         Raises:
-            CompositionError: The source sets such a parameter's old name.
+            CompositionError: The file sets such a parameter's old name.
         """
-        if not governed or not isinstance(data, dict):
-            return
-        for old, new in renamed_parameters(self.content_interface()):
-            if new[1] in governed and read_site_value({"parameters": data}, old) is not SITE_VALUE_ABSENT:
+        renamed = renamed_parameters(self.content_interface())
+        for name in names:
+            if isinstance(name, str) and renamed.get(name) in governed:
                 raise CompositionError(
-                    f"{label} sets {'.'.join(old[1:])}, which the content renamed {'.'.join(new[1:])}, inside "
-                    f"the composed collection '{new[1]}'. Select a manifest-level resource set instead."
+                    f"{label} sets {name}, which the content renamed {renamed[name]}, inside the composed "
+                    f"collection '{renamed[name]}'. Select a manifest-level resource set instead."
                 )
 
     def _resolve_template_strings(
@@ -3005,29 +3032,23 @@ class Orchestrator:
         CompositionContract | None,
     ]:
         """Resolve and compose the manifest parameter tier once per site."""
-        parameters, result, contract, _, _, _ = self._manifest_parameter_tier(manifest, site)
-        return parameters, result, contract
+        tier = self._manifest_parameter_tier(manifest, site)
+        return copy.deepcopy(tier.parameters), tier.result, tier.contract
 
-    def _manifest_parameter_tier(
-        self,
-        manifest: Manifest,
-        site: Site,
-    ) -> tuple[
-        dict[str, Any],
-        CompositionResult | None,
-        CompositionContract | None,
-        dict[Any, Any],
-        dict[int, tuple[str, Path]],
-        dict[tuple[str, ...], int],
-    ]:
+    def _manifest_parameter_tier(self, manifest: Manifest, site: Site) -> _ManifestParameterTier:
         """Resolve and compose the manifest parameter tier once per site.
 
-        Each renamed parameter keeps the names its files wrote. When the
-        content renames a parameter, the last three elements give the origin
-        of each merged value, as `site_admission.merge_provenance` records
-        it, the reference and path of each file by its origin number, and the
-        last file that clears each renamed parameter, as
-        `site_admission.record_clears` records it. Otherwise all are empty.
+        Each file resolves on its own, as before, and then carries each
+        renamed parameter it sets to the new name, so the files merge and
+        compose under one name. A file whose names give both names, as written
+        or once they resolve for the Site, is refused first. The result also
+        holds the name each carried key was written under, and each old name
+        a file set, for the caller to warn once the file is known to pass.
+
+        Raises:
+            ContentError: `content.site-path-conflict` for such a file.
+            CompositionError: A file carries a renamed parameter into a
+                composed collection, or composition fails.
         """
         manifest_key = (
             str(manifest.source_path)
@@ -3059,19 +3080,15 @@ class Orchestrator:
         with self._composition_cache_lock:
             cached = self._composition_cache.get(key)
         if cached is not None:
-            parameters, result, contract, provenance, sources, clears = cached
-            return copy.deepcopy(parameters), result, contract, provenance, dict(sources), dict(clears)
+            return cached._replace(parameters=copy.deepcopy(cached.parameters))
 
         interface = self.content_interface()
         renames = bool(renamed_parameters(interface))
+        authored: dict[Any, Any] = {}
+        renamed_names: list[tuple[Path, str, str, str, str | None]] = []
         contract = self._load_composition_contract(manifest)
         loaded: list[LoadedParameterSource] = []
         plain_parameters: dict[str, Any] = {}
-        # The files merged as `_deep_merge` merges them, which the provenance mirrors whether or not they compose.
-        merged_files: dict[str, Any] = {}
-        provenance: dict[Any, Any] = {}
-        sources: dict[int, tuple[str, Path]] = {}
-        clears: dict[tuple[str, ...], int] = {}
         resolved_sources: dict[Path, tuple[str, tuple[str, ...]]] = {}
         for source in manifest.parameters:
             for resolved_path, collections in (
@@ -3111,37 +3128,32 @@ class Orchestrator:
                     )
                     continue
                 file_parameters = self.load_parameters(full_path)
-                found = renamed_parameter_conflicts(file_parameters, interface, resolved_path, full_path)
+                if renames:
+                    # A file's own names decide a conflict before any of its values resolve.
+                    written = self._top_level_parameter_keys(file_parameters)
+                    first = self._top_level_parameter_keys(file_parameters, site)
+                    second = self._top_level_parameter_keys(file_parameters, site, passes=2)
+                    for names, resolved_for in ((written, None), (first, site.name), (second, site.name)):
+                        found = renamed_parameter_conflicts(
+                            names.values(), interface, resolved_path, full_path, resolved_for,
+                        )
+                        if found:
+                            raise ContentError(found[0].private_detail, diagnostic=found[0])
+                    if contract is not None:
+                        self._refuse_renamed_into_composed(
+                            [*first.values(), *second.values()], f"Manifest parameter file '{resolved_path}'",
+                            {spec.path for spec in contract.collections.values()},
+                        )
+                    renamed_names.extend(self._renamed_names(second, full_path, resolved_path, site))
                 resolved_parameters = self._resolve_template_strings(
                     file_parameters,
                     site,
                 )
-                if not found:
-                    found = renamed_parameter_conflicts(
-                        resolved_parameters, interface, resolved_path, full_path, site.name,
-                    )
-                if found:
-                    raise ContentError(found[0].private_detail, diagnostic=found[0])
                 if renames:
-                    self._warn_renamed_parameters(
-                        renamed_parameter_warnings(file_parameters, interface, resolved_path), full_path, resolved_path,
-                    )
-                    self._warn_renamed_parameters(
-                        renamed_parameter_warnings(resolved_parameters, interface, resolved_path, site.name),
-                        full_path, resolved_path, site.name,
-                    )
-                    sources[len(sources) + 1] = (resolved_path, full_path)
-                    record_clears(resolved_parameters, interface, len(sources), clears)
-                    provenance = merge_provenance(
-                        merged_files, provenance, resolved_parameters,
-                        tag_provenance(resolved_parameters, (len(sources), None)),
-                    )
-                    merged_files = self._deep_merge(merged_files, resolved_parameters)
-                if contract is not None:
-                    self._refuse_renames_into_composed(
-                        resolved_parameters, f"Manifest parameter file '{resolved_path}'",
-                        {spec.path for spec in contract.collections.values()},
-                    )
+                    for written_key, name in first.items():
+                        if isinstance(name, str) and "{{" not in name:
+                            authored[renamed_parameters(interface).get(name, name)] = written_key
+                    resolved_parameters = carry_parameter_names(resolved_parameters, interface)
                 if contract is None:
                     if collections:
                         raise CompositionError(
@@ -3177,10 +3189,12 @@ class Orchestrator:
             contract,
         )
 
-        cached = (copy.deepcopy(plain_parameters), result, contract, provenance, dict(sources), dict(clears))
+        cached = _ManifestParameterTier(
+            copy.deepcopy(plain_parameters), result, contract, authored, tuple(renamed_names),
+        )
         with self._composition_cache_lock:
             self._composition_cache[key] = cached
-        return copy.deepcopy(plain_parameters), result, contract, provenance, dict(sources), dict(clears)
+        return cached._replace(parameters=copy.deepcopy(plain_parameters))
 
     def _validate_composition_lower_tiers(
         self,
@@ -3231,6 +3245,11 @@ class Orchestrator:
                         "`_siteops`. Composition metadata is allowed only in "
                         "manifest-level parameter sources."
                     )
+                if governed_paths and renamed_parameters(self.content_interface()):
+                    self._refuse_renamed_into_composed(
+                        self._top_level_parameter_keys(file_params, site).values(),
+                        f"Step parameter file '{resolved_path}'", governed_paths,
+                    )
                 governed_step_keys = governed_paths & set(file_params)
                 if governed_step_keys:
                     raise CompositionError(
@@ -3238,15 +3257,6 @@ class Orchestrator:
                         f"composed collection(s) "
                         f"{sorted(governed_step_keys)}. Attach resource "
                         "definitions at manifest level."
-                    )
-                if governed_paths and renamed_parameters(self.content_interface()):
-                    try:
-                        named = self._resolve_template_strings(file_params, site)
-                    except ValueError:
-                        # Preparation reports a template that cannot resolve.
-                        named = file_params
-                    self._refuse_renames_into_composed(
-                        named, f"Step parameter file '{resolved_path}'", governed_paths,
                     )
 
     def _validate_composition_step_coverage(
@@ -3323,31 +3333,21 @@ class Orchestrator:
     ) -> dict[str, Any]:
         """Merge parameter tiers and resolve values known from the site.
 
-        The tiers merge and resolve in their documented order. When the
-        content renames a parameter, each tier keeps the names its sources
-        wrote, so the merge clears only what lower tiers set under the name a
-        source wrote, and the origin of each value follows it through the
-        merge and the resolution. The resolved parameters then settle each
-        renamed parameter under its new name, as admission settles a Site's
-        files. A name that a prior step's output supplies resolves only at
-        deployment, so the settle reads it as written.
+        When the content renames a parameter, each manifest and step file
+        carries it to the new name before the tiers merge, as admission
+        carries it in the Site's files, so the documented precedence holds
+        whichever name each file uses. A name that only a key with a template
+        gives settles once the merged parameters resolve.
         """
-        params, _, _, provenance, sources, clears = self._manifest_parameter_tier(
-            manifest,
-            site,
-        )
+        tier = self._manifest_parameter_tier(manifest, site)
+        params = copy.deepcopy(tier.parameters)
         interface = self.content_interface()
         renames = bool(renamed_parameters(interface))
-        # 2. Merge site-level parameters (site-specific overrides), as the Site's files wrote them
+        authored = dict(tier.authored)
         if renames:
-            site_parameters, site_provenance = site_parameter_provenance(
-                site, interface, len(sources) + 1, len(sources) + 2,
-            )
-            provenance = merge_provenance(params, provenance, site_parameters, site_provenance)
-            params = self._deep_merge(params, site_parameters)
-        else:
-            params = self._deep_merge(params, site.get_all_parameters())
-        origin = len(sources) + 2
+            self._warn_renamed_parameters(tier.renamed)
+        # 2. Merge site-level parameters (site-specific overrides)
+        params = self._deep_merge(params, site.get_all_parameters())
 
         # 3. Merge step-level parameter files (step-specific overrides)
         for param_path in step.parameters:
@@ -3360,18 +3360,18 @@ class Orchestrator:
             if full_path.exists():
                 file_params = self.load_parameters(full_path)
                 if renames:
-                    found = renamed_parameter_conflicts(file_params, interface, resolved_path, full_path)
-                    if found:
-                        raise ContentError(found[0].private_detail, diagnostic=found[0])
-                    self._warn_renamed_parameters(
-                        renamed_parameter_warnings(file_params, interface, resolved_path), full_path, resolved_path,
-                    )
-                    origin += 1
-                    sources[origin] = (resolved_path, full_path)
-                    record_clears(file_params, interface, origin, clears)
-                    provenance = merge_provenance(
-                        params, provenance, file_params, tag_provenance(file_params, (origin, None)),
-                    )
+                    names = self._top_level_parameter_keys(file_params, site)
+                    for found in (
+                        renamed_parameter_conflicts(file_params, interface, resolved_path, full_path),
+                        renamed_parameter_conflicts(names.values(), interface, resolved_path, full_path, site.name),
+                    ):
+                        if found:
+                            raise ContentError(found[0].private_detail, diagnostic=found[0])
+                    self._warn_renamed_parameters(self._renamed_names(names, full_path, resolved_path, site))
+                    for key in file_params:
+                        if isinstance(key, str) and "{{" not in key:
+                            authored[renamed_parameters(interface).get(key, key)] = key
+                    file_params = carry_parameter_names(file_params, interface)
                 params = self._deep_merge(params, file_params)
             else:
                 logger.warning("Step parameter file not found." if is_redaction_enabled() else f"Step parameter file not found: {full_path}")
@@ -3380,19 +3380,15 @@ class Orchestrator:
         resolved = self._resolve_template_strings(params, site)
         if not renames:
             return resolved
-        labels = site.reference_view().labels
-
-        def omitted(item: Any) -> bool:
-            # The resolution leaves out a mapping member set to an optional label that the Site lacks.
-            optional = OPTIONAL_LABEL_VALUE_PATTERN.fullmatch(item.strip()) if isinstance(item, str) else None
-            return optional is not None and optional.group(1) not in labels
-
-        provenance = resolved_provenance(
-            params, resolved, provenance, lambda key: self._resolve_template_strings(key, site), omitted,
-        )
-        settled = settle_renamed_parameters(resolved, interface, provenance, sources, site.name, clears)
-        self._warn_settled_renames(settled, sources, site.name)
-        return settled.parameters
+        for key, name in self._top_level_parameter_keys(params, site).items():
+            if key != name:
+                authored[name] = key
+        if tier.contract is not None:
+            self._refuse_renamed_into_composed(
+                resolved, f"The parameters for Site '{site.name}'",
+                {spec.path for spec in tier.contract.collections.values()},
+            )
+        return settle_computed_names(resolved, interface, authored)
 
     def resolve_parameters(
         self,
@@ -4065,8 +4061,6 @@ class Orchestrator:
         - Governed collections and composition metadata stay at manifest level
         - Template files exist
         - Parameter files exist and are valid YAML (manifest and step level)
-        - No parameter file sets a parameter the content renamed under both names, or a value other than a
-          mapping above the new name
         - Authored kubectl paths stay in the workspace
         - Trusted local URLs use HTTPS and acquired remote URLs are rejected
         - Applicable site-resolved kubectl files exist
@@ -4161,7 +4155,6 @@ class Orchestrator:
                 )
 
         admitted_sites = []
-        settled_sites = []
         for site in sites:
             admission = self._admit(site)
             errors = errors.extend(admission.diagnostics)
@@ -4169,45 +4162,34 @@ class Orchestrator:
             if admission.site is None and any(item.code == SITE_TOO_LARGE for item in admission.diagnostics):
                 continue
             admitted_sites.append(admission.site or site)
-            if admission.site is not None:
-                settled_sites.append(admission.site)
         sites = admitted_sites
 
         interface = self.content_interface()
-        refused: set[Path] = set()
+        renames = bool(renamed_parameters(interface))
+        # A parameter file refused for a rename warns for none, even where another Site's names passed, so the
+        # warnings wait until every file is checked.
+        refused: set[str] = set()
+        held: list[tuple[Path, str, str, str, str | None]] = []
 
-        def refuse_renamed(
-            params: Any, reference: str, path: Path, site: Site | None = None, two_pass: bool = False,
-        ) -> bool:
-            """Report the refusals of a parameter file's renamed parameters, once for the file, and say whether it has any.
-
-            With a Site, the file is also checked as the merged parameters resolve it for that Site: once for a
-            step file, and twice for a manifest file, which resolves on its own before the tiers merge.
-            """
+        def refuse(found: tuple[ContentDiagnostic, ...], path: Path) -> bool:
             nonlocal errors
-            found = renamed_parameter_conflicts(params, interface, reference, path)
-            passes = 0 if site is None else 2 if two_pass else 1
-            resolved = params
-            for _ in range(passes):
-                if found or not isinstance(resolved, dict):
-                    break
-                try:
-                    resolved = self._resolve_template_strings(resolved, site)
-                except ValueError:
-                    # Preparation reports a template that cannot resolve, where it still matters.
-                    break
-                found = renamed_parameter_conflicts(resolved, interface, reference, path, site.name)
-            if found:
-                if path not in refused:
-                    refused.add(path)
-                    errors = errors.extend(found)
-                return True
-            self._warn_renamed_parameters(renamed_parameter_warnings(params, interface, reference), path, reference)
-            if site is not None and resolved is not params:
-                self._warn_renamed_parameters(
-                    renamed_parameter_warnings(resolved, interface, reference, site.name), path, reference, site.name,
-                )
-            return False
+            if found and str(path) not in refused:
+                refused.add(str(path))
+                errors = errors.extend(found[:1])
+            return bool(found)
+
+        def check_renamed(params: Any, reference: str, path: Path, site: Site | None = None) -> None:
+            """Refuse a parameter file whose names give both names of a renamed parameter, and hold its warnings."""
+            if not renames or not isinstance(params, dict):
+                return
+            if refuse(renamed_parameter_conflicts(params, interface, reference, path), path):
+                return
+            names = self._top_level_parameter_keys(params, site)
+            if site is not None and refuse(
+                renamed_parameter_conflicts(names.values(), interface, reference, path, site.name), path,
+            ):
+                return
+            held.extend(self._renamed_names(names, path, reference, site))
 
         # Validate manifest-level parameter files
         if sites:
@@ -4258,16 +4240,19 @@ class Orchestrator:
                                 f"Invalid manifest parameter file {resolved}: {malformed}", subject="parameters",
                             )
                             source_error = True
-                        elif refuse_renamed(params, resolved, full_path, site, two_pass=True):
-                            source_error = True
                 if source_error:
                     continue
                 try:
-                    self._resolve_manifest_parameters(manifest, site)
+                    held.extend(self._manifest_parameter_tier(manifest, site).renamed)
                 except CompositionError as e:
                     errors = errors.error(e, subject="composition", fallback_code="composition.invalid")
                 except ParameterSelectionError as e:
                     errors = errors.error(e, subject="parameters", fallback_code="parameter-selection.invalid")
+                except ContentError as e:
+                    if e.diagnostic.code != "content.site-path-conflict" or e.diagnostic.source_path is None:
+                        errors = errors.error(e, subject="parameters")
+                    else:
+                        refuse((e.diagnostic,), e.diagnostic.source_path)
                 except (
                     ValueError,
                     yaml.YAMLError,
@@ -4310,7 +4295,7 @@ class Orchestrator:
                             f"Invalid manifest parameter file {raw_path}: {malformed}", subject="parameters",
                         )
                     else:
-                        refuse_renamed(params, raw_path, full_path)
+                        check_renamed(params, raw_path, full_path)
 
         # Build step name lookup for output reference validation
         all_step_names = {step.name for step in manifest.steps}
@@ -4440,18 +4425,21 @@ class Orchestrator:
                                 )
                                 continue
                             try:
-                                step_file = self._content_file(
-                                    resolved,
-                                    label="Step parameter file",
+                                params = self.load_parameters(
+                                    self._content_file(
+                                        resolved,
+                                        label="Step parameter file",
+                                    )
                                 )
-                                params = self.load_parameters(step_file)
                                 malformed = _parameter_data_problem(params, references=True)
                                 if malformed is not None:
                                     errors = errors.add(
                                         f"Invalid parameter file {resolved}: {malformed}", subject="parameters",
                                     )
                                     continue
-                                refuse_renamed(params, resolved, step_file, site)
+                                check_renamed(
+                                    params, resolved, self._content_file(resolved, label="Step parameter file"), site,
+                                )
                                 errors = errors.extend(
                                     self._validate_output_references(
                                         params,
@@ -4491,10 +4479,9 @@ class Orchestrator:
                                     f"Invalid parameter file {param_path}: {malformed}", subject="parameters",
                                 )
                                 continue
-                            if not refuse_renamed(params, param_path, full_path):
-                                for each in sites:
-                                    if refuse_renamed(params, param_path, full_path, each):
-                                        break
+                            check_renamed(params, param_path, full_path)
+                            for site in sites:
+                                check_renamed(params, param_path, full_path, site)
 
                             # Validate step output references with auto-filter awareness
                             errors = errors.extend(
@@ -4573,32 +4560,7 @@ class Orchestrator:
                         f"Only one subscription-level Site per subscription is allowed."
                     )
 
-        # A value above a nested new name meets its old name from another tier only as the tiers merge, so each
-        # admitted Site's steps merge here. Content without a nested rename pays nothing.
-        if any(len(new) > 2 for _, new in renamed_parameters(interface)):
-            reported: set[tuple[str, str]] = set()
-            for site in settled_sites:
-                for step in manifest.steps:
-                    if (
-                        not isinstance(step, DeploymentStep)
-                        or self._check_step_site_compatibility(step, site) is not None
-                        or not self._evaluate_condition(step.when, site)
-                    ):
-                        continue
-                    try:
-                        self._merge_known_parameters(step, site, manifest)
-                    except ContentError as error:
-                        # A refusal that one file causes has its file and is reported where it is found, and
-                        # other refusals are reported by planning.
-                        key = (site.name, error.diagnostic.private_detail)
-                        if (
-                            error.diagnostic.code == "content.invalid-type" and error.diagnostic.subject == "parameters"
-                            and error.diagnostic.source_path is None and key not in reported
-                        ):
-                            reported.add(key)
-                            errors = errors.extend((error.diagnostic,))
-                    except (TypeError, ValueError, OSError, yaml.YAMLError):
-                        pass
+        self._warn_renamed_parameters(found for found in held if str(found[0]) not in refused)
 
         requested = bool(manifest.sites or manifest.site_selector or selector or not resolve_targets)
         incomplete = resolve_targets and bool(self.skipped_sites) and bool(

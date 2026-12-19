@@ -191,25 +191,26 @@ the same code and the third message, which names the file that sets the old
 name. With the feature, v1.0.0b7 refuses the Site, so keep the old name
 while any pipeline that reads the Site directory still uses v1.0.0b7. A
 v1.0.0b7 run that selects Sites by label with `-l` reads every Site there, including
-Sites it does not deploy. Manifest and step parameter files keep working
-under either name, so a shared default in a manifest parameter file still
-yields to a Site's value, and a step parameter file still overrides the
-Site. That includes a name that a manifest parameter file computes from the
-Site. A step parameter file that computes the name while another source
-sets the parameter stops with `resolve to the same name`, under either name,
-as for any other parameter. Each manifest or step parameter file that sets
-`skipRoleAssignments` warns once with
+Sites it does not deploy.
+
+Manifest and step parameter files keep working under either name, so a
+shared default in a manifest parameter file still yields to a Site's value,
+and a step parameter file still overrides the Site, whichever name each one
+uses. That includes a name that a manifest parameter file computes from the
+Site. A step parameter file that computes the name while another source sets
+the parameter stops with `resolve to the same name`, under either name, as
+for any other parameter. Each parameter file that sets `skipRoleAssignments`
+warns once with
 [`deprecation.parameter-path-renamed`](diagnostics.md#deprecationparameter-path-renamed).
 Rename it in that file once every pipeline that reads the file uses content
-with the new name, since older content reads only the old name. A parameter
-file needs no `requiredFeatures`. A Site file or parameter file that sets
-both names, as written or once its templates resolve for a Site, is refused
-with [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
-Site Ops does not settle a parameter name that a prior step's output
-supplies, so the template refuses a disagreement itself. If both names reach
-the template with different values, as in a deployment that does not use
-Site Ops or one where a prior step's output supplies a parameter name, the
-deployment fails with the last message. Keep one name.
+with the new name. A parameter file needs no `requiredFeatures`. A Site file
+or parameter file that sets both names, as written or once its templates
+resolve for a Site, is refused with
+[`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
+Site Ops does not carry a parameter name that a prior step's output supplies,
+so if both names reach the template with different values, as from a
+deployment outside Site Ops or from such an output, the deployment fails with
+the last message. Keep one name.
 
 ### Templated parameter names
 
@@ -449,9 +450,7 @@ These need action only in uncommon cases.
   to load with
   [`content.site-too-large`](diagnostics.md#contentsite-too-large), as does
   every Site that inherits it and a Site whose parents and overlays merge
-  past that many values. A chain of parent templates that merges past that
-  many values fails too, even when the Site that inherits it clears some of
-  them. Like any Site file that fails to load, it
+  past that many values. Like any Site file that fails to load, it
   stops a command that selects Sites by label with `-l`, even when the Site is not
   selected. Write repeated values with fewer YAML aliases, and remove any
   alias that refers back to the value that holds it.

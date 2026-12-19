@@ -83,16 +83,6 @@ the file. Remove a `null` to inherit the value, or set the type the setting
 takes, such as `true` or `false` without quotes for a boolean, or a mapping
 above it.
 
-For a parameter the content renamed, it refuses a manifest or step parameter
-file that sets the old name and, above the new name, a value other than a
-mapping, as written or once its templates resolve for a Site. `validate`,
-`plan` and `deploy` also refuse the parameters when a lower source sets such
-a value above the new name while the old name keeps a value from a later
-source, since carrying the old name would replace it. Such a value from a
-later source clears what lower sources set under both names instead. Local
-output names the file, or the Site. Set a mapping above the new name, or keep
-one name. See [renamed settings](content-interface.md#renamed-settings).
-
 ## content.required-value-empty
 
 Give the required field a value. Remove an empty Site scalar when its value
@@ -189,10 +179,10 @@ need. A Site that sets a setting to the value it has when left out, such as
 
 ## content.site-path-conflict
 
-One Site file or one manifest or step parameter file sets a setting under both
-its old and its new name, which is refused even when the values are equal. A
-parameter file is also refused when its templates, once they resolve for a
-Site, give it both names. Local output names the file, and the Site in that
+One Site file, or one manifest or step parameter file, sets a setting under
+both its old and its new name, which is refused even when the values are
+equal. A parameter file is also refused when its names, once they resolve for
+a Site, give it both names. Local output names the file, and the Site in that
 case. Keep the new name and remove the old one in that file. See
 [renamed settings](content-interface.md#renamed-settings).
 
@@ -281,18 +271,18 @@ that sets both names is refused with
 
 A manifest or step parameter file sets a parameter under a name that the
 selected content has renamed. The old name still works and keeps its meaning:
-Site Ops carries the value under the new name by the documented precedence,
-whether the file writes the name or computes it from the Site. Each parameter
-file warns once for each renamed
-parameter it sets, on `validate`, `plan` and `deploy`, and the warning reaches
-JSON results and pipeline summaries. Content from before the rename reads only
-the old name, so once every pipeline that reads the file that the local output
-names uses content with the new name, use the new name in that file. A
-parameter file carries no `requiredFeatures`, so the advice names none. Run
-`validate` locally, with the options that chose the content and Sites, to see
-the parameter file in the command log on stderr. A file that sets both names
-is refused with [`content.site-path-conflict`](#contentsite-path-conflict),
-and then does not also warn.
+Site Ops carries the value under the new name before the parameter tiers
+merge, so the documented precedence holds whichever name each file uses. Each
+parameter file warns once for each renamed parameter it sets, as written or
+once its names resolve for a Site, on `validate`, `plan` and `deploy`.
+Content from before the rename reads only the old name, so once every
+pipeline that reads the file that the local output names uses content with
+the new name, use the new name in that file. A parameter file carries no
+`requiredFeatures`, so the advice names none. Run `validate` locally, with
+the options that chose the content and Sites, to see the parameter file in
+the command log on stderr. A file that sets both names is refused with
+[`content.site-path-conflict`](#contentsite-path-conflict), and then does not
+also warn.
 
 ## warning.manifest-site-repeated
 

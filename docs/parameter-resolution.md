@@ -12,7 +12,7 @@ Parameters flow from multiple sources and are automatically filtered for each te
 
 Later values override earlier values. Nested objects merge recursively. Lists are replaced rather than merged. This order follows the principle of specificity: manifest provides shared defaults, Sites override with specific values.
 
-When the selected content renames a parameter, the tiers still merge and resolve in this order, with each name as its files wrote it, and Site Ops then settles each renamed parameter under its new name from the last source in this order that set either name, after a later `null` or other value than a mapping above either name clears both, so this order holds whichever name each file uses, as [renamed settings](content-interface.md#renamed-settings) describes.
+When the selected content renames a parameter, each parameter file carries the old name to the new one before the tiers merge, as a Site's files do, so this order holds whichever name each file uses, as [renamed settings](content-interface.md#renamed-settings) describes.
 
 ## Choosing an attachment tier
 
@@ -36,9 +36,6 @@ Resource collections governed by a `ParameterComposition` contract are the
 exception to ordinary tier precedence. They compose only from sources at manifest
 level. Change them by selecting resource sets under `site.properties`, not by
 writing the collection array in `site.parameters` or a step parameter file.
-A parameter that the selected content renamed into a composed collection is
-refused under its old name in a Site and in every parameter file, since
-carrying it to the new name would replace the composed list.
 
 When a manifest pulls in others via `include:` (see [manifest-includes.md](manifest-includes.md)), each included manifest's `parameters:` at manifest level are appended after the parent's. Duplicate strings compare by normalized path. Source objects compare by normalized `path` and `forEach`, and their `collections` metadata must agree. The first occurrence keeps its position. That is not the same as the parent winning on a parameter key: different files still load in order, so the later file's scalar or ungoverned list value survives.
 

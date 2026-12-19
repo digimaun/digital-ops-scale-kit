@@ -12,7 +12,10 @@ Configured values come from the environment, never the command line:
 `MASK_RESOURCE_GROUPS` lists group names separated by commas, `MASK_VALUES`
 lists other names the same way, such as the Arc cluster name, `SITE_OVERRIDES`
 holds the override JSON, whose Site names and string values are masked, and
-`INTEGRATION_SELECTOR` holds the Site selector.
+`INTEGRATION_SELECTOR` holds the Site selector. The selector is masked whole,
+and so is each `name=` value in it, with a Site file's name also without its
+folder and YAML suffix, since pytest can print a selected Site's name bare.
+A Site selected by other keys alone is not known here.
 
 Guaranteed: configured values are masked in their plain form under full Unicode
 case folding, so `ß` matches `SS` and the ligature `ﬁ` matches `fi`. GUIDs
@@ -178,6 +181,19 @@ def _literals(values, *, ignore_case: bool) -> re.Pattern[str] | None:
     return re.compile("(?=(" + "|".join(map(re.escape, values)) + "))", re.IGNORECASE if ignore_case else 0)
 
 
+def _selected_names(selector: str) -> set[str]:
+    """Each `name=` value of a Site selector, and a Site file's name without its folder and YAML suffix."""
+    names = set()
+    for term in selector.split(","):
+        key, _, value = term.partition("=")
+        value = value.strip()
+        if key.strip() != "name" or not value:
+            continue
+        stem = re.sub(r"\.ya?ml$", "", re.split(r"[\\/]", value)[-1], flags=re.IGNORECASE)
+        names.update(name for name in (value, stem) if name)
+    return names
+
+
 def configured(environ=os.environ) -> tuple[list[str], list[str]]:
     """Return the configured group names, and the other configured values with the lines of each."""
     groups = [name for name in re.split(r"[\s,]+", environ.get("MASK_RESOURCE_GROUPS", "")) if name]
@@ -199,8 +215,10 @@ def configured(environ=os.environ) -> tuple[list[str], list[str]]:
                 collect(item)
 
     collect(document)
-    # A selector that matches no Site appears in the fixture error.
-    strings.add(environ.get("INTEGRATION_SELECTOR", "").strip())
+    # A selector that matches no Site appears in the fixture error, and a selected name anywhere.
+    selector = environ.get("INTEGRATION_SELECTOR", "").strip()
+    strings.add(selector)
+    strings.update(_selected_names(selector))
     strings.update(re.split(r"[\s,]+", environ.get("MASK_VALUES", "")))
     strings.update(line.strip() for value in list(strings) for line in value.splitlines())
     return groups, sorted(strings)

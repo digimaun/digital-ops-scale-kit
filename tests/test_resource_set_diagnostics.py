@@ -270,6 +270,28 @@ def test_a_node_read_failure_leaves_the_runtime_summary(monkeypatch):
     assert PRIVATE not in report
 
 
+def test_a_failed_client_delete_neither_replaces_the_failure_nor_skips_the_rest(monkeypatch):
+    deleted, applied = [], []
+
+    def delete(kind, _name, _namespace, *, wait):
+        deleted.append(kind)
+        if applied:
+            raise FORBIDDEN
+
+    def never_finishes(*_args, **_kwargs):
+        raise TimeoutError("The roundtrip pod did not finish.")
+
+    monkeypatch.setattr(sample, "delete_resource", delete)
+    monkeypatch.setattr(sample, "apply_manifest", lambda _manifest: applied.append(1))
+    monkeypatch.setattr(sample, "wait_for_pod_phase", never_finishes)
+    monkeypatch.setattr(sample, "_single_site_name", lambda _result: "site")
+
+    with pytest.raises(TimeoutError, match="did not finish"):
+        sample.TestResourceSetBasicSample().test_unique_message_reaches_the_destination(None, "ns", None)
+
+    assert deleted == ["pod", "serviceaccount", "pod", "serviceaccount"]
+
+
 @pytest.mark.parametrize("read", ["pods", "refused"])
 def test_the_phase_records_its_simulator_restarts_at_its_end(monkeypatch, read):
     container = {

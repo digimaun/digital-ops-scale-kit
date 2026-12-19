@@ -5,6 +5,7 @@ restarts, so the names it uses and the probe, resources and trust Job of each co
 here, where a refresh of a copy from upstream would otherwise drop them unnoticed.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,39 @@ def test_each_simulator_requests_and_limits_the_reviewed_resources(copy):
         "requests": {"cpu": "100m", "memory": "256Mi"},
         "limits": {"cpu": "500m", "memory": "1Gi"},
     }
+
+
+def _needed_grants(script: str) -> dict[str, set[str]]:
+    """The Secret verbs the trust script needs: `get` on each certificate it reads and each Secret it
+    waits for, and `get` and `patch` on each Secret it patches."""
+    grants: dict[str, set[str]] = {}
+    for name in [*re.findall(r"wait_for_certificate ([\w-]+)", script),
+                 *re.findall(r"^\s*wait_for_secret ([\w-]+)$", script, re.MULTILINE)]:
+        grants.setdefault(name, set()).add("get")
+    for name in re.findall(r"kubectl patch secret ([\w-]+)", script):
+        grants.setdefault(name, set()).update({"get", "patch"})
+    return grants
+
+
+@pytest.mark.parametrize("copy", COPIES)
+def test_the_trust_role_grants_only_the_secrets_its_script_uses(copy):
+    """The names come from the script, so a Secret the script starts to read or patch fails here
+    until the Role names it too."""
+    objects = _objects(COPIES[copy][0])
+    [role], [binding], [job], [script] = objects["Role"], objects["RoleBinding"], objects["Job"], objects["ConfigMap"]
+    [body] = script["data"].values()
+
+    granted: dict[str, set[str]] = {}
+    for rule in role["rules"]:
+        assert (rule["apiGroups"], rule["resources"]) == ([""], ["secrets"]) and rule.get("resourceNames")
+        for name in rule["resourceNames"]:
+            granted.setdefault(name, set()).update(rule["verbs"])
+
+    assert granted == _needed_grants(body) and len(granted) == 4
+    assert binding["roleRef"]["name"] == role["metadata"]["name"]
+    assert [subject["name"] for subject in binding["subjects"]] == [
+        job["spec"]["template"]["spec"]["serviceAccountName"]
+    ]
 
 
 # Each copy's trust list and certificate. The connector's certificate and trust list are shared.

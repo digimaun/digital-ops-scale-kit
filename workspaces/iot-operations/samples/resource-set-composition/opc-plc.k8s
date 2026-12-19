@@ -231,9 +231,15 @@ kind: Role
 metadata:
   name: resource-set-opc-plc-secret-access
   namespace: azure-iot-operations
+# The trust Job reads the two certificates and reads and patches the two trust lists, no other Secret.
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
+    resourceNames: ["aio-opc-opcuabroker-default-application-cert", "resource-set-opc-plc-cert"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["resource-set-opc-plc-trust", "aio-opc-ua-broker-trust-list"]
     verbs: ["get", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

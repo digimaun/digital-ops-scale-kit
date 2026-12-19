@@ -3091,3 +3091,64 @@ def test_validate_reads_the_manifest_tier_once_for_each_site_when_the_content_re
     monkeypatch.setattr(Orchestrator, "_resolve_manifest_parameters", counted_resolve)
     assert _codes(Orchestrator(root).validate(root / "manifests" / "widget.yaml")) == []
     assert calls == {"tier": 1, "resolve": 1}
+
+_PASS_SITE = dict(
+    labels={"environment": "dev", "old": "oldFlag", "new": "newFlag", "oldT": "oldThings"},
+    properties={"opt": "{{ site.labels.absent? }}", "aliasOld": "{{ site.labels.old }}",
+                "aliasNew": "{{ site.labels.new }}", "aliasOldT": "{{ site.labels.oldT }}",
+                "p2list": "{{ site.properties.arr }}", "arr": ["a", "b"]},
+    requiredFeatures=[FEATURE])
+SECOND_OLD = '"{{ site.properties.aliasOld }}"'
+LEFT_OUT_LATER = '"{{ site.properties.opt }}"'
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("text,composed,validated,warned,planned", [
+    pytest.param(f"newFlag: {LEFT_OUT_LATER}\n{SECOND_OLD}: true\n", False, [], 1, {"newFlag": True},
+                 id="new name left out in the second pass"),
+    pytest.param(f"newFlag: true\n{SECOND_OLD}: {LEFT_OUT_LATER}\n", False, [], 0, {"newFlag": True},
+                 id="second-pass old name left out"),
+    pytest.param(f'"{{{{ site.labels.old }}}}": {LEFT_OUT_LATER}\n', False, [], 0, {},
+                 id="first-pass old name left out in the second pass"),
+    pytest.param(f'oldFlag: {LEFT_OUT_LATER}\n"{{{{ site.properties.aliasNew }}}}": true\n', False, [], 0,
+                 {"newFlag": True}, id="literal old name left out beside a second-pass new name"),
+    pytest.param('"{{ site.labels.old }}": true\n', False, [], 1, {"newFlag": True}, id="first-pass old name"),
+    pytest.param("oldFlag: true\n", False, [], 1, {"newFlag": True}, id="literal old name"),
+    pytest.param(f'"{{{{ site.properties.aliasOldT }}}}": {LEFT_OUT_LATER}\n', True, [], 0, {"things": []},
+                 id="second-pass old name of a composed collection left out"),
+    pytest.param('"{{ site.properties.aliasOldT }}": [{"name": "a"}]\n', True, ["composition.invalid"], 0,
+                 "composition.invalid", id="second-pass old name of a composed collection"),
+    pytest.param('"{{ site.properties.p2list }}": true\n', False, [], 0, "content.invalid-type",
+                 id="second-pass list"),
+    pytest.param(f'"{{{{ site.properties.p2list }}}}": {LEFT_OUT_LATER}\n', False, [], 0, {},
+                 id="second-pass list left out"),
+    pytest.param(f'newFlag: true\n{SECOND_OLD}: true\nbad: "x-{{{{ site.labels.environment? }}}}"\n', False,
+                 ["content.other"], 0, "content.other", id="first-pass error before both names in the second pass"),
+    pytest.param(f"newFlag: true\n{SECOND_OLD}: true\n", False, ["content.site-path-conflict"], 0,
+                 "content.site-path-conflict", id="both names in the second pass"),
+])
+def test_a_manifest_files_second_pass_names_are_read_from_its_first_pass(root, text, composed, validated, warned,
+                                                                         planned):
+    """A manifest file resolves once on its own and once more in the merge. The rename check for each pass reads
+    the members and names that pass reads, so a member that the second pass leaves out gives no name, no refusal and
+    no warning, as under one name, and an error in the first pass comes first, as without a rename."""
+    _interface(root, {"parameters.newFlag": False, "parameters.things": "none"},
+               [("parameters.oldFlag", "parameters.newFlag"), ("parameters.oldThings", "parameters.things")])
+    _template_parameters(root, newFlag="bool", oldFlag="bool", things="array")
+    manifest = _attach(root, [text])
+    if composed:
+        _write(root / "contracts" / "things.yaml", {
+            "apiVersion": "siteops/v1", "kind": "ParameterComposition", "name": "things",
+            "collections": {"things": {"path": "things", "identity": {"name": "name"}}},
+        })
+        document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        document["parameterCompositions"] = ["contracts/things.yaml"]
+        manifest = _write(manifest, document)
+    _write(root / "sites" / "plant-a.yaml", _site(**_PASS_SITE))
+    assert _codes(Orchestrator(root).validate(manifest)) == validated
+    assert _warnings(lambda: Orchestrator(root).validate(manifest)) == (
+        [(PARAMETER_PATH_RENAMED, "parameters", warned)] if warned else [])
+    if isinstance(planned, dict):
+        assert _prepared_or_refused(root, manifest) == planned
+    else:
+        assert planned in _codes(Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE))

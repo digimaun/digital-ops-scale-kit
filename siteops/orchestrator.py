@@ -2498,12 +2498,13 @@ class Orchestrator:
 
         return copy.deepcopy(result)
 
-    def _top_level_parameter_keys(self, data: Any, site: Site | None = None, passes: int = 1) -> dict[Any, str]:
-        """Return the name that each top-level key of one parameter file gives, by the key as the file wrote it.
+    def _top_level_parameter_keys(self, data: Any, site: Site | None = None) -> dict[Any, str]:
+        """Return the name that each top-level key of one parameter mapping gives, by the key as the mapping holds it.
 
-        With a Site, a key with a template resolves as a name only, up to
-        `passes` times, so no value is read, and a value that cannot resolve,
-        or that a later file replaces, changes nothing. A key that cannot
+        With a Site, a key with a template resolves once, as one pass of the
+        merge resolves it, and as a name only, so no value is read, and a
+        value that cannot resolve, or that a later file replaces, changes
+        nothing. A key that cannot
         resolve keeps its template, for the merge to report, and a member
         that an absent optional label leaves out gives no name, as the merge
         leaves it out. A key that is not a string, or a template that resolves
@@ -2520,13 +2521,11 @@ class Orchestrator:
                 optional = OPTIONAL_LABEL_VALUE_PATTERN.fullmatch(value.strip()) if isinstance(value, str) else None
                 if optional is not None and optional.group(1) not in labels:
                     continue
-                for _ in range(passes):
-                    if not (isinstance(name, str) and "{{" in name):
-                        break
+                if isinstance(name, str) and "{{" in name:
                     try:
                         name = self._resolve_template_strings(name, site)
                     except ValueError:
-                        break
+                        pass
             if isinstance(name, str):
                 names[key] = name
         return names
@@ -2577,6 +2576,30 @@ class Orchestrator:
                     f"collection '{renamed[name]}'. Select a manifest-level resource set instead."
                 )
 
+    def _refuse_renamed_names(
+        self, passes: Iterable[tuple[dict[Any, str], str | None]], reference: str, path: Path,
+        contract: CompositionContract | None,
+    ) -> None:
+        """Refuse a manifest parameter file whose names, in one read, give both names of a renamed parameter.
+
+        Each read is the file's names, as written or as one pass resolves
+        them for the named Site. A name that a pass resolves to an old name
+        whose new name is a composed collection is refused too.
+
+        Raises:
+            ContentError: `content.site-path-conflict` for such a file.
+            CompositionError: The file carries an old name into a composed collection.
+        """
+        interface = self.content_interface()
+        for names, site_name in passes:
+            found = renamed_parameter_conflicts(names.values(), interface, reference, path, site_name)
+            if found:
+                raise ContentError(found[0].private_detail, diagnostic=found[0])
+            if contract is not None and site_name is not None:
+                self._refuse_renamed_into_composed(
+                    names.values(), f"Manifest parameter file '{reference}'",
+                    {spec.path for spec in contract.collections.values()},
+                )
     def _resolve_template_strings(
         self, value: Any, site: Site, step_outputs: dict[str, dict[str, Any]] | None = None
     ) -> Any:
@@ -3086,7 +3109,8 @@ class Orchestrator:
             return cached._replace(parameters=copy.deepcopy(cached.parameters))
 
         interface = self.content_interface()
-        renames = bool(renamed_parameters(interface))
+        renamed = renamed_parameters(interface)
+        renames = bool(renamed)
         authored: dict[Any, Any] = {}
         renamed_names: list[tuple[Path, str, str, str, str | None]] = []
         contract = self._load_composition_contract(manifest)
@@ -3132,30 +3156,29 @@ class Orchestrator:
                     continue
                 file_parameters = self.load_parameters(full_path)
                 if renames:
-                    # A file's own names decide a conflict before any of its values resolve.
+                    # A file's own names, as written and once they resolve in the first pass, decide a conflict
+                    # before any of its values resolve.
                     written = self._top_level_parameter_keys(file_parameters)
                     first = self._top_level_parameter_keys(file_parameters, site)
-                    second = self._top_level_parameter_keys(file_parameters, site, passes=2)
-                    for names, resolved_for in ((written, None), (first, site.name), (second, site.name)):
-                        found = renamed_parameter_conflicts(
-                            names.values(), interface, resolved_path, full_path, resolved_for,
-                        )
-                        if found:
-                            raise ContentError(found[0].private_detail, diagnostic=found[0])
-                    if contract is not None:
-                        self._refuse_renamed_into_composed(
-                            [*first.values(), *second.values()], f"Manifest parameter file '{resolved_path}'",
-                            {spec.path for spec in contract.collections.values()},
-                        )
-                    renamed_names.extend(self._renamed_names(second, full_path, resolved_path, site))
+                    self._refuse_renamed_names(((written, None), (first, site.name)), resolved_path, full_path, contract)
                 resolved_parameters = self._resolve_template_strings(
                     file_parameters,
                     site,
                 )
                 if renames:
+                    # The merge resolves this first-pass mapping once more, so the second pass reads its names
+                    # and leaves out what it leaves out.
+                    second = self._top_level_parameter_keys(resolved_parameters, site)
+                    self._refuse_renamed_names(((second, site.name),), resolved_path, full_path, contract)
+                    literal = {name for key, name in first.items() if key == name}
+                    renamed_names.extend(
+                        (full_path, resolved_path, name, renamed[name],
+                         None if key == name and name in literal else site.name)
+                        for key, name in second.items() if name in renamed
+                    )
                     for written_key, name in first.items():
                         if isinstance(name, str) and "{{" not in name:
-                            authored[renamed_parameters(interface).get(name, name)] = written_key
+                            authored[renamed.get(name, name)] = written_key
                     resolved_parameters = carry_parameter_names(resolved_parameters, interface)
                 if contract is None:
                     if collections:

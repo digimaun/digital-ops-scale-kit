@@ -3057,6 +3057,8 @@ class Orchestrator:
         or once they resolve for the Site, is refused first. The result also
         holds the name each carried key was written under, and each old name
         a file set, for the caller to warn once the file is known to pass.
+        The cache shares the result, so a caller that changes its parameters
+        copies them first.
 
         Raises:
             ContentError: `content.site-path-conflict` for such a file.
@@ -3093,7 +3095,7 @@ class Orchestrator:
         with self._composition_cache_lock:
             cached = self._composition_cache.get(key)
         if cached is not None:
-            return cached._replace(parameters=copy.deepcopy(cached.parameters))
+            return cached
 
         interface = self.content_interface()
         renamed = renamed_parameters(interface)
@@ -3202,12 +3204,10 @@ class Orchestrator:
             contract,
         )
 
-        cached = _ManifestParameterTier(
-            copy.deepcopy(plain_parameters), result, contract, authored, tuple(renamed_names),
-        )
+        cached = _ManifestParameterTier(plain_parameters, result, contract, authored, tuple(renamed_names))
         with self._composition_cache_lock:
             self._composition_cache[key] = cached
-        return cached._replace(parameters=copy.deepcopy(plain_parameters))
+        return cached
 
     def _validate_composition_lower_tiers(
         self,

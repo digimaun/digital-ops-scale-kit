@@ -3227,3 +3227,21 @@ def test_a_warm_orchestrator_prepares_each_site_as_a_cold_one(root, case, interf
     for order in ((0, 1), (1, 0)):
         engine = Orchestrator(root)
         assert [_prepared_by(engine, manifest, sites[index]) for index in order] == [cold[index] for index in order]
+
+
+def test_the_manifest_tier_is_copied_once_by_each_caller(root):
+    """R7-4: the cached manifest tier is shared, and each caller that changes its parameters copies them once, so
+    no caller's change reaches the cache."""
+    _write(root / "parameters" / "shared.yaml", {"widgetName": "shared"})
+    document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    document["parameters"] = ["parameters/shared.yaml"]
+    path = _write(root / "manifests" / "widget.yaml", document)
+    _write(root / "sites" / "plant-a.yaml", _site())
+    orchestrator = Orchestrator(root)
+    manifest = orchestrator.load_manifest(path)
+    site = orchestrator.admitted_site(orchestrator.load_site("plant-a"))
+    tier = orchestrator._manifest_parameter_tier(manifest, site)
+    assert orchestrator._manifest_parameter_tier(manifest, site) is tier
+    orchestrator._resolve_manifest_parameters(manifest, site)[0]["widgetName"] = "changed"
+    orchestrator._merge_known_parameters(manifest.steps[0], site, manifest)["widgetName"] = "changed"
+    assert orchestrator._manifest_parameter_tier(manifest, site).parameters == {"widgetName": "shared"}

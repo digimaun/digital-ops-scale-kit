@@ -134,6 +134,8 @@ for the Site. A key close to a renamed setting suggests the new name.
 - A path belongs to one feature, and no path contains another.
 - A deprecated path is never a listed path. Its replacement is a listed path
   in the same container, and replaces only that one deprecated path.
+- A deprecated path under `parameters` and its replacement each name one
+  top-level parameter.
 - The document holds at most 64 features, 64 paths for each feature, 256
   listed paths and 64 deprecated paths, within 256 KiB.
 

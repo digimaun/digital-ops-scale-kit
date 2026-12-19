@@ -104,9 +104,10 @@ def _output_masker(
     environment = {name: value for name, value in zip(_CONFIGURED_ENV, configured) if value is not None}
     groups, values = module.configured(environment)
     known = [value for value in (*groups, *values, kubeconfig, site_name) if value.strip()]
-    # A Windows drive path can also be written with forward slashes.
-    if re.match(r"[A-Za-z]:\\", kubeconfig):
-        known.append(kubeconfig.replace("\\", "/"))
+    # A Windows drive path reads the same with either separator, and kubectl may print it with
+    # backslashes when the setting uses forward slashes, so both spellings are masked.
+    if re.match(r"[A-Za-z]:[\\/]", kubeconfig):
+        known.extend((kubeconfig.replace("\\", "/"), kubeconfig.replace("/", "\\")))
     return module.Masker(
         secrets=known, rules=SCRUB_RULES,
         rewrite=lambda segment: module.GUID.sub(GUID_PLACEHOLDER, scrub(segment) or ""),
@@ -299,8 +300,9 @@ def list_opcua_connector_templates(namespace: str) -> list[str]:
 
 
 def _is_not_found(error: KubectlError) -> bool:
-    """True when kubectl failed with NotFound, not when its error only quotes one."""
-    return _primary_reason(error.stderr) == "NotFound"
+    """True when kubectl failed with NotFound, not when its error only quotes one, and not when
+    the failure has its own category, such as output that cannot be read."""
+    return error.category is None and _primary_reason(error.stderr) == "NotFound"
 
 
 def get_secret(name: str, namespace: str) -> dict[str, Any] | None:
@@ -461,6 +463,7 @@ def wait_for_cr(
                     f"resource was never created. Last kubectl error: {last}",
                     last.returncode,
                     last.stderr,
+                    last.category,
                 ) from last
             time.sleep(interval)
 
@@ -495,6 +498,7 @@ def wait_for_cr_deleted(
                 f"'{namespace}' after {timeout}s.{detail}",
                 last.returncode if last is not None else 1,
                 last.stderr if last is not None else "",
+                last.category if last is not None else None,
             )
         time.sleep(interval)
 
@@ -1325,12 +1329,19 @@ def wait_for_pod_phase(
 
 
 def get_pod_logs(
-    name: str, namespace: str, *, container: str | None = None, timeout: int = 30
+    name: str,
+    namespace: str,
+    *,
+    container: str | None = None,
+    tail: int | None = None,
+    timeout: int = 30,
 ) -> str:
-    """Return raw `kubectl logs` output for a pod."""
+    """Return raw `kubectl logs` output for a pod, only its last `tail` lines when given."""
     args = ["logs", name, "-n", namespace]
     if container:
         args.extend(["-c", container])
+    if tail is not None:
+        args.append(f"--tail={tail}")
     return kubectl_text(args, timeout=timeout)
 
 

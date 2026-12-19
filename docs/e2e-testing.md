@@ -756,13 +756,16 @@ UTF-8 shows each such byte as U+FFFD in logs and error text, and a JSON read
 whose output is not UTF-8 or not JSON reports `unreadable output`. In CI each
 log line, before it is cut, and then the whole message go through the output
 masker's own pass, with the Site name, the kubeconfig path (a Windows drive
-path also with forward slashes) and the engine's scrub rules added. The
+path with either separator) and the engine's scrub rules added. The
 credential formats the masker knows, GUIDs, the values it reads from the
 environment, the Site name, the path, resource IDs, tokens, addresses and
 Azure hosts are all found in the original text, and an overlap is replaced
 once, so no part of one is left. After masking, a diagnosis longer than 50,000
-characters is cut at a line end and says so. The job log's masker then reads
-the message like the rest of the test output.
+characters is cut at its last line end within that length, or at that length
+when one line is longer, and says so. A telemetry failure also shows the
+subscriber pod's last 40 log lines, and a payload that is not JSON shows its
+first line, each masked and bounded the same way. The job log's masker then
+reads the message like the rest of the test output.
 
 Each simulator's phase records the JUnit property `simulator_restarts` when it
 ends, before any scale down. It holds the Deployment's name, its pod count, its

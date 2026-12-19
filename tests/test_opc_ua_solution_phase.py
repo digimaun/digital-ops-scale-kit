@@ -222,9 +222,10 @@ def test_a_readiness_read_that_cannot_run_still_reports_the_simulator(monkeypatc
     assert f"[Simulator pods matching `{phase.SIMULATOR_SELECTOR}`]" in str(failure.value)
 
 
-def _subscriber(monkeypatch, *, poll, logs, deleted=None):
-    """Run the telemetry test with its subscriber pod failing as `poll` says. A log read or a
-    cleanup given as an exception raises it. Return the failure the test raised."""
+def _subscriber(monkeypatch, *, poll, logs, deleted=None, reads=None):
+    """Run the telemetry test with its subscriber pod failing as `poll` says, or succeeding when
+    `poll` is None. A log read or a cleanup given as an exception raises it, and `reads` collects
+    each log read's options. Return the failure the test raised."""
     selectors, applied = [], []
     _cluster(monkeypatch, selectors=selectors)
     monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
@@ -238,13 +239,16 @@ def _subscriber(monkeypatch, *, poll, logs, deleted=None):
             if applied and kind == "pod":
                 raise kube.KubectlError(PRIVATE, 1, f"Error from server (Forbidden): {PRIVATE}")
 
-    def read_logs(*_args, **_kwargs):
+    def read_logs(*_args, **kwargs):
+        if reads is not None:
+            reads.append(kwargs)
         if isinstance(logs, BaseException):
             raise logs
         return logs
 
     def failed(*_args, **_kwargs):
-        raise poll
+        if poll is not None:
+            raise poll
 
     monkeypatch.setattr(phase, "delete_resource", delete)
     monkeypatch.setattr(phase, "get_pod_logs", read_logs)
@@ -254,7 +258,7 @@ def _subscriber(monkeypatch, *, poll, logs, deleted=None):
         phase.TestOpcUaSolutionDataFlowing().test_oven_telemetry_observed_on_mqtt(
             None, "namespace", None, None
         )
-    assert selectors == [phase.SIMULATOR_SELECTOR]
+    assert selectors == ([] if poll is None else [phase.SIMULATOR_SELECTOR])
     return str(failure.value)
 
 
@@ -284,6 +288,29 @@ def test_a_failed_subscriber_read_keeps_the_simulator_diagnosis(monkeypatch, pol
 
     assert reported in message and "Container `opc-plc`: restartCount=6" in message
     assert PRIVATE not in message
+
+
+def test_the_subscriber_log_is_read_from_its_tail_and_bounded_after_masking(monkeypatch):
+    reads, line = [], f"retry {SITE} " + "z" * 90 + "\n"
+
+    message = _subscriber(monkeypatch, poll=RuntimeError("failed"), logs=line * 2000, reads=reads)
+
+    section = message.split("Subscriber pod logs:\n", 1)[1].split("\n\nOPC UA connector", 1)[0]
+    kept, marker = section.rsplit("\n", 1)
+    bound = opcua.DIAGNOSTIC_CHARS
+    assert reads == [{"tail": phase.TestOpcUaSolutionDataFlowing.SUBSCRIBER_LOG_LINES}]
+    assert marker == f"(diagnosis cut at {bound} characters)" and SITE not in section
+    # Masked first, the kept text fills the bound to its last line end.
+    assert bound - len(line) < len(kept) <= bound
+
+
+def test_a_payload_that_is_not_json_is_reported_bounded_after_masking(monkeypatch):
+    message = _subscriber(monkeypatch, poll=None, logs=f"{SITE} " * 20_000)
+
+    assert message.startswith("Site '<site>': MQTT payload is not valid JSON")
+    kept, marker = message.split("First line: ", 1)[1].rsplit("\n", 1)
+    assert marker == f"(diagnosis cut at {opcua.DIAGNOSTIC_CHARS} characters)"
+    assert len(kept) == opcua.DIAGNOSTIC_CHARS and SITE not in message
 
 
 def test_a_cleanup_that_fails_after_a_failure_keeps_the_failure(monkeypatch):

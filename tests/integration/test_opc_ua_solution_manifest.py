@@ -49,7 +49,11 @@ from tests.integration.helpers.kube import (
     workload_restarts,
 )
 from tests.integration.helpers.mqtt import mqtt_subscriber_pod_manifest
-from tests.integration.helpers.opcua import dump_opc_ua_connector_status, dump_simulator_status
+from tests.integration.helpers.opcua import (
+    bounded_diagnosis,
+    dump_opc_ua_connector_status,
+    dump_simulator_status,
+)
 from tests.integration.helpers.releases import load_aio_release
 
 pytestmark = [pytest.mark.integration]
@@ -623,6 +627,8 @@ class TestOpcUaSolutionDataFlowing:
     # The receipt check runs last in this class, after the reader role was granted
     # early in this module and after the telemetry test saw data at the broker.
     EVENT_HUB_WAIT_SECONDS = 300
+    # A failure reports the subscriber log's last lines, masked and then bounded like a diagnosis.
+    SUBSCRIBER_LOG_LINES = 40
 
     def test_oven_telemetry_observed_on_mqtt(
         self, opc_ua_solution_result, aio_namespace, kubectl_available, orchestrator
@@ -662,7 +668,10 @@ class TestOpcUaSolutionDataFlowing:
                 except (RuntimeError, *_READ_ERRORS) as e:
                     # Each diagnostic read stands alone, so one that fails leaves the others.
                     try:
-                        logs = text_for_output(get_pod_logs(self.POD_NAME, aio_namespace), name)
+                        log = get_pod_logs(
+                            self.POD_NAME, aio_namespace, tail=self.SUBSCRIBER_LOG_LINES
+                        )
+                        logs = bounded_diagnosis(text_for_output(log, name))
                     except _READ_ERRORS as read_error:
                         logs = f"(subscriber log unavailable: {error_category(read_error)})"
                     connector_diag = dump_opc_ua_connector_status(
@@ -694,7 +703,7 @@ class TestOpcUaSolutionDataFlowing:
                 except json.JSONDecodeError as e:
                     pytest.fail(
                         f"Site '{site_name_for_output(name)}': MQTT payload is not valid JSON: {e}. "
-                        f"First line: {text_for_output(repr(first_line), name)}"
+                        f"First line: {bounded_diagnosis(text_for_output(repr(first_line), name))}"
                     )
                 observed_keys = set(payload.keys()) if isinstance(payload, dict) else set()
                 shared = observed_keys & EXPECTED_OVEN_DATA_KEYS

@@ -39,7 +39,8 @@ _READ_ERRORS = (KubectlError, subprocess.TimeoutExpired, OSError)
 SIMULATOR_LOG_LINES = 40
 SIMULATOR_LOG_LINE_CHARS = 300
 # The whole diagnosis is bounded too, since it holds every matched pod, container and connector
-# query. The bound applies after masking and cuts at a line end, and the cut is marked.
+# query. The bound applies after masking and cuts at the last line end within it, or at the bound
+# itself when one line is longer, and the cut is marked.
 DIAGNOSTIC_CHARS = 50_000
 
 # The fields reported for each container state. A termination message is free text, so it is
@@ -95,7 +96,9 @@ def _cut(line: str) -> str:
     return f"{head[:space] if space > 0 else head}..."
 
 
-def _bounded_diagnosis(text: str) -> str:
+def bounded_diagnosis(text: str) -> str:
+    """Cut masked `text` to `DIAGNOSTIC_CHARS` and mark the cut. Mask first, since a cut can
+    split a value that the masker finds only whole."""
     if len(text) <= DIAGNOSTIC_CHARS:
         return text
     end = text.rfind("\n", 0, DIAGNOSTIC_CHARS + 1)
@@ -164,7 +167,7 @@ def dump_simulator_status(namespace: str, label_selector: str, site_name: str | 
     except _READ_ERRORS:
         nodes = None
     parts.extend(["[Node pressure]", f"nodePressure={node_pressure(nodes)}"])
-    return _bounded_diagnosis(text_for_output("\n".join(parts), site_name))
+    return bounded_diagnosis(text_for_output("\n".join(parts), site_name))
 
 
 def dump_opc_ua_connector_status(
@@ -273,4 +276,4 @@ def dump_opc_ua_connector_status(
         parts.append("")
     if simulator_selector is not None:
         parts.append(dump_simulator_status(namespace, simulator_selector, site_name))
-    return _bounded_diagnosis(text_for_output("\n".join(parts).rstrip(), site_name))
+    return bounded_diagnosis(text_for_output("\n".join(parts).rstrip(), site_name))

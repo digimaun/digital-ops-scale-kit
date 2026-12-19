@@ -530,6 +530,44 @@ def test_unreadable_json_output_is_a_failure_and_never_an_altered_document(
     assert "plc" not in str(failure.value) and "\ufffd" not in str(failure.value)
 
 
+@pytest.mark.parametrize("wait", [
+    lambda: kube.wait_for_cr("things.x.io", "trust", "ns", timeout=0, interval=0),
+    lambda: kube.wait_for_cr_deleted("things.x.io", "trust", "ns", timeout=0, interval=0),
+], ids=["appear", "deleted"])
+def test_a_projection_wait_keeps_the_category_of_its_last_read(monkeypatch, tmp_path, wait):
+    _stand_in(monkeypatch, tmp_path, stdout=b"\x81")
+
+    with pytest.raises(kube.KubectlError) as failure:
+        wait()
+
+    assert kube.error_category(failure.value) == "unreadable output"
+
+
+@pytest.mark.parametrize("call", [
+    lambda: kube.get_secret("trust", "ns"),
+    lambda: kube.get_custom_resource("x.io/v1", "Thing", "trust", "ns"),
+    lambda: kube.wait_for_cr_deleted("things.x.io", "trust", "ns", timeout=0, interval=0),
+], ids=["secret", "custom-resource", "deleted"])
+def test_unreadable_output_never_reads_as_absence(monkeypatch, tmp_path, call):
+    """A read that exited 0 failed on its output, whatever its error output says."""
+    _stand_in(monkeypatch, tmp_path, stdout=b"\x81", stderr=b'Error from server (NotFound): x "trust"')
+
+    with pytest.raises(kube.KubectlError) as failure:
+        call()
+
+    assert kube.error_category(failure.value) == "unreadable output"
+
+
+def test_a_pod_log_read_can_ask_for_its_last_lines_only(monkeypatch):
+    calls = []
+    monkeypatch.setattr(kube, "kubectl_text", lambda args, **_kwargs: calls.append(args) or "")
+
+    kube.get_pod_logs("subscriber", "ns", tail=40)
+    kube.get_pod_logs("subscriber", "ns")
+
+    assert calls == [["logs", "subscriber", "-n", "ns", "--tail=40"], ["logs", "subscriber", "-n", "ns"]]
+
+
 _GUID = "0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e"
 _SITE = "e2e-12345678-1-2609-sync-on"
 
@@ -555,12 +593,22 @@ def test_a_kubeconfig_path_that_holds_an_identifier_is_hidden_whole(
     )
 
 
-def test_a_windows_kubeconfig_path_is_masked_in_its_forward_slash_spelling_too(
-    monkeypatch, published
-):
-    monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", r"C:\Users\private-account\.kube\config")
+_DRIVE_PATHS = {
+    "backslash": r"C:\Users\private-account\.kube\config",
+    "forward": "C:/Users/private-account/.kube/config",
+    "mixed": r"C:\Users\private-account/.kube/config",
+}
 
-    assert kube.text_for_output("error: open C:/Users/private-account/.kube/config: denied") == (
+
+@pytest.mark.parametrize("printed", ["backslash", "forward"])
+@pytest.mark.parametrize("configured", list(_DRIVE_PATHS))
+def test_a_windows_kubeconfig_path_is_masked_in_either_separator_spelling(
+    monkeypatch, published, configured, printed
+):
+    """kubectl on Windows may print the path cleaned to backslashes, whatever the setting says."""
+    monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", _DRIVE_PATHS[configured])
+
+    assert kube.text_for_output(f"error: open {_DRIVE_PATHS[printed]}: denied") == (
         "error: open <secret>: denied"
     )
 

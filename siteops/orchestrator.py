@@ -188,15 +188,15 @@ from siteops.site_admission import (
     Admission,
     admit_site,
     bounded_site_value,
+    carried_parameters,
+    carried_site,
     carry_parameter_names,
     changed_settings,
     parameter_rename_warning,
+    reference_parameters,
     renamed_parameter_conflicts,
     renamed_parameters,
-    renamed_path_origin,
-    selection_labels,
     site_near_misses,
-    written_site,
 )
 from siteops.step_reports import publish_step_warnings
 from siteops.workspace_compatibility import (
@@ -210,8 +210,8 @@ logger = logging.getLogger(__name__)
 
 
 def _cache_state_digest(value: Any) -> str:
-    """Key a cache on runtime state, in the value form that admission compares and seals."""
-    return value_digest(value).hex()
+    """Key a cache on runtime state, preserving set iteration order since templates format sets in order."""
+    return value_digest(value, ordered_sets=True).hex()
 
 
 
@@ -2463,7 +2463,7 @@ class Orchestrator:
         """
         if not isinstance(data, dict):
             return {}
-        labels = site.reference_view().labels if site is not None else {}
+        labels = site.labels if site is not None else {}
         names: dict[Any, str] = {}
         for key, value in data.items():
             name = key
@@ -2548,7 +2548,6 @@ class Orchestrator:
         Returns:
             Value with all site templates resolved
         """
-        site = site.reference_view()
         if isinstance(value, str):
             if OPTIONAL_LABEL_VALUE_PATTERN.search(value):
                 raise ValueError("Optional label references require a complete parameter mapping value.")
@@ -2568,8 +2567,11 @@ class Orchestrator:
 
             # Parameters (complex paths) - only if result is still a string
             # (properties resolution may have returned a list/dict for templates like {{ site.properties.endpoints }})
-            if isinstance(result, str):
-                result = self._resolve_parameters_templates(result, site.parameters)
+            if isinstance(result, str) and "site.parameters" in result:
+                # A Site that writes a renamed parameter's old name reads it under either name.
+                result = self._resolve_parameters_templates(
+                    result, reference_parameters(site, self.content_interface()),
+                )
 
             return result
 
@@ -2897,7 +2899,7 @@ class Orchestrator:
 
         property_path = match.group(1)
         found, values = self._resolve_property_path_with_presence(
-            site.reference_view().properties,
+            site.properties,
             property_path,
         )
         if not found:
@@ -3043,9 +3045,8 @@ class Orchestrator:
                 "location": site.location,
                 "labels": site.labels,
                 "properties": site.properties,
-                "parameters": site.parameters,
-                # A renamed setting still resolves through its old name.
-                "renamed": site._renamed,
+                # A reference to a renamed parameter reads it under either name the Site sets.
+                "parameters": reference_parameters(site, self.content_interface()),
         }
         key = (
             manifest_key,
@@ -3317,14 +3318,11 @@ class Orchestrator:
         if renames:
             self._warn_renamed_parameters(tier.renamed)
         # 2. Merge site-level parameters (site-specific overrides)
-        site_parameters = site.get_all_parameters()
         if renames:
-            # Admission carried each old name the Site wrote, and depth 0 marks a new name that kept its own value.
-            site_old = {
-                new[1]: old[1] for old, new, depth, *_ in site._renamed
-                if old[0] == new[0] == "parameters" and len(old) == len(new) == 2 and depth
-            }
+            site_parameters, site_old = carried_parameters(site, interface)
             authored.update({key: site_old.get(key, key) for key in site_parameters})
+        else:
+            site_parameters = site.get_all_parameters()
         params = self._deep_merge(params, site_parameters)
 
         # 3. Merge step-level parameter files (step-specific overrides)
@@ -3497,7 +3495,6 @@ class Orchestrator:
         """
         if not condition:
             return True
-        site = site.reference_view()
         if isinstance(condition, AnyCondition):
             return any(
                 self._evaluate_condition(expression, site)
@@ -3681,39 +3678,17 @@ class Orchestrator:
 
         return groups
 
-    def selection_labels(self, site: Site) -> dict[str, Any]:
-        """Return a Site's labels as `-l` and a Manifest `selector:` read them.
-
-        A selector reads labels as the selected content does, so a label the
-        content renamed matches under its new name, whichever name the Site
-        sets. The Site is admitted only to read them, with no warning and
-        nothing recorded, since a selector reads Sites it does not target.
-        """
-        return selection_labels(site, self.content_interface())
-
-    def _selects(self, site: Site, selector: dict[str, list[str]], *, as_written: bool = False) -> bool:
-        """Whether a parsed selector matches a Site, reading labels as the content does unless `as_written`."""
-        if as_written or set(selector) <= {"name"}:
-            return site.matches_selector(selector)
-        return replace(site, labels=self.selection_labels(site)).matches_selector(selector)
-
-    def filter_sites(self, selector: dict[str, list[str]], *, as_written: bool = False) -> list[Site]:
+    def filter_sites(self, selector: dict[str, list[str]]) -> list[Site]:
         """Apply a parsed selector to the workspace's sites.
 
         Resolves `name=` keys via the trusted-file fast path (path-form,
         basename, or internal name) and falls back to a full-sweep
         attribute match for the remaining selector keys. Used by both
         `resolve_sites` (manifest deploy) and `cmd_sites` (CLI listing)
-        so the two commands accept identical selector grammar. Labels are
-        read as the selected content reads them (`selection_labels`), so a
-        label selector reads the content interface first, even when the
-        workspace has no Sites. With `as_written`, as `siteops sites`
-        inspects Sites without opening content, labels are matched as the
-        Site files write them.
+        so the two commands accept identical selector grammar.
 
         Args:
             selector: Parsed selector dict (from `parse_selector`).
-            as_written: Match labels as the Site files write them.
 
         Returns:
             Matching Site instances. When the selector has a `name` key,
@@ -3722,8 +3697,6 @@ class Orchestrator:
             returned once. Other selectors return the underlying
             `load_all_sites()` order without an additional sort.
         """
-        if not as_written and set(selector) - {"name"}:
-            self.content_interface()
         # When the operator explicitly names sites via `name=X` (or
         # repeated `name=X,name=Y`), route every name whose filename
         # exists in a trusted sites/ directory through load_site() so
@@ -3746,7 +3719,7 @@ class Orchestrator:
             for n in requested_names:
                 if self._find_trusted_site_file(n) is not None:
                     site = self.load_site(n)
-                    if not other_selector or self._selects(site, other_selector, as_written=as_written):
+                    if not other_selector or site.matches_selector(other_selector):
                         trusted_results.append(site)
                 else:
                     untrusted_names.append(n)
@@ -3757,7 +3730,7 @@ class Orchestrator:
                 sweep_selector = {**selector, "name": untrusted_names}
                 fallback = [
                     s for s in self.load_all_sites()
-                    if self._selects(s, sweep_selector, as_written=as_written)
+                    if s.matches_selector(sweep_selector)
                 ]
                 seen = {s.name for s in trusted_results}
                 for s in fallback:
@@ -3767,7 +3740,7 @@ class Orchestrator:
             trusted_results.sort(key=lambda s: s.name)
             return trusted_results
         all_sites = self.load_all_sites()
-        return [s for s in all_sites if self._selects(s, selector, as_written=as_written)]
+        return [s for s in all_sites if s.matches_selector(selector)]
 
     def resolve_sites(self, manifest: Manifest, cli_selector: str | None = None) -> list[Site]:
         """Resolve sites from manifest, applying selectors.
@@ -3851,7 +3824,7 @@ class Orchestrator:
         if manifest.site_selector:
             all_sites = self.load_all_sites()
             selector = parse_selector(manifest.site_selector)
-            return [s for s in all_sites if self._selects(s, selector)]
+            return [s for s in all_sites if s.matches_selector(selector)]
 
         return []
 
@@ -3908,11 +3881,9 @@ class Orchestrator:
                         f"another selector key filtered it out."
                     )
             else:
-                values_in_ws = sorted({
-                    str(labels[key])
-                    for labels in (self.selection_labels(s) for s in all_sites)
-                    if key in labels
-                })
+                values_in_ws = sorted(
+                    {str(s.labels[key]) for s in all_sites if key in s.labels}
+                )
                 requested_str = ",".join(requested)
                 if not values_in_ws:
                     parts.append(
@@ -3940,23 +3911,22 @@ class Orchestrator:
         Admission reads a private copy of the Site, taken before anything is
         read, in which each mapping sits at one path, so a caller that
         changes the Site it passed in, even while this runs, changes nothing
-        it returns, and each return is the caller's own. An admitted Site is
-        read back as the Site it came from. A Site that validation, planning
-        and inputs each admit logs each renamed setting once, even when
-        callers on several threads admit it together. A Site too large to
-        copy is refused with its diagnostic.
+        it returns, and each return is the caller's own. The copy keeps the
+        names the Site's files wrote. A Site that validation, planning and
+        inputs each admit logs each renamed setting once, even when callers
+        on several threads admit it together. A Site too large to copy is
+        refused with its diagnostic.
         """
         interface = self.content_interface()
         try:
-            written = written_site(site, interface)
+            admission = admit_site(site, interface, interface.feature_names)
         except ContentError as error:
             return Admission(None, (error.diagnostic,))
-        admission = admit_site(written, interface, interface.feature_names)
         for message in admission.renamed:
             with self._admission_lock:
-                if (written.name, message) in self._warned_site_renames:
+                if (site.name, message) in self._warned_site_renames:
                     continue
-                self._warned_site_renames.add((written.name, message))
+                self._warned_site_renames.add((site.name, message))
             warn(
                 logger, SITE_PATH_RENAMED,
                 "A Site uses a setting name that the selected content renamed. The old name still works, and "
@@ -3964,12 +3934,15 @@ class Orchestrator:
                 "with the new name, and Site Ops v1.0.0b8 or later when local output names a feature, use the new "
                 "name, and run `siteops validate` locally without redaction to see the file and any feature to add."
                 if is_redaction_enabled() else message,
-                site=written.name,
+                site=site.name,
             )
         return admission
 
     def admitted_site(self, site: Site) -> Site:
-        """Return a Site as validation admits it, with each renamed setting under its new name.
+        """Return a Site as validation admits it, a private copy that keeps the names its files wrote.
+
+        `carried_site` gives the Site with each renamed parameter under its new
+        name, as templates receive it.
 
         Raises:
             ContentError: The selected content refuses the Site, or the Site
@@ -3983,17 +3956,27 @@ class Orchestrator:
             raise ContentError(first.private_detail, diagnostic=first)
         return admission.site
 
+    def carried_site(self, site: Site) -> Site:
+        """Return a Site as validation admits it, with each renamed parameter under its new name only.
+
+        This is the Site that templates receive and that `inputs` saves.
+
+        Raises:
+            ContentError: As `admitted_site` raises it.
+        """
+        return carried_site(self.admitted_site(site), self.content_interface())
+
     def declare_needed_features(self, site: Site) -> Site:
         """Add the features that a Site written from typed answers needs for the settings it sets.
 
         The Site is read as one document of its own values, as a saved file
         is read. A feature is added only when content without it would treat
-        one of those settings differently, which includes a renamed setting
+        one of those settings differently, which includes a renamed parameter
         that the Site carries under its new name. Validation still reports
         every other problem.
         """
         interface = self.content_interface()
-        written = replace(site, _layers=(), _renamed=())
+        written = replace(site, _layers=())
         needed = admit_site(written, interface, interface.feature_names).needed
         if not needed:
             return site
@@ -4002,19 +3985,20 @@ class Orchestrator:
     def site_to_save(self, site: Site) -> Site:
         """Return the Site that `inputs` previews and saves for typed answers.
 
-        The Site is admitted, carries each renamed setting under its new name
-        and lists the features its written names need. It is then admitted
-        again as the file it becomes. A renamed setting keeps its released
-        meaning for any value, while its new name takes the listed type, so
-        an answer that is valid under the old name can be refused here.
+        The Site is admitted, carries each renamed parameter under its new
+        name and lists the features its written names need. It is then
+        admitted again as the file it becomes. A renamed parameter keeps its
+        released meaning for any value, while its new name takes the listed
+        type, so an answer that is valid under the old name can be refused
+        here.
 
         Raises:
             ContentError: The selected content refuses the Site, or would
                 refuse it as written. The error carries the first diagnostic.
         """
-        saved = self.declare_needed_features(self.admitted_site(site))
         interface = self.content_interface()
-        diagnostics = admit_site(replace(saved, _layers=(), _renamed=()), interface, interface.feature_names).diagnostics
+        saved = self.declare_needed_features(self.carried_site(site))
+        diagnostics = admit_site(replace(saved, _layers=()), interface, interface.feature_names).diagnostics
         if diagnostics:
             first = diagnostics[0]
             raise ContentError(
@@ -4577,20 +4561,11 @@ class Orchestrator:
         manifest: Manifest,
         site: Site,
     ) -> dict[Path, str]:
-        """Map selected composition files to what chose them.
-
-        The configured Site is admitted before the comparison, as the plan's
-        Site was, so a renamed setting is not mistaken for a value supplied
-        at run time. It is admitted only to compare, so it logs no warning of
-        its own.
-        """
-        interface = self.content_interface()
-        loaded_site: Site | None = None
+        """Map selected composition files to what chose them."""
         try:
             loaded_site, provenance = self.load_site_with_provenance(site.name)
-            admitted = admit_site(loaded_site, interface, interface.feature_names).site or loaded_site
             # Compared as admission compares values, so a changed type, set kind or mapping order counts too.
-            runtime_override = value_digest((admitted.properties, admitted.parameters, admitted.labels)) != (
+            runtime_override = value_digest((loaded_site.properties, loaded_site.parameters, loaded_site.labels)) != (
                 value_digest((site.properties, site.parameters, site.labels))
             )
         except (FileNotFoundError, ValueError):
@@ -4612,14 +4587,13 @@ class Orchestrator:
                     source.for_each
                 )
                 property_path = match.group(1) if match else ""
-                path = f"properties.{property_path}"
-                # A renamed property's file is the one that set either name last, whichever name `forEach` reads.
                 origin = (
                     "<runtime site state>"
                     if runtime_override
-                    else (
-                        loaded_site is not None and property_path and renamed_path_origin(loaded_site, interface, path)
-                    ) or provenance.get(path, "<site default>")
+                    else provenance.get(
+                        f"properties.{property_path}",
+                        "<site default>",
+                    )
                 )
             for resolved, _ in self._expand_manifest_parameter_source(
                 source,

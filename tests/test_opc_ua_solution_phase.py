@@ -201,6 +201,48 @@ def test_a_simulator_that_never_becomes_ready_reports_its_state(monkeypatch):
     assert SITE not in message and GUID not in message and PRIVATE not in message
 
 
+# Eight simulator pods whose previous logs fill more than one bound, so a cut is certain.
+CROWDED = {"items": [_pod(name=f"opc-plc-000000-{index}") for index in range(8)]}
+LONG_LOG = "".join(f"log {index:03d} " + "z" * 280 + "\n" for index in range(40))
+
+
+def _bounded_once(message: str) -> str:
+    """The text a bounded message kept, after checking it carries one cut mark, at its end."""
+    kept, marker = message.rsplit("\n", 1)
+    assert marker == f"(diagnosis cut at {opcua.DIAGNOSTIC_CHARS} characters)"
+    assert "(diagnosis cut at" not in kept and len(kept) <= opcua.DIAGNOSTIC_CHARS
+    return kept
+
+
+def _closed_first(message: str, wait: str, opened: str) -> None:
+    """Every pod's state and the node pressure come before the wait's error, and that before the
+    first open text, `opened`."""
+    for index in range(8):
+        assert f"Pod `opc-plc-000000-{index}`: phase=Running" in message
+    pressure, error = message.index("nodePressure=MemoryPressure:1"), message.index(wait)
+    assert pressure < error < message.index(opened)
+
+
+def test_a_readiness_failure_keeps_the_closed_state_first_under_one_bound(monkeypatch):
+    _cluster(monkeypatch, pods=CROWDED, logs=LONG_LOG)
+    monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
+
+    def never_ready(*_args, **_kwargs):
+        raise TimeoutError(f"Deployment of {SITE} never ready. Last status: " + "y" * 2_000)
+
+    monkeypatch.setattr(phase, "wait_for_deployment_ready", never_ready)
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        phase.TestOpcUaSolutionSimulatorRuntime().test_simulator_deployment_ready(
+            None, "namespace", None
+        )
+
+    message = _bounded_once(str(failure.value))
+    assert message.startswith("Site '<site>': simulator deployment `opc-plc-000000`")
+    _closed_first(message, "[Readiness wait]\nDeployment of <secret> never ready.", "log 000 ")
+    assert SITE not in message
+
+
 @pytest.mark.parametrize("error", [
     subprocess.TimeoutExpired(["kubectl", "--kubeconfig", "<kubeconfig>", "get"], 30),
     FileNotFoundError(2, "No such file or directory", "kubectl"),
@@ -222,12 +264,12 @@ def test_a_readiness_read_that_cannot_run_still_reports_the_simulator(monkeypatc
     assert f"[Simulator pods matching `{phase.SIMULATOR_SELECTOR}`]" in str(failure.value)
 
 
-def _subscriber(monkeypatch, *, poll, logs, deleted=None, reads=None):
+def _subscriber(monkeypatch, *, poll, logs, deleted=None, reads=None, pods=None, simulator_logs=""):
     """Run the telemetry test with its subscriber pod failing as `poll` says, or succeeding when
     `poll` is None. A log read or a cleanup given as an exception raises it, and `reads` collects
     each log read's options. Return the failure the test raised."""
     selectors, applied = [], []
-    _cluster(monkeypatch, selectors=selectors)
+    _cluster(monkeypatch, selectors=selectors, pods=pods, logs=simulator_logs)
     monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
     monkeypatch.setattr(phase, "_telemetry_skip_reason", lambda *_args: None)
     monkeypatch.setattr(phase, "apply_manifest", lambda *_args, **_kwargs: applied.append(1))
@@ -290,26 +332,27 @@ def test_a_failed_subscriber_read_keeps_the_simulator_diagnosis(monkeypatch, pol
     assert PRIVATE not in message
 
 
-def test_the_subscriber_log_is_read_from_its_tail_and_bounded_after_masking(monkeypatch):
+def test_a_telemetry_failure_keeps_the_closed_state_first_under_one_bound(monkeypatch):
     reads, line = [], f"retry {SITE} " + "z" * 90 + "\n"
 
-    message = _subscriber(monkeypatch, poll=RuntimeError("failed"), logs=line * 2000, reads=reads)
+    message = _subscriber(
+        monkeypatch, poll=RuntimeError(f"Pod of {SITE} failed."), logs=line * 2000, reads=reads,
+        pods=CROWDED, simulator_logs=LONG_LOG,
+    )
 
-    section = message.split("Subscriber pod logs:\n", 1)[1].split("\n\nOPC UA connector", 1)[0]
-    kept, marker = section.rsplit("\n", 1)
-    bound = opcua.DIAGNOSTIC_CHARS
+    kept = _bounded_once(message)
     assert reads == [{"tail": phase.TestOpcUaSolutionDataFlowing.SUBSCRIBER_LOG_LINES}]
-    assert marker == f"(diagnosis cut at {bound} characters)" and SITE not in section
-    # Masked first, the kept text fills the bound to its last line end.
-    assert bound - len(line) < len(kept) <= bound
+    _closed_first(kept, "[Subscriber wait]\nPod of <secret> failed.", "Subscriber pod logs:\nretry <secret> ")
+    # Masked first, the subscriber log fills the bound to its last line end.
+    assert opcua.DIAGNOSTIC_CHARS - len(line) < len(kept) and SITE not in message
 
 
 def test_a_payload_that_is_not_json_is_reported_bounded_after_masking(monkeypatch):
     message = _subscriber(monkeypatch, poll=None, logs=f"{SITE} " * 20_000)
 
-    assert message.startswith("Site '<site>': MQTT payload is not valid JSON")
-    kept, marker = message.split("First line: ", 1)[1].rsplit("\n", 1)
-    assert marker == f"(diagnosis cut at {opcua.DIAGNOSTIC_CHARS} characters)"
+    kept = _bounded_once(message)
+    assert kept.startswith("Site '<site>': MQTT payload is not valid JSON")
+    # One line, so the bound cuts it at the bound itself, after masking.
     assert len(kept) == opcua.DIAGNOSTIC_CHARS and SITE not in message
 
 
@@ -387,6 +430,14 @@ def test_a_changed_event_hub_output_names_the_changed_keys_only(
     assert "eh-private" not in message and "ns-private" not in message and SITE not in message
 
 
+def _diagnose(*, connector=False):
+    """The simulator's sections, and the connector's queries when asked, composed as a failure
+    composes them."""
+    closed, logs = opcua.simulator_sections("namespace", "app=simulator", SITE)
+    queries = opcua.connector_queries("oven", "flow", "namespace", "device", SITE) if connector else ""
+    return opcua.compose_diagnosis(closed, queries, logs)
+
+
 def test_simulator_status_reports_container_state_and_bounded_logs(monkeypatch):
     spaced = " ".join(["word"] * 80)
     # Scrubbed before the cut, the GUID fits within the bound, so the line stays whole.
@@ -399,7 +450,7 @@ def test_simulator_status_reports_container_state_and_bounded_logs(monkeypatch):
     ])
     _cluster(monkeypatch, logs=previous)
 
-    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    status = _diagnose()
 
     assert "Pod `opc-plc-000000-abc`: phase=Running qosClass=Burstable" in status
     assert "Container `opc-plc`: restartCount=6 ready=false" in status
@@ -412,7 +463,7 @@ def test_simulator_status_reports_container_state_and_bounded_logs(monkeypatch):
     assert "nodePressure=MemoryPressure:1" in status
     for value in (PRIVATE, SITE, KUBECONFIG, GUID[:8]):
         assert value not in status
-    kept = status.split(", last 40 lines:\n", 1)[1].split("\n  Current log", 1)[0].splitlines()
+    kept = status.split(", previous log, last 40 lines:\n", 1)[1].split("\nPod `", 1)[0].splitlines()
     assert len(kept) == opcua.SIMULATOR_LOG_LINES and kept[0] == "line 64"
     assert kept[-4] == "connected to <secret> with <secret>"
     assert kept[-3] == "a " * 140 + "<guid>"
@@ -426,7 +477,7 @@ def test_a_cut_log_line_never_leaves_part_of_a_configured_group(monkeypatch):
     # No space to cut at, and the group straddles the bound.
     _cluster(monkeypatch, logs="x" * 290 + group + "y" * 40 + "\n")
 
-    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    status = _diagnose()
     masked = subprocess.run(
         [sys.executable, str(MASKER), "stream"], input=status + "\n",
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
@@ -440,7 +491,7 @@ def test_a_cut_log_line_never_leaves_part_of_a_credential(monkeypatch):
     # The configured value is part of the key's keyword, and the key straddles the bound.
     _cluster(monkeypatch, logs="x" * 280 + "AccountKey=" + "private-key-value-" * 3 + "\n")
 
-    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    status = _diagnose()
     masked = subprocess.run(
         [sys.executable, str(MASKER), "stream"], input=status + "\n",
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
@@ -453,7 +504,7 @@ def test_a_cut_log_line_never_leaves_part_of_a_guid_inside_an_address(monkeypatc
     # The engine's bounded GUID rule misses a GUID inside a word, and the line is cut after it.
     _cluster(monkeypatch, logs="x" * 287 + f":alice@rg{GUID}.contoso.com\n")
 
-    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    status = _diagnose()
     masked = subprocess.run(
         [sys.executable, str(MASKER), "stream"], input=status + "\n",
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
@@ -476,7 +527,7 @@ def test_an_undecodable_log_line_keeps_the_rest_of_the_diagnosis(monkeypatch, tm
     )
     monkeypatch.setattr(kube, "_kubectl_base", lambda: [sys.executable, str(script)])
 
-    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    status = _diagnose()
 
     assert "connected \ufffd to plc" in status and "unavailable" not in status
     assert "nodePressure=MemoryPressure:1" in status
@@ -488,11 +539,7 @@ def test_the_whole_diagnosis_is_bounded_and_cut_at_a_line_end(monkeypatch, dump)
     _cluster(monkeypatch, pods={"items": [_pod(name=f"opc-plc-{index}") for index in range(8)]}, logs=log)
 
     def diagnose():
-        if dump == "simulator":
-            return opcua.dump_simulator_status("namespace", "app=simulator", SITE)
-        return opcua.dump_opc_ua_connector_status(
-            "oven", "flow", "namespace", "device", simulator_selector="app=simulator", site_name=SITE
-        )
+        return _diagnose(connector=dump == "connector")
 
     bound = opcua.DIAGNOSTIC_CHARS
     monkeypatch.setattr(opcua, "DIAGNOSTIC_CHARS", 10**9)
@@ -509,7 +556,7 @@ def test_simulator_status_keeps_node_pressure_when_pods_cannot_be_read(monkeypat
     refused = kube.KubectlError(PRIVATE, 1, f"Error from server (Forbidden): {KUBECONFIG}")
     _cluster(monkeypatch, pods=refused)
 
-    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    status = _diagnose()
 
     assert status.splitlines()[1:] == [
         "(pods unavailable: forbidden)", "[Node pressure]", "nodePressure=MemoryPressure:1",
@@ -523,7 +570,7 @@ def test_simulator_status_reports_why_a_pod_is_pending(monkeypatch):
     ]
     _cluster(monkeypatch, pods={"items": [_pod(phase_name="Pending", conditions=conditions)]})
 
-    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    status = _diagnose()
 
     assert "Pod `opc-plc-000000-abc`: phase=Pending qosClass=Burstable" in status
     assert "  conditions: PodScheduled=False(Unschedulable)" in status
@@ -537,9 +584,7 @@ def test_connector_status_reports_refused_reads_by_category(monkeypatch):
     monkeypatch.setattr(opcua, "kubectl_text", refused)
     monkeypatch.setattr(opcua, "kubectl_list", refused)
 
-    status = opcua.dump_opc_ua_connector_status(
-        "oven", "flow", "namespace", "device", site_name=SITE
-    )
+    status = opcua.connector_queries("oven", "flow", "namespace", "device", SITE)
 
     assert "(cluster-wide query failed: forbidden. Fallback also failed: forbidden)" in status
     assert "(diagnostic query failed: forbidden)" in status

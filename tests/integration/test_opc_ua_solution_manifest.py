@@ -51,9 +51,9 @@ from tests.integration.helpers.kube import (
 )
 from tests.integration.helpers.mqtt import mqtt_subscriber_pod_manifest
 from tests.integration.helpers.opcua import (
-    bounded_diagnosis,
-    dump_opc_ua_connector_status,
-    dump_simulator_status,
+    compose_diagnosis,
+    connector_queries,
+    simulator_sections,
 )
 from tests.integration.helpers.releases import load_aio_release
 
@@ -433,12 +433,14 @@ class TestOpcUaSolutionSimulatorRuntime:
                     interval=10,
                 )
             except _READ_ERRORS as e:
-                pytest.fail(
+                closed, logs = simulator_sections(aio_namespace, SIMULATOR_SELECTOR, name)
+                pytest.fail(compose_diagnosis(
                     f"Site '{site_name_for_output(name)}': simulator deployment "
-                    f"`{SIMULATOR_DEPLOYMENT_NAME}` in `{aio_namespace}` "
-                    f"never became Ready: {text_for_output(str(e), name)}\n\n"
-                    f"{dump_simulator_status(aio_namespace, SIMULATOR_SELECTOR, name)}"
-                )
+                    f"`{SIMULATOR_DEPLOYMENT_NAME}` in `{aio_namespace}` never became Ready.",
+                    closed,
+                    f"[Readiness wait]\n{text_for_output(str(e), name)}",
+                    logs,
+                ))
 
     def test_simulator_service_has_endpoints(
         self, opc_ua_solution_result, aio_namespace, kubectl_available
@@ -628,7 +630,7 @@ class TestOpcUaSolutionDataFlowing:
     # The receipt check runs last in this class, after the reader role was granted
     # early in this module and after the telemetry test saw data at the broker.
     EVENT_HUB_WAIT_SECONDS = 300
-    # A failure reports the subscriber log's last lines, masked and then bounded like a diagnosis.
+    # A failure reports the subscriber log's last lines, masked, after the simulator's closed state.
     SUBSCRIBER_LOG_LINES = 40
 
     def test_oven_telemetry_observed_on_mqtt(
@@ -672,23 +674,23 @@ class TestOpcUaSolutionDataFlowing:
                         log = get_pod_logs(
                             self.POD_NAME, aio_namespace, tail=self.SUBSCRIBER_LOG_LINES
                         )
-                        logs = bounded_diagnosis(text_for_output(log, name))
+                        logs = text_for_output(log, name) or "(empty)"
                     except _READ_ERRORS as read_error:
                         logs = f"(subscriber log unavailable: {error_category(read_error)})"
-                    connector_diag = dump_opc_ua_connector_status(
-                        OVEN_ASSET_NAME,
-                        OVEN_DATAFLOW_NAME,
-                        aio_namespace,
-                        OVEN_DEVICE_NAME,
-                        simulator_selector=SIMULATOR_SELECTOR,
-                        site_name=name,
+                    closed, simulator_logs = simulator_sections(
+                        aio_namespace, SIMULATOR_SELECTOR, name
                     )
-                    pytest.fail(
-                        f"Site '{site_name_for_output(name)}': MQTT subscriber pod did not "
-                        f"Succeed. {text_for_output(str(e), name)}\nSubscriber pod logs:\n"
-                        f"{logs}\n\n"
-                        f"OPC UA connector diagnostic:\n{connector_diag}"
+                    queries = connector_queries(
+                        OVEN_ASSET_NAME, OVEN_DATAFLOW_NAME, aio_namespace, OVEN_DEVICE_NAME, name
                     )
+                    pytest.fail(compose_diagnosis(
+                        f"Site '{site_name_for_output(name)}': MQTT subscriber pod did not Succeed.",
+                        closed,
+                        f"[Subscriber wait]\n{text_for_output(str(e), name)}",
+                        f"Subscriber pod logs:\n{logs}",
+                        f"OPC UA connector diagnostic:\n{queries}",
+                        simulator_logs,
+                    ))
                 logs = get_pod_logs(self.POD_NAME, aio_namespace).strip()
                 assert logs, (
                     f"Site '{site_name_for_output(name)}': MQTT subscriber pod produced no output. "
@@ -702,10 +704,10 @@ class TestOpcUaSolutionDataFlowing:
                 try:
                     payload = json.loads(first_line)
                 except json.JSONDecodeError as e:
-                    pytest.fail(
+                    pytest.fail(compose_diagnosis(
                         f"Site '{site_name_for_output(name)}': MQTT payload is not valid JSON: {e}. "
-                        f"First line: {bounded_diagnosis(text_for_output(repr(first_line), name))}"
-                    )
+                        f"First line: {text_for_output(repr(first_line), name)}"
+                    ))
                 observed_keys = set(payload.keys()) if isinstance(payload, dict) else set()
                 shared = observed_keys & EXPECTED_OVEN_DATA_KEYS
                 assert shared, (

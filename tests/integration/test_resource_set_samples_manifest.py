@@ -9,6 +9,7 @@ import uuid
 import pytest
 
 from siteops.results import RunResult
+from siteops.sanitize import site_name_for_output
 from tests.integration.conftest import (
     WORKSPACE_PATH,
     _assert_deployed,
@@ -30,6 +31,7 @@ from tests.integration.helpers.kube import (
     dataflow_runtime_summary,
     delete_resource,
     get_pod_logs,
+    text_for_output,
     wait_for_cr,
     wait_for_cr_health,
     wait_for_deployment_ready,
@@ -39,6 +41,7 @@ from tests.integration.helpers.kube import (
     workload_restarts,
 )
 from tests.integration.helpers.mqtt import mqtt_roundtrip_pod_manifest
+from tests.integration.helpers.opcua import compose_diagnosis, simulator_sections
 from tests.integration.helpers.releases import load_aio_release
 
 pytestmark = [
@@ -382,10 +385,20 @@ class TestResourceSetCompositionSample:
     ):
         """Each asset's own topic carries a nonempty message without the probe marker."""
         site_name = _single_site_name(resource_set_composition_result)
-        wait_for_deployment_ready(
-            _SIMULATOR_DEPLOYMENT,
-            aio_namespace,
-        )
+        try:
+            wait_for_deployment_ready(
+                _SIMULATOR_DEPLOYMENT,
+                aio_namespace,
+            )
+        except (KubectlError, subprocess.TimeoutExpired, OSError) as error:
+            closed, logs = simulator_sections(aio_namespace, _SIMULATOR_SELECTOR, site_name)
+            pytest.fail(compose_diagnosis(
+                f"Site '{site_name_for_output(site_name)}': simulator deployment "
+                f"`{_SIMULATOR_DEPLOYMENT}` in `{aio_namespace}` never became Ready.",
+                closed,
+                f"[Readiness wait]\n{text_for_output(str(error), site_name)}",
+                logs,
+            ))
         wait_for_service_endpoints(
             _SIMULATOR_SERVICE,
             aio_namespace,

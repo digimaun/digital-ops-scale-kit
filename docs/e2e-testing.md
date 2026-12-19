@@ -742,32 +742,34 @@ oven telemetry skip this check, as they skip the MQTT telemetry check.
 
 ### Diagnose a simulator or telemetry failure
 
-When the OPC UA solution sample's simulator never becomes Ready, or oven
-telemetry never reaches the broker, the failure message adds what the harness
-can read about the simulator: each pod's phase, QoS class and the conditions
-that do not hold, and each container's restart count and state. It adds the
-reason, exit code, signal and times of the container's last termination, the
-last lines of its current and previous logs, each line cut near a bounded
-length, and the node pressure conditions. Each read stands alone. A pod or log
-read that is refused, times out or cannot start reports only its category,
-such as `forbidden` or `timeout`, a failed node read reports
-`nodePressure=unavailable`, and the others still report. Output that is not
-UTF-8 shows each such byte as U+FFFD in logs and error text. A JSON read
-reports `unreadable output` when its output is not UTF-8, not JSON, or not the
-one resource or the list it asked for, so a wrong answer never reads as absent,
-present or empty. In CI each
-log line, before it is cut, and then the whole message go through the output
-masker's own pass, with the Site name, the kubeconfig path (a Windows drive
-path with either separator) and the engine's scrub rules added. The
-credential formats the masker knows, GUIDs, the values it reads from the
-environment, the Site name, the path, resource IDs, tokens, addresses and
-Azure hosts are all found in the original text, and an overlap is replaced
-once, so no part of one is left. After masking, a diagnosis longer than 50,000
-characters is cut at its last line end within that length, or at that length
-when one line is longer, and says so. A telemetry failure also shows the
-subscriber pod's last 40 log lines, and a payload that is not JSON shows its
-first line, each masked and bounded the same way. The job log's masker then
-reads the message like the rest of the test output.
+When either sample's simulator never becomes Ready, or the OPC UA solution
+sample's oven telemetry never reaches the broker, the failure message reports
+what the harness can read about the simulator. It starts with the simulator's
+closed state: each pod's phase, QoS class and the conditions that do not hold,
+each container's restart count and state, the reason, exit code, signal and
+times of its last termination, and the node pressure conditions. The error of
+the wait that failed follows. Open text comes last: for a telemetry failure
+the subscriber pod's last 40 log lines and the connector's status queries,
+then the last lines of each simulator container's previous and current log,
+each line cut near a bounded length. A payload that is not JSON shows its
+first line. Each read stands alone. A pod or log read that is refused, times
+out or cannot start reports only its category, such as `forbidden` or
+`timeout`, a failed node read reports `nodePressure=unavailable`, and the
+others still report. Output that is not UTF-8 shows each such byte as U+FFFD
+in logs and error text. A JSON read reports `unreadable output` when its
+output is not UTF-8, not JSON, or not the one resource or the list it asked
+for, so a wrong answer never reads as absent, present or empty. In CI each log
+line, before it is cut, and then each part go through the output masker's own
+pass, with the Site name, the kubeconfig path (a Windows drive path with
+either separator) and the engine's scrub rules added. The credential formats
+the masker knows, GUIDs, the values it reads from the environment, the Site
+name, the path, resource IDs, tokens, addresses and Azure hosts are all found
+in the original text, and an overlap is replaced once, so no part of one is
+left. After masking, a message longer than 50,000 characters is cut once, at
+its last line end within that length, or at that length when one line is
+longer, and says so. The closed state comes first, so the cut takes open text
+before it. The job log's masker then reads the message like the rest of the
+test output.
 
 Each simulator's phase records the JUnit property `simulator_restarts` when it
 ends, before any scale down. It holds the Deployment's name, its pod count, its

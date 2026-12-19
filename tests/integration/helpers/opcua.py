@@ -38,9 +38,9 @@ _READ_ERRORS = (KubectlError, subprocess.TimeoutExpired, OSError)
 # credential or a value that only the masker would have known. A cut line ends with `...`.
 SIMULATOR_LOG_LINES = 40
 SIMULATOR_LOG_LINE_CHARS = 300
-# The whole diagnosis is bounded too, since it holds every matched pod, container and connector
-# query. The bound applies after masking and cuts at the last line end within it, or at the bound
-# itself when one line is longer, and the cut is marked.
+# Each failure message is bounded once as a whole, since it holds every matched pod, container and
+# connector query. The bound applies after masking and cuts at the last line end within it, or at
+# the bound itself when one line is longer, and the cut is marked.
 DIAGNOSTIC_CHARS = 50_000
 
 # The fields reported for each container state. A termination message is free text, so it is
@@ -96,9 +96,14 @@ def _cut(line: str) -> str:
     return f"{head[:space] if space > 0 else head}..."
 
 
-def bounded_diagnosis(text: str) -> str:
-    """Cut masked `text` to `DIAGNOSTIC_CHARS` and mark the cut. Mask first, since a cut can
-    split a value that the masker finds only whole."""
+def compose_diagnosis(*sections: str) -> str:
+    """Join masked `sections` in order and bound the whole once by `DIAGNOSTIC_CHARS`.
+
+    A failure message lists its closed sections first, so a cut takes the open text at its end and
+    leaves one mark. Each section is masked before, since a cut can split a value that the masker
+    finds only whole.
+    """
+    text = "\n\n".join(section for section in sections if section)
     if len(text) <= DIAGNOSTIC_CHARS:
         return text
     end = text.rfind("\n", 0, DIAGNOSTIC_CHARS + 1)
@@ -110,74 +115,81 @@ def _bounded_log(text: str, site_name: str | None) -> str:
     return "\n".join(_cut(text_for_output(line, site_name)) for line in lines) or "(empty)"
 
 
-def dump_simulator_status(namespace: str, label_selector: str, site_name: str | None = None) -> str:
-    """Return each simulator pod's state, its containers' state and recent logs, and the nodes'
-    pressure conditions.
+def simulator_sections(
+    namespace: str, label_selector: str, site_name: str | None = None
+) -> tuple[str, str]:
+    """Return the simulator's closed state and its log tails, each masked, for `compose_diagnosis`.
 
-    A pod reports its phase, its QoS class and each condition that does not hold. A container
-    reports its restart count, its state and the reason, exit code, signal and times of its last
-    termination, which tell a memory kill from a crash. Each of its current and previous logs
-    keeps its last `SIMULATOR_LOG_LINES` lines, each cut near `SIMULATOR_LOG_LINE_CHARS`
-    characters. A pod or log read that fails reports its category, and a failed node read reports
-    `nodePressure=unavailable`. When output is published, the text is masked with `text_for_output`
-    for `site_name`, and the failure message then reaches the job log through the output
-    masker. The masked text is bounded as a whole by `DIAGNOSTIC_CHARS`.
+    The closed state holds each matched pod's phase, QoS class and the conditions that do not hold,
+    each container's restart count, its state and the reason, exit code, signal and times of its
+    last termination, which tell a memory kill from a crash, and the nodes' pressure conditions.
+    The log tails hold each container's previous and current log, their last
+    `SIMULATOR_LOG_LINES` lines, each cut near `SIMULATOR_LOG_LINE_CHARS` characters. A failure
+    lists the closed state first and the log tails last. A pod or log read that fails reports its
+    category, and a failed node read reports `nodePressure=unavailable`. When output is published,
+    both are masked with `text_for_output` for `site_name`.
     """
-    parts = [f"[Simulator pods matching `{label_selector}`]"]
+    closed, logs = [f"[Simulator pods matching `{label_selector}`]"], []
     try:
         items = kubectl_list(["get", "pods", "-n", namespace, "-l", label_selector])["items"]
         if not items:
-            parts.append("(no pod matches)")
+            closed.append("(no pod matches)")
     except _READ_ERRORS as e:
         items = None
-        parts.append(f"(pods unavailable: {error_category(e)})")
+        closed.append(f"(pods unavailable: {error_category(e)})")
     for pod in items if isinstance(items, list) else ():
         metadata = pod.get("metadata") if isinstance(pod, dict) else None
         status = pod.get("status") if isinstance(pod, dict) else None
         name = metadata.get("name") if isinstance(metadata, dict) else None
         if not isinstance(name, str) or not isinstance(status, dict):
             continue
-        parts.append(" ".join([f"Pod `{name}`:", *_fields(status, ("phase", "qosClass"))]))
+        closed.append(" ".join([f"Pod `{name}`:", *_fields(status, ("phase", "qosClass"))]))
         if conditions := _conditions(status.get("conditions")):
-            parts.append(f"  conditions: {conditions}")
+            closed.append(f"  conditions: {conditions}")
         for container in status.get("containerStatuses") or ():
             if not isinstance(container, dict) or not isinstance(container.get("name"), str):
                 continue
-            parts.append(
+            closed.append(
                 " ".join([
                     f"Container `{container['name']}`:",
                     *_fields(container, ("restartCount", "ready")),
                 ])
             )
-            parts.append(f"  state: {_state(container.get('state'))}")
-            parts.append(f"  lastState: {_state(container.get('lastState'))}")
-            for label, flags in (("Previous log", ["--previous"]), ("Current log", [])):
-                parts.append(f"  {label}, last {SIMULATOR_LOG_LINES} lines:")
+            closed.append(f"  state: {_state(container.get('state'))}")
+            closed.append(f"  lastState: {_state(container.get('lastState'))}")
+            for label, flags in (("previous log", ["--previous"]), ("current log", [])):
+                logs.append(
+                    f"Pod `{name}` container `{container['name']}`, {label}, "
+                    f"last {SIMULATOR_LOG_LINES} lines:"
+                )
                 args = [
                     "logs", name, "-n", namespace, "-c", container["name"],
                     f"--tail={SIMULATOR_LOG_LINES}", *flags,
                 ]
                 try:
-                    parts.append(_bounded_log(kubectl_text(args), site_name))
+                    logs.append(_bounded_log(kubectl_text(args), site_name))
                 except _READ_ERRORS as e:
-                    parts.append(f"({label.lower()} unavailable: {error_category(e)})")
+                    logs.append(f"({label} unavailable: {error_category(e)})")
     try:
         nodes = kubectl_list(["get", "nodes"])
     except _READ_ERRORS:
         nodes = None
-    parts.extend(["[Node pressure]", f"nodePressure={node_pressure(nodes)}"])
-    return bounded_diagnosis(text_for_output("\n".join(parts), site_name))
+    closed.extend(["[Node pressure]", f"nodePressure={node_pressure(nodes)}"])
+    return (
+        text_for_output("\n".join(closed), site_name),
+        text_for_output("\n".join(["[Simulator logs]", *logs]), site_name) if logs else "",
+    )
 
 
-def dump_opc_ua_connector_status(
+def connector_queries(
     asset_name: str,
     dataflow_name: str,
     namespace: str,
     device_name: str,
-    simulator_selector: str | None = None,
     site_name: str | None = None,
 ) -> str:
-    """Return the .status of the OPC UA device, asset, and dataflow plus AIO pod phases.
+    """Return the .status of the OPC UA device, asset, and dataflow plus AIO pod phases, masked,
+    for `compose_diagnosis`.
 
     Args:
         asset_name: name of the ADR namespace asset that drives the OPC UA
@@ -190,16 +202,12 @@ def dump_opc_ua_connector_status(
             asset refers to. Its `spec.enabled` and endpoint names are
             reported, since a device that is not enabled presents no
             endpoint and the supervisor then skips every asset on it.
-        simulator_selector: label selector of the simulator pods the
-            device's endpoint reaches. When given, `dump_simulator_status`
-            adds their state, logs and the node pressure conditions.
         site_name: the Site the failure is for. When output is published,
-            the text is scrubbed with `text_for_output` for it.
+            the text is masked with `text_for_output` for it.
 
-    Returns the diagnostic text. Status fields, broad listings and bounded
-    simulator logs, for a `pytest.fail` message that the output masker reads.
-    A query that fails reports its error's category, never kubectl's text. The
-    masked text is bounded as a whole by `DIAGNOSTIC_CHARS`.
+    Returns status fields and broad listings, open text that a failure lists after the
+    simulator's closed state. A query that fails reports its error's category, never kubectl's
+    text.
     """
     assets = "assets.namespaces.deviceregistry.microsoft.com"
     devices = "devices.namespaces.deviceregistry.microsoft.com"
@@ -273,6 +281,4 @@ def dump_opc_ua_connector_status(
         parts.append(f"[{label}]")
         parts.append(_text(args, fallback) or "(empty)")
         parts.append("")
-    if simulator_selector is not None:
-        parts.append(dump_simulator_status(namespace, simulator_selector, site_name))
-    return bounded_diagnosis(text_for_output("\n".join(parts).rstrip(), site_name))
+    return text_for_output("\n".join(parts).rstrip(), site_name)

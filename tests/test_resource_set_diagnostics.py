@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from tests.integration import test_resource_set_samples_manifest as sample
-from tests.integration.helpers import asset_probe, kube
+from tests.integration.helpers import asset_probe, kube, opcua
 from tests.integration.helpers.mqtt import mqtt_asset_probe_pod_manifest, probe_payload
 from tests.shell_helpers import run_script, write_executable
 
@@ -285,6 +285,29 @@ def test_a_probe_read_of_another_shape_is_an_unreadable_read(monkeypatch):
 
     assert re.search(r"read errors unreadable output \d+\.", report)
     assert "\nRuntime summary unavailable.\n" in report
+
+
+def test_a_simulator_that_never_becomes_ready_is_diagnosed_masked_and_bounded(monkeypatch):
+    site = "e2e-12345678-1-2609-sync-on"
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+    cluster = Cluster(monkeypatch, _log("telemetry", missing=()))
+    status = f"{site} status\n" + ("y" * 100 + "\n") * 600
+
+    def never_ready(*_args, **_kwargs):
+        raise TimeoutError(f"Deployment never ready. Last status: {status}")
+
+    monkeypatch.setattr(sample, "wait_for_deployment_ready", never_ready)
+    monkeypatch.setattr(sample, "_single_site_name", lambda _result: site)
+
+    report = cluster.run("telemetry")
+
+    assert report.startswith(
+        f"Site '<site>': simulator deployment `{sample._SIMULATOR_DEPLOYMENT}` in `ns` never became Ready."
+    )
+    assert report.index("nodePressure=none") < report.index("[Readiness wait]\nDeployment never ready.")
+    kept, marker = report.rsplit("\n", 1)
+    assert marker == f"(diagnosis cut at {opcua.DIAGNOSTIC_CHARS} characters)"
+    assert len(kept) <= opcua.DIAGNOSTIC_CHARS and "<secret> status" in kept and site not in report
 
 
 def test_a_failed_client_delete_neither_replaces_the_failure_nor_skips_the_rest(monkeypatch):

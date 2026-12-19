@@ -70,7 +70,7 @@ No Site file specific to Azure is committed. The E2E Site is rendered at run tim
 |------|---------------|----------|-------------|
 | ephemeral (default) | In an `aio` run without `resource-group` or a pool, the workflow creates and deletes it for each run. | `Owner`, or `Contributor` plus constrained Role Based Access Control Administrator, at subscription level. | Routine CI validation, fully automated. |
 | persistent | Operator supplies an existing RG. Only resources created during the run are deleted (snapshot delta). The cluster itself is always a fresh k3s on the runner. | The same roles on the RG. | Restricted subscriptions where roles at subscription level are not acceptable. Matrices with several AIO releases are serialized in the shared RG. |
-| pool | In an `aio` run with an empty `resource-group` and the `E2E_SITE_RESOURCE_GROUPS` secret set, each cell runs as a persistent run on the pool member assigned to its attempt. | The same roles on each member. | Persistent runs in parallel, up to the number of members. Release acceptance uses the pool for its Site cases with its own cleanup, as [Choose ephemeral or persistent resource groups](#choose-ephemeral-or-persistent-resource-groups) describes. |
+| pool | In an `aio` run with an empty `resource-group` and the `E2E_SITE_RESOURCE_GROUPS` secret set, each cell runs as a persistent run on the pool member assigned to its run and attempt. | The same roles on each member. | Persistent runs in parallel, up to the number of members. Release acceptance uses the pool for its Site cases with its own cleanup, as [Choose ephemeral or persistent resource groups](#choose-ephemeral-or-persistent-resource-groups) describes. |
 
 AIO deployments assign roles, for example on the schema registry and Key Vault, so the SP needs role assignment rights as well as `Contributor`. [Assign Azure roles](ci-cd-setup.md#3-assign-azure-roles) shows the condition that limits Role Based Access Control Administrator to those roles. The OPC UA solution phase also assigns Azure Event Hubs Data Sender to the AIO extension, and its [Event Hub check](#check-that-opc-ua-telemetry-reaches-the-event-hub) assigns Azure Event Hubs Data Receiver to the SP.
 
@@ -369,16 +369,21 @@ the report, and an encoded group name shares the placeholder of the plain
 name. Each report masker receives the same configured values as its test
 step.
 
-Masking guarantees these forms, which `scripts/mask-test-output.py`
-describes exactly. Configured values (resource groups, the Arc cluster name,
-Site names and string values in the overrides, and the Site selector) are
-masked in their plain form under full Unicode case folding, and GUIDs in any
-case. Both are also masked in the single layer URL encoding, form encoding,
-JSON escaping and Python escaping forms that the script lists, and in the
-Python `repr` of a JSON string, as pytest prints it. In an encoded form, ASCII
-letters match in any case, and a value written entirely in upper case, lower
-case or case folded form also matches. Each line is matched on its own, after
-terminal escape codes are removed. Any other form of a value is not masked.
+Masking guarantees these forms, which `scripts/mask-test-output.py` describes
+exactly. Configured values (resource groups, the Arc cluster name, Site names
+and string values in the overrides, and the Site selector, whole and as each
+`name=` value it selects) are masked in their plain form under full Unicode
+case folding, and GUIDs in any case. A `name=` value that names a Site file is
+also masked without its folder and YAML suffix, since pytest can print a
+selected Site's name bare, such as in an assertion or a fixture's value. A
+Site selected by other keys alone is not known to the masker. Configured
+values and GUIDs are also masked in the single layer URL encoding, form
+encoding, JSON escaping and Python escaping forms that the script lists, and
+in the Python `repr` of a JSON string, as pytest prints it. In an encoded
+form, ASCII letters match in any case, and a value written entirely in upper
+case, lower case or case folded form also matches. Each line is matched on its
+own, after terminal escape codes are removed. Any other form of a value is not
+masked.
 
 Common credential formats (Authorization headers, bearer tokens, SharedKey
 signatures, JWTs, SAS signatures and account keys) are masked as a best
@@ -449,14 +454,17 @@ With a pool, every pool member, the Site group, both fleet groups and the
 stops before any cell or the release acceptance fleet starts. Fleet groups
 serve only fleet runs, so in every mode the Site group and the
 `resource-group` input must differ from both fleet groups. Without a pool, the
-other checks are unchanged. Each cell takes the member assigned to its attempt
-and holds that member's lock through cleanup, so cells run in parallel up to
-the number of members and further cells wait in a queue. A rerun of a failed
-cell moves to the next member. A cell runs at most 10 attempts. An eleventh
-stops before it uses a member, so start a new run instead. With one member,
-cells run one after another on it, and a rerun uses the same member. A member
-starts empty. To keep a resource in it, tag the resource
-`siteops-e2e-baseline=true`. The workflow never writes that tag. A cell
+other checks are unchanged. The workflow's run number selects the member that
+a run starts on, so consecutive runs start on consecutive members. The cells
+of one run take the members that follow, in pool order, and the order wraps
+from the last member to the first. Each cell holds its member's lock through
+cleanup. Cells run in parallel up to the number of members, and a cell whose
+member is busy, in its own run or another, waits in a queue. A rerun keeps its
+run number, so a rerun of a failed cell moves to the next member. A cell runs
+at most 10 attempts. An eleventh stops before it uses a member, so start a new
+run instead. With one member, cells run one after another on it, and a rerun
+uses the same member. A member starts empty. To keep a resource in it, tag the
+resource `siteops-e2e-baseline=true`. The workflow never writes that tag. A cell
 refuses a member that holds any other resource, or a deployment that is still
 running or reports an unknown state, so a member whose cleanup failed or was
 cut off stays out of use until it is emptied. A source or published pool cell
@@ -691,9 +699,20 @@ within one attempt. Reconcile an earlier attempt whose cleanup did not complete.
 When an `aio` run selects both `dataflow-sample` and `resource-set-samples`, the
 test harness removes the first sample's dataflows, profiles, and endpoints
 after its module completes. It waits for their projected custom resources to
-disappear before the advanced resource set sample starts. A focused run that
-selects only one phase preserves that phase's resources for an optional
-inspection hold before teardown.
+disappear before the advanced resource set sample starts.
+
+When the session collects the `resource-set-samples` module after the
+`opc-ua-solution` module, as in the full suite, the test harness asks
+Kubernetes to scale the OPC UA solution sample's simulator to zero replicas
+once that phase's checks finish. The harness does not wait for the simulator's
+pod to exit, so the resource set phase can start while that pod is still
+stopping. The request follows the collected module, so a filter that selects
+only the basic resource set class, which runs no simulator, also makes it. A
+simulator that is already gone needs nothing, and a request that fails is
+reported as a warning that names the error's category.
+
+A focused run that selects only one of these phases preserves that phase's
+resources for an optional inspection hold before teardown.
 
 ### Check that OPC UA telemetry reaches the Event Hub
 
@@ -705,12 +724,12 @@ condition limits the roles that identity can assign, as in [Assign Azure
 roles](ci-cd-setup.md#3-assign-azure-roles), add the role's ID
 `a638d3c7-ab3a-418d-83e6-5f17a39d4fde` to both of its role lists. Owner
 without a condition needs no change, and the identities that deploy your Sites
-never need this role. The last check of the phase reads through the consumer
-group from the time the run started deploying the sample. It passes on the
-first event whose connector properties name the UUID that Azure Device
-Registry gave the Site's oven asset, so an event from an earlier run or from
-another Site does not count. The harness removes the role assignment and the
-consumer group when the phase finishes.
+never need this role. The receipt check, the last of the phase's telemetry
+checks, reads through the consumer group from the time the run started
+deploying the sample. It passes on the first event whose connector properties
+name the UUID that Azure Device Registry gave the Site's oven asset, so an
+event from an earlier run or from another Site does not count. The harness
+removes the role assignment and the consumer group when the phase finishes.
 
 The JUnit property `event_hub_receipt` records counts, timestamps, the names
 of the properties the reader saw and the name that matched, never event
@@ -725,6 +744,66 @@ bodies or property values. A failure starts with its outcome:
 
 A failed deployment errors in the test fixture instead. Releases that send no
 oven telemetry skip this check, as they skip the MQTT telemetry check.
+
+### Diagnose a simulator or telemetry failure
+
+When either sample's simulator never becomes Ready, or the OPC UA solution
+sample's oven telemetry never reaches the broker, the failure message reports
+what the harness can read about the simulator. It starts with the simulator's
+closed state: each pod's phase, QoS class and the conditions that do not hold,
+each container's restart count and state, the reason, exit code, signal and
+times of its last termination, and the node pressure conditions. The error of
+the wait that failed follows. Open text comes last: for a telemetry failure
+the subscriber pod's last 40 log lines and the connector's status queries,
+then the last lines of each simulator container's previous and current log,
+each line cut near a bounded length. A payload that is not JSON shows its
+first line. Each read stands alone. A pod or log read that is refused, times
+out or cannot start reports only its category, such as `forbidden` or
+`timeout`, a failed node read reports `nodePressure=unavailable`, and the
+others still report. Output that is not UTF-8 shows each such byte as U+FFFD
+in logs and error text. A JSON read reports `unreadable output` when its
+output is not UTF-8, not JSON, or not the one resource or the list it asked
+for, so a wrong answer never reads as absent, present or empty. In CI each log
+line, before it is cut, and then each part go through the output masker's own
+pass, with the Site name, the kubeconfig path as configured, which is how
+kubectl prints it, and the engine's scrub rules added. The credential formats
+the masker knows, GUIDs, the values it reads from the environment, the Site
+name, the path, resource IDs, tokens, addresses and Azure hosts are all found
+in the original text, and an overlap is replaced once, so no part of one is
+left. After masking, a message longer than 50,000 characters is cut once, at
+its last line end within that length, or at that length when one line is
+longer, and says so. The closed state comes first, so the cut takes open text
+before it. The job log's masker then reads the message like the rest of the
+test output.
+
+Each simulator's phase records the JUnit property `simulator_restarts` when it
+ends, before any scale down. It holds the Deployment's name, its pod count, its
+containers' restart count, the reason and exit code of each container's last
+termination, and the count of unobserved pods, whose status gives no restart
+counter for one of their containers, such as a Pending pod. An example is
+`{"deployment": "opc-plc-000000", "pods": 1, "restarts": 0, "terminatedReasons": "none", "unobserved": 0}`.
+A read that fails gives `unavailable` with a category instead. When both
+properties read `"pods": 1`, `"unobserved": 0` and `"restarts": 0`, both final
+pod snapshots report zero restarts and no missing counter. The property
+describes the pods that exist when it is read, so a pod replaced earlier in the
+phase is not in it, and Kubernetes can reset a restart count when the kubelet
+loses its state, for example after a node restart. The E2E workflow runs these
+phases without pytest-xdist, which drops testsuite properties.
+
+The resource set sample's probes and its dataflow health check end a failure
+with a runtime summary of allowlisted counts. `terminatedReasons` counts each
+container's last termination before a restart by reason and exit code, such as
+`OOMKilled(137)` when the kernel's out of memory killer stopped it, or
+`Error(1)` when the process exited with code 1. `nodePressure` counts the node
+conditions that hold, such as `MemoryPressure`.
+
+When the install phase tests fail, the step **Summarize runner memory after
+failed tests** prints the runner's memory, its memory pressure, and its out of
+memory kills since boot: the kernel's count, the host and cgroup kills in the
+kernel log, and the kills systemd-oomd logged. It prints fixed labels and
+numbers only. It starts only while time remains before the pre-teardown
+deadline. At the deadline it is interrupted, and it is killed if it is still
+running 5 seconds later.
 
 ### Check a Windows runner before installer qualification
 

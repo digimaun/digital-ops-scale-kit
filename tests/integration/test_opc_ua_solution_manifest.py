@@ -1,7 +1,9 @@
 """Integration tests for the opc-ua-solution sample manifest."""
 
 import json
+import subprocess
 import time
+import warnings
 
 import pytest
 import yaml
@@ -35,15 +37,24 @@ from tests.integration.helpers.kube import (
     apply_manifest,
     cr_identity,
     delete_resource,
+    error_category,
     get_pod_logs,
-    kubectl_json,
+    kubectl_list,
+    kubectl_object,
     list_pods,
+    scale_deployment,
+    text_for_output,
     wait_for_deployment_ready,
     wait_for_pod_phase,
     wait_for_service_endpoints,
+    workload_restarts,
 )
 from tests.integration.helpers.mqtt import mqtt_subscriber_pod_manifest
-from tests.integration.helpers.opcua import dump_opc_ua_connector_status
+from tests.integration.helpers.opcua import (
+    compose_diagnosis,
+    connector_queries,
+    simulator_sections,
+)
 from tests.integration.helpers.releases import load_aio_release
 
 pytestmark = [pytest.mark.integration]
@@ -56,6 +67,11 @@ OPC_UA_SOLUTION_MANIFEST = WORKSPACE_PATH / "samples" / "opc-ua-solution" / "man
 # change when the copy is updated to another upstream commit.
 SIMULATOR_DEPLOYMENT_NAME = "opc-plc-000000"
 SIMULATOR_SERVICE_NAME = "opcplc-000000"
+SIMULATOR_SELECTOR = "app.kubernetes.io/component=opcplc-000000"
+# A later phase that runs its own simulator on the same node.
+LATER_SIMULATOR_MODULE = "test_resource_set_samples_manifest.py"
+# A kubectl read that fails, cannot start or does not finish.
+_READ_ERRORS = (KubectlError, subprocess.TimeoutExpired, OSError)
 UPSTREAM_FILES = WORKSPACE_PATH.parent.parent / "upstream-files.yaml"
 SIMULATOR_COPY = "workspaces/iot-operations/samples/opc-ua-solution/opc-plc-simulator.k8s"
 
@@ -193,14 +209,14 @@ def event_hub_readers(orchestrator, opc_ua_solution_result):
         try:
             access = reader_access(namespace_id, event_hub["name"], credential)
         except RuntimeError as error:
-            readers[name] = f"Event Hub reader not set up. {error}"
+            readers[name] = text_for_output(f"Event Hub reader not set up. {error}", name)
             continue
         attempted.append(access)
         try:
             grant_reader(access)
             readers[name] = access
         except RuntimeError as error:
-            readers[name] = str(error)
+            readers[name] = text_for_output(str(error), name)
     yield readers
     errors = []
     for access in attempted:
@@ -209,6 +225,45 @@ def event_hub_readers(orchestrator, opc_ua_solution_result):
         except RuntimeError as error:
             errors.append(str(error))
     assert not errors, f"The Event Hub reader was not removed: {' '.join(errors)}"
+
+
+def later_phase_runs_a_simulator(items, module_path) -> bool:
+    """Whether a module that runs another simulator comes after this module in the session."""
+    names = [item.path.name for item in items]
+    if module_path.name not in names:
+        return False
+    last = len(names) - 1 - names[::-1].index(module_path.name)
+    return LATER_SIMULATOR_MODULE in names[last + 1:]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def finish_simulator_phase(request, aio_namespace, record_testsuite_property):
+    """Record the simulator's restarts once this module's checks have run, then ask Kubernetes to
+    stop it when the session collects the resource set module later.
+
+    The JUnit property `simulator_restarts` holds the simulator's pod count, its restart count, the
+    allowlisted reason and exit code of each container's last termination and the count of
+    unobserved pods, closed values only. The scale request sets zero replicas and does not wait
+    for the pod to exit. A focused run keeps the simulator for an inspection hold. A simulator
+    that is already gone needs nothing, and a request that fails is a warning that names the
+    error's category, since the checks have already run.
+    """
+    yield
+    record_testsuite_property(
+        "simulator_restarts",
+        workload_restarts(SIMULATOR_DEPLOYMENT_NAME, aio_namespace, SIMULATOR_SELECTOR),
+    )
+    if not later_phase_runs_a_simulator(request.session.items, request.node.path):
+        return
+    try:
+        scale_deployment(SIMULATOR_DEPLOYMENT_NAME, aio_namespace, 0)
+    except (KubectlError, subprocess.TimeoutExpired, OSError) as error:
+        if error_category(error) != "not found":
+            warnings.warn(
+                f"The simulator `{SIMULATOR_DEPLOYMENT_NAME}` was not scaled to zero "
+                f"({error_category(error)}).",
+                stacklevel=1,
+            )
 
 
 def _schema_count(registry_id: str, timeout: float) -> int:
@@ -251,8 +306,8 @@ class TestOpcUaSolutionDeployment:
     def test_all_sites_succeeded(self, opc_ua_solution_result):
         for site in site_results(opc_ua_solution_result):
             assert site.status is SiteStatus.SUCCEEDED, (
-                f"Site '{site.target}' did not succeed: "
-                f"{site.failure_reason()}"
+                f"Site '{site_name_for_output(site.target)}' did not succeed: "
+                f"{text_for_output(str(site.failure_reason()), site.target)}"
             )
 
     def test_opc_ua_solution_step_succeeds(self, opc_ua_solution_result):
@@ -268,11 +323,12 @@ class TestOpcUaSolutionDeployment:
             step = assert_step_succeeded(opc_ua_solution_result, name, "opc-ua-solution")
             event_hub = assert_output_exists(step, "eventHub")
             assert isinstance(event_hub, dict), (
-                f"Site '{name}': eventHub output is not an object: {event_hub!r}"
+                f"Site '{site_name_for_output(name)}': eventHub output is not an object, "
+                f"but {type(event_hub).__name__}."
             )
             for key in ("name", "namespace"):
                 assert event_hub.get(key), (
-                    f"Site '{name}': eventHub.{key} missing "
+                    f"Site '{site_name_for_output(name)}': eventHub.{key} missing "
                     f"(keys: {sorted(event_hub.keys())})"
                 )
 
@@ -314,72 +370,6 @@ class TestOpcUaSolutionSimulator:
             )
 
 
-class TestOpcUaSolutionIdempotency:
-    """Validate that re-deploying produces the same results."""
-
-    def test_redeploy_preserves_outputs(
-        self, orchestrator, selector, opc_ua_solution_result
-    ):
-        """Event Hub name and namespace stay stable across redeploys.
-
-        Both are derived from configuration, so this catches a rename or a
-        relocation rather than a recreate. The projected dataflow below is what
-        shows the AIO resources survived.
-        """
-        result2 = orchestrator.deploy(
-            manifest_path=OPC_UA_SOLUTION_MANIFEST,
-            selector=selector,
-        )
-        assert result2.status is RunStatus.SUCCEEDED
-
-        for name in site_names(opc_ua_solution_result):
-            step1 = find_step(opc_ua_solution_result, name, "opc-ua-solution")
-            step2 = find_step(result2, name, "opc-ua-solution")
-            eh1 = assert_output_exists(step1, "eventHub")
-            eh2 = assert_output_exists(step2, "eventHub")
-            assert eh1 == eh2, (
-                f"Site '{name}': eventHub output changed on redeploy "
-                f"({eh1!r} -> {eh2!r})"
-            )
-
-    def test_redeploy_does_not_recreate_the_projected_dataflow(
-        self, orchestrator, selector, opc_ua_solution_result, aio_namespace, kubectl_available
-    ):
-        """The dataflow survives a second deploy as the same cluster object.
-
-        The deploy's own outputs echo configuration both runs read, so they
-        cannot show this. `metadata.uid` is assigned when Kubernetes creates the
-        object and kept for its lifetime, so an unchanged uid is what separates
-        a reconcile from a delete and recreate. A recreate drops data in flight
-        and still reports a successful deploy.
-
-        Scoped to the dataflow because its namespace is the one the projection
-        assertions in this module already read. The asset and device are looked
-        up across namespaces elsewhere, so they are not asserted here.
-        """
-        before = cr_identity(
-            "dataflows.connectivity.iotoperations.azure.com",
-            OVEN_DATAFLOW_NAME,
-            aio_namespace,
-        )
-
-        result2 = orchestrator.deploy(
-            manifest_path=OPC_UA_SOLUTION_MANIFEST,
-            selector=selector,
-        )
-        assert result2.status is RunStatus.SUCCEEDED
-
-        after = cr_identity(
-            "dataflows.connectivity.iotoperations.azure.com",
-            OVEN_DATAFLOW_NAME,
-            aio_namespace,
-        )
-        assert after == before, (
-            f"Dataflow '{OVEN_DATAFLOW_NAME}' was recreated by the redeploy "
-            f"rather than reconciled. Before: {before}. After: {after}."
-        )
-
-
 class TestOpcUaSolutionCrossManifestJoin:
     """Validate the sample resolves to the AIO instance produced by this
     run's aio-install, not some pre-existing instance in the resource
@@ -404,16 +394,19 @@ class TestOpcUaSolutionCrossManifestJoin:
                 install_ext.get("name") if isinstance(install_ext, dict) else None
             )
 
+            keys = sorted(install_ext) if isinstance(install_ext, dict) else []
             assert install_ext_name, (
-                f"Site '{name}': aio-install aio-instance.aioExtension has no "
-                f"`name` field (got {install_ext!r})"
+                f"Site '{site_name_for_output(name)}': aio-install aio-instance.aioExtension has no "
+                f"`name` field (keys: {keys})"
             )
-            assert sample_ext == install_ext_name, (
-                f"Site '{name}': opc-ua-solution.resolvedExtensionName "
-                f"({sample_ext!r}) does not match aio-install's "
-                f"aio-instance.aioExtension.name ({install_ext_name!r}). "
-                f"The sample resolved to a different AIO instance."
-            )
+            if sample_ext != install_ext_name:
+                pytest.fail(f"Site '{site_name_for_output(name)}': " + text_for_output(
+                    f"opc-ua-solution.resolvedExtensionName "
+                    f"({sample_ext!r}) does not match aio-install's "
+                    f"aio-instance.aioExtension.name ({install_ext_name!r}). "
+                    f"The sample resolved to a different AIO instance.",
+                    name,
+                ))
 
 
 class TestOpcUaSolutionSimulatorRuntime:
@@ -439,12 +432,15 @@ class TestOpcUaSolutionSimulatorRuntime:
                     timeout=300,
                     interval=10,
                 )
-            except (TimeoutError, KubectlError) as e:
-                pytest.fail(
-                    f"Site '{name}': simulator deployment "
-                    f"`{SIMULATOR_DEPLOYMENT_NAME}` in `{aio_namespace}` "
-                    f"never became Ready: {e}"
-                )
+            except _READ_ERRORS as e:
+                closed, logs = simulator_sections(aio_namespace, SIMULATOR_SELECTOR, name)
+                pytest.fail(compose_diagnosis(
+                    f"Site '{site_name_for_output(name)}': simulator deployment "
+                    f"`{SIMULATOR_DEPLOYMENT_NAME}` in `{aio_namespace}` never became Ready.",
+                    closed,
+                    f"[Readiness wait]\n{text_for_output(str(e), name)}",
+                    logs,
+                ))
 
     def test_simulator_service_has_endpoints(
         self, opc_ua_solution_result, aio_namespace, kubectl_available
@@ -467,10 +463,10 @@ class TestOpcUaSolutionSimulatorRuntime:
                 )
             except TimeoutError as e:
                 pytest.fail(
-                    f"Site '{name}': Service `{SIMULATOR_SERVICE_NAME}` in "
+                    f"Site '{site_name_for_output(name)}': Service `{SIMULATOR_SERVICE_NAME}` in "
                     f"`{aio_namespace}` never got a Ready endpoint. The "
                     f"Service selector does not match any Running+Ready "
-                    f"pods. {e}"
+                    f"pods. {text_for_output(str(e), name)}"
                 )
 
     def test_simulator_runs_the_recorded_image(
@@ -484,7 +480,7 @@ class TestOpcUaSolutionSimulatorRuntime:
         """
         expected = _recorded_simulator_image()
         for name in site_names(opc_ua_solution_result):
-            deployment = kubectl_json(
+            deployment = kubectl_object(
                 ["get", "deployment", SIMULATOR_DEPLOYMENT_NAME, "-n", aio_namespace]
             )
             spec = deployment.get("spec", {})
@@ -493,7 +489,7 @@ class TestOpcUaSolutionSimulatorRuntime:
                 for container in spec.get("template", {}).get("spec", {}).get("containers", [])
             ]
             labels = spec.get("selector", {}).get("matchLabels", {})
-            assert labels, f"Site '{name}': the simulator Deployment has no label selector."
+            assert labels, f"Site '{site_name_for_output(name)}': the simulator Deployment has no label selector."
             running = [
                 [container.get("image") for container in pod.get("spec", {}).get("containers", [])]
                 for pod in list_pods(
@@ -503,11 +499,11 @@ class TestOpcUaSolutionSimulatorRuntime:
                 if pod.get("status", {}).get("phase") == "Running"
             ]
             assert template == [expected], (
-                f"Site '{name}': the simulator Deployment uses {template}, not the "
+                f"Site '{site_name_for_output(name)}': the simulator Deployment uses {template}, not the "
                 f"recorded {expected}."
             )
             assert running and all(images == [expected] for images in running), (
-                f"Site '{name}': the running simulator pods use {running}, not the "
+                f"Site '{site_name_for_output(name)}': the running simulator pods use {running}, not the "
                 f"recorded {expected}."
             )
 
@@ -527,7 +523,7 @@ class TestOpcUaSolutionDataflowRuntime:
     ):
         for name in site_names(opc_ua_solution_result):
             try:
-                dataflow = kubectl_json(
+                dataflow = kubectl_object(
                     [
                         "get",
                         "dataflows.connectivity.iotoperations.azure.com",
@@ -538,12 +534,12 @@ class TestOpcUaSolutionDataflowRuntime:
                 )
             except KubectlError as e:
                 pytest.fail(
-                    f"Site '{name}': dataflow CR `{OVEN_DATAFLOW_NAME}` not "
-                    f"retrievable in `{aio_namespace}`: {e}"
+                    f"Site '{site_name_for_output(name)}': dataflow CR `{OVEN_DATAFLOW_NAME}` not "
+                    f"retrievable in `{aio_namespace}` ({error_category(e)})."
                 )
             mode = dataflow.get("spec", {}).get("mode")
             assert mode == "Enabled", (
-                f"Site '{name}': dataflow `{OVEN_DATAFLOW_NAME}` is not "
+                f"Site '{site_name_for_output(name)}': dataflow `{OVEN_DATAFLOW_NAME}` is not "
                 f"Enabled (mode={mode!r})."
             )
 
@@ -559,7 +555,7 @@ class TestOpcUaConnectorTemplate:
             if not _opcua_connector_version(orchestrator, name):
                 continue
             try:
-                templates = kubectl_json(
+                templates = kubectl_list(
                     [
                         "get",
                         "connectortemplates.akri.iotoperations.azure.com",
@@ -569,12 +565,12 @@ class TestOpcUaConnectorTemplate:
                 )
             except KubectlError as e:
                 pytest.fail(
-                    f"Site '{name}': connector templates not retrievable in "
-                    f"`{aio_namespace}`: {e}"
+                    f"Site '{site_name_for_output(name)}': connector templates not retrievable in "
+                    f"`{aio_namespace}` ({error_category(e)})."
                 )
             names = [
                 item.get("metadata", {}).get("name", "")
-                for item in templates.get("items", [])
+                for item in templates["items"]
             ]
             matching = [
                 value
@@ -582,7 +578,7 @@ class TestOpcUaConnectorTemplate:
                 if value.startswith(OPCUA_TEMPLATE_PREFIX)
             ]
             assert matching, (
-                f"Site '{name}': no OPC UA connector template is present in "
+                f"Site '{site_name_for_output(name)}': no OPC UA connector template is present in "
                 f"`{aio_namespace}`. The cluster reports {len(names)} connector "
                 "template(s), none for OPC UA."
             )
@@ -631,9 +627,11 @@ class TestOpcUaSolutionDataFlowing:
     # first, so the connector is already sampling when the schema read starts.
     SCHEMA_WAIT_SECONDS = 180
     SCHEMA_POLL_SECONDS = 10
-    # The receipt check runs last, after the reader role was granted early in
-    # this module and after the telemetry test saw data at the broker.
+    # The receipt check runs last in this class, after the reader role was granted
+    # early in this module and after the telemetry test saw data at the broker.
     EVENT_HUB_WAIT_SECONDS = 300
+    # A failure reports the subscriber log's last lines, masked, after the simulator's closed state.
+    SUBSCRIBER_LOG_LINES = 40
 
     def test_oven_telemetry_observed_on_mqtt(
         self, opc_ua_solution_result, aio_namespace, kubectl_available, orchestrator
@@ -670,22 +668,32 @@ class TestOpcUaSolutionDataFlowing:
                         timeout=self.POD_TIMEOUT_SECONDS,
                         interval=10,
                     )
-                except (RuntimeError, TimeoutError) as e:
-                    logs = get_pod_logs(self.POD_NAME, aio_namespace)
-                    connector_diag = dump_opc_ua_connector_status(
-                        OVEN_ASSET_NAME,
-                        OVEN_DATAFLOW_NAME,
-                        aio_namespace,
-                        OVEN_DEVICE_NAME,
+                except (RuntimeError, *_READ_ERRORS) as e:
+                    # Each diagnostic read stands alone, so one that fails leaves the others.
+                    try:
+                        log = get_pod_logs(
+                            self.POD_NAME, aio_namespace, tail=self.SUBSCRIBER_LOG_LINES
+                        )
+                        logs = text_for_output(log, name) or "(empty)"
+                    except _READ_ERRORS as read_error:
+                        logs = f"(subscriber log unavailable: {error_category(read_error)})"
+                    closed, simulator_logs = simulator_sections(
+                        aio_namespace, SIMULATOR_SELECTOR, name
                     )
-                    pytest.fail(
-                        f"Site '{name}': MQTT subscriber pod did not "
-                        f"Succeed. {e}\nSubscriber pod logs:\n{logs}\n\n"
-                        f"OPC UA connector diagnostic:\n{connector_diag}"
+                    queries = connector_queries(
+                        OVEN_ASSET_NAME, OVEN_DATAFLOW_NAME, aio_namespace, OVEN_DEVICE_NAME, name
                     )
+                    pytest.fail(compose_diagnosis(
+                        f"Site '{site_name_for_output(name)}': MQTT subscriber pod did not Succeed.",
+                        closed,
+                        f"[Subscriber wait]\n{text_for_output(str(e), name)}",
+                        f"Subscriber pod logs:\n{logs}",
+                        f"OPC UA connector diagnostic:\n{queries}",
+                        simulator_logs,
+                    ))
                 logs = get_pod_logs(self.POD_NAME, aio_namespace).strip()
                 assert logs, (
-                    f"Site '{name}': MQTT subscriber pod produced no output. "
+                    f"Site '{site_name_for_output(name)}': MQTT subscriber pod produced no output. "
                     f"mosquitto_sub exited Succeeded but logged nothing."
                 )
                 # mosquitto_sub -C 1 emits exactly one payload line. Some
@@ -696,25 +704,37 @@ class TestOpcUaSolutionDataFlowing:
                 try:
                     payload = json.loads(first_line)
                 except json.JSONDecodeError as e:
-                    pytest.fail(
-                        f"Site '{name}': MQTT payload is not valid JSON: {e}. "
-                        f"First line: {first_line!r}"
-                    )
+                    pytest.fail(compose_diagnosis(
+                        f"Site '{site_name_for_output(name)}': MQTT payload is not valid JSON: {e}. "
+                        f"First line: {text_for_output(repr(first_line), name)}"
+                    ))
                 observed_keys = set(payload.keys()) if isinstance(payload, dict) else set()
                 shared = observed_keys & EXPECTED_OVEN_DATA_KEYS
                 assert shared, (
-                    f"Site '{name}': MQTT payload carries none of the "
+                    f"Site '{site_name_for_output(name)}': MQTT payload carries none of the "
                     f"expected oven data points. Expected any of "
                     f"{sorted(EXPECTED_OVEN_DATA_KEYS)}, observed keys: "
                     f"{sorted(observed_keys)}."
                 )
-            finally:
-                delete_resource("pod", self.POD_NAME, aio_namespace)
-                delete_resource("serviceaccount", self.SA_NAME, aio_namespace)
+            except BaseException:
+                # A cleanup that fails must not replace the failure already on its way.
+                self._delete_subscriber(aio_namespace, quietly=True)
+                raise
+            self._delete_subscriber(aio_namespace)
             checked += 1
 
         if checked == 0:
             pytest.skip(" ".join(dict.fromkeys(skip_reasons)))
+
+    def _delete_subscriber(self, namespace: str, *, quietly: bool = False) -> None:
+        """Delete the subscriber pod and its service account. Quietly, each delete is tried
+        and a failed one is left for the run's teardown."""
+        for kind, name in (("pod", self.POD_NAME), ("serviceaccount", self.SA_NAME)):
+            try:
+                delete_resource(kind, name, namespace)
+            except _READ_ERRORS:
+                if not quietly:
+                    raise
 
     def test_the_schema_registry_accepts_a_write_after_deployment(
         self, aio_install_result, opc_ua_solution_result, orchestrator
@@ -748,7 +768,7 @@ class TestOpcUaSolutionDataFlowing:
             registry = assert_output_exists(install_step, "schemaRegistry")
             registry_id = registry.get("id") if isinstance(registry, dict) else None
             assert registry_id, (
-                f"Site '{name}': aio-install schema-registry.schemaRegistry has "
+                f"Site '{site_name_for_output(name)}': aio-install schema-registry.schemaRegistry has "
                 "no `id` field."
             )
 
@@ -759,15 +779,22 @@ class TestOpcUaSolutionDataFlowing:
                     interval_seconds=self.SCHEMA_POLL_SECONDS,
                 )
             except RuntimeError as error:
-                pytest.fail(f"Site '{name}': the schema registry could not be read: {str(error).rstrip('.')}.")
+                reason = text_for_output(str(error), name).rstrip(".")
+                pytest.fail(
+                    f"Site '{site_name_for_output(name)}': the schema registry could not be read: "
+                    f"{reason}."
+                )
 
             if not count:
                 observation = (
                     "could not be read" if count is None else f"listed {count} schemas"
                 )
-                detail = f" Last read error: {last_error.rstrip('.')}." if last_error else ""
+                detail = (
+                    f" Last read error: {text_for_output(last_error, name).rstrip('.')}."
+                    if last_error else ""
+                )
                 pytest.fail(
-                    f"Site '{name}': after {self.SCHEMA_WAIT_SECONDS}s the schema "
+                    f"Site '{site_name_for_output(name)}': after {self.SCHEMA_WAIT_SECONDS}s the schema "
                     f"registry {observation}.{detail} Check the connector's status "
                     "and the AIO extension's role on the registry."
                 )
@@ -818,3 +845,80 @@ class TestOpcUaSolutionDataFlowing:
                 pytest.fail(
                     f"Site '{label}': {receipt_failure(check, self.EVENT_HUB_WAIT_SECONDS)}"
                 )
+
+
+class TestOpcUaSolutionIdempotency:
+    """Validate that re-deploying produces the same results.
+
+    Runs after the runtime and telemetry checks, since each redeploy runs Azure
+    CLI, Bicep and the Arc proxy on the runner that also hosts the cluster.
+    """
+
+    def test_redeploy_preserves_outputs(
+        self, orchestrator, selector, opc_ua_solution_result
+    ):
+        """Event Hub name and namespace stay stable across redeploys.
+
+        Both are derived from configuration, so this catches a rename or a
+        relocation rather than a recreate. The projected dataflow below is what
+        shows the AIO resources survived.
+        """
+        result2 = orchestrator.deploy(
+            manifest_path=OPC_UA_SOLUTION_MANIFEST,
+            selector=selector,
+        )
+        assert result2.status is RunStatus.SUCCEEDED
+
+        for name in site_names(opc_ua_solution_result):
+            step1 = find_step(opc_ua_solution_result, name, "opc-ua-solution")
+            step2 = find_step(result2, name, "opc-ua-solution")
+            eh1 = assert_output_exists(step1, "eventHub")
+            eh2 = assert_output_exists(step2, "eventHub")
+            # A key that one output lacks differs from one it holds as null.
+            missing = object()
+            changed = sorted(
+                key for key in {*eh1, *eh2} if eh1.get(key, missing) != eh2.get(key, missing)
+            ) if isinstance(eh1, dict) and isinstance(eh2, dict) else ["eventHub"]
+            # A plain comparison would print both outputs, so a change names only its keys.
+            if eh1 != eh2:
+                pytest.fail(
+                    f"Site '{site_name_for_output(name)}': eventHub output changed on redeploy "
+                    f"in {changed}."
+                )
+
+    def test_redeploy_does_not_recreate_the_projected_dataflow(
+        self, orchestrator, selector, opc_ua_solution_result, aio_namespace, kubectl_available
+    ):
+        """The dataflow survives a second deploy as the same cluster object.
+
+        The deploy's own outputs echo configuration both runs read, so they
+        cannot show this. `metadata.uid` is assigned when Kubernetes creates the
+        object and kept for its lifetime, so an unchanged uid is what separates
+        a reconcile from a delete and recreate. A recreate drops data in flight
+        and still reports a successful deploy.
+
+        Scoped to the dataflow because its namespace is the one the projection
+        assertions in this module already read. The asset and device are looked
+        up across namespaces elsewhere, so they are not asserted here.
+        """
+        before = cr_identity(
+            "dataflows.connectivity.iotoperations.azure.com",
+            OVEN_DATAFLOW_NAME,
+            aio_namespace,
+        )
+
+        result2 = orchestrator.deploy(
+            manifest_path=OPC_UA_SOLUTION_MANIFEST,
+            selector=selector,
+        )
+        assert result2.status is RunStatus.SUCCEEDED
+
+        after = cr_identity(
+            "dataflows.connectivity.iotoperations.azure.com",
+            OVEN_DATAFLOW_NAME,
+            aio_namespace,
+        )
+        assert after == before, (
+            f"Dataflow '{OVEN_DATAFLOW_NAME}' was recreated by the redeploy "
+            f"rather than reconciled. Before: {before}. After: {after}."
+        )

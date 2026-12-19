@@ -12,7 +12,10 @@ Configured values come from the environment, never the command line:
 `MASK_RESOURCE_GROUPS` lists group names separated by commas, `MASK_VALUES`
 lists other names the same way, such as the Arc cluster name, `SITE_OVERRIDES`
 holds the override JSON, whose Site names and string values are masked, and
-`INTEGRATION_SELECTOR` holds the Site selector.
+`INTEGRATION_SELECTOR` holds the Site selector. The selector is masked whole,
+and so is each `name=` value in it, with a Site file's name also without its
+folder and YAML suffix, since pytest can print a selected Site's name bare.
+A Site selected by other keys alone is not known here.
 
 Guaranteed: configured values are masked in their plain form under full Unicode
 case folding, so `ß` matches `SS` and the ligature `ﬁ` matches `fi`. GUIDs
@@ -178,6 +181,19 @@ def _literals(values, *, ignore_case: bool) -> re.Pattern[str] | None:
     return re.compile("(?=(" + "|".join(map(re.escape, values)) + "))", re.IGNORECASE if ignore_case else 0)
 
 
+def _selected_names(selector: str) -> set[str]:
+    """Each `name=` value of a Site selector, and a Site file's name without its folder and YAML suffix."""
+    names = set()
+    for term in selector.split(","):
+        key, _, value = term.partition("=")
+        value = value.strip()
+        if key.strip() != "name" or not value:
+            continue
+        stem = re.sub(r"\.ya?ml$", "", re.split(r"[\\/]", value)[-1], flags=re.IGNORECASE)
+        names.update(name for name in (value, stem) if name)
+    return names
+
+
 def configured(environ=os.environ) -> tuple[list[str], list[str]]:
     """Return the configured group names, and the other configured values with the lines of each."""
     groups = [name for name in re.split(r"[\s,]+", environ.get("MASK_RESOURCE_GROUPS", "")) if name]
@@ -199,17 +215,27 @@ def configured(environ=os.environ) -> tuple[list[str], list[str]]:
                 collect(item)
 
     collect(document)
-    # A selector that matches no Site appears in the fixture error.
-    strings.add(environ.get("INTEGRATION_SELECTOR", "").strip())
+    # A selector that matches no Site appears in the fixture error, and a selected name anywhere.
+    selector = environ.get("INTEGRATION_SELECTOR", "").strip()
+    strings.add(selector)
+    strings.update(_selected_names(selector))
     strings.update(re.split(r"[\s,]+", environ.get("MASK_VALUES", "")))
     strings.update(line.strip() for value in list(strings) for line in value.splitlines())
     return groups, sorted(strings)
 
 
 class Masker:
-    """Mask text, numbering each distinct GUID and group in the order it first appears."""
+    """Mask text, numbering each distinct GUID and group in the order it first appears.
 
-    def __init__(self, groups=(), secrets=()) -> None:
+    A caller can add `rules`, patterns whose matches are found in the same pass as everything else,
+    and `rewrite`, which replaces an overlap of rule matches and GUIDs that holds no credential and no
+    configured value. The test helpers pass the engine's scrub rules and its scrub this way. A masker
+    with a rewrite numbers nothing, so an overlap with a configured value reads `<secret>` and the
+    masker holds no state that a later call or another masker's numbers could meet.
+    """
+
+    def __init__(self, groups=(), secrets=(), rules=(), rewrite=None) -> None:
+        self.rules, self.rewrite = rules, rewrite
         self.guids: dict[str, str] = {}
         self.groups: dict[str, str] = {}
         # A group also matches in its encoded forms, and shares one placeholder with them. Each folded form
@@ -232,15 +258,17 @@ class Masker:
         credentials = [span for span in spans if span[2].startswith("<")]
         if credentials:
             return min(credentials, key=lambda span: (span[0], -span[1]))[2]
+        if self.rewrite and all(span[2] in ("guid", "rule") for span in spans):
+            return self.rewrite(value)
         # A GUID or group that covers the whole overlap keeps its numbered placeholder.
         whole = [span for span in spans if span[:2] == (start, end)]
-        if any(span[2] == "guid" for span in whole):
+        if any(span[2] == "guid" for span in whole) and not self.rewrite:
             # One GUID keeps one placeholder in either case.
             return self.guids.setdefault(value.casefold(), f"<guid-{len(self.guids) + 1}>")
         # An exact match names the group first, then a folded match of the whole fold of its characters, and
         # a match of part of a character's fold only when nothing else matched.
         groups = [span[3:] for span in whole if span[2] == "group"]
-        if groups:
+        if groups and not self.rewrite:
             return self.groups.setdefault(min(groups)[1], f"<resource-group-{len(self.groups) + 1}>")
         return "<secret>"
 
@@ -261,6 +289,7 @@ class Masker:
         spans = sorted([
             *_credentials(text),
             *((match.start(), match.end(), "guid", 0, "") for match in GUID.finditer(text)),
+            *((match.start(), match.end(), "rule", 0, "") for rule in self.rules for match in rule.finditer(text)),
             *((match.start(), match.start() + len(match[1]), kind, 0, self._key(kind, match[1].casefold()))
               for pattern, kind in self.exact if pattern for match in pattern.finditer(text)),
             *((first, last, kind, rank, self._key(kind, match[1]))

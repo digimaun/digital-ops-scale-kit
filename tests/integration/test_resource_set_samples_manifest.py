@@ -3,11 +3,13 @@
 import copy
 import json
 import os
+import subprocess
 import uuid
 
 import pytest
 
 from siteops.results import RunResult
+from siteops.sanitize import site_name_for_output
 from tests.integration.conftest import (
     WORKSPACE_PATH,
     _assert_deployed,
@@ -24,18 +26,22 @@ from tests.integration.helpers.asset_probe import (
     check_asset_telemetry,
 )
 from tests.integration.helpers.kube import (
+    KubectlError,
     apply_manifest,
     dataflow_runtime_summary,
     delete_resource,
     get_pod_logs,
+    text_for_output,
     wait_for_cr,
     wait_for_cr_health,
     wait_for_deployment_ready,
     wait_for_job_complete,
     wait_for_pod_phase,
     wait_for_service_endpoints,
+    workload_restarts,
 )
 from tests.integration.helpers.mqtt import mqtt_roundtrip_pod_manifest
+from tests.integration.helpers.opcua import compose_diagnosis, simulator_sections
 from tests.integration.helpers.releases import load_aio_release
 
 pytestmark = [
@@ -78,6 +84,22 @@ _ADVANCED_DATAFLOW = "catalog-routing"
 _SIMULATOR_DEPLOYMENT = "resource-set-opc-plc"
 _SIMULATOR_SERVICE = "resource-set-opc-plc"
 _SIMULATOR_TRUST_JOB = "resource-set-opc-plc-trust"
+_SIMULATOR_SELECTOR = "app.kubernetes.io/component=resource-set-opc-plc"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def record_simulator_restarts(aio_namespace, record_testsuite_property):
+    """Record the simulator's restarts once this module's checks have run.
+
+    The JUnit property `simulator_restarts` holds the simulator's pod count, its restart count, the
+    allowlisted reason and exit code of each container's last termination and the count of
+    unobserved pods, closed values only.
+    """
+    yield
+    record_testsuite_property(
+        "simulator_restarts",
+        workload_restarts(_SIMULATOR_DEPLOYMENT, aio_namespace, _SIMULATOR_SELECTOR),
+    )
 
 
 def _deploy_with_committed_sample_selection(
@@ -159,10 +181,21 @@ def _single_site_name(result: RunResult) -> str:
     return names[0]
 
 
-def _delete_mqtt_clients(namespace: str, pod_names: tuple[str, ...], sa_name: str) -> None:
-    for pod_name in pod_names:
-        delete_resource("pod", pod_name, namespace, wait=False)
-    delete_resource("serviceaccount", sa_name, namespace, wait=False)
+def _delete_mqtt_clients(
+    namespace: str, pod_names: tuple[str, ...], sa_name: str, *, quietly: bool = False
+) -> None:
+    """Delete the MQTT client pods and their service account, each on its own, so one that fails
+    does not skip the rest. Quietly, a failed delete is left for the run's teardown, so cleanup in
+    a `finally` cannot replace a failure on its way. Otherwise the first failure is raised once
+    every delete was tried."""
+    failure = None
+    for kind, name in (*(("pod", pod_name) for pod_name in pod_names), ("serviceaccount", sa_name)):
+        try:
+            delete_resource(kind, name, namespace, wait=False)
+        except (KubectlError, subprocess.TimeoutExpired, OSError) as error:
+            failure = failure or error
+    if failure is not None and not quietly:
+        raise failure
 
 
 def _asset_topics(site_name: str) -> tuple[AssetTopics, ...]:
@@ -259,6 +292,7 @@ class TestResourceSetBasicSample:
                 aio_namespace,
                 (pod_name,),
                 sa_name,
+                quietly=True,
             )
 
 
@@ -351,10 +385,20 @@ class TestResourceSetCompositionSample:
     ):
         """Each asset's own topic carries a nonempty message without the probe marker."""
         site_name = _single_site_name(resource_set_composition_result)
-        wait_for_deployment_ready(
-            _SIMULATOR_DEPLOYMENT,
-            aio_namespace,
-        )
+        try:
+            wait_for_deployment_ready(
+                _SIMULATOR_DEPLOYMENT,
+                aio_namespace,
+            )
+        except (KubectlError, subprocess.TimeoutExpired, OSError) as error:
+            closed, logs = simulator_sections(aio_namespace, _SIMULATOR_SELECTOR, site_name)
+            pytest.fail(compose_diagnosis(
+                f"Site '{site_name_for_output(site_name)}': simulator deployment "
+                f"`{_SIMULATOR_DEPLOYMENT}` in `{aio_namespace}` never became Ready.",
+                closed,
+                f"[Readiness wait]\n{text_for_output(str(error), site_name)}",
+                logs,
+            ))
         wait_for_service_endpoints(
             _SIMULATOR_SERVICE,
             aio_namespace,

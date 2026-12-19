@@ -16,7 +16,7 @@
 #   - pool:                 With an empty `resource-group` and the
 #                           E2E_SITE_RESOURCE_GROUPS secret set, each cell runs
 #                           as a persistent run on the pool member assigned to
-#                           its attempt and holds that member's lock.
+#                           its run and attempt and holds that member's lock.
 #
 # The E2E site itself is rendered at runtime via scripts/render-e2e-site.py
 # into $RUNNER_TEMP/e2e-sites/ and picked up by the orchestrator through
@@ -691,6 +691,7 @@ jobs:
           OPCUA_MODES: ${{ needs.prep.outputs.opcua-modes }}
           MAX_PARALLEL: ${{ needs.prep.outputs.max-parallel }}
           RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           import hashlib, json, os, re
           name = re.compile(r"[A-Za-z0-9._()-]{0,89}[A-Za-z0-9_()-]")
@@ -726,12 +727,15 @@ jobs:
               )
           values = {}
           if members and not development:
-              # Each retry of a cell takes the next member, so a rerun lands on another group.
+              # Consecutive run numbers start on consecutive members, and each retry of a cell takes the next
+              # member. A rerun keeps its run number, so every attempt reads the same assignments.
               cells = [f"{release}|{mode}|{opcua}" for release in json.loads(os.environ["VERSIONS"])
                        for mode in json.loads(os.environ["SECRET_SYNC_MODES"])
                        for opcua in json.loads(os.environ["OPCUA_MODES"])]
+              run_number = int(os.environ["RUN_NUMBER"])
               assignments = {
-                  cell: {str(attempt): key(members[(index + attempt - 1) % len(members)]) for attempt in range(1, 11)}
+                  cell: {str(attempt): key(members[(run_number + index + attempt - 1) % len(members)])
+                         for attempt in range(1, 11)}
                   for index, cell in enumerate(cells)
               }
               values = {"groups": "persistent", "pool": "true", "members": json.dumps(assignments, separators=(",", ":")),
@@ -1985,6 +1989,7 @@ jobs:
           echo "::endgroup::"
 
       - name: Run E2E integration tests
+        id: e2e-tests
         if: needs.prep.outputs.published-mode != 'true'
         shell: bash
         env:
@@ -2029,6 +2034,29 @@ jobs:
           timeout --signal=INT --kill-after=120 "$remaining" pytest $PYTEST_PATHS -v -m integration --tb=long \
             --junitxml="$RUNNER_TEMP/test-reports/e2e-results-${AIO_RELEASE}-secretsync-${SECRET_SYNC_MODE}-opcua-${E2E_OPCUA_MODE}.xml" \
             2>&1 | python3 -I -S -B scripts/mask-test-output.py stream
+
+      # After the install phase tests fail, the runner's memory and its out of memory kills show
+      # whether memory pressure stopped a workload. The summary holds fixed labels and numbers
+      # only, and it runs only before the deadline, so teardown keeps its window. It follows the
+      # tests' own outcome, since a step that failed earlier can leave no clock or checkout.
+      - name: Summarize runner memory after failed tests
+        if: failure() && steps.e2e-tests.outcome == 'failure'
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          remaining=$(( E2E_PRE_TEARDOWN_DEADLINE - $(date +%s) ))
+          if (( remaining <= 0 )); then
+            echo "No time is left to summarize runner memory before teardown."
+            exit 0
+          fi
+          status=0
+          timeout --signal=INT --kill-after=5 "$remaining" python3 -I -S -B scripts/summarize-runner-memory.py || status=$?
+          if (( status == 124 || status == 137 )); then
+            echo "The runner memory summary stopped at the pre-teardown deadline."
+            exit 0
+          fi
+          exit "$status"
 
       # Deployment steps stop at the pre-teardown deadline, so cleanup keeps its window.
       - name: Deploy AIO through the published engine and package

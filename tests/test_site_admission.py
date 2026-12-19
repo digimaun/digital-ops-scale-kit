@@ -3024,19 +3024,46 @@ def test_validate_resolves_no_parameter_name_for_content_that_renames_no_paramet
     assert [value for value in calls if "widgetName" in str(value) or "site.labels.environment" in str(value)] == []
 
 
+LISTED = "{{ site.properties.names }}"
+LEFT_OUT = "{{ site.labels.missing? }}"
+
+
 @pytest.mark.usefixtures("deterministic_local_tools")
-@pytest.mark.parametrize("tier", ["manifest file", "step file"])
-def test_a_parameter_name_that_resolves_to_a_list_is_reported_as_for_content_that_renames_none(root, tier):
-    """A key whose template resolves to a list cannot be a name. With a parameter rename, validate and plan report
-    it as they do for content that renames no parameter, with `content.invalid-type`, and never fail on it."""
+@pytest.mark.parametrize("m,t,prepared", [
+    pytest.param([{LISTED: True}], [], None, id="manifest file, list"),
+    pytest.param([{"{{ site.properties.box }}": True}], [], None, id="manifest file, mapping"),
+    pytest.param([], [{LISTED: True}], None, id="step file, list"),
+    pytest.param([], [{LISTED: 1}, {LISTED: LEFT_OUT}], {}, id="step file, list a later optional label leaves out"),
+    pytest.param([], [{"{{ site.labels.old }}": True, LISTED: 1}, {LISTED: LEFT_OUT}], {"newFlag": True},
+                 id="the same beside a computed old name"),
+])
+def test_a_parameter_name_that_resolves_to_a_list_or_mapping_is_read_as_for_content_that_renames_none(
+        root, m, t, prepared):
+    """A key whose template resolves to a list or a mapping cannot be a name. With a parameter rename, validate and
+    plan read it as they do for content that renames no parameter: refused with `content.invalid-type`, or, where
+    a later optional label leaves the member out, planned as in v1.0.0b7, never failing on it."""
     outcomes = []
     for renames in (False, True):
-        key = [{"{{ site.properties.names }}": True}]
-        manifest = _bar(root, m=key if tier == "manifest file" else (), t=key if tier == "step file" else ())
+        manifest = _bar(root, m=m, t=t)
         if not renames:
             _no_renames(root)
-        _write(root / "sites" / "plant-a.yaml", _site(properties={"names": ["one"]}, requiredFeatures=[FEATURE]))
+        _write(root / "sites" / "plant-a.yaml", _site(
+            labels={"environment": "dev", "old": "oldFlag"}, properties={"names": ["one"], "box": {"a": "b"}},
+            requiredFeatures=[FEATURE]))
         outcomes.append((_codes(Orchestrator(root).validate(manifest)),
                          _codes(Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE))))
     assert outcomes[1] == outcomes[0]
-    assert "content.invalid-type" in outcomes[0][1]
+    if prepared is None:
+        assert "content.invalid-type" in outcomes[0][1]
+    else:
+        assert _prepared_or_refused(root, manifest) == prepared
+
+
+def test_the_name_reader_gives_only_string_names(root):
+    """A key that is not a string, or whose template resolves to a list or a mapping, gives no name, so no reader
+    of names can hash one. The merge refuses such a template with `content.invalid-type`."""
+    site = Site("plant-typed", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                labels={"environment": "dev", "old": "oldFlag"}, properties={"names": ["one"], "box": {"a": "b"}})
+    names = Orchestrator(root)._top_level_parameter_keys(
+        {LISTED: 1, "{{ site.properties.box }}": 2, 3: 4, "{{ site.labels.old }}": 5, "plain": 6}, site)
+    assert names == {"{{ site.labels.old }}": "oldFlag", "plain": "plain"}

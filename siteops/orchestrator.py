@@ -2498,7 +2498,7 @@ class Orchestrator:
 
         return copy.deepcopy(result)
 
-    def _top_level_parameter_keys(self, data: Any, site: Site | None = None, passes: int = 1) -> dict[Any, Any]:
+    def _top_level_parameter_keys(self, data: Any, site: Site | None = None, passes: int = 1) -> dict[Any, str]:
         """Return the name that each top-level key of one parameter file gives, by the key as the file wrote it.
 
         With a Site, a key with a template resolves as a name only, up to
@@ -2506,12 +2506,14 @@ class Orchestrator:
         or that a later file replaces, changes nothing. A key that cannot
         resolve keeps its template, for the merge to report, and a member
         that an absent optional label leaves out gives no name, as the merge
-        leaves it out.
+        leaves it out. A key that is not a string, or a template that resolves
+        to a value that is not, gives no name either, and the merge reads it as
+        it does without a rename.
         """
         if not isinstance(data, dict):
             return {}
         labels = site.reference_view().labels if site is not None else {}
-        names: dict[Any, Any] = {}
+        names: dict[Any, str] = {}
         for key, value in data.items():
             name = key
             if site is not None:
@@ -2525,7 +2527,8 @@ class Orchestrator:
                         name = self._resolve_template_strings(name, site)
                     except ValueError:
                         break
-            names[key] = name
+            if isinstance(name, str):
+                names[key] = name
         return names
 
     def _renamed_names(

@@ -572,7 +572,10 @@ These need action only in uncommon cases.
   typed one reads as a typing error in it. That is a different case, a
   trailing `s`, or typing errors that keep every word, never a change to a
   number or a version. A name that leaves out, adds or rewords a word, such
-  as `skipVaultRoleAssignments` or `aio-uninstall`, gets no suggestion. This
+  as `skipVaultRoleAssignments` or `aio-uninstall`, gets no suggestion, and
+  so does one that changes two letters together at the start or end of a
+  word other than by swapping them, such as `aio-install` for
+  `aio-uninstall`. This
   covers typed inputs,
   [`warning.site-path-near-miss`](diagnostics.md#warningsite-path-near-miss),
   Manifest names, `requiredFeatures`, Manifest and Site fields, and

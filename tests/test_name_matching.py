@@ -30,6 +30,10 @@ SKIPS = ("skipAllRoleAssignments", "skipSchemaRegistryStorageRoleAssignments",
     ("example.widgets-controls/v1", "example.widget-control/v1"),
     ("step-report/v1", "step-reports/v1"),
     ("test-manifes", "test-manifest"),
+    # One letter at a word's edge, or a swap inside a prefixed word, is still a typing error.
+    ("aio-nstall", "aio-install"),
+    ("aio-unintsall", "aio-uninstall"),
+    ("olcation", "location"),
 ])
 def test_a_misspelling_that_keeps_every_word_matches(typed, declared):
     assert distance(typed, declared) is not None
@@ -57,6 +61,19 @@ def test_a_misspelling_that_keeps_every_word_matches(typed, declared):
     ("aio-uninstall", "aio-install"),
     ("aksee-delete", "aksee-upgrade"),
     ("description", "subscription"),
+    # Two letters added, left out or replaced together at a word's start or end change the word, in either
+    # direction.
+    ("aio-install", "aio-uninstall"),
+    ("aio-installation", "aio-uninstallation"),
+    ("aio-uninstallation", "aio-installation"),
+    ("provision", "deprovision"),
+    ("deprovision", "provision"),
+    ("register", "unregister"),
+    ("widget-install", "widget-reinstall"),
+    ("widget-install", "widget-installer"),
+    ("widget-installer", "widget-install"),
+    ("increaseLimit", "decreaseLimit"),
+    ("internalAccess", "externalAccess"),
     # Too long, or not ASCII and not the same in another case.
     ("a" * 300, "a" * 300),
     ("lokätion", "location"),
@@ -150,6 +167,14 @@ MANIFESTS = [(name, f"manifests/{name}/manifest.yaml") for name in (
 def test_a_manifest_name_is_suggested_only_for_a_misspelling(selection, expected):
     nearest = nearest_manifest(selection, MANIFESTS)
     assert (nearest[0] if nearest else None) == expected
+
+
+def test_an_install_selection_is_never_offered_an_uninstall_manifest():
+    """The inverse of `aio-uninstall`: leaving out `un` changes the action, so it is not a misspelling either."""
+    uninstall = ("aio-uninstall", "manifests/aio-uninstall/manifest.yaml")
+    assert nearest_manifest("aio-install", [uninstall]) is None
+    assert nearest_manifest("aio-instal", [("aio-install", "manifests/aio-install/manifest.yaml"), uninstall]) == (
+        "aio-install", "manifests/aio-install/manifest.yaml")
 
 
 @pytest.mark.parametrize("key,expected", [

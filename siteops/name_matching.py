@@ -17,6 +17,10 @@ when it differs from a declared name by typing errors that keep every word:
   letters. A letter added between two words is charged to the one with the
   smaller allowance, or to both when they allow the same, and a letter added
   next to a punctuation mark is charged to the word beside it.
+- never two letters added, left out or replaced together at the start or end
+  of a word, other than by a swap, such as `un` in `uninstall`, `er` in
+  `installer` or `in` for `ex` in `internal`, in either direction, since
+  that makes another word, often the opposite action
 
 Only names of printable ASCII characters are matched by edits or a trailing
 `s`. Other names, such as one with a tab or a letter outside ASCII, match
@@ -89,7 +93,7 @@ def distance(typed: str, declared: str) -> int | None:
         return 1
     limit = min(2, max(len(typed), len(declared)) // 3)
     # Each edit changes the length by at most one.
-    if limit == 0 or abs(len(folded) - len(target)) > limit:
+    if limit == 0 or abs(len(folded) - len(target)) > limit or _changes_a_word_edge(typed, declared):
         return None
     owners = _words(declared)
     start = (0, 0, ())
@@ -134,6 +138,32 @@ def distance(typed: str, declared: str) -> int | None:
                     queue.append((next_cost, next_state))
     return None
 
+
+def _changes_a_word_edge(typed: str, declared: str) -> bool:
+    """Whether two letters added, left out or replaced together at the start or end of a word, other than by
+    swapping them, turn one name into the other."""
+    shorter, longer = sorted((typed, declared), key=len)
+    folded, short = longer.casefold(), shorter.casefold()
+    if len(longer) - len(shorter) == 2:
+        names = (longer,)
+
+        def changed(start: int) -> bool:
+            return folded[start:start + 2].isalpha() and folded[:start] + folded[start + 2:] == short
+    elif len(longer) == len(shorter):
+        names = (longer, shorter)
+
+        def changed(start: int) -> bool:
+            old, new = folded[start:start + 2], short[start:start + 2]
+            return (old.isalpha() and new.isalpha() and old[0] != new[0] and old[1] != new[1] and old != new[::-1]
+                    and folded[:start] == short[:start] and folded[start + 2:] == short[start + 2:])
+    else:
+        return False
+    for name in names:
+        for word in _TOKEN.finditer(name):
+            if word.group()[-1].isalpha() and any(
+                    changed(start) for start in {word.start(), word.end() - 2} if start >= word.start()):
+                return True
+    return False
 
 def _active(charges: tuple[tuple[int, str, str], ...], owners: list[tuple[str, int]],
             column: int) -> tuple[tuple[int, str, str], ...]:

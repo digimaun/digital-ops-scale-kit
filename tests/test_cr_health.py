@@ -697,26 +697,6 @@ def test_a_kubeconfig_path_that_holds_an_identifier_is_hidden_whole(
     )
 
 
-_DRIVE_PATHS = {
-    "backslash": r"C:\Users\private-account\.kube\config",
-    "forward": "C:/Users/private-account/.kube/config",
-    "mixed": r"C:\Users\private-account/.kube/config",
-}
-
-
-@pytest.mark.parametrize("printed", ["backslash", "forward"])
-@pytest.mark.parametrize("configured", list(_DRIVE_PATHS))
-def test_a_windows_kubeconfig_path_is_masked_in_either_separator_spelling(
-    monkeypatch, published, configured, printed
-):
-    """kubectl on Windows may print the path cleaned to backslashes, whatever the setting says."""
-    monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", _DRIVE_PATHS[configured])
-
-    assert kube.text_for_output(f"error: open {_DRIVE_PATHS[printed]}: denied") == (
-        "error: open <secret>: denied"
-    )
-
-
 @pytest.mark.parametrize(("site", "text", "expected"), [
     (f"munich-{_GUID}-prod", f"Site munich-{_GUID}-prod failed", "Site <secret> failed"),
     ("munich-0b5d4c1e", f"Site munich-{_GUID} failed", "Site <secret> failed"),

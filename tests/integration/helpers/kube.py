@@ -103,11 +103,8 @@ def _output_masker(
     module = _masker()
     environment = {name: value for name, value in zip(_CONFIGURED_ENV, configured) if value is not None}
     groups, values = module.configured(environment)
+    # kubectl prints the kubeconfig path as it was given, so the path is masked as configured.
     known = [value for value in (*groups, *values, kubeconfig, site_name) if value.strip()]
-    # A Windows drive path reads the same with either separator, and kubectl may print it with
-    # backslashes when the setting uses forward slashes, so both spellings are masked.
-    if re.match(r"[A-Za-z]:[\\/]", kubeconfig):
-        known.extend((kubeconfig.replace("\\", "/"), kubeconfig.replace("/", "\\")))
     return module.Masker(
         secrets=known, rules=SCRUB_RULES,
         rewrite=lambda segment: module.GUID.sub(GUID_PLACEHOLDER, scrub(segment) or ""),

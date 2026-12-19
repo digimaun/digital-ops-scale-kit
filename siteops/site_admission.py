@@ -55,12 +55,15 @@ class Admission:
     `site` is the admitted Site, or None when a diagnostic refuses it.
     `renamed` holds one local warning for each renamed setting the Site uses.
     `needed` lists the features the Site must add for the settings it uses.
+    `name` is the name of the copy that admission read, refused or not, or
+    None when admission refused the Site before it took the copy.
     """
 
     site: Site | None
     diagnostics: tuple[ContentDiagnostic, ...] = ()
     renamed: tuple[str, ...] = ()
     needed: tuple[str, ...] = ()
+    name: str | None = None
 
 
 def feature_diagnostics(site: Site, provided: frozenset[str]) -> tuple[ContentDiagnostic, ...]:
@@ -400,7 +403,7 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
     diagnostics = list(feature_diagnostics(site, provided))
     listed = interface.listed_paths
     if not listed and not interface.renamed:
-        return Admission(None if diagnostics else site, tuple(diagnostics))
+        return Admission(None if diagnostics else site, tuple(diagnostics), name=site.name)
     segments = _segments(interface)
     named = _named(segments)
     layers, files = _layers(site, list(segments.values()), named)
@@ -461,7 +464,7 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
                     "site", source_path=layer.path,
                 ))
     if refused:
-        return Admission(None, tuple(diagnostics))
+        return Admission(None, tuple(diagnostics), name=site.name)
 
     merged = site_containers(site)
     resolved = _resolved_parameter_renames(site, interface, files)
@@ -509,7 +512,7 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
             )
         diagnostics.append(ContentDiagnostic("content.site-feature-undeclared", detail, "site"))
 
-    return Admission(None if diagnostics else site, tuple(diagnostics), tuple(warnings), tuple(needed))
+    return Admission(None if diagnostics else site, tuple(diagnostics), tuple(warnings), tuple(needed), name=site.name)
 
 
 def _resolved_parameter_renames(

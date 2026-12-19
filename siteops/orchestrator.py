@@ -3925,8 +3925,8 @@ class Orchestrator:
             admission = admit_site(site, interface, interface.feature_names)
         except ContentError as error:
             return Admission(None, (error.diagnostic,))
-        # The name of the copy that admission read, when it admits the Site.
-        name = (admission.site or site).name
+        # The name of the copy that admission read, whether or not it admits the Site.
+        name = admission.name
         for message in admission.renamed:
             with self._admission_lock:
                 if (name, message) in self._warned_site_renames:

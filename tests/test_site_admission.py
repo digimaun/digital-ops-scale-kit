@@ -35,6 +35,8 @@ from siteops.diagnostics import (
     ContentError,
     public_entry,
     recording_warnings,
+    warning_code,
+    warning_site,
 )
 from siteops.executor import DeploymentResult
 from siteops.guided_inputs import load_contract, load_direct_site
@@ -1102,6 +1104,31 @@ def test_a_change_while_a_site_is_admitted_reaches_no_other_callers_outcome(root
         assert orchestrator.carried_site(plant(value)).parameters == {VAULT: value}
     # The caller gets the Site as it was when the call began, and its warning names that Site.
     assert results == [{VAULT: True}]
+    assert {name for name, _ in orchestrator._warned_site_renames} == {"plant-a"}
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["admitted", "refused"])
+def test_a_rename_warning_names_the_site_that_admission_read(root, monkeypatch, caplog, refused):
+    """RUP4-A: a caller that renames its Site as admission returns changes neither the warning's Site nor the
+    record that logs it once, whether admission admits the Site or refuses it beside the warning."""
+    orchestrator = Orchestrator(root)
+    original = orchestrator_module.admit_site
+
+    def admit_then_rename(site, *arguments):
+        admission = original(site, *arguments)
+        site.name = "plant-b"
+        return admission
+
+    monkeypatch.setattr(orchestrator_module, "admit_site", admit_then_rename)
+    # The new global skip without its feature refuses the Site, and the old name still warns.
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                parameters={OLD: True, **({ALL: True} if refused else {})})
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        admission = orchestrator._admit(site)
+    assert [item.code for item in admission.diagnostics] == (["content.site-feature-undeclared"] if refused else [])
+    assert all(item.private_detail.startswith("Site 'plant-a' ") for item in admission.diagnostics)
+    assert [warning_site(record) for record in caplog.records if warning_code(record) == SITE_PATH_RENAMED] == [
+        "plant-a"]
     assert {name for name, _ in orchestrator._warned_site_renames} == {"plant-a"}
 
 

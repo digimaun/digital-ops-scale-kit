@@ -28,6 +28,13 @@ from siteops.planning import PlanIntent, PlanProjection, serialize_plan_json
 from siteops.reporting import _KIND as DEPLOYMENT_KIND
 from tests.acceptance_helpers import calls, double_environment, install_doubles
 from tests.actions_expressions import dispatch_inputs, evaluate, job_runs, truthy
+from tests.e2e_workflow_helpers import (
+    _bash_executable,
+    _embedded_python,
+    _outputs,
+    _parse_inputs,
+    _workflow,
+)
 from tests.native_bundle import NETWORK_BLOCK, publish_assets
 from tests.native_bundle import bundle_factory as bundle_factory
 from tests.native_uv_consumers import MANAGED_PYTHON, linux_archives
@@ -35,13 +42,8 @@ from tests.shell_helpers import run_script, write_executable
 from tests.yaml_documents import cached_safe_load
 
 ROOT = Path(__file__).parent.parent
-WORKFLOW = ROOT / ".github" / "workflows" / "e2e-test.yaml"
 ACTION = ROOT / ".github" / "actions" / "setup-published-siteops" / "action.yaml"
 CI = ROOT / ".github" / "workflows" / "ci.yaml"
-
-
-def _workflow() -> str:
-    return WORKFLOW.read_text(encoding="utf-8")
 
 
 # The e2e job runs its steps only on the Ubuntu runner its workflow names, so a
@@ -67,54 +69,6 @@ def _step_run(name: str) -> str:
     )
 
 
-def _parse_inputs(**changes: str) -> subprocess.CompletedProcess[str]:
-    workflow = cached_safe_load(_workflow())
-    step = next(
-        item
-        for item in workflow["jobs"]["prep"]["steps"]
-        if item.get("name") == "Parse inputs"
-    )
-    match = re.search(r"<<'PY' >> \"\$GITHUB_OUTPUT\"\n(.*?)\n\s*PY", step["run"], re.S)
-    assert match is not None
-    environment = {
-        "INPUT_SCENARIO": "aio",
-        "INPUT_CANDIDATE_SET": "false",
-        "INPUT_RELEASES": "2609",
-        "INPUT_RG": "",
-        "INPUT_CLUSTER": "",
-        "INPUT_UPGRADE_TO": "",
-        "INPUT_UPGRADE_FIRST_HOP": "",
-        "INPUT_SECRET_SYNC_MODES": "enabled",
-        "INPUT_OPCUA_MODES": "Stable",
-        "INPUT_TESTS": "",
-        "INPUT_PUBLISHED_RELEASE": "",
-        "INPUT_PUBLISHED_SOURCE_SHA": "",
-        "INPUT_PUBLISHED_JOURNEY": "configured",
-        "INPUT_SKIP_TEARDOWN": "false",
-        "INPUT_KEEP_ALIVE": "0",
-        "RUN_ID": "42",
-        **changes,
-    }
-    target = {
-        "resource-group": environment.pop("INPUT_RG"),
-        "cluster-name": environment.pop("INPUT_CLUSTER"),
-        "custom-locations-oid": environment.pop("INPUT_OID", ""),
-    }
-    with tempfile.TemporaryDirectory() as directory:
-        event_path = Path(directory) / "event.json"
-        event_path.write_text(
-            json.dumps({"inputs": target}), encoding="utf-8",
-        )
-        return subprocess.run(
-            [sys.executable, "-c", match.group(1)],
-            cwd=ROOT,
-            env={**os.environ, **environment, "GITHUB_EVENT_PATH": str(event_path)},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-
 @pytest.mark.parametrize("value", ["rg/../other", "..", ".", "rg?api-version=1", "rg#x", "rg%2F..", "rg\\x",
                                    "/subscriptions/x"])
 @pytest.mark.parametrize("field", ["INPUT_RG", "INPUT_CLUSTER"])
@@ -131,22 +85,6 @@ def test_target_names_cannot_leave_the_resource_path(field, value):
 def test_valid_resource_names_with_periods_and_parentheses_stay_valid():
     result = _parse_inputs(INPUT_RG="rg.e2e_pool(1)-x", INPUT_CLUSTER="arc.e2e_cluster-1")
     assert result.returncode == 0, result.stderr
-
-def _embedded_python(run: str) -> list[str]:
-    return re.findall(r"<<'PY'\n(.*?)\n\s*PY(?:\n|$)", run, re.S)
-
-
-def _bash_executable() -> Path:
-    if os.name == "nt":
-        bash = Path(os.environ.get("ProgramFiles", "")) / "Git" / "bin" / "bash.exe"
-        if not bash.is_file():
-            pytest.skip("Git Bash is needed for Windows workflow checks.")
-        return bash
-    resolved = shutil.which("bash")
-    if resolved is None:
-        pytest.skip("Bash is needed for workflow checks.")
-    return Path(resolved)
-
 
 @pytest.mark.parametrize(("step", "minimum_python"), [
     ("Mask operator target inputs", 1),
@@ -2979,10 +2917,6 @@ def test_guided_answers_use_a_private_file_with_no_implicit_site(tmp_path, enabl
         assert (tmp_path / "published-answers.json").stat().st_mode & 0o777 == 0o600
 
 
-def _outputs(result):
-    return dict(line.split("=", 1) for line in result.stdout.splitlines())
-
-
 @pytest.mark.parametrize("scenario", ["release-acceptance", "aio"])
 def test_candidate_request_selects_three_parallel_guided_cases(scenario):
     result = _parse_inputs(INPUT_SCENARIO=scenario, INPUT_CANDIDATE_SET="true")
@@ -3236,7 +3170,7 @@ def test_candidate_deployment_receipt_names_prepublication_transport(tmp_path):
 
 def _select_site_groups(site="", fleet="", *, pool="", candidate="true", development="",
                         versions='["2609"]', modes='["disabled", "enabled", "existing"]', opcua='["Stable"]',
-                        max_parallel="3"):
+                        max_parallel="3", run_number="1"):
     workflow = cached_safe_load(_workflow())
     job = workflow["jobs"]["site-groups"]
     with tempfile.TemporaryDirectory() as directory:
@@ -3246,7 +3180,7 @@ def _select_site_groups(site="", fleet="", *, pool="", candidate="true", develop
             [sys.executable, "-c", job["steps"][0]["run"]],
             env={**os.environ, "SITE_GROUP": site, "FLEET_GROUPS": fleet, "POOL_GROUPS": pool,
                  "CANDIDATE_MODE": candidate, "VERSIONS": versions, "SECRET_SYNC_MODES": modes,
-                 "OPCUA_MODES": opcua, "MAX_PARALLEL": max_parallel, "RUN_ID": "42",
+                 "OPCUA_MODES": opcua, "MAX_PARALLEL": max_parallel, "RUN_ID": "42", "RUN_NUMBER": run_number,
                  "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_PATH": str(event)},
             capture_output=True, text=True, check=False,
         )
@@ -3335,12 +3269,14 @@ def _cell_contexts(groups: dict, *, release="2609", mode="enabled", opcua="Stabl
     }
 
 
+@pytest.mark.parametrize("run_number", [1, 2, 166])
 @pytest.mark.parametrize("candidate", ["true", "false"])
-def test_pool_assigns_each_cell_one_member_and_moves_a_retry_to_the_next(candidate):
+def test_pool_assigns_each_cell_one_member_and_moves_a_retry_to_the_next(candidate, run_number):
     modes = '["disabled", "enabled", "existing"]' if candidate == "true" else '["enabled", "disabled"]'
     result, values = _select_site_groups(
         "rg-single-site" if candidate == "true" else "", "rg-fleet-one,rg-fleet-two", pool=POOL,
         candidate=candidate, modes=modes, max_parallel="3" if candidate == "true" else "20",
+        run_number=str(run_number),
     )
     assert result.returncode == 0, result.stderr
     assert "pool-" not in (result.stdout + result.stderr).casefold() and "rg-single-site" not in json.dumps(values)
@@ -3349,8 +3285,22 @@ def test_pool_assigns_each_cell_one_member_and_moves_a_retry_to_the_next(candida
     assert values == {"groups": "persistent", "pool": "true", "max_parallel": "3"}
     for index, mode in enumerate(json.loads(modes)):
         attempts = assignments[f"2609|{mode}|Stable"]
-        assert attempts == {str(n): _member(members[(index + n - 1) % 3]) for n in range(1, 11)}
+        assert attempts == {str(n): _member(members[(run_number + index + n - 1) % 3]) for n in range(1, 11)}
     assert len({cell["1"] for cell in assignments.values()}) == len(assignments)
+
+
+def test_consecutive_runs_start_on_successive_pool_members():
+    starts = []
+    for run_number in range(165, 169):
+        result, values = _select_site_groups(pool=POOL, candidate="false", modes='["enabled"]',
+                                             max_parallel="20", run_number=str(run_number))
+        assert result.returncode == 0, result.stderr
+        starts.append(json.loads(values["members"])["2609|enabled|Stable"]["1"])
+    # Three consecutive one cell runs start on three different members, and the fourth wraps around.
+    assert set(starts[:3]) == {_member(name) for name in POOL.split(",")} and starts[3] == starts[0]
+    # A rerun keeps its run number, so every attempt of a run reads the same assignments.
+    step = cached_safe_load(_workflow())["jobs"]["site-groups"]["steps"][0]
+    assert step["env"]["RUN_NUMBER"] == "${{ github.run_number }}"
 
 
 def test_the_guide_states_the_attempt_limit_that_the_pool_assigns():
@@ -3423,7 +3373,7 @@ def test_pool_cells_lock_their_assigned_member_and_run_as_persistent_runs():
     _, values = _select_site_groups(pool=POOL, candidate="false", modes='["enabled"]', max_parallel="20")
     outputs = {"pool": values["pool"], "members": values["members"], "groups": values["groups"],
                "max-parallel": values["max_parallel"], "rg-key": ""}
-    for attempt, member in (("1", "rg-pool-alpha"), ("2", "RG-Pool-Beta"), ("4", "rg-pool-alpha")):
+    for attempt, member in (("1", "RG-Pool-Beta"), ("2", "rg-pool-gamma"), ("4", "RG-Pool-Beta")):
         contexts = _cell_contexts(outputs, attempt=attempt)
         # A pool member shares the lock that a persistent run on the same group takes.
         assert _template(job["concurrency"]["group"], contexts) == f"e2e-persistent-{_member(member)}-persistent"

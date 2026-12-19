@@ -838,4 +838,3 @@ def carry_parameter_names(parameters: dict[Any, Any], interface: ContentInterfac
     if not any(isinstance(key, str) and key in renamed for key in parameters):
         return parameters
     return {renamed.get(key, key) if isinstance(key, str) else key: value for key, value in parameters.items()}
-

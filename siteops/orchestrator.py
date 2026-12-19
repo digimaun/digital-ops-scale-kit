@@ -538,6 +538,15 @@ class _ManifestParameterTier(NamedTuple):
     renamed: tuple[tuple[Path, str, str, str, str | None], ...]
 
 
+def _composition_rename_error(conflicts: tuple[tuple[str, str, str, str], ...]) -> CompositionError:
+    """The refusal of a composition contract that governs a renamed parameter."""
+    name, path, old, new = conflicts[0]
+    return CompositionError(
+        f"Composition collection '{name}' governs the parameter {path}, which the content renames from {old} to "
+        f"{new}. A composed collection keeps one name, so remove the rename or govern another parameter."
+    )
+
+
 def _carries_template(text: str) -> bool:
     """True when a string still carries a template delimiter.
 
@@ -2539,47 +2548,22 @@ class Orchestrator:
                 site=site,
             )
 
-    def _refuse_renamed_into_composed(self, names: Iterable[Any], label: str, governed: set[str]) -> None:
-        """Refuse a parameter file whose names carry a renamed parameter into a composed collection.
-
-        Carrying the old name would replace the composed list when the tiers
-        merge, so the file is refused as one that sets the collection is.
-
-        Raises:
-            CompositionError: The file sets such a parameter's old name.
-        """
-        renamed = renamed_parameters(self.content_interface())
-        for name in names:
-            if isinstance(name, str) and renamed.get(name) in governed:
-                raise CompositionError(
-                    f"{label} sets {name}, which the content renamed {renamed[name]}, inside the composed "
-                    f"collection '{renamed[name]}'. Select a manifest-level resource set instead."
-                )
-
     def _refuse_renamed_names(
         self, passes: Iterable[tuple[dict[Any, str], str | None]], reference: str, path: Path,
-        contract: CompositionContract | None,
     ) -> None:
         """Refuse a manifest parameter file whose names, in one read, give both names of a renamed parameter.
 
         Each read is the file's names, as written or as one pass resolves
-        them for the named Site. A name that a pass resolves to an old name
-        whose new name is a composed collection is refused too.
+        them for the named Site.
 
         Raises:
             ContentError: `content.site-path-conflict` for such a file.
-            CompositionError: The file carries an old name into a composed collection.
         """
         interface = self.content_interface()
         for names, site_name in passes:
             found = renamed_parameter_conflicts(names.values(), interface, reference, path, site_name)
             if found:
                 raise ContentError(found[0].private_detail, diagnostic=found[0])
-            if contract is not None and site_name is not None:
-                self._refuse_renamed_into_composed(
-                    names.values(), f"Manifest parameter file '{reference}'",
-                    {spec.path for spec in contract.collections.values()},
-                )
 
     def _resolve_template_strings(
         self, value: Any, site: Site, step_outputs: dict[str, dict[str, Any]] | None = None
@@ -3012,10 +2996,32 @@ class Orchestrator:
             expanded.append((resolved, source.collections))
         return expanded
 
-    def _load_composition_contract(
-        self,
-        manifest: Manifest,
-    ) -> CompositionContract | None:
+    def _load_composition_contract(self, manifest: Manifest) -> CompositionContract | None:
+        """Read the Manifest's composition contract, refusing one that governs a renamed parameter.
+
+        Raises:
+            CompositionError: The contract cannot be read, or governs a
+                parameter that the content renames, under either name.
+        """
+        contract = self._read_composition_contract(manifest)
+        conflicts = self._composition_rename_conflicts(contract)
+        if conflicts:
+            raise _composition_rename_error(conflicts)
+        return contract
+
+    def _composition_rename_conflicts(
+        self, contract: CompositionContract | None,
+    ) -> tuple[tuple[str, str, str, str], ...]:
+        """Return each collection, its parameter, and the old and new names, where the content renames it."""
+        if contract is None:
+            return ()
+        return tuple(sorted(
+            (name, spec.path, old, new)
+            for name, spec in contract.collections.items()
+            for old, new in renamed_parameters(self.content_interface()).items() if spec.path in (old, new)
+        ))
+
+    def _read_composition_contract(self, manifest: Manifest) -> CompositionContract | None:
         if not manifest.parameter_compositions:
             return None
         contracts = [
@@ -3143,7 +3149,7 @@ class Orchestrator:
                     # before any of its values resolve.
                     written = self._top_level_parameter_keys(file_parameters)
                     first = self._top_level_parameter_keys(file_parameters, site)
-                    self._refuse_renamed_names(((written, None), (first, site.name)), resolved_path, full_path, contract)
+                    self._refuse_renamed_names(((written, None), (first, site.name)), resolved_path, full_path)
                 resolved_parameters = self._resolve_template_strings(
                     file_parameters,
                     site,
@@ -3152,7 +3158,7 @@ class Orchestrator:
                     # The merge resolves this first-pass mapping once more, so the second pass reads its names
                     # and leaves out what it leaves out.
                     second = self._top_level_parameter_keys(resolved_parameters, site)
-                    self._refuse_renamed_names(((second, site.name),), resolved_path, full_path, contract)
+                    self._refuse_renamed_names(((second, site.name),), resolved_path, full_path)
                     literal = {name for key, name in first.items() if key == name}
                     renamed_names.extend(
                         (full_path, resolved_path, name, renamed[name],
@@ -3251,11 +3257,6 @@ class Orchestrator:
                         f"Step parameter file '{resolved_path}' carries "
                         "`_siteops`. Composition metadata is allowed only in "
                         "manifest-level parameter sources."
-                    )
-                if governed_paths and renamed_parameters(self.content_interface()):
-                    self._refuse_renamed_into_composed(
-                        self._top_level_parameter_keys(file_params, site).values(),
-                        f"Step parameter file '{resolved_path}'", governed_paths,
                     )
                 governed_step_keys = governed_paths & set(file_params)
                 if governed_step_keys:
@@ -3413,13 +3414,7 @@ class Orchestrator:
                     "one, since keeping either would drop the other."
                 )
             settings[setting] = written
-        resolved = self._resolve_template_strings(params, site)
-        if tier.contract is not None:
-            self._refuse_renamed_into_composed(
-                resolved, f"The parameters for Site '{site.name}'",
-                {spec.path for spec in tier.contract.collections.values()},
-            )
-        return carry_parameter_names(resolved, interface)
+        return carry_parameter_names(self._resolve_template_strings(params, site), interface)
 
     def resolve_parameters(
         self,
@@ -4216,6 +4211,18 @@ class Orchestrator:
                 return
             held.extend(self._renamed_names(names, path, reference, site))
 
+        # A contract that governs a renamed parameter refuses the Manifest once, with or without Sites.
+        refused_renames: set[str] = set()
+        if renames and manifest.parameter_compositions:
+            try:
+                conflicts = self._composition_rename_conflicts(self._read_composition_contract(manifest))
+            except (ArtifactError, OSError, ValueError, yaml.YAMLError):  # each Site's tier reports it
+                conflicts = ()
+            if conflicts:
+                errors = errors.error(_composition_rename_error(conflicts), subject="composition",
+                                      fallback_code="composition.invalid")
+                refused_renames = {old for _, _, old, _ in conflicts}
+
         # Validate manifest-level parameter files
         if sites:
             for site in sites:
@@ -4265,7 +4272,7 @@ class Orchestrator:
                                 f"Invalid manifest parameter file {resolved}: {malformed}", subject="parameters",
                             )
                             source_error = True
-                if source_error:
+                if source_error or refused_renames:
                     continue
                 try:
                     self._resolve_manifest_parameters(manifest, site)
@@ -4590,13 +4597,9 @@ class Orchestrator:
                         f"Only one subscription-level Site per subscription is allowed."
                     )
 
-        # A file refused for carrying an old name into a composed collection warns for none, as for both names.
-        try:
-            contract = self._load_composition_contract(manifest) if held else None
-        except (ArtifactError, OSError, ValueError, yaml.YAMLError):  # reported where the tier read it
-            contract = None
-        governed = {spec.path for spec in contract.collections.values()} if contract is not None else set()
-        self._warn_renamed_parameters(found for found in held if str(found[0]) not in refused and found[3] not in governed)
+        self._warn_renamed_parameters(
+            found for found in held if str(found[0]) not in refused and found[2] not in refused_renames
+        )
 
         requested = bool(manifest.sites or manifest.site_selector or selector or not resolve_targets)
         incomplete = resolve_targets and bool(self.skipped_sites) and bool(

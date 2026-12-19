@@ -2430,7 +2430,7 @@ def test_an_unrelated_computed_step_key_keeps_its_released_collision_refusal(roo
         manifest = _attach(root, ["widgetSize: 3\n"], ['"{{ site.labels.computed }}": 5\n'])
         labels = {"environment": "dev", "computed": "widgetSize"}
     else:
-        manifest = _composed_things(root, "none")
+        manifest = _renamed_collection(root, renamed=False)
         _write(root / "parameters" / "things-step.yaml", {"{{ site.labels.computed }}": [{"name": "two"}]})
         document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
         document["steps"][0]["parameters"] = ["parameters/things-step.yaml"]
@@ -2581,56 +2581,108 @@ def _template_parameters(root, **parameters):
     path.write_text(json.dumps(template), encoding="utf-8")
 
 
-def _composed_things(root, where):
-    """A manifest that composes the `things` list from a resource set, with content that renames oldThings to
-    things, and a source at `where` that sets oldThings."""
-    _interface(root, {"parameters.things": "none"}, [("parameters.oldThings", "parameters.things")])
-    _template_parameters(root, things="array")
+NEVER = "{{ site.labels.never? }}"
+
+
+def _renamed_collection(root, where=None, data=None, governed="things", renamed=True, sites=("plant-a",),
+                        missing_source=False):
+    """A Manifest that composes `governed` from a resource set, in content that renames oldThings to things and
+    oldLegacy to legacyMode unless `renamed` is false, with `data` in a manifest file, a resource set, a static or a
+    selected step file, or the Site, as `where` says."""
+    if renamed:
+        _interface(root, {"parameters.things": "none", "parameters.legacyMode": "none"},
+                   [("parameters.oldThings", "parameters.things"), ("parameters.oldLegacy", "parameters.legacyMode")])
+    _template_parameters(root, things="array", legacyMode="string")
     _write(root / "contracts" / "things.yaml", {
         "apiVersion": "siteops/v1", "kind": "ParameterComposition", "name": "things",
-        "collections": {"things": {"path": "things", "identity": {"name": "name"}}},
+        "collections": {"things": {"path": governed, "identity": {"name": "name"}}},
     })
-    _write(root / "parameters" / "sets" / "one.yaml", {"things": [{"name": "one"}]})
-    _write(root / "parameters" / "flag.yaml",
-           {"{{ site.labels.flagName }}" if "computed" in where else "oldThings": [{"name": "two"}]})
+    _write(root / "parameters" / "sets" / "one.yaml", {governed: [{"name": "one"}]})
     document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
     document["parameterCompositions"] = ["contracts/things.yaml"]
     document["parameters"] = [{"path": "parameters/sets/one.yaml", "collections": ["things"]}]
-    if where.startswith("manifest"):
-        document["parameters"].append("parameters/flag.yaml")
-    elif where.startswith("step"):
-        document["steps"][0]["parameters"] = ["parameters/flag.yaml"]
-    _write(root / "sites" / "plant-a.yaml", _site(
-        parameters={"oldThings": [{"name": "two"}]} if where == "site" else {},
-        labels={"environment": "dev", "flagName": "oldThings"}, requiredFeatures=[FEATURE],
-    ))
+    if missing_source:
+        document["parameters"].append("parameters/missing.yaml")
+    if where == "manifest":
+        _write(root / "parameters" / "file.yaml", data)
+        document["parameters"].append("parameters/file.yaml")
+    elif where == "resource set":
+        _write(root / "parameters" / "sets" / "file.yaml", data)
+        document["parameters"].append({"path": "parameters/sets/file.yaml", "collections": ["things"]})
+    elif where == "step":
+        _write(root / "parameters" / "file.yaml", data)
+        document["steps"][0]["parameters"] = ["parameters/file.yaml"]
+    elif where == "selected step":
+        _write(root / "parameters" / "file-dev.yaml", data)
+        document["steps"][0]["parameters"] = ["parameters/file-{{ site.labels.environment }}.yaml"]
+    if not sites:
+        document.pop("selector", None)
+        document["sites"] = []
+    for name in sites:
+        _write(root / "sites" / f"{name}.yaml", _site(
+            name, parameters=data if where == "site" else {}, requiredFeatures=[FEATURE],
+            labels={"environment": "dev", "flagName": "oldThings", "aliasLabel": "oldThings"},
+            properties={"alias": "{{ site.labels.aliasLabel }}", "opt": NEVER}))
     return _write(root / "manifests" / "widget.yaml", document)
 
 
-@pytest.mark.parametrize("where", ["manifest", "site", "step", "manifest, computed", "step, computed"])
-def test_a_renamed_parameter_never_writes_into_a_composed_collection(root, where):
-    """A rename whose new name lies inside a composed collection would replace the composed list, so a source that
-    sets the old name is refused, as one that sets the collection itself is."""
-    manifest = _composed_things(root, where)
+@pytest.mark.parametrize("where,data,options", [
+    pytest.param("manifest", {"oldThings": [{"name": "two"}]}, {}, id="manifest file, old name"),
+    pytest.param("manifest", {"oldThings": NEVER}, {}, id="manifest file, old name left out"),
+    pytest.param("manifest", {"{{ site.labels.flagName }}": NEVER}, {}, id="manifest file, first-pass old name left out"),
+    pytest.param("manifest", {"{{ site.properties.alias }}": "{{ site.properties.opt }}"}, {},
+                 id="manifest file, second-pass old name left out"),
+    pytest.param("resource set", {"oldThings": [{"name": "three"}]}, {}, id="resource set under the old name"),
+    pytest.param("step", {"oldThings": NEVER}, {}, id="step file, old name left out"),
+    pytest.param("step", {"{{ site.labels.flagName }}": NEVER}, {}, id="step file, computed old name left out"),
+    pytest.param("selected step", {"oldThings": NEVER}, {}, id="selected step file, old name left out"),
+    pytest.param("site", {"oldThings": [{"name": "two"}]}, {}, id="Site, old name"),
+    pytest.param("step", {"oldThings": [{"name": "two"}]}, {"sites": ()}, id="no Sites"),
+    pytest.param("step", {"oldThings": [{"name": "two"}]}, {"sites": ("plant-a", "plant-b")}, id="two Sites"),
+    pytest.param("step", {"oldThings": [{"name": "two"}]}, {"missing_source": True}, id="a manifest source error"),
+    pytest.param(None, None, {"governed": "oldThings"}, id="the contract governs the old name"),
+    pytest.param("step", {"oldThings": [{"name": "two"}], "oldLegacy": "kept"}, {},
+                 id="an unrefused rename in the same file"),
+])
+def test_a_manifest_whose_contract_governs_a_renamed_parameter_is_refused_once(root, caplog, where, data, options):
+    """A composed collection keeps one name. A Manifest whose composition contract governs a parameter that the
+    content renames, under either name, is refused once with `composition.invalid` on every route, with no Sites,
+    one or several, and no parameter file warns for that rename. A file's other renames still warn."""
+    manifest = _renamed_collection(root, where, data, **options)
     orchestrator = Orchestrator(root)
-    result = orchestrator.validate(manifest)
-    assert [item.code for item in result.diagnostics] == ["composition.invalid"], result.diagnostics
-    if where != "site":
-        assert "sets oldThings, which the content renamed things, inside the composed collection 'things'." in (
-            result.diagnostics[0].private_detail)
-    assert orchestrator.build_plan(manifest).status is not PlanStatus.PLANNED
-    loaded = orchestrator.load_manifest(manifest)
-    with pytest.raises(ContentError):
-        orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-a"), loaded)
+    with caplog.at_level(logging.WARNING, logger="siteops"):
+        result = orchestrator.validate(manifest)
+    refused = [item for item in result.diagnostics if item.code == "composition.invalid"]
+    assert len(refused) == 1, result.diagnostics
+    assert "A composed collection keeps one name" in refused[0].private_detail
+    warned = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Parameter file")]
+    assert [message for message in warned if "oldThings" in message] == []
+    assert len([message for message in warned if "oldLegacy" in message]) == (1 if data and "oldLegacy" in data else 0)
+    if options.get("sites", ("plant-a",)):
+        assert "composition.invalid" in _codes(orchestrator.build_plan(manifest, intent=PlanIntent.EXECUTABLE))
+        assert orchestrator.build_plan(manifest).status is not PlanStatus.PLANNED
+        loaded = orchestrator.load_manifest(manifest)
+        with pytest.raises(ContentError, match="A composed collection keeps one name"):
+            orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-a"), loaded)
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
-def test_a_composed_collection_keeps_its_list_beside_a_renamed_parameter(root):
-    """Without a source that sets the old name, the composed list reaches the template as composed."""
-    manifest = _composed_things(root, "none")
-    result = Orchestrator(root).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
-    assert result.status is PlanStatus.PLANNED, result.diagnostics
-    assert _prepared_parameters(result.plan)["things"] == [{"name": "one"}]
+@pytest.mark.parametrize("case", ["a composed collection that the content does not rename",
+                                  "a renamed parameter in a Manifest that composes nothing"])
+def test_a_renamed_parameter_beside_composition_prepares_as_before(root, case):
+    """The refusal reaches only a Manifest whose contract governs the renamed parameter."""
+    if case == "a composed collection that the content does not rename":
+        manifest = _renamed_collection(root, "step", {OLD: True}, renamed=False)
+        expected = {VAULT: True, "things": [{"name": "one"}]}
+    else:
+        _interface(root, {"parameters.things": "none"}, [("parameters.oldThings", "parameters.things")])
+        _template_parameters(root, things="array")
+        manifest = _attach(root, ["oldThings: [{name: two}]\n"])
+        _write(root / "sites" / "plant-a.yaml", _site(requiredFeatures=[FEATURE]))
+        expected = {"things": [{"name": "two"}]}
+    assert _codes(Orchestrator(root).validate(manifest)) == []
+    assert _warnings(lambda: Orchestrator(root).validate(manifest)) == [(PARAMETER_PATH_RENAMED, "parameters", 1)]
+    assert _prepared_or_refused(root, manifest) == expected
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
@@ -2897,33 +2949,6 @@ def test_a_computed_step_name_beside_another_source_names_each_key_as_written(ro
             "since keeping either would drop the other.") in _prepared_or_refused(root, manifest)
 
 
-def _things(root, file):
-    """A composed `things` list, with content that renames oldThings to things, and a manifest file `file` before the
-    composed source."""
-    _interface(root, {"parameters.things": "none"}, [("parameters.oldThings", "parameters.things")])
-    _template_parameters(root, things="array")
-    _write(root / "contracts" / "things.yaml", {
-        "apiVersion": "siteops/v1", "kind": "ParameterComposition", "name": "things",
-        "collections": {"things": {"path": "things", "identity": {"name": "name"}}},
-    })
-    _write(root / "parameters" / "sets" / "one.yaml", {"things": [{"name": "one"}]})
-    _write(root / "parameters" / "first.yaml", file)
-    document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
-    document["parameterCompositions"] = ["contracts/things.yaml"]
-    document["parameters"] = ["parameters/first.yaml", {"path": "parameters/sets/one.yaml", "collections": ["things"]}]
-    _write(root / "sites" / "plant-a.yaml", _site(
-        labels={"environment": "dev", "name": "oldThings"}, properties={"alias": "{{ site.labels.name }}"}))
-    return _write(root / "manifests" / "widget.yaml", document)
-
-
-def test_a_manifest_name_that_resolves_to_an_old_name_in_its_second_pass_never_writes_a_composed_collection(root):
-    """S5: a name that resolves to the old name only once the merged parameters resolve again is checked too."""
-    manifest = _things(root, {"{{ site.properties.alias }}": "boom"})
-    result = Orchestrator(root).validate(manifest)
-    assert [item.code for item in result.diagnostics] == ["composition.invalid"]
-    assert "sets oldThings, which the content renamed things" in result.diagnostics[0].private_detail
-
-
 def _step_files(root, files, labels, properties=None):
     """Step parameter files for the example step, in order, with a Site whose labels name the parameters."""
     document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
@@ -3094,58 +3119,44 @@ def test_validate_reads_the_manifest_tier_once_for_each_site_when_the_content_re
     assert _codes(Orchestrator(root).validate(root / "manifests" / "widget.yaml")) == []
     assert calls == {"tier": 1, "resolve": 1}
 
+
 _PASS_SITE = dict(
-    labels={"environment": "dev", "old": "oldFlag", "new": "newFlag", "oldT": "oldThings"},
+    labels={"environment": "dev", "old": "oldFlag", "new": "newFlag"},
     properties={"opt": "{{ site.labels.absent? }}", "aliasOld": "{{ site.labels.old }}",
-                "aliasNew": "{{ site.labels.new }}", "aliasOldT": "{{ site.labels.oldT }}",
-                "p2list": "{{ site.properties.arr }}", "arr": ["a", "b"]},
+                "aliasNew": "{{ site.labels.new }}", "p2list": "{{ site.properties.arr }}", "arr": ["a", "b"]},
     requiredFeatures=[FEATURE])
 SECOND_OLD = '"{{ site.properties.aliasOld }}"'
 LEFT_OUT_LATER = '"{{ site.properties.opt }}"'
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
-@pytest.mark.parametrize("text,composed,validated,warned,planned", [
-    pytest.param(f"newFlag: {LEFT_OUT_LATER}\n{SECOND_OLD}: true\n", False, [], 1, {"newFlag": True},
+@pytest.mark.parametrize("text,validated,warned,planned", [
+    pytest.param(f"newFlag: {LEFT_OUT_LATER}\n{SECOND_OLD}: true\n", [], 1, {"newFlag": True},
                  id="new name left out in the second pass"),
-    pytest.param(f"newFlag: true\n{SECOND_OLD}: {LEFT_OUT_LATER}\n", False, [], 0, {"newFlag": True},
+    pytest.param(f"newFlag: true\n{SECOND_OLD}: {LEFT_OUT_LATER}\n", [], 0, {"newFlag": True},
                  id="second-pass old name left out"),
-    pytest.param(f'"{{{{ site.labels.old }}}}": {LEFT_OUT_LATER}\n', False, [], 0, {},
+    pytest.param(f'"{{{{ site.labels.old }}}}": {LEFT_OUT_LATER}\n', [], 0, {},
                  id="first-pass old name left out in the second pass"),
-    pytest.param(f'oldFlag: {LEFT_OUT_LATER}\n"{{{{ site.properties.aliasNew }}}}": true\n', False, [], 0,
+    pytest.param(f'oldFlag: {LEFT_OUT_LATER}\n"{{{{ site.properties.aliasNew }}}}": true\n', [], 0,
                  {"newFlag": True}, id="literal old name left out beside a second-pass new name"),
-    pytest.param('"{{ site.labels.old }}": true\n', False, [], 1, {"newFlag": True}, id="first-pass old name"),
-    pytest.param("oldFlag: true\n", False, [], 1, {"newFlag": True}, id="literal old name"),
-    pytest.param(f'"{{{{ site.properties.aliasOldT }}}}": {LEFT_OUT_LATER}\n', True, [], 0, {"things": []},
-                 id="second-pass old name of a composed collection left out"),
-    pytest.param('"{{ site.properties.aliasOldT }}": [{"name": "a"}]\n', True, ["composition.invalid"], 0,
-                 "composition.invalid", id="second-pass old name of a composed collection"),
-    pytest.param('"{{ site.properties.p2list }}": true\n', False, [], 0, "content.invalid-type",
+    pytest.param('"{{ site.labels.old }}": true\n', [], 1, {"newFlag": True}, id="first-pass old name"),
+    pytest.param("oldFlag: true\n", [], 1, {"newFlag": True}, id="literal old name"),
+    pytest.param('"{{ site.properties.p2list }}": true\n', [], 0, "content.invalid-type",
                  id="second-pass list"),
-    pytest.param(f'"{{{{ site.properties.p2list }}}}": {LEFT_OUT_LATER}\n', False, [], 0, {},
+    pytest.param(f'"{{{{ site.properties.p2list }}}}": {LEFT_OUT_LATER}\n', [], 0, {},
                  id="second-pass list left out"),
-    pytest.param(f'newFlag: true\n{SECOND_OLD}: true\nbad: "x-{{{{ site.labels.environment? }}}}"\n', False,
+    pytest.param(f'newFlag: true\n{SECOND_OLD}: true\nbad: "x-{{{{ site.labels.environment? }}}}"\n',
                  ["content.other"], 0, "content.other", id="first-pass error before both names in the second pass"),
-    pytest.param(f"newFlag: true\n{SECOND_OLD}: true\n", False, ["content.site-path-conflict"], 0,
+    pytest.param(f"newFlag: true\n{SECOND_OLD}: true\n", ["content.site-path-conflict"], 0,
                  "content.site-path-conflict", id="both names in the second pass"),
 ])
-def test_a_manifest_files_second_pass_names_are_read_from_its_first_pass(root, text, composed, validated, warned,
-                                                                         planned):
+def test_a_manifest_files_second_pass_names_are_read_from_its_first_pass(root, text, validated, warned, planned):
     """A manifest file resolves once on its own and once more in the merge. The rename check for each pass reads
     the members and names that pass reads, so a member that the second pass leaves out gives no name, no refusal and
     no warning, as under one name, and an error in the first pass comes first, as without a rename."""
-    _interface(root, {"parameters.newFlag": False, "parameters.things": "none"},
-               [("parameters.oldFlag", "parameters.newFlag"), ("parameters.oldThings", "parameters.things")])
-    _template_parameters(root, newFlag="bool", oldFlag="bool", things="array")
+    _interface(root, {"parameters.newFlag": False}, [("parameters.oldFlag", "parameters.newFlag")])
+    _template_parameters(root, newFlag="bool", oldFlag="bool")
     manifest = _attach(root, [text])
-    if composed:
-        _write(root / "contracts" / "things.yaml", {
-            "apiVersion": "siteops/v1", "kind": "ParameterComposition", "name": "things",
-            "collections": {"things": {"path": "things", "identity": {"name": "name"}}},
-        })
-        document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-        document["parameterCompositions"] = ["contracts/things.yaml"]
-        manifest = _write(manifest, document)
     _write(root / "sites" / "plant-a.yaml", _site(**_PASS_SITE))
     assert _codes(Orchestrator(root).validate(manifest)) == validated
     assert _warnings(lambda: Orchestrator(root).validate(manifest)) == (
@@ -3261,14 +3272,6 @@ def test_the_manifest_tier_is_copied_once_by_each_caller(root):
     orchestrator._resolve_manifest_parameters(manifest, site)[0]["widgetName"] = "changed"
     orchestrator._merge_known_parameters(manifest.steps[0], site, manifest)["widgetName"] = "changed"
     assert orchestrator._manifest_parameter_tier(manifest, site).parameters == {"widgetName": "shared"}
-
-
-@pytest.mark.parametrize("where", ["manifest", "site", "step", "manifest, computed", "step, computed"])
-def test_a_file_refused_for_writing_into_a_composed_collection_does_not_warn(root, where):
-    """F2: a parameter file refused for carrying an old name into a composed collection warns for no old name, as a
-    file refused for setting both names does."""
-    manifest = _composed_things(root, where)
-    assert _warnings(lambda: Orchestrator(root).validate(manifest)) == []
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")

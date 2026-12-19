@@ -797,9 +797,10 @@ def renamed_parameter_conflicts(
     """Refuse one parameter file whose names give a renamed parameter under both its old and its new name.
 
     `names` are the file's top-level names, as written, or with `site` as
-    they resolve for that Site.
+    they resolve for that Site. A name that is not a string is left to the
+    merge, which refuses it with `content.invalid-type`.
     """
-    present = set(names)
+    present = {name for name in names if isinstance(name, str)}
     resolved = "" if site is None else f" once its templates resolve for Site '{site}'"
     return tuple(
         ContentDiagnostic(

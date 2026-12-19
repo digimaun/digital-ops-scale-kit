@@ -209,7 +209,12 @@ logger = logging.getLogger(__name__)
 
 
 def _freeze_cache_state(value: Any) -> Any:
-    """Convert nested runtime state into a deterministic, type-aware value."""
+    """Convert nested runtime state into a deterministic, type-aware value.
+
+    A mapping keeps its order, since label templates resolve in label order
+    and a mapping inside text keeps its order, so two states that differ
+    only in order can resolve differently.
+    """
     if is_dataclass(value) and not isinstance(value, type):
         return (
             "dataclass",
@@ -220,13 +225,9 @@ def _freeze_cache_state(value: Any) -> Any:
             ),
         )
     if isinstance(value, dict):
-        items = [
-            (_freeze_cache_state(key), _freeze_cache_state(item))
-            for key, item in value.items()
-        ]
         return (
             "mapping",
-            tuple(sorted(items, key=lambda item: repr(item[0]))),
+            tuple((_freeze_cache_state(key), _freeze_cache_state(item)) for key, item in value.items()),
         )
     if isinstance(value, list):
         return ("list", tuple(_freeze_cache_state(item) for item in value))
@@ -251,20 +252,6 @@ def _cache_state_digest(value: Any) -> str:
     frozen = repr(_freeze_cache_state(value)).encode("utf-8")
     return hashlib.sha256(frozen).hexdigest()
 
-
-def _site_state_digest(site: Site) -> str:
-    """Identify a Site by every value and file that admission reads."""
-    return _cache_state_digest((
-        site.name, site.subscription, site.resource_group, site.location, site.labels,
-        site.properties, site.parameters, site.required_features, site._layers, site._renamed,
-    ))
-
-
-def _own_admission(admission: Admission) -> Admission:
-    """Return the admission with its own copy of the admitted Site, which no other holder can change."""
-    if admission.site is None:
-        return admission
-    return replace(admission, site=copy.deepcopy(admission.site))
 
 
 # A template whose closing delimiter is intact but whose opening one is not,
@@ -1135,8 +1122,8 @@ class Orchestrator:
         self._inherited_data_cache: dict[Path, tuple[dict[str, Any], tuple[SiteLayer, ...]]] = {}
         self._content_interface: ContentInterface | None = None
         self._content_interface_lock = threading.Lock()
-        # Admission outcomes keyed by each Site's values and files.
-        self._admissions: dict[str, Admission] = {}
+        # Each Site and renamed setting that warned, so each warns once.
+        self._warned_site_renames: set[tuple[str, str]] = set()
         # Each parameter file and old parameter name that warned, so each warns once.
         self._warned_parameter_renames: set[tuple[str, str]] = set()
         self._admission_lock = threading.Lock()
@@ -3994,34 +3981,28 @@ class Orchestrator:
         )
 
     def _admit(self, site: Site) -> Admission:
-        """Admit one Site against the selected content, once for this orchestrator's life.
+        """Admit one Site against the selected content.
 
-        The outcome is cached by the Site's values and files, so a Site that
-        validation, planning and inputs each admit logs its renamed settings
-        once, even when callers on several threads admit it together. The
-        key is the Site as admission reads it, so an admitted Site shares
-        the entry of the Site it came from, and a hit gives what admission
-        would. The key and the admitted values come from one private copy,
-        taken before either is read, in which each mapping sits at one
-        path, and every return is a new copy. So a caller that changes the
-        Site it passed in, even while this runs, or the Site it received,
-        changes no later admission. A Site too large to copy is refused with
-        its diagnostic and no cache entry.
+        Admission reads a private copy of the Site, taken before anything is
+        read, in which each mapping sits at one path, so a caller that
+        changes the Site it passed in, even while this runs, changes nothing
+        it returns, and each return is the caller's own. An admitted Site is
+        read back as the Site it came from. A Site that validation, planning
+        and inputs each admit logs each renamed setting once, even when
+        callers on several threads admit it together. A Site too large to
+        copy is refused with its diagnostic.
         """
         interface = self.content_interface()
         try:
             written = written_site(site, interface)
         except ContentError as error:
             return Admission(None, (error.diagnostic,))
-        key = _site_state_digest(written)
-        with self._admission_lock:
-            cached = self._admissions.get(key)
-            if cached is None:
-                admission = admit_site(written, interface, interface.feature_names)
-                self._admissions[key] = admission
-        if cached is not None:
-            return _own_admission(cached)
+        admission = admit_site(written, interface, interface.feature_names)
         for message in admission.renamed:
+            with self._admission_lock:
+                if (written.name, message) in self._warned_site_renames:
+                    continue
+                self._warned_site_renames.add((written.name, message))
             warn(
                 logger, SITE_PATH_RENAMED,
                 "A Site uses a setting name that the selected content renamed. The old name still works, and "
@@ -4031,7 +4012,7 @@ class Orchestrator:
                 if is_redaction_enabled() else message,
                 site=written.name,
             )
-        return _own_admission(admission)
+        return admission
 
     def admitted_site(self, site: Site) -> Site:
         """Return a Site as validation admits it, with each renamed setting under its new name.

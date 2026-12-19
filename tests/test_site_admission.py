@@ -1034,7 +1034,7 @@ def test_concurrent_callers_log_a_renamed_setting_once(root, monkeypatch, caplog
     assert len([record for record in caplog.records if "renamed" in record.getMessage()]) == 1
 
 
-def _cached_site(renamed):
+def _python_site(renamed):
     """A Site whose admission renames a setting, or leaves the Site as it is."""
     return Site(
         "plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
@@ -1067,35 +1067,34 @@ def _change(site):
 @pytest.mark.parametrize("renamed", [True, False], ids=["renamed", "unchanged"])
 def test_a_caller_that_changes_an_admitted_site_changes_no_later_admission(root, renamed):
     orchestrator = Orchestrator(root)
-    site = _cached_site(renamed)
-    # The first admission misses the cache and the second hits it.
+    site = _python_site(renamed)
+    # Each admission gives a Site of the caller's own.
     for _ in range(2):
         _change(orchestrator.admitted_site(site))
     admitted = orchestrator.admitted_site(site)
-    # An admitted Site shares the cache entry of the Site it came from.
+    # An admitted Site is read back as the Site it came from.
     _change(orchestrator.admitted_site(admitted))
-    for later in (site, _cached_site(renamed), admitted):
+    for later in (site, _python_site(renamed), admitted):
         assert _state(orchestrator.admitted_site(later)) == _admitted_state(renamed)
-    assert _state(site) == _state(_cached_site(renamed))
+    assert _state(site) == _state(_python_site(renamed))
 
 
 @pytest.mark.parametrize("renamed", [True, False], ids=["renamed", "unchanged"])
 def test_a_caller_that_changes_its_site_after_admission_changes_no_later_admission(root, renamed):
     orchestrator = Orchestrator(root)
-    site = _cached_site(renamed)
+    site = _python_site(renamed)
     orchestrator.admitted_site(site)
     _change(site)
-    assert _state(orchestrator.admitted_site(_cached_site(renamed))) == _admitted_state(renamed)
+    assert _state(orchestrator.admitted_site(_python_site(renamed))) == _admitted_state(renamed)
     assert _state(orchestrator.admitted_site(site)) == (
         "westus", {"environment": "prod"}, {VAULT: False} if renamed else {ALL: False},
         {"widget": {"mode": "changed", "items": ["one", "extra"]}},
     )
 
 
-@pytest.mark.parametrize("pause", ["_site_state_digest", "admit_site"], ids=["before the key", "before admission"])
-def test_a_change_while_a_site_is_admitted_reaches_no_other_callers_outcome(root, monkeypatch, pause):
+def test_a_change_while_a_site_is_admitted_reaches_no_other_callers_outcome(root, monkeypatch):
     orchestrator = Orchestrator(root)
-    original = getattr(orchestrator_module, pause)
+    original = orchestrator_module.admit_site
     reached, edited = threading.Event(), threading.Event()
 
     def paused(*arguments):
@@ -1107,7 +1106,7 @@ def test_a_change_while_a_site_is_admitted_reaches_no_other_callers_outcome(root
     def plant(value):
         return Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", parameters={OLD: value})
 
-    monkeypatch.setattr(orchestrator_module, pause, paused)
+    monkeypatch.setattr(orchestrator_module, "admit_site", paused)
     site, results = plant(True), []
     admitting = threading.Thread(target=lambda: results.append(orchestrator.admitted_site(site).parameters))
     admitting.start()
@@ -1192,7 +1191,7 @@ def _outcome(admission):
 def test_an_admitted_site_admits_as_the_site_it_came_from_on_a_hit_or_a_miss(root, caplog, case, change):
     """Admission reads an admitted Site as its files wrote it, so the outcome, diagnostics, values and warnings are
     the same for the Site and the Site admitted from it, with or without a change elsewhere, whichever is admitted
-    first, on a new Orchestrator or one that holds the other in its cache."""
+    first, on a new Orchestrator or one that admitted the other first."""
     load = _legacy(root, case)
     admitted = Orchestrator(root).admitted_site(load())
 
@@ -1209,7 +1208,7 @@ def test_an_admitted_site_admits_as_the_site_it_came_from_on_a_hit_or_a_miss(roo
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="siteops"):
             assert [_outcome(orchestrator._admit(changed(site))) for site in (first, second)] == [expected] * 2
-        # Both Sites share one cache entry, so its warnings are logged once.
+        # The Site and the Site admitted from it log its warnings once.
         assert [record.getMessage() for record in caplog.records if "renamed" in record.getMessage()] == list(
             expected[1])
     validated = Orchestrator(root).validate(root / "manifests" / "widget.yaml", sites=[changed(admitted)])
@@ -1224,8 +1223,8 @@ def _plant_with_boxes(shared):
 
 
 @pytest.mark.parametrize("shared_first", [True, False], ids=["shared first", "separate first"])
-def test_a_mapping_in_two_places_admits_as_two_mappings_in_either_cache_order(root, shared_first):
-    """YAML aliases and Python references can put one mapping at two paths. The cache key counts it at each path,
+def test_a_mapping_in_two_places_admits_as_two_mappings_in_either_order(root, shared_first):
+    """YAML aliases and Python references can put one mapping at two paths. Admission's copy holds it at each path,
     so admission does too, and carrying one setting never writes into the other path."""
     _interface(root, {"properties.a.n1": "x", "properties.b.n2": "x"},
                [("properties.a.k", "properties.a.n1"), ("properties.b.k", "properties.b.n2")])
@@ -1254,9 +1253,9 @@ _COLLECTIONS = {
     ("set", "frozenset"), ("frozenset", "set"), ("dict", "OrderedDict"), ("list", "list subclass"),
     ("tuple", "namedtuple"),
 ])
-def test_a_cache_hit_gives_each_collection_type_what_a_miss_gives(root, first, second):
-    """Two Sites that differ only in a value's collection type share a cache entry only when admission gives them
-    the same type, so a hit through one Orchestrator gives what a miss would, such as a frozenset for a frozenset."""
+def test_one_orchestrator_gives_each_collection_type_as_a_new_one_does(root, first, second):
+    """Two Sites that differ only in a value's collection type are admitted through one Orchestrator as each would
+    be alone, such as a frozenset for a frozenset."""
     def admitted(orchestrator, name):
         site = Site("plant-typed", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
                     labels={"environment": "dev"}, properties={"members": _COLLECTIONS[name]()})
@@ -1550,7 +1549,7 @@ def test_the_published_rename_guidance_names_the_engine_a_feature_needs():
 
 
 def test_a_file_that_a_site_merged_is_read_under_the_value_limit_too(root):
-    """The cache key reads each file a Site merged, even a value that a later file overrides."""
+    """Admission reads each file a Site merged under the limit, even a value that a later file overrides."""
     cyclic = {"k": "v"}
     cyclic["self"] = cyclic
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", properties={"box": "small"},
@@ -3182,3 +3181,49 @@ def test_an_admitted_site_reads_back_in_the_order_its_files_wrote(root, caplog, 
         getattr(site, container))
     assert list(getattr(again, container)) == list(getattr(cold, container)) == list(getattr(admitted, container))
     assert len([record for record in caplog.records if "renamed" in record.getMessage()]) == 2
+
+
+def _typed(**fields):
+    return Site("plant-typed", "00000000-0000-0000-0000-000000000001", "rg", "eastus", **fields)
+
+
+def _prepared_by(engine, manifest, site):
+    result = engine.build_plan(manifest, intent=PlanIntent.EXECUTABLE, sites=[site])
+    if result.status is PlanStatus.PLANNED:
+        return _prepared_parameters(result.plan)
+    return sorted(item.code for item in result.diagnostics)
+
+
+CHAINED = {"first": "{{ site.labels.second }}", "second": OLD}
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("interface", [True, False], ids=["content renames a parameter", "no content interface"])
+@pytest.mark.parametrize("case", ["mapping inside a manifest value", "chained labels in a manifest path",
+                                  "chained labels in a step file name"])
+def test_a_warm_orchestrator_prepares_each_site_as_a_cold_one(root, case, interface):
+    """Two Sites that differ only in the order of a mapping prepare differently, since label templates resolve in
+    order and a mapping inside text keeps its order. Through one Orchestrator, in either order, each prepares as it
+    does alone, as in v1.0.0b7, which kept no admission cache and whose composition cache this fixes too."""
+    if case == "mapping inside a manifest value":
+        manifest = _attach(root, ['widgetName: "x-{{ site.properties.box }}"\n'])
+        sites = [_typed(labels={"environment": "dev"}, properties={"box": box})
+                 for box in ({"a": 1, "b": 2}, {"b": 2, "a": 1})]
+    else:
+        if case == "chained labels in a manifest path":
+            _write(root / "parameters" / f"m-{OLD}.yaml", {"widgetName": "from-file"})
+            document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+            document["parameters"] = ["parameters/m-{{ site.labels.first }}.yaml"]
+            manifest = _write(root / "manifests" / "widget.yaml", document)
+        else:
+            manifest = _attach(root, (), ['"{{ site.labels.first }}": true\n'])
+        sites = [_typed(labels={"environment": "dev", **dict(order)})
+                 for order in (list(CHAINED.items()), list(CHAINED.items())[::-1])]
+    if not interface:
+        (root / "contracts" / "content-interface.yaml").unlink()
+    cold = [_prepared_by(Orchestrator(root), manifest, site) for site in sites]
+    assert cold[0] != cold[1]
+    # The Sites are equal as mappings, so each is chosen by its position.
+    for order in ((0, 1), (1, 0)):
+        engine = Orchestrator(root)
+        assert [_prepared_by(engine, manifest, sites[index]) for index in order] == [cold[index] for index in order]

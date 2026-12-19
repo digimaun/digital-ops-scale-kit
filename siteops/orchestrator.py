@@ -233,8 +233,9 @@ def _freeze_cache_state(value: Any) -> Any:
     if isinstance(value, tuple):
         return ("tuple", tuple(_freeze_cache_state(item) for item in value))
     if isinstance(value, (set, frozenset)):
+        # Admission keeps a set or a frozenset as given, so a cache hit must not give one for the other.
         frozen = [_freeze_cache_state(item) for item in value]
-        return ("set", tuple(sorted(frozen, key=repr)))
+        return ("set", f"{type(value).__module__}.{type(value).__qualname__}", tuple(sorted(frozen, key=repr)))
     if isinstance(value, Path):
         return ("path", str(value))
     if value is None or isinstance(value, (bool, int, float, str)):

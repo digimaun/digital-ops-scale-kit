@@ -10,7 +10,7 @@ import shutil
 import sys
 import threading
 import tracemalloc
-from collections import deque
+from collections import OrderedDict, deque, namedtuple
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date
 from pathlib import Path
@@ -1241,6 +1241,30 @@ def test_a_mapping_in_two_places_admits_as_two_mappings_in_either_cache_order(ro
         for again in (orchestrator, Orchestrator(root)):
             assert again.admitted_site(admitted).properties == carried
 
+
+_COLLECTIONS = {
+    "set": lambda: {"a"}, "frozenset": lambda: frozenset({"a"}),
+    "dict": lambda: {"k": 1}, "OrderedDict": lambda: OrderedDict(k=1),
+    "list": lambda: ["a"], "list subclass": lambda: type("Tagged", (list,), {})(["a"]),
+    "tuple": lambda: ("a",), "namedtuple": lambda: namedtuple("Point", "a")("a"),
+}
+
+
+@pytest.mark.parametrize("first,second", [
+    ("set", "frozenset"), ("frozenset", "set"), ("dict", "OrderedDict"), ("list", "list subclass"),
+    ("tuple", "namedtuple"),
+])
+def test_a_cache_hit_gives_each_collection_type_what_a_miss_gives(root, first, second):
+    """Two Sites that differ only in a value's collection type share a cache entry only when admission gives them
+    the same type, so a hit through one Orchestrator gives what a miss would, such as a frozenset for a frozenset."""
+    def admitted(orchestrator, name):
+        site = Site("plant-typed", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
+                    labels={"environment": "dev"}, properties={"members": _COLLECTIONS[name]()})
+        return type(orchestrator.admitted_site(site).properties["members"])
+
+    orchestrator = Orchestrator(root)
+    assert [admitted(orchestrator, name) for name in (first, second)] == [
+        admitted(Orchestrator(root), name) for name in (first, second)]
 
 @pytest.mark.parametrize("kind", ["itself", "repeated"])
 def test_admission_refuses_a_value_that_contains_itself_or_repeats_past_the_limit(root, kind):

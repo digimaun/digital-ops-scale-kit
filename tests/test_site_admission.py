@@ -2271,7 +2271,10 @@ def test_each_renamed_parameter_follows_the_tier_order_whichever_name_each_sourc
         result = orchestrator.build_plan(manifest, intent=PlanIntent.EXECUTABLE)
         if result.status is not PlanStatus.PLANNED:
             details = " ".join(item.detail or "" for item in result.diagnostics)
-            found.append((case, "same name" if "both resolve to the same name" in details else _codes(result)))
+            # Two keys that compute the name are refused, under the merge's text or, when written alike, a
+            # message that names the expression once.
+            same = "both resolve to the same name" in details or "More than one parameter source computes" in details
+            found.append((case, "same name" if same else _codes(result)))
             continue
         parameters = {"parameters": _prepared_parameters(result.plan)}
         found.append((case, read_site_value(parameters, ("parameters", *new)),
@@ -3227,6 +3230,19 @@ def test_a_warm_orchestrator_prepares_each_site_as_a_cold_one(root, case, interf
     for order in ((0, 1), (1, 0)):
         engine = Orchestrator(root)
         assert [_prepared_by(engine, manifest, sites[index]) for index in order] == [cold[index] for index in order]
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_two_sources_that_compute_one_setting_from_one_expression_are_named_once(root):
+    """F4: a manifest file and a step file that compute a renamed parameter with the same expression are refused,
+    with a message that names the setting and the expression once."""
+    manifest = _attach(root, ['"{{ site.labels.k }}": false\n'], ['"{{ site.labels.k }}": true\n'])
+    _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "k": OLD},
+                                                  requiredFeatures=[FEATURE]))
+    refused = _prepared_or_refused(root, manifest)
+    assert (f"More than one parameter source computes the parameter {VAULT} from '{{{{ site.labels.k }}}}'. Keep "
+            "it in one source, since keeping both would drop one.") in refused
+    assert "both resolve to the same name" not in refused
 
 
 def test_the_manifest_tier_is_copied_once_by_each_caller(root):

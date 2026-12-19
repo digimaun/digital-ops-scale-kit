@@ -3411,6 +3411,9 @@ class Orchestrator:
             written = key if isinstance(key, str) and "{{" in key else authored.get(key, key)
             if setting in settings:
                 raise ContentError(
+                    f"More than one parameter source computes the parameter {setting} from '{written}'. Keep it in "
+                    "one source, since keeping both would drop one."
+                    if settings[setting] == written else
                     f"Parameter names '{settings[setting]}' and '{written}' both resolve to the same name. Rename "
                     "one, since keeping either would drop the other."
                 )

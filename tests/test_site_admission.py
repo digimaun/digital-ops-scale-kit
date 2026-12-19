@@ -3263,6 +3263,14 @@ def test_the_manifest_tier_is_copied_once_by_each_caller(root):
     assert orchestrator._manifest_parameter_tier(manifest, site).parameters == {"widgetName": "shared"}
 
 
+@pytest.mark.parametrize("where", ["manifest", "site", "step", "manifest, computed", "step, computed"])
+def test_a_file_refused_for_writing_into_a_composed_collection_does_not_warn(root, where):
+    """F2: a parameter file refused for carrying an old name into a composed collection warns for no old name, as a
+    file refused for setting both names does."""
+    manifest = _composed_things(root, where)
+    assert _warnings(lambda: Orchestrator(root).validate(manifest)) == []
+
+
 @pytest.mark.usefixtures("deterministic_local_tools")
 @pytest.mark.parametrize("step", [
     pytest.param({"oldFlag": LEFT_OUT}, id="an old name an optional label leaves out"),

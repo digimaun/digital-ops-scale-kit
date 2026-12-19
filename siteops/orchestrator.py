@@ -4596,7 +4596,13 @@ class Orchestrator:
                         f"Only one subscription-level Site per subscription is allowed."
                     )
 
-        self._warn_renamed_parameters(found for found in held if str(found[0]) not in refused)
+        # A file refused for carrying an old name into a composed collection warns for none, as for both names.
+        try:
+            contract = self._load_composition_contract(manifest) if held else None
+        except (ArtifactError, OSError, ValueError, yaml.YAMLError):  # reported where the tier read it
+            contract = None
+        governed = {spec.path for spec in contract.collections.values()} if contract is not None else set()
+        self._warn_renamed_parameters(found for found in held if str(found[0]) not in refused and found[3] not in governed)
 
         requested = bool(manifest.sites or manifest.site_selector or selector or not resolve_targets)
         incomplete = resolve_targets and bool(self.skipped_sites) and bool(

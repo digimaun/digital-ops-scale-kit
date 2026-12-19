@@ -103,11 +103,11 @@ def _finish_phase(monkeypatch, *, later=True, scale=(0, ""), pods=None):
     def run(args, **_kwargs):
         calls.append(args)
         if "scale" not in args:
-            stdout = json.dumps(pods or {"items": []})
-            return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+            stdout = json.dumps(pods or {"items": []}).encode()
+            return SimpleNamespace(returncode=0, stdout=stdout, stderr=b"")
         if isinstance(scale, BaseException):
             raise scale
-        return SimpleNamespace(returncode=scale[0], stdout="", stderr=scale[1])
+        return SimpleNamespace(returncode=scale[0], stdout=b"", stderr=scale[1].encode())
 
     monkeypatch.setattr(
         kube, "subprocess", SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
@@ -395,6 +395,49 @@ def test_a_cut_log_line_never_leaves_part_of_a_guid_inside_an_address(monkeypatc
     ).stdout
 
     assert "x" * 287 in masked and "rg0b5" not in status and "rg0b5" not in masked
+
+
+def test_an_undecodable_log_line_keeps_the_rest_of_the_diagnosis(monkeypatch, tmp_path):
+    """A real stand-in process answers each read, so the log reaches the real decoding."""
+    for name, data in (("pods", json.dumps({"items": [_pod()]}).encode()),
+                       ("nodes", json.dumps(NODES).encode()), ("logs", b"connected \x81 to plc\n")):
+        (tmp_path / name).write_bytes(data)
+    script = tmp_path / "kubectl.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        "kind = next(k for k in ('logs', 'pods', 'nodes') if k in sys.argv)\n"
+        "sys.stdout.buffer.write((pathlib.Path(__file__).parent / kind).read_bytes())\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(kube, "_kubectl_base", lambda: [sys.executable, str(script)])
+
+    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+
+    assert "connected \ufffd to plc" in status and "unavailable" not in status
+    assert "nodePressure=MemoryPressure:1" in status
+
+
+@pytest.mark.parametrize("dump", ["simulator", "connector"])
+def test_the_whole_diagnosis_is_bounded_and_cut_at_a_line_end(monkeypatch, dump):
+    log = "".join(f"log {index:03d} " + "z" * 280 + "\n" for index in range(40))
+    _cluster(monkeypatch, pods={"items": [_pod(name=f"opc-plc-{index}") for index in range(8)]}, logs=log)
+
+    def diagnose():
+        if dump == "simulator":
+            return opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+        return opcua.dump_opc_ua_connector_status(
+            "oven", "flow", "namespace", "device", simulator_selector="app=simulator", site_name=SITE
+        )
+
+    bound = opcua.DIAGNOSTIC_CHARS
+    monkeypatch.setattr(opcua, "DIAGNOSTIC_CHARS", 10**9)
+    whole = diagnose()
+    monkeypatch.setattr(opcua, "DIAGNOSTIC_CHARS", bound)
+    cut = diagnose()
+
+    kept, marker = cut.rsplit("\n", 1)
+    assert len(whole) > bound >= len(kept) and marker == f"(diagnosis cut at {bound} characters)"
+    assert whole.startswith(kept + "\n")
 
 
 def test_simulator_status_keeps_node_pressure_when_pods_cannot_be_read(monkeypatch):

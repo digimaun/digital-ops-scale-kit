@@ -104,6 +104,9 @@ def _output_masker(
     environment = {name: value for name, value in zip(_CONFIGURED_ENV, configured) if value is not None}
     groups, values = module.configured(environment)
     known = [value for value in (*groups, *values, kubeconfig, site_name) if value.strip()]
+    # A Windows drive path can also be written with forward slashes.
+    if re.match(r"[A-Za-z]:\\", kubeconfig):
+        known.append(kubeconfig.replace("\\", "/"))
     return module.Masker(
         secrets=known, rules=SCRUB_RULES,
         rewrite=lambda segment: module.GUID.sub(GUID_PLACEHOLDER, scrub(segment) or ""),
@@ -150,31 +153,57 @@ def error_category(error: BaseException) -> str:
         return "timeout"
     if isinstance(error, OSError):
         return "kubectl unavailable"
+    if getattr(error, "category", None):
+        return error.category
     reason = _primary_reason(getattr(error, "stderr", ""))
     return {"Forbidden": "forbidden", "NotFound": "not found", "BadRequest": "bad request"}.get(
         reason, "failed"
     )
 
 
-def _run(full_args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
-    """Run kubectl. A timeout names the command with its kubeconfig path replaced."""
+# The category of a kubectl result that is not UTF-8, or not the JSON document it should be.
+UNREADABLE_OUTPUT = "unreadable output"
+
+
+def _decoded(data: bytes | None) -> str:
+    """kubectl output as text, with U+FFFD for each byte that is not UTF-8, so a message keeps the
+    readable text and never carries a raw byte."""
+    return (data or b"").decode("utf-8", errors="replace")
+
+
+def _run(full_args: list[str], *, timeout: float, input: str | None = None) -> subprocess.CompletedProcess:
+    """Run kubectl and read its output as bytes, the one place kubectl output is decoded.
+
+    Text decoding in the process would fail on a byte that is not UTF-8, and on Windows it would
+    turn the whole stream into None. Here stderr becomes text with U+FFFD for such a byte, and each
+    reader decodes stdout as it needs: as text the same way, or as JSON strictly. A timeout names
+    the command with its kubeconfig path replaced.
+    """
     try:
-        return subprocess.run(full_args, **kwargs)
+        proc = subprocess.run(
+            full_args, input=None if input is None else input.encode("utf-8"),
+            capture_output=True, timeout=timeout,
+        )
     except subprocess.TimeoutExpired as error:
         raise subprocess.TimeoutExpired(scrub_command(full_args), error.timeout) from None
+    proc.stderr = _decoded(proc.stderr)
+    return proc
 
 
 class KubectlError(RuntimeError):
     """Raised when a kubectl invocation fails for any reason other than NotFound.
 
     The message carries kubectl's error output scrubbed by `text_for_output`, and
-    `stderr` keeps it whole for code that classifies the failure.
+    `stderr` keeps it whole for code that classifies the failure. `category`
+    names a failure that kubectl's error output does not, such as output that
+    cannot be read.
     """
 
-    def __init__(self, message: str, returncode: int, stderr: str) -> None:
+    def __init__(self, message: str, returncode: int, stderr: str, category: str | None = None) -> None:
         super().__init__(message)
         self.returncode = returncode
         self.stderr = stderr
+        self.category = category
 
 
 def kubectl_json(args: list[str], *, timeout: int = 30) -> Any:
@@ -190,7 +219,9 @@ def kubectl_json(args: list[str], *, timeout: int = 30) -> Any:
         returns a dict with `items`.
 
     Raises:
-        KubectlError: if kubectl returns non-zero or the output is not valid JSON.
+        KubectlError: if kubectl returns non-zero, or with category `unreadable output` if the
+            output is not UTF-8 or not valid JSON. A document is never repaired, since a repaired
+            one could change a value that a check then reads.
     """
     full_args = [
         *_kubectl_base(),
@@ -198,7 +229,7 @@ def kubectl_json(args: list[str], *, timeout: int = 30) -> Any:
         "-o=json",
         f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}",
     ]
-    proc = _run(full_args, capture_output=True, text=True, timeout=timeout)
+    proc = _run(full_args, timeout=timeout)
     if proc.returncode != 0:
         detail = text_for_output(proc.stderr.strip())
         raise KubectlError(
@@ -207,12 +238,20 @@ def kubectl_json(args: list[str], *, timeout: int = 30) -> Any:
             proc.stderr,
         )
     try:
-        return json.loads(proc.stdout)
+        return json.loads(proc.stdout.decode("utf-8"))
+    except UnicodeDecodeError as e:
+        raise KubectlError(
+            f"kubectl {' '.join(args)} returned output that is not UTF-8, at byte {e.start}.",
+            0,
+            proc.stderr,
+            UNREADABLE_OUTPUT,
+        ) from None
     except json.JSONDecodeError as e:
         raise KubectlError(
             f"kubectl {' '.join(args)} returned non-JSON output: {e}",
             0,
             proc.stderr,
+            UNREADABLE_OUTPUT,
         ) from e
 
 
@@ -232,7 +271,7 @@ def kubectl_text(args: list[str], *, timeout: int = 30) -> str:
         *args,
         f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}",
     ]
-    proc = _run(full_args, capture_output=True, text=True, timeout=timeout)
+    proc = _run(full_args, timeout=timeout)
     if proc.returncode != 0:
         detail = text_for_output(proc.stderr.strip())
         raise KubectlError(
@@ -240,7 +279,7 @@ def kubectl_text(args: list[str], *, timeout: int = 30) -> str:
             proc.returncode,
             proc.stderr,
         )
-    return proc.stdout
+    return _decoded(proc.stdout)
 
 
 OPCUA_TEMPLATE_PREFIX = "azureiotoperationsconnectorforopcua-"
@@ -970,8 +1009,6 @@ def is_available() -> bool:
     try:
         proc = _run(
             [*_kubectl_base(), "version", f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}"],
-            capture_output=True,
-            text=True,
             timeout=15,
         )
         return proc.returncode == 0
@@ -992,8 +1029,6 @@ def apply_manifest(manifest_yaml: str, *, timeout: int = 30) -> None:
     proc = _run(
         [*_kubectl_base(), "apply", "-f", "-", f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}"],
         input=manifest_yaml,
-        capture_output=True,
-        text=True,
         timeout=timeout,
     )
     if proc.returncode != 0:
@@ -1028,7 +1063,7 @@ def delete_resource(
         args.append("--ignore-not-found=true")
     if not wait:
         args.append("--wait=false")
-    proc = _run(args, capture_output=True, text=True, timeout=timeout)
+    proc = _run(args, timeout=timeout)
     if proc.returncode != 0 and not (ignore_not_found and _is_not_found_text(proc.stderr)):
         raise KubectlError(
             f"kubectl delete {kind}/{name} failed (exit {proc.returncode}): "
@@ -1129,12 +1164,7 @@ def wait_for_job_complete(
         f"--timeout={timeout}s",
         f"--request-timeout={KUBECTL_REQUEST_TIMEOUT}",
     ]
-    proc = _run(
-        args,
-        capture_output=True,
-        text=True,
-        timeout=timeout + 30,
-    )
+    proc = _run(args, timeout=timeout + 30)
     if proc.returncode != 0:
         raise KubectlError(
             f"kubectl wait for job/{name} failed (exit {proc.returncode}): "

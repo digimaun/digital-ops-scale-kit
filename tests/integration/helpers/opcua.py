@@ -38,6 +38,9 @@ _READ_ERRORS = (KubectlError, subprocess.TimeoutExpired, OSError)
 # credential or a value that only the masker would have known. A cut line ends with `...`.
 SIMULATOR_LOG_LINES = 40
 SIMULATOR_LOG_LINE_CHARS = 300
+# The whole diagnosis is bounded too, since it holds every matched pod, container and connector
+# query. The bound applies after masking and cuts at a line end, and the cut is marked.
+DIAGNOSTIC_CHARS = 50_000
 
 # The fields reported for each container state. A termination message is free text, so it is
 # left out.
@@ -92,6 +95,13 @@ def _cut(line: str) -> str:
     return f"{head[:space] if space > 0 else head}..."
 
 
+def _bounded_diagnosis(text: str) -> str:
+    if len(text) <= DIAGNOSTIC_CHARS:
+        return text
+    end = text.rfind("\n", 0, DIAGNOSTIC_CHARS + 1)
+    return f"{text[:end if end > 0 else DIAGNOSTIC_CHARS]}\n(diagnosis cut at {DIAGNOSTIC_CHARS} characters)"
+
+
 def _bounded_log(text: str, site_name: str | None) -> str:
     lines = text.splitlines()[-SIMULATOR_LOG_LINES:]
     return "\n".join(_cut(text_for_output(line, site_name)) for line in lines) or "(empty)"
@@ -108,7 +118,7 @@ def dump_simulator_status(namespace: str, label_selector: str, site_name: str | 
     characters. A pod or log read that fails reports its category, and a failed node read reports
     `nodePressure=unavailable`. When output is published, the text is masked with `text_for_output`
     for `site_name`, and the failure message then reaches the job log through the output
-    masker.
+    masker. The masked text is bounded as a whole by `DIAGNOSTIC_CHARS`.
     """
     parts = [f"[Simulator pods matching `{label_selector}`]"]
     try:
@@ -154,7 +164,7 @@ def dump_simulator_status(namespace: str, label_selector: str, site_name: str | 
     except _READ_ERRORS:
         nodes = None
     parts.extend(["[Node pressure]", f"nodePressure={node_pressure(nodes)}"])
-    return text_for_output("\n".join(parts), site_name)
+    return _bounded_diagnosis(text_for_output("\n".join(parts), site_name))
 
 
 def dump_opc_ua_connector_status(
@@ -186,7 +196,8 @@ def dump_opc_ua_connector_status(
 
     Returns the diagnostic text. Status fields, broad listings and bounded
     simulator logs, for a `pytest.fail` message that the output masker reads.
-    A query that fails reports its error's category, never kubectl's text.
+    A query that fails reports its error's category, never kubectl's text. The
+    masked text is bounded as a whole by `DIAGNOSTIC_CHARS`.
     """
     assets = "assets.namespaces.deviceregistry.microsoft.com"
     devices = "devices.namespaces.deviceregistry.microsoft.com"
@@ -262,4 +273,4 @@ def dump_opc_ua_connector_status(
         parts.append("")
     if simulator_selector is not None:
         parts.append(dump_simulator_status(namespace, simulator_selector, site_name))
-    return text_for_output("\n".join(parts).rstrip(), site_name)
+    return _bounded_diagnosis(text_for_output("\n".join(parts).rstrip(), site_name))

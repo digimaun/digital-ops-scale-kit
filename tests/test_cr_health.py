@@ -72,7 +72,7 @@ def test_cleanup_delete_can_opt_out_of_waiting(monkeypatch):
 
     def run(args, **kwargs):
         captured["args"] = args
-        return SimpleNamespace(returncode=0, stderr="")
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(kube.subprocess, "run", run)
 
@@ -86,7 +86,7 @@ def test_cleanup_delete_waits_by_default(monkeypatch):
 
     def run(args, **kwargs):
         captured["args"] = args
-        return SimpleNamespace(returncode=0, stderr="")
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(kube.subprocess, "run", run)
 
@@ -100,7 +100,7 @@ def test_job_wait_requires_the_complete_condition(monkeypatch):
 
     def run(args, **kwargs):
         captured["args"] = args
-        return SimpleNamespace(returncode=0, stderr="")
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(kube.subprocess, "run", run)
     monkeypatch.setattr(
@@ -439,20 +439,24 @@ def test_a_poll_that_times_out_names_the_last_read_error_by_category(monkeypatch
     assert _PRIVATE not in str(timeout.value)
 
 
-@pytest.mark.parametrize("call", [
+# Every kubectl call that turns a failed exit into a KubectlError.
+_FAILING_CALLS = pytest.mark.parametrize("call", [
     lambda: kube.kubectl_json(["get", "pods", "-n", "ns"]),
     lambda: kube.kubectl_text(["get", "pods", "-n", "ns"]),
     lambda: kube.apply_manifest("kind: ConfigMap\n"),
     lambda: kube.delete_resource("job", "trust", "ns"),
     lambda: kube.wait_for_job_complete("trust", "ns", timeout=1),
 ], ids=["json", "text", "apply", "delete", "wait-for-job"])
+
+
+@_FAILING_CALLS
 def test_kubectl_failures_carry_scrubbed_text_when_output_is_published(monkeypatch, call):
     guid = "0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e"
     stderr = f"error: open {_KUBECONFIG}: denied for {guid}"
     monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
     monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", _KUBECONFIG)
     monkeypatch.setattr(kube, "subprocess", SimpleNamespace(
-        run=lambda args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr=stderr),
+        run=lambda args, **kwargs: SimpleNamespace(returncode=1, stdout=b"", stderr=stderr.encode()),
         TimeoutExpired=subprocess.TimeoutExpired,
     ))
 
@@ -479,6 +483,53 @@ def test_a_kubectl_timeout_names_the_command_without_its_kubeconfig(monkeypatch)
     assert _KUBECONFIG not in str(timeout.value) and "<kubeconfig>" in str(timeout.value)
 
 
+def _stand_in(monkeypatch, tmp_path, *, stdout=b"", stderr=b"", code=0):
+    """Make kubectl a real process that writes these bytes, so a test meets the real decoding.
+
+    Byte 0x81 is not UTF-8 and has no character in Windows code page 1252 either.
+    """
+    script = tmp_path / "kubectl.py"
+    script.write_text(
+        f"import sys\nsys.stdout.buffer.write({stdout!r})\nsys.stderr.buffer.write({stderr!r})\n"
+        f"sys.exit({code})\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(kube, "_kubectl_base", lambda: [sys.executable, str(script)])
+
+
+def test_an_undecodable_byte_in_text_output_reads_as_a_replacement_character(monkeypatch, tmp_path):
+    _stand_in(monkeypatch, tmp_path, stdout=b"connected \x81 to plc\n")
+
+    assert kube.get_pod_logs("simulator", "ns") == "connected \ufffd to plc\n"
+
+
+@_FAILING_CALLS
+def test_an_undecodable_byte_in_error_output_keeps_the_classified_failure(
+    monkeypatch, tmp_path, call
+):
+    _stand_in(monkeypatch, tmp_path, stderr=b"Error from server (Forbidden): pods \x81 denied", code=1)
+
+    with pytest.raises(kube.KubectlError) as failure:
+        call()
+
+    assert kube.error_category(failure.value) == "forbidden"
+    assert str(failure.value).endswith("Error from server (Forbidden): pods \ufffd denied")
+
+
+@pytest.mark.parametrize("stdout", [b'{"name": "plc\x81"}', b"not a document"],
+                         ids=["not-utf-8", "not-json"])
+def test_unreadable_json_output_is_a_failure_and_never_an_altered_document(
+    monkeypatch, tmp_path, stdout
+):
+    _stand_in(monkeypatch, tmp_path, stdout=stdout)
+
+    with pytest.raises(kube.KubectlError) as failure:
+        kube.kubectl_json(["get", "pods", "-n", "ns"])
+
+    assert kube.error_category(failure.value) == "unreadable output"
+    assert "plc" not in str(failure.value) and "\ufffd" not in str(failure.value)
+
+
 _GUID = "0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e"
 _SITE = "e2e-12345678-1-2609-sync-on"
 
@@ -500,6 +551,16 @@ def test_a_kubeconfig_path_that_holds_an_identifier_is_hidden_whole(
     monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", path)
 
     assert kube.text_for_output(f"error: open {form(path)}: denied", _SITE) == (
+        "error: open <secret>: denied"
+    )
+
+
+def test_a_windows_kubeconfig_path_is_masked_in_its_forward_slash_spelling_too(
+    monkeypatch, published
+):
+    monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", r"C:\Users\private-account\.kube\config")
+
+    assert kube.text_for_output("error: open C:/Users/private-account/.kube/config: denied") == (
         "error: open <secret>: denied"
     )
 
@@ -641,7 +702,7 @@ def test_only_the_primary_error_names_the_category():
 ], ids=["secret", "custom-resource", "delete", "deleted"])
 def test_a_not_found_inside_another_error_does_not_read_as_absence(monkeypatch, call):
     monkeypatch.setattr(kube, "subprocess", SimpleNamespace(
-        run=lambda args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr=_NESTED),
+        run=lambda args, **kwargs: SimpleNamespace(returncode=1, stdout=b"", stderr=_NESTED.encode()),
         TimeoutExpired=subprocess.TimeoutExpired,
     ))
 

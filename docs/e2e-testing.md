@@ -751,14 +751,18 @@ last lines of its current and previous logs, each line cut near a bounded
 length, and the node pressure conditions. Each read stands alone. A pod or log
 read that is refused, times out or cannot start reports only its category,
 such as `forbidden` or `timeout`, a failed node read reports
-`nodePressure=unavailable`, and the others still report. In CI each log line,
-before it is cut, and then the whole message go through the output masker's
-own pass, with the Site name, the kubeconfig path and the engine's scrub rules
-added. The credential formats the masker knows, GUIDs, the values it reads
-from the environment, the Site name, the path, resource IDs, tokens, addresses
-and Azure hosts are all found in the original text, and an overlap is replaced
-once, so no part of one is left. The job log's masker then reads the message
-like the rest of the test output.
+`nodePressure=unavailable`, and the others still report. Output that is not
+UTF-8 shows each such byte as U+FFFD in logs and error text, and a JSON read
+whose output is not UTF-8 or not JSON reports `unreadable output`. In CI each
+log line, before it is cut, and then the whole message go through the output
+masker's own pass, with the Site name, the kubeconfig path (a Windows drive
+path also with forward slashes) and the engine's scrub rules added. The
+credential formats the masker knows, GUIDs, the values it reads from the
+environment, the Site name, the path, resource IDs, tokens, addresses and
+Azure hosts are all found in the original text, and an overlap is replaced
+once, so no part of one is left. After masking, a diagnosis longer than 50,000
+characters is cut at a line end and says so. The job log's masker then reads
+the message like the rest of the test output.
 
 Each simulator's phase records the JUnit property `simulator_restarts` when it
 ends, before any scale down. It holds the Deployment's name, its pod count, its
@@ -767,11 +771,12 @@ termination, and the count of unobserved pods, whose status gives no restart
 counter for one of their containers, such as a Pending pod. An example is
 `{"deployment": "opc-plc-000000", "pods": 1, "restarts": 0, "terminatedReasons": "none", "unobserved": 0}`.
 A read that fails gives `unavailable` with a category instead. When both
-properties read `"pods": 1`, `"unobserved": 0` and `"restarts": 0`, no
-container restarted in the simulator pod that each phase ended with. The
-property describes the pods that exist when it is read, so a pod replaced
-earlier in the phase is not in it. The E2E workflow runs these phases without
-pytest-xdist, which drops testsuite properties.
+properties read `"pods": 1`, `"unobserved": 0` and `"restarts": 0`, both final
+pod snapshots report zero restarts and no missing counter. The property
+describes the pods that exist when it is read, so a pod replaced earlier in the
+phase is not in it, and Kubernetes can reset a restart count when the kubelet
+loses its state, for example after a node restart. The E2E workflow runs these
+phases without pytest-xdist, which drops testsuite properties.
 
 The resource set sample's probes and its dataflow health check end a failure
 with a runtime summary of allowlisted counts. `terminatedReasons` counts each

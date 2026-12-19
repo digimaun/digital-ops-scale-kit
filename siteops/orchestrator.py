@@ -3353,7 +3353,8 @@ class Orchestrator:
         gives settles once the merged parameters resolve.
         """
         tier = self._manifest_parameter_tier(manifest, site)
-        params = copy.deepcopy(tier.parameters)
+        # The merge below copies the shared tier before it changes anything.
+        params = tier.parameters
         interface = self.content_interface()
         renames = bool(renamed_parameters(interface))
         authored = dict(tier.authored)

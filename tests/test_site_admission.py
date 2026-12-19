@@ -3247,12 +3247,12 @@ def test_two_sources_that_compute_one_setting_from_one_expression_are_named_once
 
 def test_the_manifest_tier_is_copied_once_by_each_caller(root):
     """R7-4: the cached manifest tier is shared, and each caller that changes its parameters copies them once, so
-    no caller's change reaches the cache."""
+    neither a caller's change nor the merge of the Site's parameters reaches the cache."""
     _write(root / "parameters" / "shared.yaml", {"widgetName": "shared"})
     document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
     document["parameters"] = ["parameters/shared.yaml"]
     path = _write(root / "manifests" / "widget.yaml", document)
-    _write(root / "sites" / "plant-a.yaml", _site())
+    _write(root / "sites" / "plant-a.yaml", _site(parameters={"widgetSize": 3}))
     orchestrator = Orchestrator(root)
     manifest = orchestrator.load_manifest(path)
     site = orchestrator.admitted_site(orchestrator.load_site("plant-a"))

@@ -15,7 +15,7 @@ from tests.integration.helpers.assertions import (
     site_results,
 )
 from tests.integration.helpers.azure import run_az
-from tests.integration.helpers.kube import KubectlError, kubectl_json
+from tests.integration.helpers.kube import KubectlError, kubectl_object
 
 pytestmark = [pytest.mark.integration]
 
@@ -210,7 +210,7 @@ class TestSecretSyncInstanceAdoption:
             expected_spc = assert_output_exists(secretsync_step, "spcResourceName")
 
             try:
-                instance = kubectl_json(
+                instance = kubectl_object(
                     [
                         "get",
                         "instance.iotoperations.azure.com",

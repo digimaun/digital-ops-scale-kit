@@ -22,6 +22,8 @@ from types import SimpleNamespace
 import pytest
 
 from siteops import sanitize
+from tests.integration import test_enable_secretsync_manifest as enable_secretsync
+from tests.integration import test_sync_secrets_manifest as sync_secrets
 from tests.integration.helpers import kube
 
 MASKER = Path(__file__).resolve().parents[1] / "scripts" / "mask-test-output.py"
@@ -618,7 +620,9 @@ _POLLS = {
     "pod-phase": lambda: kube.wait_for_pod_phase("probe", "ns", timeout=3, interval=0),
 }
 _NOT_A_RESOURCE = pytest.mark.parametrize("document", [None, {}, _LIST], ids=["null", "empty", "list"])
-_NOT_A_LIST = pytest.mark.parametrize("document", [None, {}, _RESOURCE], ids=["null", "empty", "resource"])
+_NOT_A_LIST = pytest.mark.parametrize("document", [
+    None, {}, _RESOURCE, {**_LIST, "items": [None]}, {**_LIST, "items": ["pod"]},
+], ids=["null", "empty", "resource", "null-item", "string-item"])
 
 
 @_NOT_A_RESOURCE
@@ -660,6 +664,36 @@ def test_a_summary_of_another_shape_reads_as_unavailable(monkeypatch, document):
 
     assert restarts == {"deployment": "simulator", "unavailable": "unreadable output"}
     assert kube.dataflow_runtime_summary("profile", "ns") == "Runtime summary unavailable."
+
+
+# The Secret Sync checks read one named resource each, so a list in its place is a failed read.
+_SECRET_SYNC_READS = {
+    "secret-sync": lambda: sync_secrets.TestSyncSecretsCustomResources().test_secret_sync_crs_present(
+        None, "ns", None
+    ),
+    "provider-class": lambda: sync_secrets.TestSyncSecretsCustomResources().test_spc_present(
+        None, "ns", None
+    ),
+    "aio-instance": lambda: (
+        enable_secretsync.TestSecretSyncInstanceAdoption().test_aio_instance_default_spc_ref(
+            None, None, "ns", None
+        )
+    ),
+}
+_OUTPUTS = {"materializedSecrets": [{"secretSyncName": "sync"}], "spcResourceName": "spc", "aio": {"name": "aio"}}
+
+
+@pytest.mark.parametrize("read", _SECRET_SYNC_READS.values(), ids=_SECRET_SYNC_READS.keys())
+def test_a_secret_sync_read_of_a_list_is_unreadable(monkeypatch, read):
+    _answer(monkeypatch, _LIST)
+    for module in (sync_secrets, enable_secretsync):
+        monkeypatch.setattr(module, "site_names", lambda _result: ["site"])
+        monkeypatch.setattr(module, "assert_output_exists", lambda _step, key: _OUTPUTS[key])
+    monkeypatch.setattr(sync_secrets, "assert_step_succeeded", lambda *_args: None)
+    monkeypatch.setattr(enable_secretsync, "find_step", lambda *_args: None)
+
+    with pytest.raises(pytest.fail.Exception, match="did not return one resource"):
+        read()
 
 
 def test_a_pod_log_read_can_ask_for_its_last_lines_only(monkeypatch):

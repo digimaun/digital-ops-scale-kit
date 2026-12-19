@@ -288,10 +288,12 @@ def kubectl_list(args: list[str], *, timeout: int = 30) -> dict[str, Any]:
     """`kubectl_json` for a list read. It returns the whole list, which a summary reads.
 
     Raises:
-        KubectlError: as `kubectl_json`, and with category `unreadable output` for one resource.
+        KubectlError: as `kubectl_json`, and with category `unreadable output` for one resource
+            or for a list with an item that is not an object.
     """
     document = kubectl_json(args, timeout=timeout)
-    if not isinstance(document, dict) or not isinstance(document.get("items"), list):
+    items = document.get("items") if isinstance(document, dict) else None
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise KubectlError(
             f"kubectl {' '.join(args)} did not return a list.", 0, "", UNREADABLE_OUTPUT
         )

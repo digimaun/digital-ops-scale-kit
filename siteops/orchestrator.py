@@ -4512,9 +4512,12 @@ class Orchestrator:
                                     f"Invalid parameter file {param_path}: {malformed}", subject="parameters",
                                 )
                                 continue
-                            check_renamed(params, param_path, full_path)
+                            # With Sites, each Site reads the file's names as the merge does, so a member an absent
+                            # optional label leaves out neither warns nor claims a warning first.
                             for site in sites:
                                 check_renamed(params, param_path, full_path, site)
+                            if not sites:
+                                check_renamed(params, param_path, full_path)
 
                             # Validate step output references with auto-filter awareness
                             errors = errors.extend(

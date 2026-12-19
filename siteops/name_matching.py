@@ -7,9 +7,11 @@ widget-install and widget-uninstall, or by a version, such as v1 and v2. A
 guess that leaves out or rewords a word can mean a broader or more
 destructive name, and the engine cannot tell which. So a name matches only
 when it differs from a declared name by typing errors that keep every word,
-number, version and punctuation mark:
+number and punctuation mark, and never edit a version it declares:
 
-- a different case, or a trailing `s` added or removed after two letters
+- a different case, or a trailing `s` added or removed after two letters,
+  when the declared name has 3 characters or more, so `Ids` does not suggest
+  `Id`
 - otherwise at most two edits in all, and at most a third of the longer
   name's length, each insertion, deletion, substitution or swap of adjacent
   letters charged to the word it falls in: none in a number, a version such
@@ -18,7 +20,9 @@ number, version and punctuation mark:
   letters. A letter added between two words is charged to the one with the
   smaller allowance, or to both when they allow the same, and a letter added
   next to a punctuation mark is charged to the word beside it. Only a
-  letter is added, left out, typed for another letter or swapped.
+  letter is added, left out, typed for another letter or swapped. A letter
+  that the typed name attaches to a number is edited like any other, so
+  `registerV7` can suggest `registerx7`.
 - never two letters added, left out or replaced together at the start or end
   of a word, other than by a swap, such as `un` in `uninstall`, `er` in
   `installer` or `in` for `ex` in `internal`, in either direction, since

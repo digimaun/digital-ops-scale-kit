@@ -92,8 +92,8 @@ content's `enable-secretsync.bicep` does.
 One Site file or parameter file that sets both names, as written or once its
 templates resolve for a Site, is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
-A manifest or step parameter file that sets an old name warns once on
-`validate`, `plan` and `deploy` with
+A manifest or step parameter file that sets an old name warns once for each
+old name it sets, on `validate`, `plan` and `deploy`, with
 [`deprecation.parameter-path-renamed`](diagnostics.md#deprecationparameter-path-renamed).
 Rename it in that file once every pipeline that reads the file uses content
 with the new name, since older content reads only the old name. A parameter

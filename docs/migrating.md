@@ -568,17 +568,20 @@ These need action only in uncommon cases.
   `Input '<name>' was supplied while its condition is inactive.` The code
   stays [`inputs.invalid`](diagnostics.md#inputsinvalid). Match the code
   rather than the text.
-- `Did you mean one of:`, or a suggestion that is gone: so that a suggestion
-  never names a broader or different setting, input, Manifest, feature
-  version, field or identity, Site Ops now suggests a name only when the
-  typed one reads as a typing error in it. That is a different case, a
-  trailing `s` after two letters, or typing errors in letters that keep
-  every word. A number, a version or a punctuation mark is never added,
-  removed or changed. A name that leaves out, adds or rewords a word, such
-  as `skipVaultRoleAssignments` or `aio-uninstall`, gets no suggestion, and
-  so does one that changes two letters together at the start or end of a
-  word other than by swapping them, such as `aio-install` for
-  `aio-uninstall`. This
+- `Did you mean one of:`, or a suggestion that is gone: Site Ops now
+  suggests a name only when the typed one reads as a typing error in it, so
+  that a suggestion is less likely to name another setting, input,
+  Manifest, feature version, field or identity. That is a different case, a
+  trailing `s` after two letters on a declared name of 3 characters or
+  more, or typing errors in letters that keep every word. The edits keep
+  every number and punctuation mark and never edit a version that the
+  declared name holds, such as `v2`. A letter that the typed name attaches
+  to a number is edited like any other, so `registerV7` can suggest
+  `registerx7`. A name that leaves out, adds or rewords a word, such as
+  `skipVaultRoleAssignments` or `aio-uninstall`, gets no suggestion, and so
+  does one that changes two letters together at the start or end of a word
+  other than by swapping them, such as `aio-install` for `aio-uninstall`.
+  A suggestion is only a hint and never selects anything. This
   covers typed inputs,
   [`warning.site-path-near-miss`](diagnostics.md#warningsite-path-near-miss),
   Manifest names, `requiredFeatures`, Manifest and Site fields, and

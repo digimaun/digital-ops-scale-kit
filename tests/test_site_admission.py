@@ -1265,6 +1265,38 @@ def test_one_orchestrator_gives_each_collection_type_as_a_new_one_does(root, fir
     assert [admitted(orchestrator, name) for name in (first, second)] == [
         admitted(Orchestrator(root), name) for name in (first, second)]
 
+
+# Integers whose hashes are equal, so a copy of a set of them can iterate in another order.
+_COLLIDING = [1 + index * (2 ** 61 - 1) for index in range(5)]
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param(lambda: set(_COLLIDING), id="set"),
+    pytest.param(lambda: frozenset(_COLLIDING), id="frozenset"),
+    pytest.param(lambda: {"box": [set(_COLLIDING)]}, id="set in a list in a mapping"),
+    pytest.param(lambda: {frozenset(_COLLIDING), frozenset(_COLLIDING[:4])}, id="sets in a set"),
+    pytest.param(None, id="YAML !!set"),
+])
+def test_a_set_under_an_old_name_admits_again_as_it_was_admitted(root, value):
+    """4986694008: copying a set can change the order it iterates in, and so its repr, without changing its value.
+    The record of a rename signs the value in a form that does not depend on that order, so a Site admitted with a
+    set under an old name admits again as it was admitted."""
+    _interface(root, {"properties.newBag": "x"}, [("properties.oldBag", "properties.newBag")])
+    orchestrator = Orchestrator(root)
+    if value is None:
+        members = ", ".join(str(member) for member in _COLLIDING)
+        (root / "sites").mkdir(exist_ok=True)
+        (root / "sites" / "plant-a.yaml").write_text(
+            SITE_HEADER + f"requiredFeatures: [{FEATURE}]\nproperties:\n  oldBag: !!set {{{members}}}\n",
+            encoding="utf-8")
+        site = orchestrator.load_site("plant-a")
+    else:
+        site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
+                    properties={"oldBag": value()}, required_features=(FEATURE,))
+    admitted = orchestrator.admitted_site(site)
+    assert orchestrator.admitted_site(admitted).properties == admitted.properties
+
+
 @pytest.mark.parametrize("kind", ["itself", "repeated"])
 def test_admission_refuses_a_value_that_contains_itself_or_repeats_past_the_limit(root, kind):
     if kind == "itself":

@@ -261,9 +261,15 @@ def _seal(old: tuple[str, ...], new: tuple[str, ...], depth: Any, held: Any, val
 
 
 def _frozen(value: Any) -> Any:
-    """Return a value as nested tuples that tell types apart, with each mapping's keys in a fixed order."""
+    """Return a value as nested tuples that tell types apart, with each mapping's keys in a fixed order.
+
+    A set's members take a fixed order too, since a copy of a set can iterate in another order, and so print
+    another repr, without changing its value.
+    """
     if isinstance(value, dict):
         return ("mapping", tuple(sorted(((_frozen(key), _frozen(item)) for key, item in value.items()), key=repr)))
+    if isinstance(value, (set, frozenset)):
+        return (type(value).__name__, tuple(sorted((_frozen(item) for item in value), key=repr)))
     if isinstance(value, (list, tuple)):
         return (type(value).__name__, tuple(_frozen(item) for item in value))
     return (type(value).__name__, repr(value))

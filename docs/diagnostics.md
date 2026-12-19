@@ -294,11 +294,12 @@ command log on stderr.
 
 A Site sets a key that misspells a setting that the selected content declares
 in its [content interface](content-interface.md): a different case, a trailing
-`s`, or typing errors that keep every word of the name, at most one in a word
-of 4 to 7 letters, two in a longer word, and only a swap of two letters in a
-3 letter word. A key that leaves out, adds or rewords a word, changes two
-letters together at the start or end of a word other than by swapping them,
-such as `un` in `uninstall`, or changes a number, does not warn, since it can
+`s` after two letters, or typing errors in letters that keep every word of the
+name, at most one in a word of 4 to 7 letters, two in a longer word, and only
+a swap of two letters in a 3 letter word. A key that leaves out, adds or
+rewords a word, changes two letters together at the start or end of a word
+other than by swapping them, such as `un` in `uninstall`, or adds, removes or
+changes a number, a version or a punctuation mark, does not warn, since it can
 mean another setting, so check that the plan lists each setting you set under
 `Settings changed from their defaults:`.
 When two to four settings are equally close, the warning names them all. A misspelled setting

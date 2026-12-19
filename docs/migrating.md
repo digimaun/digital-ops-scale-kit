@@ -572,8 +572,9 @@ These need action only in uncommon cases.
   never names a broader or different setting, input, Manifest, feature
   version, field or identity, Site Ops now suggests a name only when the
   typed one reads as a typing error in it. That is a different case, a
-  trailing `s`, or typing errors that keep every word, never a change to a
-  number or a version. A name that leaves out, adds or rewords a word, such
+  trailing `s` after two letters, or typing errors in letters that keep
+  every word. A number, a version or a punctuation mark is never added,
+  removed or changed. A name that leaves out, adds or rewords a word, such
   as `skipVaultRoleAssignments` or `aio-uninstall`, gets no suggestion, and
   so does one that changes two letters together at the start or end of a
   word other than by swapping them, such as `aio-install` for

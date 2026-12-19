@@ -6,9 +6,10 @@ deleteCluster and forceDeleteCluster, or by an action, such as
 widget-install and widget-uninstall, or by a version, such as v1 and v2. A
 guess that leaves out or rewords a word can mean a broader or more
 destructive name, and the engine cannot tell which. So a name matches only
-when it differs from a declared name by typing errors that keep every word:
+when it differs from a declared name by typing errors that keep every word,
+number, version and punctuation mark:
 
-- a different case, or a trailing `s` added or removed
+- a different case, or a trailing `s` added or removed after two letters
 - otherwise at most two edits in all, and at most a third of the longer
   name's length, each insertion, deletion, substitution or swap of adjacent
   letters charged to the word it falls in: none in a number, a version such
@@ -16,7 +17,8 @@ when it differs from a declared name by typing errors that keep every word:
   letters inside a 3 letter word, 1 in a word of 4 to 7 letters, and 2 from 8
   letters. A letter added between two words is charged to the one with the
   smaller allowance, or to both when they allow the same, and a letter added
-  next to a punctuation mark is charged to the word beside it.
+  next to a punctuation mark is charged to the word beside it. Only a
+  letter is added, left out, typed for another letter or swapped.
 - never two letters added, left out or replaced together at the start or end
   of a word, other than by a swap, such as `un` in `uninstall`, `er` in
   `installer` or `in` for `ex` in `internal`, in either direction, since
@@ -89,7 +91,9 @@ def distance(typed: str, declared: str) -> int | None:
         return 0
     if not all(name.isascii() and name.isprintable() for name in (typed, declared)):
         return None
-    if len(declared) >= 3 and (folded + "s" == target or target + "s" == folded):
+    # Since the declared name has at least 3 characters, the shorter name has at least 2.
+    shorter = folded if len(folded) < len(target) else target
+    if len(declared) >= 3 and shorter[-2:].isalpha() and (folded + "s" == target or target + "s" == folded):
         return 1
     limit = min(2, max(len(typed), len(declared)) // 3)
     # Each edit changes the length by at most one.
@@ -112,14 +116,14 @@ def distance(typed: str, declared: str) -> int | None:
         if cost < limit:
             if column < len(target):
                 kind, word = owners[column]
-                if row < len(folded):
+                if row < len(folded) and folded[row].isalpha():
                     steps.append((row + 1, column + 1, ((word, kind, "substitute"),)))
                 steps.append((row, column + 1, ((word, kind, "delete"),)))
                 if (row + 1 < len(folded) and column + 1 < len(target) and owners[column + 1][1] == word
                         and folded[row] == target[column + 1] and folded[row + 1] == target[column]
                         and target[column] != target[column + 1]):
                     steps.append((row + 2, column + 2, ((word, kind, "swap"),)))
-            if row < len(folded):
+            if row < len(folded) and folded[row].isalpha():
                 steps.append((row + 1, column, _insertion(owners, column)))
         for next_row, next_column, charge in steps:
             if charge:
@@ -185,8 +189,10 @@ def _insertion(owners: list[tuple[str, int]], column: int) -> tuple[tuple[int, s
     Inside a word, that word pays. Next to a punctuation mark, the word on
     the other side pays, so `widgets-` can misspell `widget-`. Between two
     words, the word with the smaller allowance pays, and both pay when they
-    allow the same, so an extra letter cannot borrow a longer neighbor's
-    allowance.
+    allow the same, so one added letter cannot borrow a longer neighbor's
+    allowance. A word of 8 letters or more can still reach the same name
+    with two edits inside itself, an added letter and a replaced one, such as
+    `deploymentv2` for `deployment2`.
     """
     before = owners[column - 1] if column > 0 else None
     after = owners[column] if column < len(owners) else None

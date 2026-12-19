@@ -34,6 +34,12 @@ SKIPS = ("skipAllRoleAssignments", "skipSchemaRegistryStorageRoleAssignments",
     ("aio-nstall", "aio-install"),
     ("aio-unintsall", "aio-uninstall"),
     ("olcation", "location"),
+    # A trailing s after two letters, and letters around a number or a version.
+    ("resourceIds", "resourceId"),
+    ("siteIds", "siteId"),
+    ("aio-installs", "aio-install"),
+    ("widgte-v2", "widget-v2"),
+    ("widgte2", "widget2"),
 ])
 def test_a_misspelling_that_keeps_every_word_matches(typed, declared):
     assert distance(typed, declared) is not None
@@ -85,6 +91,40 @@ def test_a_misspelling_that_keeps_every_word_matches(typed, declared):
 ])
 def test_anything_else_does_not_match(typed, declared):
     assert distance(typed, declared) is None
+
+
+@pytest.mark.parametrize("first,second", [
+    # A digit typed for a letter, or added.
+    ("clust3r", "cluster"),
+    ("aio-instal2", "aio-install"),
+    ("aio-install2", "aio-install"),
+    ("clus3ter", "cluster"),
+    ("deployment2-cluster", "deployment-cluster"),
+    ("deployment12", "deployment"),
+    ("deploymentv1", "deployment"),
+    # A punctuation mark typed for a letter, or added.
+    ("aio-inst_ll", "aio-install"),
+    ("aio-inst@ll", "aio-install"),
+    ("aio-inst-all", "aio-install"),
+    ("aio-install-", "aio-install"),
+    ("aio-install/", "aio-install"),
+    ("aio install", "aioinstall"),
+    # A trailing s after a number, a version, a punctuation mark or a one-letter word.
+    ("step-reports/v1s", "step-reports/v1"),
+    ("widget-v2s", "widget-v2"),
+    ("v10s", "v10"),
+    ("aio-install2s", "aio-install2"),
+    ("release-2608s", "release-2608"),
+    ("plant-opc1s", "plant-opc1"),
+    ("123s", "123"),
+    ("aio-install-s", "aio-install-"),
+    ("widget-as", "widget-a"),
+    ("stage-2as", "stage-2a"),
+])
+def test_a_number_a_version_or_a_punctuation_mark_must_already_match(first, second):
+    """4986693994: a suggestion corrects letters only, so a name that adds, leaves out or changes a number, a version
+    or a punctuation mark matches in neither direction."""
+    assert (distance(first, second), distance(second, first)) == (None, None)
 
 
 def test_names_that_differ_only_in_case_match_whatever_their_characters():

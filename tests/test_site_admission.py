@@ -1095,12 +1095,14 @@ def test_a_change_while_a_site_is_admitted_reaches_no_other_callers_outcome(root
     assert reached.wait(10)
     # Another thread of the caller changes the Site while the admission runs.
     site.parameters[OLD] = False
+    site.name = "plant-b"
     edited.set()
     admitting.join(10)
     for value in (True, False):
         assert orchestrator.carried_site(plant(value)).parameters == {VAULT: value}
-    # The caller gets the Site as it was when the call began.
+    # The caller gets the Site as it was when the call began, and its warning names that Site.
     assert results == [{VAULT: True}]
+    assert {name for name, _ in orchestrator._warned_site_renames} == {"plant-a"}
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
@@ -3222,6 +3224,33 @@ def test_sites_whose_files_give_a_renamed_parameter_different_values_resolve_as_
         engine = Orchestrator(root)
         manifest = engine.load_manifest(path)
         assert [resolved(engine, manifest, sites[index]) for index in order] == [cold[index] for index in order]
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["metadata Site first", "metadata Site second"])
+def test_metadata_under_an_overridden_old_name_plans_as_its_carried_parameters_cold_or_warm(root, order):
+    """VS-1: a parent's value under an old name that the child's new name overrides never reaches the merge, so
+    the check for composition metadata reads the carried parameters, as the cache key does. A Site whose
+    overridden old name holds `_siteops` plans as one whose overridden old name holds false, through a new
+    Orchestrator or one that planned the other first."""
+    _template_parameters(root, things="array")
+    _write(root / "contracts" / "things.yaml", {
+        "apiVersion": "siteops/v1", "kind": "ParameterComposition", "name": "things",
+        "collections": {"things": {"path": "things", "identity": {"name": "name"}}},
+    })
+    _write(root / "resource-sets" / "a.yaml", {"things": [{"name": "a1"}]})
+    document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
+    document["parameterCompositions"] = ["contracts/things.yaml"]
+    document["parameters"] = [{"path": "resource-sets/a.yaml", "collections": ["things"]}]
+    manifest = _write(root / "manifests" / "widget.yaml", document)
+    sites = [_typed(labels={"environment": "dev"}, parameters={OLD: old, VAULT: True}, required_features=(FEATURE,),
+                    _layers=(SiteLayer("sites/fleet.yaml", {"parameters": {OLD: old}}),
+                             SiteLayer("sites/plant-typed.yaml", {"parameters": {VAULT: True}})))
+             for old in ({"_siteops": {}}, False)]
+    cold = [_prepared_by(Orchestrator(root), manifest, site) for site in sites]
+    engine = Orchestrator(root)
+    assert [_prepared_by(engine, manifest, sites[index]) for index in order] == [cold[index] for index in order]
+    assert cold == [{"things": [{"name": "a1"}], VAULT: True}] * 2
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")

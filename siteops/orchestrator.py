@@ -3178,7 +3178,10 @@ class Orchestrator:
         contract: CompositionContract | None,
     ) -> None:
         """Keep composition metadata and governed arrays at manifest level."""
-        if contains_composition_metadata(site.parameters):
+        # The parameters the merge reads, as the cache key reads them, so an old name that a later file overrides
+        # decides nothing.
+        parameters = carried_parameters(site, self.content_interface())[0]
+        if contains_composition_metadata(parameters):
             raise CompositionError(
                 f"Site '{site.name}' carries `_siteops` in site.parameters. "
                 "Composition metadata is allowed only in manifest-level "
@@ -3189,7 +3192,7 @@ class Orchestrator:
             if contract is not None
             else set()
         )
-        governed_site_keys = governed_paths & set(site.parameters)
+        governed_site_keys = governed_paths & set(parameters)
         if governed_site_keys:
             raise CompositionError(
                 f"Site '{site.name}' writes composed collection(s) "
@@ -3922,11 +3925,13 @@ class Orchestrator:
             admission = admit_site(site, interface, interface.feature_names)
         except ContentError as error:
             return Admission(None, (error.diagnostic,))
+        # The name of the copy that admission read, when it admits the Site.
+        name = (admission.site or site).name
         for message in admission.renamed:
             with self._admission_lock:
-                if (site.name, message) in self._warned_site_renames:
+                if (name, message) in self._warned_site_renames:
                     continue
-                self._warned_site_renames.add((site.name, message))
+                self._warned_site_renames.add((name, message))
             warn(
                 logger, SITE_PATH_RENAMED,
                 "A Site uses a setting name that the selected content renamed. The old name still works, and "
@@ -3934,7 +3939,7 @@ class Orchestrator:
                 "with the new name, and Site Ops v1.0.0b8 or later when local output names a feature, use the new "
                 "name, and run `siteops validate` locally without redaction to see the file and any feature to add."
                 if is_redaction_enabled() else message,
-                site=site.name,
+                site=name,
             )
         return admission
 

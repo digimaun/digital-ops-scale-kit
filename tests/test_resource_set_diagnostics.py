@@ -50,7 +50,8 @@ class Cluster:
 
     def __init__(self, monkeypatch, log="", *, ends_at=20.0, slow=(), pods=None, errors=None,
                  nodes=None):
-        self.now, self.log, self.ends_at, self.slow, self.pods = 0.0, log, ends_at, slow, pods
+        self.now, self.log, self.ends_at, self.slow = 0.0, log, ends_at, slow
+        self.pods = {"items": []} if pods is None else pods
         self.nodes = {"items": []} if nodes is None else nodes
         self.errors, self.calls, self.applied = errors or {}, [], []
         uuid = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex="abcdef0123"))
@@ -268,6 +269,22 @@ def test_a_node_read_failure_leaves_the_runtime_summary(monkeypatch):
         "terminatedReasons=none, warningEvents=FailedCreate:1, nodePressure=unavailable.\n"
     ) in report
     assert PRIVATE not in report
+
+
+def test_a_probe_read_of_another_shape_is_an_unreadable_read(monkeypatch):
+    """A list in place of the probe pod, or one pod in place of the pods, is a failed read."""
+    cluster = Cluster(monkeypatch, _log("telemetry", missing=()))
+    shapes = {"pod": {"kind": "List", "items": []}, "pods": {"kind": "Pod", "metadata": {"name": "x"}}}
+
+    def read(args, timeout):
+        answer = cluster._call(args[1], timeout)
+        return shapes.get(args[1], answer)
+
+    monkeypatch.setattr(kube, "kubectl_json", read)
+    report = cluster.run("telemetry")
+
+    assert re.search(r"read errors unreadable output \d+\.", report)
+    assert "\nRuntime summary unavailable.\n" in report
 
 
 def test_a_failed_client_delete_neither_replaces_the_failure_nor_skips_the_rest(monkeypatch):

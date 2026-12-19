@@ -216,13 +216,13 @@ def kubectl_json(args: list[str], *, timeout: int = 30) -> Any:
         timeout: subprocess timeout in seconds.
 
     Returns:
-        Parsed JSON document. A single `get` returns a dict. A list `get`
-        returns a dict with `items`.
+        The parsed document, as `get -o=json` prints it: a resource, with a `metadata` object, or
+        a list, with an `items` array.
 
     Raises:
         KubectlError: if kubectl returns non-zero, or with category `unreadable output` if the
-            output is not UTF-8 or not valid JSON. A document is never repaired, since a repaired
-            one could change a value that a check then reads.
+            output is not UTF-8, not valid JSON, or neither a resource nor a list. A document is
+            never repaired, since a repaired one could change a value that a check then reads.
     """
     full_args = [
         *_kubectl_base(),
@@ -239,7 +239,7 @@ def kubectl_json(args: list[str], *, timeout: int = 30) -> Any:
             proc.stderr,
         )
     try:
-        return json.loads(proc.stdout.decode("utf-8"))
+        document = json.loads(proc.stdout.decode("utf-8"))
     except UnicodeDecodeError as e:
         raise KubectlError(
             f"kubectl {' '.join(args)} returned output that is not UTF-8, at byte {e.start}.",
@@ -254,6 +254,51 @@ def kubectl_json(args: list[str], *, timeout: int = 30) -> Any:
             proc.stderr,
             UNREADABLE_OUTPUT,
         ) from e
+    if not _resource_or_list(document):
+        raise KubectlError(
+            f"kubectl {' '.join(args)} returned JSON that is neither a resource nor a list.",
+            0,
+            proc.stderr,
+            UNREADABLE_OUTPUT,
+        )
+    return document
+
+
+def _resource_or_list(document: Any) -> bool:
+    """Whether `document` is a resource, with a `metadata` object, or a list, with an `items` array."""
+    if not isinstance(document, dict):
+        return False
+    if "items" in document:
+        return isinstance(document["items"], list)
+    return isinstance(document.get("metadata"), dict)
+
+
+def kubectl_object(args: list[str], *, timeout: int = 30) -> dict[str, Any]:
+    """`kubectl_json` for a read of one named resource, which a list does not answer.
+
+    Raises:
+        KubectlError: as `kubectl_json`, and with category `unreadable output` for a list.
+    """
+    document = kubectl_json(args, timeout=timeout)
+    if not isinstance(document, dict) or "items" in document:
+        raise KubectlError(
+            f"kubectl {' '.join(args)} did not return one resource.", 0, "", UNREADABLE_OUTPUT
+        )
+    return document
+
+
+def kubectl_list(args: list[str], *, timeout: int = 30) -> dict[str, Any]:
+    """`kubectl_json` for a list read. It returns the whole list, which a summary reads.
+
+    Raises:
+        KubectlError: as `kubectl_json`, and with category `unreadable output` for one resource.
+    """
+    document = kubectl_json(args, timeout=timeout)
+    if not isinstance(document, dict) or not isinstance(document.get("items"), list):
+        raise KubectlError(
+            f"kubectl {' '.join(args)} did not return a list.", 0, "", UNREADABLE_OUTPUT
+        )
+    return document
 
 
 def kubectl_text(args: list[str], *, timeout: int = 30) -> str:
@@ -289,10 +334,10 @@ OPCUA_TEMPLATE_PREFIX = "azureiotoperationsconnectorforopcua-"
 def list_opcua_connector_templates(namespace: str) -> list[str]:
     """Return OPC UA template names, including when the feature installs no CRD."""
     resource = "connectortemplates.akri.iotoperations.azure.com"
-    crds = kubectl_json(["get", "customresourcedefinitions"])
+    crds = kubectl_list(["get", "customresourcedefinitions"])
     if not any(item["metadata"]["name"] == resource for item in crds["items"]):
         return []
-    templates = kubectl_json(["get", resource, "-n", namespace])
+    templates = kubectl_list(["get", resource, "-n", namespace])
     return [
         item["metadata"]["name"] for item in templates["items"]
         if item["metadata"]["name"].startswith(OPCUA_TEMPLATE_PREFIX)
@@ -312,7 +357,7 @@ def get_secret(name: str, namespace: str) -> dict[str, Any] | None:
         KubectlError: on errors other than NotFound.
     """
     try:
-        return kubectl_json(["get", "secret", name, "-n", namespace])
+        return kubectl_object(["get", "secret", name, "-n", namespace])
     except KubectlError as e:
         if _is_not_found(e):
             return None
@@ -407,7 +452,7 @@ def get_custom_resource(
     group = api_version.split("/", 1)[0] if "/" in api_version else ""
     type_arg = f"{kind.lower()}.{group}" if group else kind.lower()
     try:
-        return kubectl_json(["get", type_arg, name, "-n", namespace])
+        return kubectl_object(["get", type_arg, name, "-n", namespace])
     except KubectlError as e:
         if _is_not_found(e):
             return None
@@ -452,7 +497,7 @@ def wait_for_cr(
     last: KubectlError | None = None
     while True:
         try:
-            return kubectl_json(["get", resource_type, name, "-n", namespace])
+            return kubectl_object(["get", resource_type, name, "-n", namespace])
         except KubectlError as e:
             last = e
             if time.monotonic() >= deadline:
@@ -481,7 +526,7 @@ def wait_for_cr_deleted(
     last: KubectlError | None = None
     while True:
         try:
-            kubectl_json(["get", resource_type, name, "-n", namespace])
+            kubectl_object(["get", resource_type, name, "-n", namespace])
             last = None
         except KubectlError as error:
             if _is_not_found(error):
@@ -687,7 +732,7 @@ def workload_restarts(name: str, namespace: str, label_selector: str) -> str:
     """
     try:
         evidence = restart_evidence(
-            kubectl_json(["get", "pods", "-n", namespace, "-l", label_selector])
+            kubectl_list(["get", "pods", "-n", namespace, "-l", label_selector])
         )
     except (KubectlError, subprocess.TimeoutExpired, OSError) as error:
         evidence = {"unavailable": error_category(error)}
@@ -722,12 +767,12 @@ def dataflow_runtime_summary(
     """Return allowlisted workload counts for a failed dataflow profile."""
     errors = (KubectlError, subprocess.TimeoutExpired, OSError)
     try:
-        pod_list = kubectl_json(["get", "pods", "-n", namespace])
-        event_list = kubectl_json(["get", "events", "-n", namespace])
+        pod_list = kubectl_list(["get", "pods", "-n", namespace])
+        event_list = kubectl_list(["get", "events", "-n", namespace])
     except errors:
         return "Runtime summary unavailable."
     try:
-        node_list = kubectl_json(["get", "nodes"])
+        node_list = kubectl_list(["get", "nodes"])
     except errors:
         node_list = None
     return runtime_summary(pod_list, event_list, profile_name, node_list)
@@ -988,10 +1033,7 @@ def list_pods(namespace: str, label_selector: str | None = None) -> list[dict[st
     args = ["get", "pods", "-n", namespace]
     if label_selector:
         args.extend(["-l", label_selector])
-    result = kubectl_json(args)
-    if isinstance(result, dict):
-        return result.get("items", [])
-    return []
+    return kubectl_list(args)["items"]
 
 
 def is_pod_ready(pod: dict[str, Any]) -> bool:
@@ -1127,7 +1169,7 @@ def wait_for_deployment_ready(
     last_error: str | None = None
     while time.monotonic() < deadline:
         try:
-            deploy = kubectl_json(["get", "deployment", name, "-n", namespace])
+            deploy = kubectl_object(["get", "deployment", name, "-n", namespace])
             last_status = deploy.get("status", {})
             last_error = None
             ready = last_status.get("readyReplicas", 0) or 0
@@ -1176,7 +1218,7 @@ def wait_for_job_complete(
             proc.returncode,
             proc.stderr,
         )
-    return kubectl_json(["get", "job", name, "-n", namespace])
+    return kubectl_object(["get", "job", name, "-n", namespace])
 
 
 def get_endpoint_addresses(
@@ -1193,7 +1235,7 @@ def get_endpoint_addresses(
     helper treats None as not-ready so callers asserting "Service has at
     least one Ready endpoint" do not pass on indeterminate state.
     """
-    result = kubectl_json(
+    result = kubectl_list(
         [
             "get",
             "endpointslices",
@@ -1204,7 +1246,7 @@ def get_endpoint_addresses(
         ]
     )
     addresses: list[str] = []
-    for slice_ in result.get("items", []) if isinstance(result, dict) else []:
+    for slice_ in result["items"]:
         for endpoint in slice_.get("endpoints", []):
             if endpoint.get("conditions", {}).get("ready") is True:
                 addresses.extend(endpoint.get("addresses", []))
@@ -1300,7 +1342,7 @@ def wait_for_pod_phase(
     last_error: str | None = None
     while time.monotonic() < deadline:
         try:
-            pod = kubectl_json(["get", "pod", name, "-n", namespace])
+            pod = kubectl_object(["get", "pod", name, "-n", namespace])
             last_phase = pod.get("status", {}).get("phase", "<unknown>")
             last_error = None
             if last_phase in target_phases:

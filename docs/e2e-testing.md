@@ -752,8 +752,10 @@ length, and the node pressure conditions. Each read stands alone. A pod or log
 read that is refused, times out or cannot start reports only its category,
 such as `forbidden` or `timeout`, a failed node read reports
 `nodePressure=unavailable`, and the others still report. Output that is not
-UTF-8 shows each such byte as U+FFFD in logs and error text, and a JSON read
-whose output is not UTF-8 or not JSON reports `unreadable output`. In CI each
+UTF-8 shows each such byte as U+FFFD in logs and error text. A JSON read
+reports `unreadable output` when its output is not UTF-8, not JSON, or not the
+one resource or the list it asked for, so a wrong answer never reads as absent,
+present or empty. In CI each
 log line, before it is cut, and then the whole message go through the output
 masker's own pass, with the Site name, the kubeconfig path (a Windows drive
 path with either separator) and the engine's scrub rules added. The

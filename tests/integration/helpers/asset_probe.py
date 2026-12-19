@@ -100,7 +100,7 @@ def _run(name: str, namespace: str, manifest: str, deadline: float, errors: Coun
         while True:
             try:
                 if phase not in _ENDED:
-                    pod = _call(deadline, kube.kubectl_json, ["get", "pod", name, "-n", namespace])
+                    pod = _call(deadline, kube.kubectl_object, ["get", "pod", name, "-n", namespace])
                     phase = kube.pod_phase(pod)
                 if phase in _ENDED:
                     pod_log = (name, namespace)
@@ -185,12 +185,12 @@ def _diagnostics(namespace: str, profile_name: str) -> str:
     summary in place."""
     ends = monotonic() + DIAGNOSTIC_SECONDS
     try:
-        pods = _call(ends, kube.kubectl_json, ["get", "pods", "-n", namespace])
-        events = _call(ends, kube.kubectl_json, ["get", "events", "-n", namespace])
+        pods = _call(ends, kube.kubectl_list, ["get", "pods", "-n", namespace])
+        events = _call(ends, kube.kubectl_list, ["get", "events", "-n", namespace])
     except Exception:
         return "Runtime summary unavailable."
     try:
-        nodes = _call(ends, kube.kubectl_json, ["get", "nodes"])
+        nodes = _call(ends, kube.kubectl_list, ["get", "nodes"])
     except Exception:
         nodes = None
     try:

@@ -24,7 +24,7 @@ from typing import Any
 from tests.integration.helpers.kube import (
     KubectlError,
     error_category,
-    kubectl_json,
+    kubectl_list,
     kubectl_text,
     node_pressure,
     text_for_output,
@@ -125,8 +125,7 @@ def dump_simulator_status(namespace: str, label_selector: str, site_name: str | 
     """
     parts = [f"[Simulator pods matching `{label_selector}`]"]
     try:
-        pods = kubectl_json(["get", "pods", "-n", namespace, "-l", label_selector])
-        items = pods.get("items") if isinstance(pods, dict) else None
+        items = kubectl_list(["get", "pods", "-n", namespace, "-l", label_selector])["items"]
         if not items:
             parts.append("(no pod matches)")
     except _READ_ERRORS as e:
@@ -163,7 +162,7 @@ def dump_simulator_status(namespace: str, label_selector: str, site_name: str | 
                 except _READ_ERRORS as e:
                     parts.append(f"({label.lower()} unavailable: {error_category(e)})")
     try:
-        nodes = kubectl_json(["get", "nodes"])
+        nodes = kubectl_list(["get", "nodes"])
     except _READ_ERRORS:
         nodes = None
     parts.extend(["[Node pressure]", f"nodePressure={node_pressure(nodes)}"])

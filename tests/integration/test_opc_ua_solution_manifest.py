@@ -39,7 +39,8 @@ from tests.integration.helpers.kube import (
     delete_resource,
     error_category,
     get_pod_logs,
-    kubectl_json,
+    kubectl_list,
+    kubectl_object,
     list_pods,
     scale_deployment,
     text_for_output,
@@ -477,7 +478,7 @@ class TestOpcUaSolutionSimulatorRuntime:
         """
         expected = _recorded_simulator_image()
         for name in site_names(opc_ua_solution_result):
-            deployment = kubectl_json(
+            deployment = kubectl_object(
                 ["get", "deployment", SIMULATOR_DEPLOYMENT_NAME, "-n", aio_namespace]
             )
             spec = deployment.get("spec", {})
@@ -520,7 +521,7 @@ class TestOpcUaSolutionDataflowRuntime:
     ):
         for name in site_names(opc_ua_solution_result):
             try:
-                dataflow = kubectl_json(
+                dataflow = kubectl_object(
                     [
                         "get",
                         "dataflows.connectivity.iotoperations.azure.com",
@@ -552,7 +553,7 @@ class TestOpcUaConnectorTemplate:
             if not _opcua_connector_version(orchestrator, name):
                 continue
             try:
-                templates = kubectl_json(
+                templates = kubectl_list(
                     [
                         "get",
                         "connectortemplates.akri.iotoperations.azure.com",
@@ -567,7 +568,7 @@ class TestOpcUaConnectorTemplate:
                 )
             names = [
                 item.get("metadata", {}).get("name", "")
-                for item in templates.get("items", [])
+                for item in templates["items"]
             ]
             matching = [
                 value

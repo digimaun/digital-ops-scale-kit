@@ -79,7 +79,7 @@ def _cluster(monkeypatch, *, pods=None, logs="", selectors=None):
             raise kube.KubectlError(PRIVATE, 1, f"Error from server (BadRequest): {PRIVATE}")
         return f"status of {SITE}"
 
-    monkeypatch.setattr(opcua, "kubectl_json", read_json)
+    monkeypatch.setattr(opcua, "kubectl_list", read_json)
     monkeypatch.setattr(opcua, "kubectl_text", read_text)
 
 
@@ -313,6 +313,44 @@ def test_a_payload_that_is_not_json_is_reported_bounded_after_masking(monkeypatc
     assert len(kept) == opcua.DIAGNOSTIC_CHARS and SITE not in message
 
 
+def _answer(monkeypatch, document):
+    """Make every kubectl call exit 0 and print `document` as JSON."""
+    stdout = json.dumps(document).encode()
+    monkeypatch.setattr(kube, "subprocess", SimpleNamespace(
+        run=lambda args, **kwargs: SimpleNamespace(returncode=0, stdout=stdout, stderr=b""),
+        TimeoutExpired=subprocess.TimeoutExpired,
+    ))
+    monkeypatch.setattr(phase, "site_names", lambda _result: [SITE])
+    monkeypatch.setattr(phase, "_opcua_connector_version", lambda *_args: "1.0.0")
+
+
+def test_a_list_in_place_of_the_dataflow_is_unreadable_rather_than_not_enabled(monkeypatch):
+    _answer(monkeypatch, {"kind": "List", "metadata": {}, "items": []})
+
+    with pytest.raises(pytest.fail.Exception, match=r"not retrievable in `ns` \(unreadable output\)"):
+        phase.TestOpcUaSolutionDataflowRuntime().test_dataflow_cr_present_on_cluster(None, "ns", None)
+
+
+def test_one_resource_in_place_of_the_templates_is_unreadable_rather_than_none(monkeypatch):
+    _answer(monkeypatch, {"kind": "ConnectorTemplate", "metadata": {"name": "x"}})
+
+    with pytest.raises(pytest.fail.Exception, match=r"not retrievable in `ns` \(unreadable output\)"):
+        phase.TestOpcUaConnectorTemplate().test_connector_template_present_on_cluster(
+            None, "ns", None, None
+        )
+
+
+def test_a_list_in_place_of_the_simulator_deployment_is_unreadable(monkeypatch):
+    _answer(monkeypatch, {"kind": "List", "metadata": {}, "items": []})
+
+    with pytest.raises(kube.KubectlError) as failure:
+        phase.TestOpcUaSolutionSimulatorRuntime().test_simulator_runs_the_recorded_image(
+            None, "ns", None
+        )
+
+    assert kube.error_category(failure.value) == "unreadable output"
+
+
 def test_a_cleanup_that_fails_after_a_failure_keeps_the_failure(monkeypatch):
     deleted = []
 
@@ -497,7 +535,7 @@ def test_connector_status_reports_refused_reads_by_category(monkeypatch):
         raise kube.KubectlError(PRIVATE, 1, f"Error from server (Forbidden): {KUBECONFIG}")
 
     monkeypatch.setattr(opcua, "kubectl_text", refused)
-    monkeypatch.setattr(opcua, "kubectl_json", refused)
+    monkeypatch.setattr(opcua, "kubectl_list", refused)
 
     status = opcua.dump_opc_ua_connector_status(
         "oven", "flow", "namespace", "device", site_name=SITE

@@ -106,7 +106,7 @@ def test_job_wait_requires_the_complete_condition(monkeypatch):
     monkeypatch.setattr(
         kube,
         "kubectl_json",
-        lambda args: {"metadata": {"name": "trust"}},
+        lambda args, **_kwargs: {"metadata": {"name": "trust"}},
     )
 
     result = kube.wait_for_job_complete("trust", "ns", timeout=15)
@@ -556,6 +556,110 @@ def test_unreadable_output_never_reads_as_absence(monkeypatch, tmp_path, call):
         call()
 
     assert kube.error_category(failure.value) == "unreadable output"
+
+
+def _answer(monkeypatch, document):
+    """Make every kubectl call exit 0 and print `document` as JSON."""
+    stdout = json.dumps(document).encode()
+    monkeypatch.setattr(kube, "subprocess", SimpleNamespace(
+        run=lambda args, **kwargs: SimpleNamespace(returncode=0, stdout=stdout, stderr=b""),
+        TimeoutExpired=subprocess.TimeoutExpired,
+    ))
+
+
+_RESOURCE = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "trust"}}
+_LIST = {"apiVersion": "v1", "kind": "List", "metadata": {"resourceVersion": ""}, "items": []}
+
+
+@pytest.mark.parametrize("document", [
+    None, [], 5, "pods", {}, {"kind": "Pod"}, {"metadata": None}, {"items": None}, {"items": {}},
+], ids=["null", "array", "number", "string", "empty", "no-metadata", "null-metadata", "null-items",
+        "object-items"])
+def test_json_that_is_neither_a_resource_nor_a_list_is_unreadable(monkeypatch, document):
+    """`get -o=json` prints a resource, with a `metadata` object, or a list, with an `items` array."""
+    _answer(monkeypatch, document)
+
+    with pytest.raises(kube.KubectlError) as failure:
+        kube.kubectl_json(["get", "pods", "-n", "ns"])
+
+    assert kube.error_category(failure.value) == "unreadable output"
+
+
+@pytest.mark.parametrize("document", [_RESOURCE, _LIST, {"items": []}], ids=["resource", "list", "bare-list"])
+def test_a_resource_or_a_list_is_read_whole(monkeypatch, document):
+    _answer(monkeypatch, document)
+
+    assert kube.kubectl_json(["get", "pods", "-n", "ns"]) == document
+
+
+# Each reader of one named resource fails with a category, never absence or presence, when kubectl
+# answers with a document of another shape, a list included.
+_NAMED_READS = {
+    "get-secret": lambda: kube.get_secret("trust", "ns"),
+    "get-custom-resource": lambda: kube.get_custom_resource("x.io/v1", "Thing", "trust", "ns"),
+    "wait-for-cr": lambda: kube.wait_for_cr("things.x.io", "trust", "ns", timeout=1, interval=0),
+    "wait-for-cr-deleted": lambda: kube.wait_for_cr_deleted(
+        "things.x.io", "trust", "ns", timeout=1, interval=0
+    ),
+    "wait-for-cr-status": lambda: kube.wait_for_cr_status(
+        "x.io/v1", "Thing", "trust", "ns", lambda _cr: True, timeout=3, interval=0
+    ),
+    "wait-for-job": lambda: kube.wait_for_job_complete("trust", "ns", timeout=1),
+}
+# Each list reader fails with a category, never an empty list, when kubectl answers with a resource.
+_LIST_READS = {
+    "list-pods": lambda: kube.list_pods("ns"),
+    "endpoint-addresses": lambda: kube.get_endpoint_addresses("simulator", "ns"),
+    "connector-templates": lambda: kube.list_opcua_connector_templates("ns"),
+}
+# A poll keeps the failure as its last observation and names it when it times out.
+_POLLS = {
+    "deployment-ready": lambda: kube.wait_for_deployment_ready("simulator", "ns", timeout=3, interval=0),
+    "pod-phase": lambda: kube.wait_for_pod_phase("probe", "ns", timeout=3, interval=0),
+}
+_NOT_A_RESOURCE = pytest.mark.parametrize("document", [None, {}, _LIST], ids=["null", "empty", "list"])
+_NOT_A_LIST = pytest.mark.parametrize("document", [None, {}, _RESOURCE], ids=["null", "empty", "resource"])
+
+
+@_NOT_A_RESOURCE
+@pytest.mark.parametrize("read", _NAMED_READS.values(), ids=_NAMED_READS.keys())
+def test_a_named_read_of_another_shape_is_unreadable(monkeypatch, read, document):
+    _answer(monkeypatch, document)
+
+    with pytest.raises(kube.KubectlError) as failure:
+        read()
+
+    assert kube.error_category(failure.value) == "unreadable output"
+
+
+@_NOT_A_RESOURCE
+@pytest.mark.parametrize("poll", _POLLS.values(), ids=_POLLS.keys())
+def test_a_poll_that_reads_another_shape_names_it_when_it_times_out(monkeypatch, poll, document):
+    _answer(monkeypatch, document)
+
+    with pytest.raises(TimeoutError, match="kubectl error during poll: unreadable output"):
+        poll()
+
+
+@_NOT_A_LIST
+@pytest.mark.parametrize("read", _LIST_READS.values(), ids=_LIST_READS.keys())
+def test_a_list_read_of_another_shape_is_unreadable(monkeypatch, read, document):
+    _answer(monkeypatch, document)
+
+    with pytest.raises(kube.KubectlError) as failure:
+        read()
+
+    assert kube.error_category(failure.value) == "unreadable output"
+
+
+@_NOT_A_LIST
+def test_a_summary_of_another_shape_reads_as_unavailable(monkeypatch, document):
+    _answer(monkeypatch, document)
+
+    restarts = json.loads(kube.workload_restarts("simulator", "ns", "app=simulator"))
+
+    assert restarts == {"deployment": "simulator", "unavailable": "unreadable output"}
+    assert kube.dataflow_runtime_summary("profile", "ns") == "Runtime summary unavailable."
 
 
 def test_a_pod_log_read_can_ask_for_its_last_lines_only(monkeypatch):

@@ -779,6 +779,105 @@ def test_a_site_whose_values_changed_after_loading_is_read_as_one_layer(root):
     ]
 
 
+BAG_OLD, BAG_NEW = "properties.oldBag", "properties.newBag"
+
+
+def _bag_site(root, written):
+    """Load a Site whose template sets the old name to `written`, YAML text, and whose own file sets the new name.
+
+    Read file by file, the new name in the later file wins with no conflict. Read as one layer of the Site's
+    values, it sets both names.
+    """
+    interface = _interface(root, {BAG_NEW: False}, [(BAG_OLD, BAG_NEW)])
+    (root / "sites").mkdir(exist_ok=True)
+    (root / "sites" / "fleet.yaml").write_text(
+        f"apiVersion: siteops/v1\nkind: SiteTemplate\nproperties:\n  oldBag: {written}\n", encoding="utf-8")
+    _write(root / "sites" / "plant-a.yaml", _site(
+        inherits="fleet.yaml", requiredFeatures=[FEATURE], properties={"newBag": False},
+    ))
+    return interface, Orchestrator(root).load_site("plant-a")
+
+
+@pytest.mark.parametrize("written,edit", [
+    pytest.param("{a: 1}", lambda bag: bag["oldBag"].update(a=2), id="mapping, inside"),
+    pytest.param("{a: 1}", lambda bag: bag["oldBag"].update(a=True), id="mapping, inside, 1 to true"),
+    pytest.param("{a: 1}", lambda bag: bag.update(oldBag={"b": 1}), id="mapping, at"),
+    pytest.param("[{a: 1}]", lambda bag: bag["oldBag"][0].update(a=True), id="mapping in a list, 1 to true"),
+    pytest.param("[1]", lambda bag: bag["oldBag"].append(2), id="list, inside"),
+    pytest.param("[1]", lambda bag: bag["oldBag"].__setitem__(0, True), id="list, inside, 1 to true"),
+    pytest.param("[1]", lambda bag: bag.update(oldBag=[2]), id="list, at"),
+    pytest.param("!!set {1}", lambda bag: bag["oldBag"].add(2), id="set, inside"),
+    pytest.param("!!set {1}", lambda bag: (bag["oldBag"].clear(), bag["oldBag"].add(True)), id="set, inside, 1 to true"),
+    pytest.param("!!set {1}", lambda bag: bag.update(oldBag={2}), id="set, at"),
+    pytest.param("!!pairs [{a: 1}]", lambda bag: bag["oldBag"].__setitem__(0, ("a", True)),
+                 id="pairs, inside, 1 to true"),
+    pytest.param("!!pairs [{a: 1}]", lambda bag: bag.update(oldBag=[("b", 1)]), id="pairs, at"),
+    pytest.param("1", lambda bag: bag.update(oldBag=True), id="number, at, 1 to true"),
+])
+def test_a_site_whose_value_at_or_inside_a_setting_changed_after_loading_is_read_as_one_layer(root, written, edit):
+    """Admission reads the whole value of a renamed setting, so the Site's files say what the Site holds only while
+    merging them gives that whole value, type for type, inside every collection the loader builds. A Site that a
+    caller changed there is read as one layer of its own values, which sets both names."""
+    interface, loaded = _bag_site(root, written)
+    admission = admit_site(loaded, interface, interface.feature_names)
+    assert (admission.diagnostics, admission.site.properties) == ((), {"newBag": False})
+    edit(loaded.properties)
+    assert [(item.code, item.private_detail) for item in
+            admit_site(loaded, interface, interface.feature_names).diagnostics] == [(
+        "content.site-path-conflict",
+        f"Site 'plant-a' sets {BAG_OLD} and {BAG_NEW}. Keep {BAG_NEW} and remove {BAG_OLD} in that file.",
+    )]
+
+
+def test_a_mapping_that_files_merge_under_an_old_name_keeps_the_files_when_admitted_again(root):
+    """The files' mappings merge key by key, as the Site merge does, so a Site whose old name holds a mapping that
+    two files set is read file by file, and so is the Site that admission gives."""
+    interface = _interface(root, {BAG_NEW: False}, [(BAG_OLD, BAG_NEW)])
+    _fleet(root, properties={"oldBag": {"a": 1}})
+    _write(root / "sites" / "plant-a.yaml", _site(
+        inherits="fleet.yaml", requiredFeatures=[FEATURE], properties={"oldBag": {"b": 2}},
+    ))
+    _write(root / "sites.local" / "plant-a.yaml", {"properties": {"newBag": False}})
+    first = admit_site(Orchestrator(root).load_site("plant-a"), interface, interface.feature_names)
+    again = admit_site(first.site, interface, interface.feature_names)
+    for admission in (first, again):
+        assert (admission.diagnostics, admission.site.properties) == ((), {"newBag": False})
+        assert [warning.split(", renamed")[0] for warning in admission.renamed] == [
+            f"sites/fleet.yaml and sites/plant-a.yaml set {BAG_OLD}",
+        ]
+
+
+def test_a_change_to_a_key_that_admission_does_not_read_keeps_the_files(root):
+    """Above a setting, admission reads only that a mapping leads to it, so a caller's change to another key in
+    that mapping leaves the Site read file by file."""
+    interface = _interface(root, {BOX_NEW: "a"}, [(BOX_OLD, BOX_NEW)])
+    _fleet(root, properties={"oldBox": {"val": "custom", "note": "x"}})
+    _write(root / "sites" / "plant-a.yaml", _site(
+        inherits="fleet.yaml", requiredFeatures=[FEATURE], properties={"newBox": {"val": "a"}},
+    ))
+    loaded = Orchestrator(root).load_site("plant-a")
+    loaded.properties["oldBox"]["note"] = "y"
+    admission = admit_site(loaded, interface, interface.feature_names)
+    assert (admission.diagnostics, admission.site.properties) == (
+        (), {"oldBox": {"note": "y"}, "newBox": {"val": "a"}})
+
+
+@pytest.mark.parametrize("written,origin", [
+    pytest.param({VAULT: True}, "Site 'plant-a'", id="a templated name added"),
+    pytest.param({TEMPLATED: True}, "sites/plant-a.yaml", id="the value under a templated name changed"),
+])
+def test_a_caller_change_to_templated_names_is_read_by_the_names(root, written, origin):
+    """Admission refuses a templated parameter name whatever its value, so the Site's files say which file names it
+    while merging them gives the Site's templated names, and a caller that adds one reads the Site as one layer."""
+    _write(root / "sites" / "plant-a.yaml", _site(parameters=written))
+    loaded = Orchestrator(root).load_site("plant-a")
+    loaded.parameters[TEMPLATED] = False
+    assert [(item.code, item.private_detail.split(" names")[0]) for item in
+            admit_site(loaded, INTERFACE, INTERFACE.feature_names).diagnostics] == [
+        ("content.site-path-templated", origin),
+    ]
+
+
 BOX_OLD, BOX_NEW = "properties.oldBox.val", "properties.newBox.val"
 
 

@@ -146,10 +146,13 @@ def _same(first: Any, second: Any) -> bool:
 
 
 def _merged(files: list[dict[str, Any]], segments: tuple[str, ...]) -> tuple[Any, int | None]:
-    """Return the value that merging the files in order leaves at a Site path, and the file that set it.
+    """Return the value that merging the files in order leaves at a Site path, and the last file that set it.
 
-    As in the Site merge, a file that sets a key above the path to anything
-    but a mapping, `null` included, removes what earlier files set under it.
+    As in the Site merge, a mapping that a file sets there merges key by key,
+    at any depth, into a mapping that earlier files set, and any other value,
+    `null` included, replaces what earlier files set. A file that sets a key
+    above the path to anything but a mapping removes what earlier files set
+    under it.
     """
     value: Any = SITE_VALUE_ABSENT
     writer: int | None = None
@@ -160,15 +163,34 @@ def _merged(files: list[dict[str, Any]], segments: tuple[str, ...]) -> tuple[Any
                 break
             node = node[part]
             if depth == len(segments):
-                value, writer = node, index
+                value, writer = _merged_over(value, node), index
             elif not isinstance(node, dict):
                 value, writer = SITE_VALUE_ABSENT, None
                 break
     return value, writer
 
 
-def _agrees(replayed: Any, actual: Any) -> bool:
-    """Whether a replayed value matches the Site's. Mappings merge, so only their kind is compared."""
+def _merged_over(earlier: Any, later: Any) -> Any:
+    """Return what the Site merge leaves when a later file sets a value over an earlier one, sharing its values."""
+    if not (isinstance(earlier, dict) and isinstance(later, dict)):
+        return later
+    merged = dict(earlier)
+    for key, item in later.items():
+        merged[key] = _merged_over(merged[key], item) if key in merged else item
+    return merged
+
+
+def _agrees(replayed: Any, actual: Any, whole: bool) -> bool:
+    """Whether a replayed value matches the Site's.
+
+    At a setting's own path, `whole`, admission reads all of the value, so it
+    must match type for type inside every collection, as the seal compares
+    it. Above the path, admission reads only whether a mapping leads to the
+    setting, so any mapping matches a mapping there, and a change to a key
+    that admission does not read keeps the Site's files.
+    """
+    if whole:
+        return _frozen(replayed) == _frozen(actual)
     if isinstance(replayed, dict) or isinstance(actual, dict):
         return isinstance(replayed, dict) and isinstance(actual, dict)
     return _same(replayed, actual)
@@ -370,17 +392,20 @@ def _layers(
 ) -> tuple[tuple[SiteLayer, ...], list[dict[str, Any]]]:
     """Return the layers that describe the Site's values for every path admission reads, with their containers.
 
-    Replaying the merge of the Site's files must give the Site's values at
-    each path and at each mapping above it, and the templated names in each
-    mapping of `named`. A Site built in Python, or one whose values a caller
-    changed after it loaded, is read as one layer of its own values, since its
-    files no longer say what it holds.
+    Replaying the merge of the Site's files must give the Site's whole value
+    at each path, type for type, the Site's value, or a mapping where it holds
+    one, at each key above it, and the templated names in each mapping of
+    `named`. A Site built in Python, or one whose values a caller changed
+    there after it loaded, is read as one layer of its own values, since its
+    files no longer say what it holds. A change elsewhere keeps the files.
     """
     if site._layers:
         files = [_containers(layer.data) for layer in site._layers]
         merged = site_containers(site)
         if all(
-            _agrees(_merged(files, segments[:depth])[0], read_site_value(merged, segments[:depth]))
+            _agrees(
+                _merged(files, segments[:depth])[0], read_site_value(merged, segments[:depth]), depth == len(segments),
+            )
             for segments in paths for depth in range(2, len(segments) + 1)
         ) and all(
             _merged_templated(files, mapping) == _templated(read_site_value(merged, mapping)) for mapping in named

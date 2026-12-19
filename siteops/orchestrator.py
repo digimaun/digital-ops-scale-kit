@@ -234,7 +234,7 @@ def _freeze_cache_state(value: Any) -> Any:
     if isinstance(value, tuple):
         return ("tuple", tuple(_freeze_cache_state(item) for item in value))
     if isinstance(value, (set, frozenset)):
-        # Admission keeps a set or a frozenset as given, so a cache hit must not give one for the other.
+        # A set and a frozenset each resolve as given, so a cache hit must not give one for the other.
         frozen = [_freeze_cache_state(item) for item in value]
         return ("set", f"{type(value).__module__}.{type(value).__qualname__}", tuple(sorted(frozen, key=repr)))
     if isinstance(value, Path):
@@ -1081,14 +1081,7 @@ class Orchestrator:
         self._preview_executor = AzCliExecutor(workspace=self.workspace, dry_run=True)
         self._params_cache: dict[Path, dict[str, Any]] = {}
         self._params_cache_lock = threading.Lock()
-        self._composition_cache: dict[
-            tuple[str, str, str, str],
-            tuple[
-                dict[str, Any],
-                CompositionResult | None,
-                CompositionContract | None,
-            ],
-        ] = {}
+        self._composition_cache: dict[tuple[str, str, str, str], _ManifestParameterTier] = {}
         self._composition_cache_lock = threading.Lock()
         self._site_cache: dict[str, Site] = {}
         self._cache_lock = threading.Lock()
@@ -2587,6 +2580,7 @@ class Orchestrator:
                     names.values(), f"Manifest parameter file '{reference}'",
                     {spec.path for spec in contract.collections.values()},
                 )
+
     def _resolve_template_strings(
         self, value: Any, site: Site, step_outputs: dict[str, dict[str, Any]] | None = None
     ) -> Any:

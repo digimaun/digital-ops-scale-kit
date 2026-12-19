@@ -199,7 +199,8 @@ and a step parameter file still overrides the Site, whichever name each one
 uses. That includes a name that a manifest parameter file computes from the
 Site. A step parameter file that computes the name while another source sets
 the parameter stops with `resolve to the same name`, under either name, as
-for any other parameter. Each parameter file that sets `skipRoleAssignments`
+for any other parameter, or, when both compute it from the same expression,
+with a message that names that expression once. Each parameter file that sets `skipRoleAssignments`
 warns once with
 [`deprecation.parameter-path-renamed`](diagnostics.md#deprecationparameter-path-renamed).
 Rename it in that file once every pipeline that reads the file uses content

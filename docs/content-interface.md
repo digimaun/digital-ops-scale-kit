@@ -81,7 +81,9 @@ a manifest parameter file computes from the Site. A step parameter file
 resolves its names only once the tiers merge, so when it computes the name of
 a renamed parameter that another source also sets, under either name,
 preparation stops with `both resolve to the same name`, as it does for any
-other parameter. A parameter name that a prior step's output supplies
+other parameter. When both sources compute it from the same expression, the
+message names that expression once and says to keep it in one source. A
+parameter name that a prior step's output supplies
 resolves only at deployment, so Site Ops passes it to the template as the
 output gives it. Content that keeps an old parameter name in a template, so
 that the rename also works for a deployment outside Site Ops, refuses a

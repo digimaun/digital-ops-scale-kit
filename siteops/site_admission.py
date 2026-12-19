@@ -214,10 +214,10 @@ def written_site(site: Site, interface: ContentInterface) -> Site:
     copy drops every other record, so admission reads those values as the
     Site's own, with every check.
 
-    The copy holds each mapping and list once, as the cache key counts them,
-    so a write at one path never reaches another path that YAML aliases or
-    Python references made share it. So does its copy of each file the Site
-    merged, which the key also reads.
+    The copy holds each mapping and list once at each path, so a write at
+    one path never reaches another path that YAML aliases or Python
+    references made share it. So does its copy of each file the Site merged,
+    which admission also reads.
 
     Raises:
         ContentError: `content.site-too-large`, when the Site, or a file it

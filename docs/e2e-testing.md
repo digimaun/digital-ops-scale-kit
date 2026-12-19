@@ -748,9 +748,10 @@ can read about the simulator: each pod's phase, QoS class and the conditions
 that do not hold, and each container's restart count and state. It adds the
 reason, exit code, signal and times of the container's last termination, the
 last lines of its current and previous logs, each line cut near a bounded
-length, and the node pressure conditions. Each read stands alone, so one that
-is refused, times out or cannot start reports only its category, such as
-`forbidden` or `timeout`, and the others still report. In CI each log line,
+length, and the node pressure conditions. Each read stands alone. A pod or log
+read that is refused, times out or cannot start reports only its category,
+such as `forbidden` or `timeout`, a failed node read reports
+`nodePressure=unavailable`, and the others still report. In CI each log line,
 before it is cut, and then the whole message go through the output masker's
 own pass, with the Site name, the kubeconfig path and the engine's scrub rules
 added. The credential formats the masker knows, GUIDs, the values it reads

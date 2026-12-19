@@ -384,6 +384,19 @@ def test_a_cut_log_line_never_leaves_part_of_a_credential(monkeypatch):
     assert "x" * 280 in masked and "private" not in status and "private" not in masked
 
 
+def test_a_cut_log_line_never_leaves_part_of_a_guid_inside_an_address(monkeypatch):
+    # The engine's bounded GUID rule misses a GUID inside a word, and the line is cut after it.
+    _cluster(monkeypatch, logs="x" * 287 + f":alice@rg{GUID}.contoso.com\n")
+
+    status = opcua.dump_simulator_status("namespace", "app=simulator", SITE)
+    masked = subprocess.run(
+        [sys.executable, str(MASKER), "stream"], input=status + "\n",
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
+    ).stdout
+
+    assert "x" * 287 in masked and "rg0b5" not in status and "rg0b5" not in masked
+
+
 def test_simulator_status_keeps_node_pressure_when_pods_cannot_be_read(monkeypatch):
     refused = kube.KubectlError(PRIVATE, 1, f"Error from server (Forbidden): {KUBECONFIG}")
     _cluster(monkeypatch, pods=refused)

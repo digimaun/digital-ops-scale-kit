@@ -233,15 +233,15 @@ def later_phase_runs_a_simulator(items, module_path) -> bool:
 
 @pytest.fixture(scope="module", autouse=True)
 def finish_simulator_phase(request, aio_namespace, record_testsuite_property):
-    """Record the simulator's restarts once this module's checks have run, then stop it when a
-    later phase runs another simulator.
+    """Record the simulator's restarts once this module's checks have run, then ask Kubernetes to
+    stop it when the session collects the resource set module later.
 
-    The JUnit property `simulator_restarts` holds the simulator's pod count, its restart count and
-    the allowlisted reason and exit code of each container's last termination, closed values
-    only. The simulator then scales to zero when the resource set phase follows in this session,
-    so that phase has the only running simulator on the node. A focused run keeps it for an
-    inspection hold. A simulator that is already gone needs nothing, and one that does not stop
-    is a warning that names the error's category, since its checks have already run.
+    The JUnit property `simulator_restarts` holds the simulator's pod count, its restart count, the
+    allowlisted reason and exit code of each container's last termination and the count of
+    unobserved pods, closed values only. The scale request sets zero replicas and does not wait
+    for the pod to exit. A focused run keeps the simulator for an inspection hold. A simulator
+    that is already gone needs nothing, and a request that fails is a warning that names the
+    error's category, since the checks have already run.
     """
     yield
     record_testsuite_property(
@@ -395,8 +395,8 @@ class TestOpcUaSolutionCrossManifestJoin:
                 f"`name` field (keys: {keys})"
             )
             if sample_ext != install_ext_name:
-                pytest.fail(text_for_output(
-                    f"Site '{name}': opc-ua-solution.resolvedExtensionName "
+                pytest.fail(f"Site '{site_name_for_output(name)}': " + text_for_output(
+                    f"opc-ua-solution.resolvedExtensionName "
                     f"({sample_ext!r}) does not match aio-install's "
                     f"aio-instance.aioExtension.name ({install_ext_name!r}). "
                     f"The sample resolved to a different AIO instance.",

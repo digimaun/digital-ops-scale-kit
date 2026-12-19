@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from siteops import sanitize
-from siteops.sanitize import is_redaction_enabled, scrub, scrub_command
+from siteops.sanitize import GUID_PLACEHOLDER, is_redaction_enabled, scrub, scrub_command
 
 # Hard timeout per kubectl call so a flaky API server cannot hang a test.
 KUBECTL_REQUEST_TIMEOUT = "10s"
@@ -92,7 +92,10 @@ def _output_masker(
     """The output masker for the configured values, the kubeconfig path and the Site name, with the
     engine's scrub rules in its pass.
 
-    Groups pass as values, so this masker numbers nothing that the job log's masker numbers again.
+    Groups pass as values, and a masker with a rewrite numbers nothing, so this masker holds no
+    state between calls and no number that the job log's masker could use for another value. The
+    rewrite also masks a GUID inside a word, such as in an address's domain, which the engine's
+    bounded GUID rule leaves.
 
     Raises:
         ValueError: the configured values cannot be read, as the job log's masker would refuse.
@@ -101,7 +104,10 @@ def _output_masker(
     environment = {name: value for name, value in zip(_CONFIGURED_ENV, configured) if value is not None}
     groups, values = module.configured(environment)
     known = [value for value in (*groups, *values, kubeconfig, site_name) if value.strip()]
-    return module.Masker(secrets=known, rules=SCRUB_RULES, rewrite=lambda segment: scrub(segment) or "")
+    return module.Masker(
+        secrets=known, rules=SCRUB_RULES,
+        rewrite=lambda segment: module.GUID.sub(GUID_PLACEHOLDER, scrub(segment) or ""),
+    )
 
 
 def text_for_output(text: str, site_name: str | None = None) -> str:

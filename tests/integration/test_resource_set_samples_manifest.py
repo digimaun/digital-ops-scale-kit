@@ -86,8 +86,9 @@ _SIMULATOR_SELECTOR = "app.kubernetes.io/component=resource-set-opc-plc"
 def record_simulator_restarts(aio_namespace, record_testsuite_property):
     """Record the simulator's restarts once this module's checks have run.
 
-    The JUnit property `simulator_restarts` holds the simulator's pod count, its restart count and
-    the allowlisted reason and exit code of each container's last termination, closed values only.
+    The JUnit property `simulator_restarts` holds the simulator's pod count, its restart count, the
+    allowlisted reason and exit code of each container's last termination and the count of
+    unobserved pods, closed values only.
     """
     yield
     record_testsuite_property(

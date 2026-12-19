@@ -384,6 +384,15 @@ def test_a_caller_rule_meets_credentials_and_values_in_the_same_pass():
     assert mask(f"tenant {TENANT}") == "tenant <resource>"
 
 
+def test_a_masker_with_a_rewrite_numbers_nothing():
+    """A caller that rewrites can cache its masker, since nothing it masks changes the masker."""
+    module, _ = _masker()
+    mask = module.Masker(groups=["rg-private"], secrets=[TENANT[:8]], rewrite=lambda text: "<rewritten>")
+
+    assert mask(f"id {TENANT} in rg-private") == "id <secret> in <secret>"
+    assert mask.guids == {} and mask.groups == {}
+
+
 def _assert_masked(tmp_path, environment, text, hidden, kept):
     """Mask the text as a log and as a report, and check both outputs."""
     module, _ = _masker()

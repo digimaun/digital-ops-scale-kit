@@ -43,6 +43,7 @@ def test_the_live_checks_name_the_simulator_the_copy_deploys(copy):
     [deployment], [service] = objects["Deployment"], objects["Service"]
 
     labels = deployment["spec"]["selector"]["matchLabels"]
+    assert deployment["spec"]["template"]["metadata"]["labels"] == labels
     assert deployment["metadata"]["name"] == deployment_name
     assert service["metadata"]["name"] == service_name
     assert ",".join(f"{key}={value}" for key, value in sorted(labels.items())) == selector
@@ -56,10 +57,11 @@ def test_the_simulator_is_ready_only_while_its_port_accepts_connections(copy):
     [service] = objects["Service"]
 
     assert [item["containerPort"] for item in container["ports"]] == [50000]
+    assert "--pn=50000" in container["args"]
     assert container["readinessProbe"] == {
         "tcpSocket": {"port": 50000}, "initialDelaySeconds": 5, "periodSeconds": 5,
     }
-    assert [item["targetPort"] for item in service["spec"]["ports"]] == [50000]
+    assert [(item["port"], item["targetPort"]) for item in service["spec"]["ports"]] == [(50000, 50000)]
 
 
 @pytest.mark.parametrize("copy", COPIES)
@@ -79,18 +81,19 @@ TRUST = {
 }
 CONNECTOR_CERTIFICATE = "aio-opc-opcuabroker-default-application-cert"
 CONNECTOR_TRUST = "aio-opc-ua-broker-trust-list"
-# A Secret is missing at its first read and present after that. Reads and patches are logged.
+# As kubectl does, a read of a Secret that does not exist yet fails. A certificate's Secret then
+# exists without its certificate for one more read. Reads and patches are logged.
 KUBECTL = r"""
 kubectl() {
   case "$*" in
     *"get secret "*)
       name=$(printf '%s\n' "$*" | sed -n 's/.*get secret \([^ ]*\).*/\1/p')
       echo "read $name" >> calls.log
-      if [ ! -e "seen-$name" ]; then
-        : > "seen-$name"
-        case "$*" in *jsonpath*) return 0 ;; *) return 1 ;; esac
-      fi
-      case "$*" in *jsonpath*) printf 'Y2VydA==' ;; esac ;;
+      reads=$(cat "reads-$name" 2>/dev/null || echo 0)
+      echo $((reads + 1)) > "reads-$name"
+      [ "$reads" -gt 0 ] || return 1
+      case "$*" in *jsonpath*) [ "$reads" -gt 1 ] && printf 'Y2VydA==' ;; esac
+      return 0 ;;
     *"create secret generic temp "*) printf '{"cert":"Y2VydA=="}' ;;
     *"patch secret "*)
       echo "patch $(printf '%s\n' "$*" | sed -n 's/.*patch secret \([^ ]*\).*/\1/p')" >> calls.log ;;
@@ -108,12 +111,14 @@ def test_the_trust_job_patches_each_trust_list_once_its_secrets_exist(copy, tmp_
     [body] = script["data"].values()
     simulator_trust, simulator_certificate = TRUST[copy]
 
-    result = run_script(body, tmp_path, {}, shell_options=(), functions=KUBECTL)
+    # The Job runs the script with /bin/sh, whose command substitutions keep `set -e`, as Bash does
+    # in POSIX mode. So a read that fails inside one ends the script unless it is handled.
+    result = run_script(body, tmp_path, {}, shell_options=("-o", "posix"), functions=KUBECTL)
 
     assert job["spec"]["backoffLimit"] == 6 and body.splitlines()[:2] == ["#!/bin/sh", "set -eu"]
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "calls.log").read_text(encoding="utf-8").splitlines() == [
-        *[f"read {CONNECTOR_CERTIFICATE}"] * 2, f"patch {simulator_trust}",
-        *[f"read {simulator_certificate}"] * 2, *[f"read {CONNECTOR_TRUST}"] * 2,
+        *[f"read {CONNECTOR_CERTIFICATE}"] * 3, f"patch {simulator_trust}",
+        *[f"read {simulator_certificate}"] * 3, *[f"read {CONNECTOR_TRUST}"] * 2,
         f"patch {CONNECTOR_TRUST}",
     ]

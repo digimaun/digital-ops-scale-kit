@@ -12,6 +12,7 @@ patch, which lags a successful deploy by up to about two minutes.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -530,6 +531,32 @@ def test_a_site_name_and_a_scrub_rule_match_are_hidden_together(published, site,
 ], ids=["resource-id", "token", "user", "host", "resource-group", "guid"])
 def test_without_a_known_value_the_engine_rules_decide(published, text):
     assert kube.text_for_output(text) == sanitize.scrub(text)
+
+
+@pytest.mark.parametrize("text", [
+    f"alice@sub{_GUID}.contoso.com", f"alice@{_GUID}prod.contoso.com", f"alice@rg{_GUID}prod.contoso.com",
+], ids=["after-a-word", "before-a-word", "inside-a-word"])
+def test_a_guid_inside_a_rule_match_is_masked_in_the_same_pass(published, text):
+    """The masker finds a GUID inside a word, which the engine's bounded GUID rule does not."""
+    assert kube.text_for_output(text) == text.replace("alice", "<user>").replace(_GUID, "<guid>")
+
+
+@pytest.mark.parametrize(("variable", "value"), [
+    ("SITE_OVERRIDES", json.dumps({"site1": {"tenantId": _GUID}})),
+    ("MASK_VALUES", _GUID[:8]),
+], ids=["equal-to-a-guid", "inside-a-guid"])
+def test_a_configured_value_in_a_guid_reads_as_a_secret_and_is_never_numbered(
+    monkeypatch, published, variable, value
+):
+    """The helper's masker is cached, so numbering a GUID would carry state from one call to the
+    next and collide with the job log masker's own numbers."""
+    other = "9e8d7c6b-5a4f-4e3d-a2c1-b0a9f8e7d6c5"
+    monkeypatch.setenv(variable, value)
+
+    first = kube.text_for_output(f"first {_GUID}")
+    second = kube.text_for_output(f"second {other} and {_GUID}")
+
+    assert (first, second) == ("first <secret>", "second <guid> and <secret>")
 
 
 def _stream(text: str) -> str:

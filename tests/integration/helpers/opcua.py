@@ -105,8 +105,8 @@ def dump_simulator_status(namespace: str, label_selector: str, site_name: str | 
     reports its restart count, its state and the reason, exit code, signal and times of its last
     termination, which tell a memory kill from a crash. Each of its current and previous logs
     keeps its last `SIMULATOR_LOG_LINES` lines, each cut near `SIMULATOR_LOG_LINE_CHARS`
-    characters. A read that fails reports its category, and the node pressure conditions are
-    read in any case. When output is published, the text is scrubbed with `text_for_output`
+    characters. A pod or log read that fails reports its category, and a failed node read reports
+    `nodePressure=unavailable`. When output is published, the text is masked with `text_for_output`
     for `site_name`, and the failure message then reaches the job log through the output
     masker.
     """

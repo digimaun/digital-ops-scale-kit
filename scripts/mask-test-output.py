@@ -211,7 +211,9 @@ class Masker:
 
     A caller can add `rules`, patterns whose matches are found in the same pass as everything else,
     and `rewrite`, which replaces an overlap of rule matches and GUIDs that holds no credential and no
-    configured value. The test helpers pass the engine's scrub rules and its scrub this way.
+    configured value. The test helpers pass the engine's scrub rules and its scrub this way. A masker
+    with a rewrite numbers nothing, so an overlap with a configured value reads `<secret>` and the
+    masker holds no state that a later call or another masker's numbers could meet.
     """
 
     def __init__(self, groups=(), secrets=(), rules=(), rewrite=None) -> None:
@@ -242,13 +244,13 @@ class Masker:
             return self.rewrite(value)
         # A GUID or group that covers the whole overlap keeps its numbered placeholder.
         whole = [span for span in spans if span[:2] == (start, end)]
-        if any(span[2] == "guid" for span in whole):
+        if any(span[2] == "guid" for span in whole) and not self.rewrite:
             # One GUID keeps one placeholder in either case.
             return self.guids.setdefault(value.casefold(), f"<guid-{len(self.guids) + 1}>")
         # An exact match names the group first, then a folded match of the whole fold of its characters, and
         # a match of part of a character's fold only when nothing else matched.
         groups = [span[3:] for span in whole if span[2] == "group"]
-        if groups:
+        if groups and not self.rewrite:
             return self.groups.setdefault(min(groups)[1], f"<resource-group-{len(self.groups) + 1}>")
         return "<secret>"
 

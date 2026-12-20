@@ -769,14 +769,15 @@ def test_a_caller_change_of_type_above_a_listed_setting_reads_the_site_as_one_la
 
 
 def test_a_deep_value_under_a_renamed_setting_is_admitted_without_recursion(root):
-    """The value form that admission compares is built without recursion, so a value that nests 400
-    mappings is admitted, and a wide nested value costs about its size rather than its size times its depth."""
+    """The value form that admission compares is built without recursion, so a value that nests 90 mappings,
+    near the depth limit, is admitted, and a wide nested value costs about its size rather than its size times its
+    depth."""
     interface = _interface(root, {BAG_NEW: False}, [(BAG_OLD, BAG_NEW)])
     node: dict = {"n": 1}
-    for depth in range(400):
+    for depth in range(90):
         node = {f"n{depth}": node}
     wide = {f"k{index}": index for index in range(20000)}
-    for depth in range(200):
+    for depth in range(90):
         wide = {f"n{depth}": wide}
     for deep in (node, wide):
         layers = (SiteLayer("sites/fleet.yaml", {"parameters": {"oldBag": copy.deepcopy(deep)}}),
@@ -1300,6 +1301,59 @@ def test_a_set_under_an_old_name_admits_again_as_it_was_admitted(root, value):
     assert orchestrator.carried_site(admitted).parameters == {"newBag": admitted.parameters["oldBag"]}
 
 
+DEEP = "holds a value that nests more than 100 levels deep. Write it with fewer levels."
+_NESTINGS = {
+    "list": lambda value: [value],
+    "mapping": lambda value: {"k": value},
+    "tuple": lambda value: (value,),
+    "set": lambda value: frozenset({value}),
+    "pairs": lambda value: [("k", value)],
+}
+
+
+def _nested_value(kind, depth=1_200):
+    value = "leaf"
+    for _ in range(depth):
+        value = _NESTINGS[kind](value)
+    return {value} if kind == "set" else value
+
+
+@pytest.mark.parametrize("kind", _NESTINGS)
+def test_a_value_nested_past_the_depth_limit_is_refused_on_every_admission_route(root, kind):
+    """4990596708: the walk checks the depth before it reads into a collection, so a Site built in Python whose
+    value nests 1,200 levels deep is refused with a diagnostic by admission, by the Orchestrator and by validation,
+    rather than exhausting the stack."""
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
+                properties={"box": _nested_value(kind)})
+    expected = [("content.site-too-large", f"Site 'plant-a' {DEEP}")]
+    with pytest.raises(ContentError) as refused:
+        admit_site(site, INTERFACE, INTERFACE.feature_names)
+    assert [(refused.value.diagnostic.code, str(refused.value))] == expected
+    orchestrator = Orchestrator(root)
+    assert [(item.code, item.private_detail) for item in orchestrator._admit(site).diagnostics] == expected
+    result = orchestrator.validate(root / "manifests" / "widget.yaml", sites=[site])
+    assert [(item.code, item.private_detail) for item in result.diagnostics] == expected
+
+
+def test_the_depth_limit_reads_a_value_at_the_limit_and_refuses_one_level_more():
+    """The limit counts the collections on the way to a value, so 100 nested lists are read, and 101 are not."""
+    assert site_admission.bounded_site_value(_nested_value("list", 100), "Site 'plant-a'") == _nested_value("list", 100)
+    with pytest.raises(ContentError, match=DEEP):
+        site_admission.bounded_site_value(_nested_value("list", 101), "Site 'plant-a'")
+
+
+def test_a_site_file_nested_past_the_depth_limit_fails_to_load(root):
+    """A Site file is read under the same limit as it loads, naming the file."""
+    (root / "sites").mkdir(exist_ok=True)
+    path = root / "sites" / "plant-a.yaml"
+    path.write_text(SITE_HEADER + "properties:\n  box: " + "[" * 150 + "leaf" + "]" * 150 + "\n", encoding="utf-8")
+    with pytest.raises(ContentError) as refused:
+        Orchestrator(root).load_site("plant-a")
+    assert (refused.value.diagnostic.code, str(refused.value)) == ("content.site-too-large", f"sites/plant-a.yaml {DEEP}")
+    assert [item.code for item in _validate(root).diagnostics if item.code == "content.site-too-large"] == [
+        "content.site-too-large"]
+
+
 @pytest.mark.parametrize("kind", ["itself", "repeated"])
 def test_admission_refuses_a_value_that_contains_itself_or_repeats_past_the_limit(root, kind):
     if kind == "itself":
@@ -1548,8 +1602,8 @@ def test_the_value_walk_holds_memory_in_proportion_to_a_chain_s_depth():
     lists nested D deep cost D squared, where one path that the walk adds to and removes from costs D."""
     # The first walk also fills caches that later walks reuse, so it is not measured.
     _walk_peak(10)
-    shallow, deep = _walk_peak(100), _walk_peak(300)
-    assert deep <= 2_000 * 300 and deep < 4.5 * shallow, (shallow, deep)
+    shallow, deep = _walk_peak(30), _walk_peak(90)
+    assert deep <= 2_000 * 90 and deep < 4.5 * shallow, (shallow, deep)
 
 
 def test_yaml_pairs_count_toward_the_value_limit(root):

@@ -1726,8 +1726,9 @@ class Orchestrator:
 
         The file is read under the value limit before any merge, provenance
         walk or listing reads it, so a file that holds more than 100,000
-        values, counting each use of a YAML alias, or a value that contains
-        itself, fails to load with `content.site-too-large`, naming the file.
+        values, counting each use of a YAML alias, nests more than 100 levels
+        deep, or holds a value that contains itself, fails to load with
+        `content.site-too-large`, naming the file.
 
         `requiredFeatures` is unioned across a Site's files rather than replaced
         like other lists, so each file's list is read in that file's own shape
@@ -1802,7 +1803,8 @@ class Orchestrator:
             ValueError: If circular inheritance is detected, kind is invalid,
                 or a file's `requiredFeatures` is malformed or needs a later engine
             ContentError: `content.site-too-large`, when a file, or the
-                chain the files merge into, holds more than 100,000 values
+                chain the files merge into, holds more than 100,000 values or
+                nests more than 100 levels deep.
         """
         if seen is None:
             seen = []
@@ -1918,8 +1920,8 @@ class Orchestrator:
 
         Each file is read under the value limit as it loads, and so is the
         Site its files merge into, so a Site that holds more than 100,000
-        values only once its parents and overlays merge fails to load as one
-        file past the limit does.
+        values, or nests more than 100 levels deep, only once its parents and
+        overlays merge fails to load as one file past the limit does.
 
         Args:
             name: Site name (filename without extension).
@@ -1940,7 +1942,8 @@ class Orchestrator:
                 kind, an overlay tries to set `name`/`metadata.name`, or a
                 file's `requiredFeatures` is malformed or needs a later engine.
             ContentError: `content.site-too-large`, when a file, or what the
-                files merge into, holds more than 100,000 values.
+                files merge into, holds more than 100,000 values or nests more
+                than 100 levels deep.
         """
         site_dirs = [
             *self._trusted_sites_dirs,
@@ -3397,8 +3400,8 @@ class Orchestrator:
 
         Raises:
             ContentError: The selected content refuses the Site, or the Site
-                or a file it merges holds more than 100,000 values or a value
-                that contains itself.
+                or a file it merges holds more than 100,000 values, nests more
+                than 100 levels deep, or holds a value that contains itself.
         """
         if step not in manifest.steps:
             raise ValueError(
@@ -3952,8 +3955,9 @@ class Orchestrator:
         Raises:
             ContentError: The selected content refuses the Site, or the Site
                 or a file it merges holds more than 100,000 values, counting
-                each use of a YAML alias, or a value that contains itself.
-                The error carries the first diagnostic.
+                each use of a YAML alias, nests more than 100 levels deep, or
+                holds a value that contains itself. The error carries the
+                first diagnostic.
         """
         admission = self._admit(site)
         if admission.site is None:

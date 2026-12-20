@@ -1313,8 +1313,9 @@ class Site:
         Raises:
             ValueError: If file is empty, invalid, or missing required fields
             ContentError: `content.site-too-large`, when the file holds more
-                than 100,000 values, counting each use of a YAML alias, or a
-                value that contains itself, as a configured Site file does.
+                than 100,000 values, counting each use of a YAML alias, nests
+                more than 100 levels deep, or holds a value that contains
+                itself, as a configured Site file does.
 
         Note:
             This is a low-level loader. It does NOT apply `inherits:` chains

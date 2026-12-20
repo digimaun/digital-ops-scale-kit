@@ -234,7 +234,8 @@ def _private_copy(site: Site) -> Site:
     Raises:
         ContentError: `content.site-too-large`, when the Site, or a file it
             merged, holds more than 100,000 values, counting each use of a
-            YAML alias, or a value that contains itself.
+            YAML alias, nests more than 100 levels deep, or holds a value
+            that contains itself.
     """
     containers = bounded_site_value(site_containers(site), f"Site '{site.name}'")
     layers = tuple(
@@ -246,6 +247,10 @@ def _private_copy(site: Site) -> Site:
 # Far above the values any Site holds, so a value that YAML aliases repeat
 # many times over is refused rather than copied without end.
 _MAX_SITE_VALUES = 100_000
+# Far deeper than any Site nests, as for a parameter file, and shallow enough
+# that the walk and every later step that recurses into a value stay well
+# within Python's recursion limit.
+_MAX_SITE_DEPTH = 100
 SITE_TOO_LARGE = "content.site-too-large"
 # Every collection the Site loader builds: a mapping, a list, the tuples that
 # !!pairs and !!omap hold and the set that !!set loads, and the frozenset that a
@@ -264,7 +269,9 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
     Raises:
         ContentError: `content.site-too-large`, naming `owner`, when the value
             holds more than 100,000 values, counting each use of a YAML alias,
-            or a mapping or list that contains itself.
+            nests more than 100 collections deep, or holds a mapping or list
+            that contains itself. The walk checks the depth before it reads
+            into a collection, so it never recurses past that depth.
     """
     count = 0
     # The collections on the path from the top to the node being read. A collection is on it only while the
@@ -289,6 +296,8 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
             raise refused(
                 "holds a mapping or list that contains itself. Remove the YAML alias that refers back to it."
             )
+        if len(path) >= _MAX_SITE_DEPTH:
+            raise refused(f"holds a value that nests more than {_MAX_SITE_DEPTH} levels deep. Write it with fewer levels.")
         path.add(id(node))
         try:
             if isinstance(node, dict):

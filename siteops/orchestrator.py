@@ -184,7 +184,6 @@ from siteops.sanitize import (
     site_name_for_output,
 )
 from siteops.site_admission import (
-    SITE_TOO_LARGE,
     Admission,
     admit_site,
     bounded_site_value,
@@ -4133,8 +4132,9 @@ class Orchestrator:
         for site in sites:
             admission = self._admit(site)
             errors = errors.extend(admission.diagnostics)
-            # Like a Site that fails to load, a Site past the value limit is left out of the checks that read it.
-            if admission.site is None and any(item.code == SITE_TOO_LARGE for item in admission.diagnostics):
+            # Like a Site that fails to load, a Site that admission could not copy, past the Site value limits or
+            # holding a type that no Site file holds, is left out of the checks that read it.
+            if admission.site is None and admission.name is None:
                 continue
             admitted_sites.append(admission.site or site)
         sites = admitted_sites
@@ -5904,8 +5904,8 @@ class Orchestrator:
         Site the caller passes is copied once, first, so validation and the
         plan read the same values even if the caller changes its Site
         meanwhile. The copy reads the Site under the Site value limits, so a
-        Site too large or too deep to copy is refused with its diagnostic, as
-        validation refuses it.
+        Site too large, too deep, or holding a value no Site file can hold is
+        refused with its diagnostic, as validation refuses it.
         """
         explicit_target = sites is not None
         if sites is not None:

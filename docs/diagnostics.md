@@ -83,6 +83,14 @@ the file. Remove a `null` to inherit the value, or set the type the setting
 takes, such as `true` or `false` without quotes for a boolean, or a mapping
 above it.
 
+A Site built in Python holds only the keys and values that a Site file can:
+mappings, lists, tuples, sets, strings, numbers, booleans, null, dates, and
+bytes, with a date and time in a fixed offset or none. A subclass of one,
+such as `OrderedDict` or a string enum, is read as that type. Any other key
+or value, such as a `frozenset`, a path or another object, is refused with
+this code, and so are two keys or set members that are equal once read that
+way.
+
 ## content.required-value-empty
 
 Give the required field a value. Remove an empty Site scalar when its value
@@ -210,8 +218,8 @@ checks the Site that the files merge into the same way, so the Site fails
 to load. A command that loads every Site, such as one that selects Sites by
 label with `-l`, also reports it when the Site is not selected.
 Validation, planning and deployment refuse a Site built in Python past
-either limit the same way, including one whose mapping key nests too deep
-or that holds a value of another type too deep to copy.
+either limit the same way, including one whose mapping key or
+`requiredFeatures` nests too deep.
 Local output names the file, the files that the Site merges, or the Site
 when it has no file. Write repeated values with fewer YAML aliases, nest
 values in fewer levels, and remove any alias that refers back to the value

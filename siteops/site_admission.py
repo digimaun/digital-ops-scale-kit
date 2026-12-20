@@ -224,18 +224,20 @@ def _merged_templated(files: list[dict[str, Any]], mapping: tuple[str, ...]) -> 
     return names
 
 
-def _private_copy(site: Site) -> Site:
+def private_site_copy(site: Site) -> Site:
     """Return a private copy of a Site and each file it merged, with the names its files wrote.
 
     The copy holds each mapping and list once at each path, so a write at
     one path never reaches another path that YAML aliases or Python
-    references made share it.
+    references made share it. Admission and the plan each take one before
+    they read a Site that a caller passes.
 
     Raises:
         ContentError: `content.site-too-large`, when the Site, or a file it
             merged, holds more than 100,000 values, counting each use of a
-            YAML alias, nests more than 100 levels deep, or holds a value
-            that contains itself.
+            YAML alias, nests more than 100 levels deep, holds a value that
+            contains itself, or holds a value of another type too deep to
+            copy.
     """
     containers = bounded_site_value(site_containers(site), f"Site '{site.name}'")
     layers = tuple(
@@ -264,14 +266,17 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
 
     Loading reads each Site file through this before any merge, provenance
     walk or listing reads it, and admission reads a Site and its files
-    through it again, since a Site built in Python was never loaded.
+    through it again, since a Site built in Python was never loaded. A
+    mapping key that is a collection, which only a Site built in Python can
+    hold, is read as a value is. Any other key is kept as it is.
 
     Raises:
         ContentError: `content.site-too-large`, naming `owner`, when the value
             holds more than 100,000 values, counting each use of a YAML alias,
-            nests more than 100 collections deep, or holds a mapping or list
-            that contains itself. The walk checks the depth before it reads
-            into a collection, so it never recurses past that depth.
+            nests more than 100 collections deep, holds a mapping or list
+            that contains itself, or holds a value of another type that is
+            too deep to copy. The walk checks the depth before it reads into
+            a collection, so it never recurses past that depth.
     """
     count = 0
     # The collections on the path from the top to the node being read. A collection is on it only while the
@@ -291,7 +296,15 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
                 "repeated values with fewer aliases."
             )
         if not isinstance(node, _SITE_COLLECTIONS):
-            return copy.deepcopy(node)
+            try:
+                return copy.deepcopy(node)
+            except RecursionError:
+                # Only a Site built in Python holds another type. Its own nesting is not walked, so its copy can recurse
+                # past Python's limit.
+                raise refused(
+                    f"holds a value of type {type(node).__name__} that is too deep to copy. Write it with mappings, "
+                    "lists and plain values."
+                ) from None
         if id(node) in path:
             raise refused(
                 "holds a mapping or list that contains itself. Remove the YAML alias that refers back to it."
@@ -301,7 +314,10 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
         path.add(id(node))
         try:
             if isinstance(node, dict):
-                return {key: copied(item) for key, item in node.items()}
+                return {
+                    copied(key) if isinstance(key, _SITE_COLLECTIONS) else key: copied(item)
+                    for key, item in node.items()
+                }
             items = [copied(item) for item in node]
             if isinstance(node, list):
                 return items
@@ -408,7 +424,7 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
        renamed setting as written and leaves the others at their neutral
        values, so a Site that means the same to both stays usable on both.
     """
-    site = _private_copy(site)
+    site = private_site_copy(site)
     diagnostics = list(feature_diagnostics(site, provided))
     listed = interface.listed_paths
     if not listed and not interface.renamed:

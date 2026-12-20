@@ -453,7 +453,7 @@ These need action only in uncommon cases.
   fails to load with
   [`content.site-too-large`](diagnostics.md#contentsite-too-large), as does
   every Site that inherits it and a Site whose parents and overlays merge
-  past that many values. Like any Site file that fails to load, it
+  past either limit. Like any Site file that fails to load, it
   stops a command that selects Sites by label with `-l`, even when the Site is not
   selected. Write repeated values with fewer YAML aliases, nest values in
   fewer levels, and remove any alias that refers back to the value that

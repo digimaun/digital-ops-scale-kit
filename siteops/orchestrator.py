@@ -193,6 +193,7 @@ from siteops.site_admission import (
     carry_parameter_names,
     changed_settings,
     parameter_rename_warning,
+    private_site_copy,
     reference_parameters,
     renamed_parameter_conflicts,
     renamed_parameters,
@@ -5902,11 +5903,16 @@ class Orchestrator:
         additionally acquires template schemas and local capabilities. Each
         Site the caller passes is copied once, first, so validation and the
         plan read the same values even if the caller changes its Site
-        meanwhile.
+        meanwhile. The copy reads the Site under the Site value limits, so a
+        Site too large or too deep to copy is refused with its diagnostic, as
+        validation refuses it.
         """
         explicit_target = sites is not None
         if sites is not None:
-            sites = [copy.deepcopy(site) for site in sites]
+            try:
+                sites = [private_site_copy(site) for site in sites]
+            except ContentError as error:
+                return self._invalid_preparation((error.diagnostic,), intent)
         try:
             self._validate_materialized_package()
             manifest_path = self._require_manifest_path(manifest_path)

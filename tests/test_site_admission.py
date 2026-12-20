@@ -53,6 +53,7 @@ from siteops.planning import (
     DeploymentOperation,
     LiteralValue,
     PlanIntent,
+    PlanNotExecutableError,
     PlanStatus,
     resolve_plan_value,
 )
@@ -1335,6 +1336,75 @@ def test_a_value_nested_past_the_depth_limit_is_refused_on_every_admission_route
     assert [(item.code, item.private_detail) for item in result.diagnostics] == expected
 
 
+OPAQUE = "holds a value of type _Opaque that is too deep to copy. Write it with mappings, lists and plain values."
+
+
+class _Opaque:
+    """An object of a type that the Site loader never builds, holding lists nested 1,200 deep."""
+
+    def __init__(self):
+        self.payload = _nested_value("list")
+
+
+def _deep_key():
+    key = "k"
+    for _ in range(600):
+        key = (key,)
+    return key
+
+
+# Values that only a Site built in Python can hold, each past what the walk or a later copy of it reads.
+_TOO_DEEP = {
+    "nested lists": (lambda: {"properties": {"box": _nested_value("list", 1_215)}}, DEEP),
+    "a key of nested tuples under an old name": (lambda: {"parameters": {OLD: {_deep_key(): 1}}}, DEEP),
+    "an object holding nested lists": (lambda: {"properties": {"box": _Opaque()}}, OPAQUE),
+}
+_ROUTES = ["admit_site", "_admit", "validate", "plan --describe", "plan", "deploy", "admitted_site", "carried_site",
+           "site_to_save", "declare_needed_features", "resolve_parameters"]
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("route", _ROUTES)
+@pytest.mark.parametrize("shape", _TOO_DEEP)
+def test_a_site_too_deep_to_copy_is_refused_on_every_public_route(root, shape, route):
+    """RUP6-A and RUP6-B: every public route that reads a Site a caller passes copies it under the Site value limits
+    first, so a value too deep to copy, whether a value, a mapping key or an object of another type, ends in
+    `content.site-too-large` rather than `RecursionError`."""
+    fields, detail = _TOO_DEEP[shape]
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
+                **fields())
+    expected = ("content.site-too-large", f"Site 'plant-a' {detail}")
+    manifest = root / "manifests" / "widget.yaml"
+    orchestrator = Orchestrator(root, executor=_executor())
+    if route in ("_admit", "validate"):
+        result = orchestrator._admit(site) if route == "_admit" else orchestrator.validate(manifest, sites=[site])
+        assert [(item.code, item.private_detail) for item in result.diagnostics] == [expected]
+    elif route == "deploy":
+        # Deploy prepares the plan and refuses one that cannot execute, before any deployment starts.
+        with pytest.raises(PlanNotExecutableError) as refused:
+            orchestrator.deploy(manifest, sites=[site])
+        assert expected in [(item.code, item.detail) for item in refused.value.result.diagnostics]
+        assert orchestrator.executor.deployments == []
+    elif route.startswith("plan"):
+        intent = PlanIntent.DESCRIBE if route == "plan --describe" else PlanIntent.EXECUTABLE
+        result = orchestrator.build_plan(manifest, intent=intent, sites=[site])
+        assert result.status is PlanStatus.INVALID
+        assert expected in [(item.code, item.detail) for item in result.diagnostics]
+    else:
+        loaded = orchestrator.load_manifest(manifest)
+        call = {
+            "admit_site": lambda: admit_site(site, INTERFACE, INTERFACE.feature_names),
+            "admitted_site": lambda: orchestrator.admitted_site(site),
+            "carried_site": lambda: orchestrator.carried_site(site),
+            "site_to_save": lambda: orchestrator.site_to_save(site),
+            "declare_needed_features": lambda: orchestrator.declare_needed_features(site),
+            "resolve_parameters": lambda: orchestrator.resolve_parameters(loaded.steps[0], site, loaded),
+        }[route]
+        with pytest.raises(ContentError) as refused:
+            call()
+        assert (refused.value.diagnostic.code, str(refused.value)) == expected
+
+
 def test_the_depth_limit_reads_a_value_at_the_limit_and_refuses_one_level_more():
     """The limit counts the collections on the way to a value, so 100 nested lists are read, and 101 are not."""
     assert site_admission.bounded_site_value(_nested_value("list", 100), "Site 'plant-a'") == _nested_value("list", 100)
@@ -1406,12 +1476,15 @@ def test_a_list_that_a_tuple_in_it_holds_is_refused_as_containing_itself(root):
 
 
 def test_a_tuple_or_frozenset_in_a_site_keeps_its_value_through_admission(root):
-    """The walk reads into a tuple or frozenset and gives it back with its type, as admission did before."""
+    """The walk reads into a tuple or frozenset and gives it back with its type, as admission did before. It reads
+    a mapping key that is a tuple too, and keeps it and every other key as the Site holds it."""
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
-                properties={"box": ("a", ["b"]), "kept": frozenset({"c", ("d",)})})
+                properties={"box": ("a", ["b"]), "kept": frozenset({"c", ("d",)}),
+                            "keyed": {("e", ("f",)): 1, 2: "two", None: 3}})
     admitted = Orchestrator(root).admitted_site(site).properties
     assert admitted["box"] == ("a", ["b"])
     assert type(admitted["kept"]) is frozenset and admitted["kept"] == {"c", ("d",)}
+    assert admitted["keyed"] == {("e", ("f",)): 1, 2: "two", None: 3}
 
 
 def test_each_member_of_a_yaml_set_counts_toward_the_value_limit(root):

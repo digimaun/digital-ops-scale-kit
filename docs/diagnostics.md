@@ -209,7 +209,9 @@ merges the file with its parents and overlays or lists its values, and
 checks the Site that the files merge into the same way, so the Site fails
 to load. A command that loads every Site, such as one that selects Sites by
 label with `-l`, also reports it when the Site is not selected.
-Validation refuses a Site built in Python past the limit the same way.
+Validation, planning and deployment refuse a Site built in Python past
+either limit the same way, including one whose mapping key nests too deep
+or that holds a value of another type too deep to copy.
 Local output names the file, the files that the Site merges, or the Site
 when it has no file. Write repeated values with fewer YAML aliases, nest
 values in fewer levels, and remove any alias that refers back to the value

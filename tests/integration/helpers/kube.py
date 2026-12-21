@@ -87,10 +87,11 @@ def _masker() -> Any:
 
 @functools.lru_cache(maxsize=16)
 def _output_masker(
-    kubeconfig: str, site_name: str, configured: tuple[str | None, ...]
+    kubeconfig: str, site_name: str, configured: tuple[str | None, ...], file_values: tuple[str, ...]
 ) -> Callable[[str], str]:
-    """The output masker for the configured values, the kubeconfig path and the Site name, with the
-    engine's scrub rules in its pass.
+    """The output masker for the configured values, the values file's values, the kubeconfig path and
+    the Site name, with the engine's scrub rules in its pass. The values file's values are part of
+    the cache key, so a value a test adds makes a new masker.
 
     Groups pass as values, and a masker with a rewrite numbers nothing, so this masker holds no
     state between calls and no number that the job log's masker could use for another value. The
@@ -104,7 +105,7 @@ def _output_masker(
     environment = {name: value for name, value in zip(_CONFIGURED_ENV, configured) if value is not None}
     groups, values = module.configured(environment)
     # kubectl prints the kubeconfig path as it was given, so the path is masked as configured.
-    known = [value for value in (*groups, *values, kubeconfig, site_name) if value.strip()]
+    known = [value for value in (*groups, *values, *file_values, kubeconfig, site_name) if value.strip()]
     return module.Masker(
         secrets=known, rules=SCRUB_RULES,
         rewrite=lambda segment: module.GUID.sub(GUID_PLACEHOLDER, scrub(segment) or ""),
@@ -115,12 +116,15 @@ def text_for_output(text: str, site_name: str | None = None) -> str:
     """Mask text that a published failure or warning carries.
 
     When output is published, the output masker's own pass masks it, with the test kubeconfig
-    path, `site_name` and the engine's scrub rules added. Credentials, GUIDs, configured values,
-    the path, the Site name and the rules' matches (resource IDs, tokens, addresses, Azure hosts
-    and quoted resource groups) are all found in the original text, and each overlap is replaced
-    once. An overlap with a credential takes the credential's placeholder, one with a known value
-    becomes `<secret>`, and one of rule matches and GUIDs alone takes the engine's replacement.
-    Text whose configured values cannot be read is withheld. A local run keeps the text whole.
+    path, `site_name` and the engine's scrub rules added. The configured values include those in
+    the file that `MASK_VALUES_FILE` names, read at each call, so a value a test adds there masks
+    the next text, such as a log line before it is cut. Credentials, GUIDs, configured values, the
+    path, the Site name and the rules' matches (resource IDs, tokens, addresses, Azure hosts and
+    quoted resource groups) are all found in the original text, and each overlap is replaced once.
+    An overlap with a credential takes the credential's placeholder, one with a known value becomes
+    `<secret>`, and one of rule matches and GUIDs alone takes the engine's replacement. Text whose
+    configured values or values file cannot be read is withheld, while a values file not written
+    yet holds no value. A local run keeps the text whole.
     """
     if not is_redaction_enabled() or not text:
         return text
@@ -128,8 +132,9 @@ def text_for_output(text: str, site_name: str | None = None) -> str:
         mask = _output_masker(
             os.environ.get(KUBECONFIG_ENV, ""), site_name or "",
             tuple(os.environ.get(name) for name in _CONFIGURED_ENV),
+            tuple(_masker().file_values(os.environ)),
         )
-    except ValueError:
+    except (ValueError, OSError):
         return "(text withheld: the configured values could not be read)"
     return mask(text)
 

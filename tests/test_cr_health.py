@@ -714,8 +714,40 @@ _SITE = "e2e-12345678-1-2609-sync-on"
 def published(monkeypatch):
     """Published output, as in CI, with no configured value unless a test sets one."""
     monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
-    for name in ("MASK_RESOURCE_GROUPS", "MASK_VALUES", "SITE_OVERRIDES", "INTEGRATION_SELECTOR"):
+    for name in (
+        "MASK_RESOURCE_GROUPS", "MASK_VALUES", "MASK_VALUES_FILE", "SITE_OVERRIDES", "INTEGRATION_SELECTOR"
+    ):
         monkeypatch.delenv(name, raising=False)
+
+
+def test_a_value_added_to_the_values_file_is_masked_on_the_next_call(monkeypatch, published, tmp_path):
+    """A test adds a private name to the values file as it reads it, and a file not written yet holds none."""
+    values = tmp_path / "mask-values"
+    monkeypatch.setenv("MASK_VALUES_FILE", str(values))
+
+    before = kube.text_for_output("account stplanted7 in vault kvplanted7")
+    values.write_text("stplanted7\n", encoding="utf-8")
+    first = kube.text_for_output("account stplanted7 in vault kvplanted7")
+    with values.open("a", encoding="utf-8") as handle:
+        handle.write("kvplanted7\n")
+    second = kube.text_for_output("account stplanted7 in vault kvplanted7")
+
+    assert before == "account stplanted7 in vault kvplanted7"
+    assert (first, second) == ("account <secret> in vault kvplanted7", "account <secret> in vault <secret>")
+
+
+@pytest.mark.parametrize("unreadable", [
+    lambda path: path.mkdir(),
+    lambda path: path.write_bytes(b"stplanted7 \x81\n"),
+], ids=["directory", "not-utf-8"])
+def test_an_unreadable_values_file_withholds_the_text(monkeypatch, published, tmp_path, unreadable):
+    values = tmp_path / "mask-values"
+    unreadable(values)
+    monkeypatch.setenv("MASK_VALUES_FILE", str(values))
+
+    assert kube.text_for_output("account stplanted7") == (
+        "(text withheld: the configured values could not be read)"
+    )
 
 
 @pytest.mark.parametrize("folder", [_GUID, _SITE], ids=["guid", "site"])

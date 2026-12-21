@@ -31,7 +31,9 @@ MASKER = Path(__file__).resolve().parents[1] / "scripts" / "mask-test-output.py"
 def published(monkeypatch):
     monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
     monkeypatch.setenv("SITEOPS_TEST_KUBECONFIG", KUBECONFIG)
-    for name in ("MASK_RESOURCE_GROUPS", "MASK_VALUES", "SITE_OVERRIDES", "INTEGRATION_SELECTOR"):
+    for name in (
+        "MASK_RESOURCE_GROUPS", "MASK_VALUES", "MASK_VALUES_FILE", "SITE_OVERRIDES", "INTEGRATION_SELECTOR"
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -484,6 +486,24 @@ def test_a_cut_log_line_never_leaves_part_of_a_configured_group(monkeypatch):
     ).stdout
 
     assert "x" * 290 in masked and "rg-munich" not in masked
+
+
+def test_a_cut_log_line_never_leaves_part_of_a_values_file_name(monkeypatch, tmp_path):
+    """A name that a test added to the values file is masked before the cut, so no part of it is left
+    that the job log's masker could not recognize."""
+    values = tmp_path / "mask-values"
+    values.write_text("stplantedaccount7\n", encoding="utf-8")
+    monkeypatch.setenv("MASK_VALUES_FILE", str(values))
+    # No space to cut at, and the name straddles the bound.
+    _cluster(monkeypatch, logs="x" * 290 + "stplantedaccount7" + "y" * 40 + "\n")
+
+    status = _diagnose()
+    masked = subprocess.run(
+        [sys.executable, str(MASKER), "stream"], input=status + "\n",
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
+    ).stdout
+
+    assert "x" * 290 in masked and "stplanted" not in status and "stplanted" not in masked
 
 
 def test_a_cut_log_line_never_leaves_part_of_a_credential(monkeypatch):

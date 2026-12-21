@@ -223,7 +223,7 @@ def configured(environ=os.environ) -> tuple[list[str], list[str]]:
     strings.add(selector)
     strings.update(_selected_names(selector))
     strings.update(re.split(r"[\s,]+", environ.get("MASK_VALUES", "")))
-    strings.update(_file_values(environ))
+    strings.update(file_values(environ))
     strings.update(line.strip() for value in list(strings) for line in value.splitlines())
     return groups, sorted(strings)
 
@@ -233,8 +233,12 @@ def _values_file(environ=os.environ) -> Path | None:
     return Path(name) if name.strip() else None
 
 
-def _file_values(environ=os.environ) -> list[str]:
-    """The values in the file that `MASK_VALUES_FILE` names. A file not written yet holds none."""
+def file_values(environ=os.environ) -> list[str]:
+    """The values in the file that `MASK_VALUES_FILE` names, one a line. A file not written yet holds none.
+
+    A file that cannot be read raises `OSError`, or `UnicodeDecodeError` for text that is not UTF-8, so a
+    caller refuses to publish rather than miss a value. The test helpers read it at each call.
+    """
     path = _values_file(environ)
     if path is None:
         return []

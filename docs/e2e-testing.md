@@ -768,14 +768,15 @@ for, so a wrong answer never reads as absent, present or empty. In CI each log
 line, before it is cut, and then each part go through the output masker's own
 pass, with the Site name, the kubeconfig path as configured, which is how
 kubectl prints it, and the engine's scrub rules added. The credential formats
-the masker knows, GUIDs, the values it reads from the environment, the Site
-name, the path, resource IDs, tokens, addresses and Azure hosts are all found
-in the original text, and an overlap is replaced once, so no part of one is
-left. After masking, a message longer than 50,000 characters is cut once, at
-its last line end within that length, or at that length when one line is
-longer, and says so. The closed state comes first, so the cut takes open text
-before it. The job log's masker then reads the message like the rest of the
-test output.
+the masker knows, GUIDs, the values it reads from the environment and from the
+file that `MASK_VALUES_FILE` names, read at each call, the Site name, the
+path, resource IDs, tokens, addresses and Azure hosts are all found in the
+original text, and an overlap is replaced once, so no part of one is left.
+After masking, a message longer than 50,000 characters is cut once, at its
+last line end within that length, or at that length when one line is longer,
+and says so. The closed state comes first, so the cut takes open text before
+it. The job log's masker then reads the message like the rest of the test
+output.
 
 Each simulator's phase records the JUnit property `simulator_restarts` when it
 ends, before any scale down. It holds the Deployment's name, its pod count, its

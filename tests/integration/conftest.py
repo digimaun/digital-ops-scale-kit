@@ -287,18 +287,19 @@ def pytest_collection_finish(session):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Keep frame arguments out of a long failure report where Site Ops redacts its output.
+    """Keep frame arguments and locals out of a failure report where Site Ops redacts its output.
 
     pytest's long report prints the arguments of each frame, such as a run result that holds its Site
-    targets, or a fixture's selector. Where output is redacted, as in CI, a failure keeps its long
-    traceback and message without them, in the job log and in JUnit alike.
+    targets, or a fixture's selector, and `--showlocals` prints each frame's locals in the long and short
+    styles. Where output is redacted, as in CI, a failure keeps its traceback in its style, and its
+    message, without them, in the job log and in JUnit alike.
     """
     report = yield
     traceback = getattr(report.longrepr, "reprtraceback", None)
-    if (report.failed and call.excinfo is not None and getattr(traceback, "style", None) == "long"
-            and is_redaction_enabled()):
+    style = getattr(traceback, "style", None)
+    if report.failed and call.excinfo is not None and style in ("long", "short") and is_redaction_enabled():
         report.longrepr = call.excinfo.getrepr(
-            funcargs=False, showlocals=False, style="long",
+            funcargs=False, showlocals=False, style=style,
             tbfilter=False if item.config.getoption("fulltrace", False) else getattr(item, "_traceback_filter", True),
         )
     return report

@@ -237,3 +237,28 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
         assert MARKER not in text, f"{name} published the unrecognized value."
         # The frames that the failure passes through take the run result, which holds its Site target.
         assert "private-site" not in text, f"{name} published the Site."
+
+
+def test_redacted_short_report_with_showlocals_publishes_no_local(tmp_path):
+    """pytest's short report prints each frame's locals under --showlocals. Under redaction the integration
+    conftest drops them and keeps the short report, in the job log and in JUnit."""
+    script = tmp_path / "test_local.py"
+    script.write_text(textwrap.dedent("""
+        def test_local():
+            held = "private" + "-local"
+            raise RuntimeError("the check failed")
+    """), encoding="utf-8")
+    junit = tmp_path / "results.xml"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", str(script), "-p", "no:cacheprovider", "-p", "tests.integration.conftest",
+         "--tb=short", "--showlocals", f"--junitxml={junit}", "--rootdir", str(ROOT)],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+        env={**os.environ, "GITHUB_ACTIONS": "true", "SITEOPS_REDACT_OUTPUT": ""},
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and junit.exists(), (result.returncode, output[-4000:])
+    report = junit.read_text(encoding="utf-8")
+    for name, text in (("pytest", output), ("JUnit", report)):
+        assert "the check failed" in text, (name, text[-4000:])
+        assert "private-local" not in text, f"{name} published a local."
+    assert "in test_local" in output, output[-4000:]

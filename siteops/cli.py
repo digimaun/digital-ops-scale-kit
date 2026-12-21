@@ -60,6 +60,7 @@ from siteops.command_context import (
 from siteops.composition import CompositionError, report_composition_error
 from siteops.diagnostics import (
     EXECUTION_SETTING_INVALID,
+    PARAMETER_PATH_RENAMED,
     SITE_PATH_RENAMED,
     SOURCE_UNAVAILABLE,
     ContentDiagnostic,
@@ -164,7 +165,7 @@ def setup_logging(verbose: bool = False) -> None:
 
 
 # Registered warnings whose identical text stderr prints once per command, however many Sites share it.
-_ONCE_PER_COMMAND = frozenset({SITE_PATH_RENAMED})
+_ONCE_PER_COMMAND = frozenset({SITE_PATH_RENAMED, PARAMETER_PATH_RENAMED})
 _HELD_WARNINGS: list["_PlanWarnings"] = []
 
 
@@ -1140,7 +1141,7 @@ def _explicit_site(
             )
         _require_operator_file_path(site_file, args)
         site = load_direct_site(site_file)
-        _require_site_match(requirement, site.name, *_requirement_labels(orchestrator, requirement, site))
+        _require_site_match(requirement, site.name, site.labels)
         return site
     if input_file is not None:
         _require_operator_file_path(input_file, args)
@@ -1157,7 +1158,7 @@ def _explicit_site(
         contract, args, manifest_path=manifest_path, orchestrator=orchestrator,
         requirement=requirement,
     )
-    _require_site_match(requirement, site.name, *_requirement_labels(orchestrator, requirement, site))
+    _require_site_match(requirement, site.name, site.labels)
     return site
 
 
@@ -1169,27 +1170,6 @@ def _site_requirement(args: argparse.Namespace) -> dict[str, list[str]]:
         conflict = ExplicitSiteConflict("Invalid Site selector.")
         conflict.private_message = str(error)
         raise conflict from None
-
-
-def _requirement_labels(
-    orchestrator: Orchestrator,
-    requirement: dict[str, list[str]],
-    site: Site,
-    pending: frozenset[str] = frozenset(),
-) -> tuple[dict[str, Any], frozenset[str]]:
-    """Return an explicit Site's labels, and the label keys a read still supplies, as `-l` reads them.
-
-    `-l` reads labels as a selector does, so a label that the selected content
-    renamed is read under its new name too, and is pending under both names
-    while a resource read supplies it.
-    """
-    if not set(requirement) - {"name"}:
-        return site.labels, pending
-    renamed = {
-        item.path.removeprefix("labels."): item.replacement.removeprefix("labels.")
-        for item in orchestrator.content_interface().renamed if item.path.startswith("labels.")
-    }
-    return orchestrator.selection_labels(site), pending | {renamed[key] for key in pending if key in renamed}
 
 
 def _require_site_match(
@@ -1296,8 +1276,7 @@ def _resolve_typed_site(
         )
     if requirement:
         name, labels, pending = contract.known_identity(bound)
-        known = Site(name or "", "", "", "", labels=labels)
-        _require_site_match(requirement, name, *_requirement_labels(orchestrator, requirement, known, pending))
+        _require_site_match(requirement, name, labels, pending)
     orchestrator.load_manifest(manifest_path)
     try:
         reader = new_arm_reader()
@@ -2412,10 +2391,8 @@ def cmd_sites(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
             return 1
         # Use filter_sites for parity with deploy: trusted-file fast
         # path resolves path-form names like `regions/eu/munich-dev`.
-        # Labels match as the Site files write them, since `sites`
-        # inspects Site files without opening content.
         try:
-            sites = orchestrator.filter_sites(selector, as_written=True)
+            sites = orchestrator.filter_sites(selector)
         except (ValueError, FileNotFoundError) as e:
             # `sites` is the command an operator reaches for to find out why a
             # site was rejected, so it has to report that rather than raise

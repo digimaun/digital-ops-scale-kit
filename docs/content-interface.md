@@ -51,29 +51,52 @@ A parameter name with a template, in a mapping that holds or leads to a listed
 or renamed setting, is refused with
 [`content.site-path-templated`](diagnostics.md#contentsite-path-templated),
 since the name resolves only at deployment and the checks here read the name
-as written. So is a key above a renamed setting set to a template, since the
-rename cannot carry a value that resolves only at deployment.
+as written.
 
 ## Renamed settings
 
-`deprecatedSitePaths` renames a Site setting. The old name keeps working with
-the meaning it had, for every value, and each Site warns once for each renamed
-setting it uses with
+`deprecatedSitePaths` renames a top-level Site parameter, such as
+`parameters.skipWidgetGrant` to `parameters.skipVaultWidgetGrant`. The content
+interface refuses any other path, such as a label, a Site property or a nested
+parameter, with a message that names the supported form, so the package
+producer and `siteops validate`, `plan`, `deploy` and `inputs` refuse that
+content. The old name keeps working with the meaning it had, for every value,
+and each Site warns once for each renamed setting it uses with
 [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed).
 Sites that share the warning's text, such as Sites that inherit the old name
 from one template, print it once.
 Across a Site's files, the last value under either name that the merge keeps
-gives the value, so a file that clears a mapping with `null` also clears an
-old name that earlier files set under it.
-Site Ops passes the value to templates under the new name only, and a
-`{{ site.* }}` reference or a step condition that names the old name still
-reads it. A label selector on `validate`, `plan` and `deploy` reads a renamed
-label the same way: the new name matches whichever name a Site sets, and the
-old name matches only Sites that still set it. The warning for a renamed label
-says to rename it in selectors first. See
-[renamed labels](targeting.md#renamed-labels).
-One file that sets both names is refused with
+gives the value. The Site keeps the names its files wrote, and Site Ops passes
+the value to templates under the new name only. A `{{ site.parameters.* }}`
+reference reads the value under the new name, and under the old name when the
+Site sets the old name. A Site that sets only the new name has no old name for
+a reference to read, as for any parameter it leaves out.
+A renamed parameter keeps working in manifest and step parameter files too.
+Each such file carries the old name to the new one before the parameter tiers
+merge, as a Site's files do, so the
+[merge order](parameter-resolution.md#merge-order) holds whichever name each
+file uses, and templates receive only the new name. That includes a name that
+a manifest parameter file computes from the Site. A step parameter file
+resolves its names only once the tiers merge, so when it computes the name of
+a renamed parameter that another source also sets, under either name,
+preparation stops with `both resolve to the same name`, as it does for any
+other parameter. When two keys that still compete after the merge compute it
+from the same expression, the message names that expression once and says to
+keep it in one source. A parameter name that a prior step's output supplies
+resolves only at deployment, so Site Ops passes it to the template as the
+output gives it. Content that keeps an old parameter name in a template, so
+that the rename also works for a deployment outside Site Ops, refuses a
+disagreement between the two names in that template, as the shipped AIO
+content's `enable-secretsync.bicep` does.
+One Site file or parameter file that sets both names, as written or once its
+templates resolve for a Site, is refused with
 [`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
+A manifest or step parameter file that sets an old name warns once for each
+old name it sets, on `validate`, `plan` and `deploy`, with
+[`deprecation.parameter-path-renamed`](diagnostics.md#deprecationparameter-path-renamed).
+Rename it in that file once every pipeline that reads the file uses content
+with the new name, since older content reads only the old name. A parameter
+file has no `requiredFeatures`, so that warning names none.
 A Site whose new name overrides a different value under the old name needs the
 feature, as when a child sets `skipVaultWidgetGrant: false` over a parent's
 `skipWidgetGrant: true`, since older content reads only the old name.
@@ -106,8 +129,12 @@ for the Site. A key close to a renamed setting suggests the new name.
   segments, or one label under `labels`. Each segment is an identifier of at
   most 64 ASCII characters. A label's neutral value is a string.
 - A path belongs to one feature, and no path contains another.
-- A deprecated path is never a listed path. Its replacement is a listed path
-  in the same container, and replaces only that one deprecated path.
+- A deprecated path is never a listed path. It and its replacement each name
+  one top-level parameter, under `parameters`. The replacement is a listed
+  path, and replaces only that one deprecated path.
+- A composed collection keeps one name. A Manifest whose composition contract
+  governs a parameter that the content renames, under either name, is refused
+  with `composition.invalid`.
 - The document holds at most 64 features, 64 paths for each feature, 256
   listed paths and 64 deprecated paths, within 256 KiB.
 

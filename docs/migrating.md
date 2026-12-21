@@ -193,11 +193,28 @@ the same code and the third message, which names the file that sets the old
 name. With the feature, v1.0.0b7 refuses the Site, so keep the old name
 while any pipeline that reads the Site directory still uses v1.0.0b7. A
 v1.0.0b7 run that selects Sites by label with `-l` reads every Site there, including
-Sites it does not deploy. A file that sets both names is
-refused with
-[`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict). If
-both names reach the template with different values, such as one from a step
-parameter file, the deployment fails with the last message. Keep one name.
+Sites it does not deploy.
+
+Manifest and step parameter files keep working under either name, so a
+shared default in a manifest parameter file still yields to a Site's value,
+and a step parameter file still overrides the Site, whichever name each one
+uses. That includes a name that a manifest parameter file computes from the
+Site. A step parameter file that computes the name while another source sets
+the parameter stops with `resolve to the same name`, under either name, as
+for any other parameter, or, when two keys that still compete after the merge
+compute it from the same expression, with a message that names that expression
+once. Each parameter file that sets `skipRoleAssignments`
+warns once with
+[`deprecation.parameter-path-renamed`](diagnostics.md#deprecationparameter-path-renamed).
+Rename it in that file once every pipeline that reads the file uses content
+with the new name. A parameter file needs no `requiredFeatures`. A Site file
+or parameter file that sets both names, as written or once its templates
+resolve for a Site, is refused with
+[`content.site-path-conflict`](diagnostics.md#contentsite-path-conflict).
+Site Ops does not carry a parameter name that a prior step's output supplies,
+so if both names reach the template with different values, as from a
+deployment outside Site Ops or from such an output, the deployment fails with
+the last message. Keep one name.
 
 ### Templated parameter names
 
@@ -515,15 +532,27 @@ These need action only in uncommon cases.
 - `Parameter file '<path>' cannot be read:`: Site Ops now bounds the work
   that one parameter file can cause, so it refuses a file that refers to
   itself, nests deeper than 100 levels or holds more than 1,000,000 values.
-- `holds more than 100,000 values` or `contains itself`: Site Ops now reads
-  each Site file in bounded memory and time as it loads, so a Site file that
-  holds more than 100,000 values, counting each use of a YAML alias, or a
-  value that contains itself, fails to load with
+- `holds more than 100,000 values`, `nests more than 100 levels deep` or
+  `contains itself`: Site Ops now reads each Site file in bounded memory and
+  time as it loads, and the Site that its files merge into, so a Site file
+  that holds more than 100,000 values, counting each use of a YAML alias,
+  nests more than 100 levels deep, or holds a value that contains itself,
+  fails to load with
   [`content.site-too-large`](diagnostics.md#contentsite-too-large), as does
-  every Site that inherits it. Like any Site file that fails to load, it
+  every Site that inherits it and a Site whose parents and overlays merge
+  past either limit. Like any Site file that fails to load, it
   stops a command that selects Sites by label with `-l`, even when the Site is not
-  selected. Write repeated values with fewer YAML aliases, and remove any
-  alias that refers back to the value that holds it.
+  selected. Write repeated values with fewer YAML aliases, nest values in
+  fewer levels, and remove any alias that refers back to the value that
+  holds it.
+- `which no Site file can hold`: a Site that a Python caller builds now holds
+  only what a Site file can, mappings, lists, tuples, sets, strings,
+  numbers, booleans, null, dates and bytes, and validation, planning and
+  deployment refuse any other key or value with
+  [`content.invalid-type`](diagnostics.md#contentinvalid-type). A subclass of
+  one, such as `OrderedDict` or a string enum, is read as that type, so an
+  enum member gives its value. Convert a `frozenset`, a path, a time zone
+  other than a fixed offset, or another object before you pass the Site.
 - `SITEOPS_ARC_PROXY_WAIT must be a whole number of seconds from 1 to 999999999.`:
   a value that `deploy` cannot use now stops the run before any change.
   This, `SITEOPS_ARC_PROXY_MAX_PORT_RETRIES` and
@@ -653,13 +682,21 @@ These need action only in uncommon cases.
   `Input '<name>' was supplied while its condition is inactive.` The code
   stays [`inputs.invalid`](diagnostics.md#inputsinvalid). Match the code
   rather than the text.
-- `Did you mean one of:`, or a suggestion that is gone: so that a suggestion
-  never names a broader or different setting, input, Manifest, feature
-  version, field or identity, Site Ops now suggests a name only when the
-  typed one reads as a typing error in it. That is a different case, a
-  trailing `s`, or typing errors that keep every word, never a change to a
-  number or a version. A name that leaves out, adds or rewords a word, such
-  as `skipVaultRoleAssignments` or `aio-uninstall`, gets no suggestion. This
+- `Did you mean one of:`, or a suggestion that is gone: Site Ops now
+  suggests a name only when the typed one reads as a typing error in it, so
+  that a suggestion is less likely to name another setting, input,
+  Manifest, feature version, field or identity. That is a different case, a
+  trailing `s` after two letters on a declared name of 3 characters or
+  more, or typing errors in letters that keep every word. The edits keep
+  every number and punctuation mark and never edit a version that the
+  declared name holds, such as `v2`. A letter that the typed name attaches
+  to a number is edited like any other, so `registerV7` can suggest
+  `registerx7`. A name that leaves out, adds or rewords a word, such as
+  `skipVaultRoleAssignments` or `aio-uninstall`, gets no suggestion, and so
+  does one that makes two edits together at the start or end of a word
+  other than a swap, such as `aio-install` for `aio-uninstall` or
+  `widget-preactivate` for `widget-deactivate`.
+  A suggestion is only a hint and never selects anything. This
   covers typed inputs,
   [`warning.site-path-near-miss`](diagnostics.md#warningsite-path-near-miss),
   Manifest names, `requiredFeatures`, Manifest and Site fields, and
@@ -1331,7 +1368,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `contains itself`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID`, `and keyVaultName is`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `which no Site file can hold`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID`, `and keyVaultName is`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

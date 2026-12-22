@@ -522,9 +522,10 @@ These need action only in uncommon cases.
 - `holds a number that is not finite`: planning now refuses `.nan`, `.inf` and
   `-.inf` where a deployment receives them, since JSON has no such number.
   Write a finite number or a string.
-- `Site file <file> must contain a mapping`: a Site file or overlay that holds
-  only `false`, `0` or an empty string, which earlier releases read as empty,
-  is now refused. Empty the file, or write the settings it should hold.
+- `Site file <file> must contain a mapping`: a Site file or overlay now holds
+  settings or nothing, which is an empty file, `null` or `[]`. Earlier releases
+  also read `false`, `0` and any other empty value as nothing. Empty the file,
+  or write the settings it should hold.
 - `SITEOPS_ARC_PROXY_WAIT must be a whole number of seconds from 1 to 999999999.`:
   a value that `deploy` cannot use now stops the run before any change.
   This, `SITEOPS_ARC_PROXY_MAX_PORT_RETRIES` and

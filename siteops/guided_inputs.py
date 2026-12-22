@@ -149,6 +149,8 @@ def _file_error(message: str, path: Path, code: str | None = None) -> GuidedInpu
 def _read_yaml(path: Path, *, label: str) -> Any:
     if not path.exists() and not path.is_symlink():
         raise _file_error(f"{label} was not found.", path, "content.file-missing")
+    if path.is_dir():
+        raise _file_error(f"{label} is a directory.", path)
     with open_regular_file(path) as stream:
         raw = stream.read(_MAX_YAML_BYTES + 1)
     if len(raw) > _MAX_YAML_BYTES:
@@ -1431,22 +1433,23 @@ def load_direct_site(path: Path) -> Site:
     data = _read_yaml(path, label="Site file")
     if not isinstance(data, dict):
         raise _file_error("Site file must be a mapping.", path, "content.invalid-type")
-    _mapping(data, "Site file")
+    if any(not isinstance(key, str) for key in data):
+        raise _file_error("Site file must have string keys.", path, "content.invalid-type")
     if "inherits" in data or (
         isinstance(data.get("spec"), dict) and "inherits" in data["spec"]
     ):
-        raise GuidedInputError("A direct Site file cannot use inherits. Provide a complete Site.")
+        raise _file_error("A direct Site file cannot use inherits. Provide a complete Site.", path)
     if "apiVersion" in data and not isinstance(data["apiVersion"], str):
-        raise GuidedInputError("Site file apiVersion must be text.")
+        raise _file_error("Site file apiVersion must be text.", path, "content.invalid-type")
     if data.get("kind") is not None and not isinstance(data["kind"], str):
-        raise GuidedInputError("Site file kind must be text.")
+        raise _file_error("Site file kind must be text.", path, "content.invalid-type")
     try:
         _validate_resource(data, "Site", path)
     except ValueError as error:
-        raise GuidedInputError(
-            "Site file has an unsupported apiVersion or kind.",
-            diagnostic=diagnostic_from_error(error, subject="site", source=path),
-        ) from error
+        message = "Site file has an unsupported apiVersion or kind."
+        refused = GuidedInputError(message, diagnostic=diagnostic_from_error(error, subject="site", source=path))
+        refused.private_message = f"{message} See {path}."
+        raise refused from error
     return Site.from_data(data, source=path, default_name=path.stem)
 
 

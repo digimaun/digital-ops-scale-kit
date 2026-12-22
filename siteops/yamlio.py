@@ -222,9 +222,18 @@ class _NamedText(io.StringIO):
 
 
 def _within_bytes(stream):
-    """Return `stream` as text or bytes, reading at most one byte past the limit from a file."""
-    if hasattr(stream, "read"):
-        name = getattr(stream, "name", None)
+    """Return `stream` as text or bytes within the size limit, reading at most one byte past it from a file.
+
+    A text file is measured in the bytes it holds, read from its binary
+    buffer before decoding, so newline translation and multibyte characters
+    change neither the limit nor how much is read. The text keeps the file's
+    name for the marks of an error.
+    """
+    name = getattr(stream, "name", None)
+    buffer = getattr(stream, "buffer", None) if isinstance(stream, io.TextIOBase) else None
+    if buffer is not None:
+        content = buffer.read(MAX_BYTES + 1)
+    elif hasattr(stream, "read"):
         content = stream.read(MAX_BYTES + 1)
     else:
         name, content = None, stream
@@ -234,6 +243,8 @@ def _within_bytes(stream):
         size = len(content)
     if size > MAX_BYTES:
         raise YamlStructureLimitError(f"YAML input is larger than {size_limit_text()}.", "bytes")
+    if buffer is not None:
+        content = content.decode(stream.encoding, stream.errors or "strict")
     if isinstance(name, str) and isinstance(content, str):
         return _NamedText(content, name)
     return content

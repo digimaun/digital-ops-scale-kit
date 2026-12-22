@@ -6,7 +6,6 @@ downstream can see it, and the deploy reports success having written something
 other than what was authored.
 """
 
-import io
 
 import pytest
 import yaml
@@ -158,21 +157,31 @@ class TestParserLimits:
         with pytest.raises(yamlio.YamlStructureLimitError):
             yamlio.load("k: " + "\u00e9" + "v" * 60)
 
-    def test_a_file_is_read_no_further_than_one_byte_past_the_limit(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("text", ["k: " + "v" * 10_000, "k: " + "\u00e9" * 10_000], ids=["ascii", "multibyte"])
+    def test_a_file_is_read_no_further_than_one_byte_past_the_limit(self, monkeypatch, tmp_path, text):
         monkeypatch.setattr(yamlio, "MAX_BYTES", 64)
         path = tmp_path / "large.yaml"
-        path.write_text("k: " + "v" * 10_000, encoding="utf-8")
-        reads = []
-
-        class Recorded(io.TextIOWrapper):
-            def read(self, size=-1):
-                reads.append(size)
-                return super().read(size)
-
-        with open(path, "rb") as raw, Recorded(raw, encoding="utf-8") as stream:
+        path.write_text(text, encoding="utf-8")
+        with open(path, "r", encoding="utf-8") as stream:
             with pytest.raises(yamlio.YamlStructureLimitError):
                 yamlio.load(stream)
-        assert reads == [65]
+            assert stream.buffer.tell() == 65
+
+    def test_a_file_is_measured_in_the_bytes_it_holds_before_newlines_are_translated(self, monkeypatch, tmp_path):
+        """A text stream reads CRLF as one character, so counting what it returns let a larger file through."""
+        monkeypatch.setattr(yamlio, "MAX_BYTES", 64)
+        path = tmp_path / "crlf.yaml"
+        def lines(count):
+            return b"".join(f"k{index}: 1\r\n".encode() for index in range(count))
+
+        path.write_bytes(lines(10))  # 70 bytes, 60 characters once read as text
+        with open(path, "r", encoding="utf-8") as stream:
+            with pytest.raises(yamlio.YamlStructureLimitError) as refused:
+                yamlio.load(stream)
+        assert refused.value.limit == "bytes"
+        path.write_bytes(lines(9))  # 63 bytes
+        with open(path, "r", encoding="utf-8") as stream:
+            assert yamlio.load(stream) == {f"k{index}": 1 for index in range(9)}
 
     def test_the_size_limit_is_four_mebibytes(self):
         assert (yamlio.MAX_BYTES, yamlio.size_limit_text()) == (4 * 1024 * 1024, "4 MiB")

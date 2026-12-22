@@ -192,18 +192,17 @@ def record_restarts(
 ) -> None:
     """Record a simulator's restarts in the JUnit property `simulator_restarts`, closed values only.
 
-    A restart, or a pod without a restart counter, is also a warning, so the job log of a run that
-    passes shows it.
+    Evidence that does not show a pod without a restart, such as a failed read or no pod, is also a
+    warning, so the job log of a run that passes shows it.
     """
     evidence = workload_restarts(namespace, label_selector)
     record_testsuite_property(
         "simulator_restarts", json.dumps({"deployment": deployment, **evidence}, sort_keys=True)
     )
-    if evidence.get("restarts") or evidence.get("unobserved"):
+    if not evidence.get("pods") or evidence["restarts"] or evidence["unobserved"]:
         warnings.warn(
-            f"The simulator `{deployment}` restarted or has a pod without a restart counter: "
-            f"restarts={evidence['restarts']}, unobserved={evidence['unobserved']}, "
-            f"terminatedReasons={evidence['terminatedReasons']}.",
+            f"The simulator `{deployment}` is not shown to have run without a restart: "
+            + ", ".join(f"{name}={value}" for name, value in evidence.items()) + ".",
             stacklevel=2,
         )
 

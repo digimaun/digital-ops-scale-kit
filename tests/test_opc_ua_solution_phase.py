@@ -132,7 +132,7 @@ def test_a_phase_whose_simulator_restarted_records_it_and_warns(finish_phase):
     }
     [warning] = [str(item.message) for item in caught]
     assert f"`{deployment}`" in warning and warning.endswith(
-        ": restarts=2, unobserved=1, terminatedReasons=OOMKilled(137):2."
+        ": pods=2, restarts=2, terminatedReasons=OOMKilled(137):2, unobserved=1."
     )
     assert PRIVATE not in value + warning
 
@@ -152,12 +152,19 @@ def test_a_simulator_without_a_restart_records_it_and_does_not_warn(finish_phase
     assert json.loads(value)["restarts"] == json.loads(value)["unobserved"] == 0
 
 
-def test_restarts_that_cannot_be_read_are_recorded_by_category(finish_phase):
+def test_restarts_that_cannot_be_read_are_recorded_by_category_and_warn(finish_phase):
     refused = kube.KubectlError(PRIVATE, 1, f"Error from server (Forbidden): {PRIVATE}")
 
-    deployment, [(_, value)] = finish_phase(refused)
+    with pytest.warns(UserWarning, match="unavailable=forbidden") as caught:
+        deployment, [(_, value)] = finish_phase(refused)
 
     assert json.loads(value) == {"deployment": deployment, "unavailable": "forbidden"}
+    assert PRIVATE not in str(caught[0].message)
+
+
+def test_a_simulator_without_a_pod_is_a_warning(finish_phase):
+    with pytest.warns(UserWarning, match="pods=0"):
+        finish_phase([])
 
 
 def test_a_simulator_that_never_becomes_ready_reports_its_state(monkeypatch):

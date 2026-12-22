@@ -86,6 +86,9 @@ above it.
 Planning refuses with this code an integer that Python cannot write in
 decimal, one with more than 4,300 digits by default, where a deployment
 receives it or a template or condition reads it as text. Write it as a string.
+It also refuses a number that is not finite, `.nan`, `.inf` or `-.inf`, where
+a deployment receives it, since JSON has no such number. Write a finite number
+or a string.
 
 A Site that a Python caller passes is a `siteops.models.Site`, not a subclass
 of it, and holds only the plain types that reading a Site file gives: `dict`,

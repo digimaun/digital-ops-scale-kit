@@ -324,6 +324,25 @@ def test_sites_that_differ_in_a_huge_integer_share_no_cached_parameters(tmp_path
         assert engine._resolve_manifest_parameters(loaded, site)[0] == {"copied": wrap(number)}
 
 
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("written,place", [
+    (".nan", "copied"), ("-.inf", "copied"), ("{k: [1.5, .inf]}", "copied.k[1]"),
+])
+def test_a_number_that_is_not_finite_is_refused_where_a_deployment_receives_it(tmp_path, written, place):
+    """The parameter file is JSON, which has no such number, so the plan called ready what it could not send as JSON."""
+    held = HEAD + f"properties:\n  held: {written}\n  unread: .nan\n"
+    manifest = _workspace(tmp_path, held, parameters={"copied": "{{ site.properties.held }}"})
+    result = _engine(tmp_path).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert not result.executable
+    assert {(item.code, item.detail) for item in result.diagnostics if item.content_diagnostic} == {(
+        "content.invalid-type",
+        f"Plan value at 'plant.widget.parameters.{place}' holds a number that is not finite, which deployment cannot encode. Write a finite number or a string.",
+    )}
+    finite = _workspace(tmp_path, held.replace(written, "{k: [1.5, 1.0e+300]}", 1),
+                        parameters={"copied": "{{ site.properties.held }}"})
+    assert _plan(tmp_path, finite) == {"copied": {"k": [1.5, 1e300]}}
+
+
 HUGE_DETAIL = "holds an integer with more than {limit} digits, which"
 
 

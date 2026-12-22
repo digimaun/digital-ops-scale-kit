@@ -376,6 +376,16 @@ def require_site_mapping(data: Any, label: str, source: Path) -> dict[str, Any]:
     return data
 
 
+def is_nested_site_file(data: dict[str, Any]) -> bool:
+    """Whether a Site document, one file or a merge of several, uses the nested shape.
+
+    A document carries `spec` or `metadata` only in that shape, since loading
+    refuses a Site that mixes the shapes, so an overlay that sets only one of
+    them is still read in it.
+    """
+    return "spec" in data or "metadata" in data
+
+
 def site_feature_label(source: Path | str) -> str:
     """Name a single Site document in a local message: its path, or the Site it describes."""
     return str(source) if isinstance(source, Path) else f"Site '{source}'"
@@ -405,19 +415,17 @@ def read_site_features(
     """
     if not isinstance(data, dict):
         return ()
-    # A file carries `spec` or `metadata` only in the nested shape, as `site_admission._containers` reads it.
-    nested = "spec" in data or "metadata" in data
-    container = data.get("spec") if nested else data
+    container = data.get("spec") if is_nested_site_file(data) else data
     if not isinstance(container, dict) or "requiredFeatures" not in container:
         return ()
     features = container["requiredFeatures"]
     problem = site_feature_problem(features)
     if problem is not None:
         if not isinstance(features, list):
-            detail = f"{label} sets requiredFeatures to {_value_kind(features)}. It takes a list of feature names."
+            detail = f"{label} sets requiredFeatures to {value_kind(features)}. It takes a list of feature names."
         elif problem == "lists an invalid feature name":
             invalid = next(item for item in features if not is_feature_name(item))
-            shown = repr(invalid) if isinstance(invalid, str) and len(invalid) <= 160 else _value_kind(invalid)
+            shown = repr(invalid) if isinstance(invalid, str) and len(invalid) <= 160 else value_kind(invalid)
             detail = f"{label} lists an invalid feature name, {shown}. {FEATURE_NAME_GUIDANCE}"
         elif problem == "lists a feature more than once":
             detail = f"{label} lists a feature more than once. Remove the repeated name."
@@ -436,7 +444,7 @@ def read_site_features(
     return tuple(features)
 
 
-def _value_kind(value: Any) -> str:
+def value_kind(value: Any) -> str:
     """Describe a YAML value's type in a message, without repeating the value."""
     if value is None:
         return "null"
@@ -1585,7 +1593,7 @@ def without_site_features(data: Any) -> Any:
     """Return a Site document without the `requiredFeatures` its shape reads, leaving the input unchanged."""
     if not isinstance(data, dict):
         return data
-    if "spec" in data or "metadata" in data:
+    if is_nested_site_file(data):
         spec = data.get("spec")
         if isinstance(spec, dict) and "requiredFeatures" in spec:
             return {**data, "spec": {key: value for key, value in spec.items() if key != "requiredFeatures"}}

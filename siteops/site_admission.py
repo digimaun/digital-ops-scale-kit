@@ -32,9 +32,11 @@ from siteops.models import (
     SITE_VALUE_ABSENT,
     Site,
     SiteLayer,
+    is_nested_site_file,
     read_site_value,
     site_containers,
     value_digest,
+    value_kind,
 )
 from siteops.workspace_compatibility import (
     FEATURE_NAME_GUIDANCE,
@@ -134,9 +136,7 @@ def _containers(data: Any) -> dict[str, Any]:
     """
     if not isinstance(data, dict):
         return {}
-    # A file carries `spec` or `metadata` only in the nested shape, since loading refuses a Site that
-    # mixes the shapes, so an overlay that sets only one of them is still read in the nested shape.
-    if "spec" in data or "metadata" in data:
+    if is_nested_site_file(data):
         found: dict[str, Any] = {}
         if "spec" in data:
             for key in ("parameters", "properties"):
@@ -605,7 +605,7 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
             detail = (
                 f"{layer.origin} sets {path} to null. Remove it to inherit the value, or set {phrase}."
                 if value is None else
-                f"{layer.origin} sets {path} to {_kind(value)}. It takes {name}. {remedy}"
+                f"{layer.origin} sets {path} to {value_kind(value)}. It takes {name}. {remedy}"
             )
             diagnostics.append(ContentDiagnostic("content.invalid-type", detail, "site", source_path=layer.path))
         blocked: set[tuple[str, ...]] = set()
@@ -619,7 +619,7 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
                 blocked.add(above)
                 diagnostics.append(ContentDiagnostic(
                     "content.invalid-type",
-                    f"{layer.origin} sets {'.'.join(above)} to {_kind(value)}. It contains {path}, so it "
+                    f"{layer.origin} sets {'.'.join(above)} to {value_kind(value)}. It contains {path}, so it "
                     "takes a mapping.",
                     "site", source_path=layer.path,
                 ))
@@ -783,12 +783,6 @@ def _named(segments: dict[str, tuple[str, ...]]) -> list[tuple[str, ...]]:
         for path_segments in segments.values() if path_segments[0] == "parameters"
         for depth in range(1, len(path_segments))
     })
-
-
-def _kind(value: Any) -> str:
-    return {
-        str: "a string", bool: "a boolean", int: "a number", float: "a number", list: "a list", dict: "a mapping",
-    }.get(type(value), f"a {type(value).__name__}")
 
 
 def site_near_misses(

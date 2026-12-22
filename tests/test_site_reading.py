@@ -7,6 +7,7 @@ they cannot read, on every route that reads one.
 
 import json
 import logging
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -891,6 +892,76 @@ def test_only_the_names_that_match_no_site_file_join_the_not_found_list(tmp_path
     manifest = _workspace(tmp_path, sites=("plant", "east", "west"))
     missing = Orchestrator(tmp_path).validate(manifest).diagnostics[0]
     assert missing.private_detail.startswith("Site files not found for manifest 'widget': east, west. Create those")
+
+
+_FAULTS = {
+    "syntax": ("content.syntax-invalid", "properties:\n  box: [1\n"),
+    "a repeated key": ("content.duplicate-key", "properties: {}\nproperties: {}\n"),
+}
+_NAMED = ["Manifest sites", "Manifest selector", "-l name", "-l label", "--site-file", "template", "overlay"]
+
+
+def _faulty_site(root: Path, route: str, fault: str) -> tuple[Path, list[str], Path]:
+    """Write a Site file with `fault` that `route` reads, and return the Manifest, the options and the file."""
+    listed = route in ("Manifest sites", "template", "overlay")
+    manifest = _workspace(root, HEAD + "labels: {tier: gold}\n", sites=("plant",) if listed else None)
+    if route == "Manifest selector":
+        document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        _write(root, "manifests/widget.yaml", {**document, "selector": "tier=gold"})
+    if route == "template":
+        _write(root, "sites/plant.yaml", HEAD + "inherits: fleet.yaml\n")
+        return manifest, [], _write(root, "sites/fleet.yaml", "apiVersion: siteops/v1\nkind: SiteTemplate\n" + fault)
+    if route == "overlay":
+        return manifest, [], _write(root, "sites.local/plant.yaml", "apiVersion: siteops/v1\nkind: Site\n" + fault)
+    if route == "--site-file":
+        path = _write(root, "saved.yaml", HEAD + fault)
+        return manifest, ["--site-file", str(path)], path
+    options = {"-l name": ["-l", "name=plant"], "-l label": ["-l", "tier=gold"]}.get(route, [])
+    return manifest, options, _write(root, "sites/plant.yaml", HEAD + fault)
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("fault", _FAULTS)
+@pytest.mark.parametrize("route", _NAMED)
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_site_file_that_is_not_well_formed_is_reported_with_its_line_on_every_route(
+    tmp_path, monkeypatch, capsys, command, route, fault,
+):
+    """`validate` let the parser's error through on each route that names the Site, and ended in a traceback."""
+    code, text = _FAULTS[fault]
+    manifest, options, path = _faulty_site(tmp_path, route, text)
+    line = 1 + len(path.read_text(encoding="utf-8").splitlines()) - (fault != "syntax")
+    arguments = ["-w", str(tmp_path), *COMMANDS[command], str(manifest), *options]
+    status, out, err = _cli(monkeypatch, capsys, *arguments, "--output", "json")
+    assert status == 1, err
+    placed = {(item["code"], item["context"].get("sourcePath"), item["context"].get("line"))
+              for item in json.loads(out)["diagnostics"] if "context" in item}
+    assert (code, str(path), line) in placed
+    status, out, err = _cli(monkeypatch, capsys, *arguments)
+    assert status == 1 and re.search(rf'{path.name}"?, line {line}\b', " ".join((out + err).split()))
+
+
+@pytest.mark.parametrize("fault", _FAULTS)
+@pytest.mark.parametrize("arguments", [["plant"], ["-l", "name=plant"], ["-l", "tier=gold"], []])
+@pytest.mark.parametrize("output", ["plain", "json"])
+def test_sites_names_the_line_of_a_site_file_that_is_not_well_formed(
+    tmp_path, monkeypatch, capsys, arguments, output, fault,
+):
+    _, _, path = _faulty_site(tmp_path, "Manifest sites", _FAULTS[fault][1])
+    line = 1 + len(path.read_text(encoding="utf-8").splitlines()) - (fault != "syntax")
+    status, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "sites", *arguments, "--output", output)
+    assert (status, out) == (1, "") and f'plant.yaml", line {line}' in err
+
+
+@pytest.mark.parametrize("fault", [b"properties: {box: \x01}\n", b"properties: {box: \xff}\n"], ids=["control", "encoding"])
+def test_a_site_file_with_a_byte_that_yaml_does_not_read_is_reported_with_the_file(tmp_path, fault):
+    """The parser gives a position rather than a line for these."""
+    manifest = _workspace(tmp_path)
+    path = tmp_path / "sites/plant.yaml"
+    path.write_bytes(HEAD.encode("utf-8") + fault)
+    found = Orchestrator(tmp_path).validate(manifest).diagnostics[0]
+    assert (found.code, found.subject, found.source_path) == ("content.syntax-invalid", "site", path)
+    assert found.private_detail.startswith("sites/plant.yaml cannot be read: ") and "position" in found.private_detail
 
 
 _LIMITS = {

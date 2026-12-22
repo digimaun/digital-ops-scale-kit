@@ -25,6 +25,8 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, TypeVar
 
+import yaml
+
 from siteops import name_matching, yamlio
 from siteops.diagnostics import ContentError, diagnostic_from_error, warn, yaml_limit_error
 from siteops.sanitize import is_redaction_enabled
@@ -346,7 +348,8 @@ def read_site_document(path: Path, label: str) -> Any:
             `content.yaml-too-many-aliases`, naming the file by `label`, when
             it is larger than 4 MiB, nests more than 100 levels as written, or
             repeats YAML aliases past the parser's rule.
-        yaml.YAMLError: The file is not well-formed YAML.
+            `content.duplicate-key` or `content.syntax-invalid` when it is not
+            well-formed UTF-8 YAML, with the line when the parser gives one.
         OSError: The file cannot be read.
     """
     try:
@@ -355,6 +358,13 @@ def read_site_document(path: Path, label: str) -> Any:
     except yamlio.YamlStructureLimitError as error:
         message = yamlio.limit_sentence(label, error, "Split its values into a SiteTemplate and overlays.")
         raise yaml_limit_error(message, error, subject="site", source=path) from None
+    except (yaml.YAMLError, UnicodeError) as error:
+        # The parser's own text names the file and line, except for a byte or character that YAML does not read.
+        placed = getattr(error, "problem_mark", None) is not None
+        raise ContentError(
+            str(error) if placed else f"{label} cannot be read: {error}",
+            diagnostic=diagnostic_from_error(error, subject="site", source=path),
+        ) from error
 
 
 def require_site_mapping(data: Any, label: str, source: Path) -> dict[str, Any]:

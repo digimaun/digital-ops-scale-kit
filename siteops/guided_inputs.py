@@ -149,16 +149,15 @@ def _read_yaml(path: Path, *, label: str) -> Any:
         raise GuidedInputError(f"{label} exceeds the 128 KiB YAML limit.")
     try:
         return yamlio.load_bounded(raw.decode("utf-8"))
-    except yamlio.DuplicateKeyError as error:
-        raise GuidedInputError(
-            f"{label} contains a duplicate YAML key.",
-            diagnostic=diagnostic_from_error(error, subject="inputs", source=path),
-        ) from error
     except (UnicodeError, yaml.YAMLError, RecursionError) as error:
-        raise GuidedInputError(
-            f"{label} must be valid UTF-8 YAML within structural limits.",
-            diagnostic=diagnostic_from_error(error, subject="inputs", source=path),
-        ) from error
+        message = (
+            f"{label} contains a duplicate YAML key." if isinstance(error, yamlio.DuplicateKeyError)
+            else f"{label} must be valid UTF-8 YAML within structural limits."
+        )
+        refused = GuidedInputError(message, diagnostic=diagnostic_from_error(error, subject="inputs", source=path))
+        line = refused.diagnostic.line
+        refused.private_message = f"{message} See {path}{f', line {line}' if line else ''}."
+        raise refused from error
 
 
 def _mapping(value: Any, label: str) -> dict[str, Any]:

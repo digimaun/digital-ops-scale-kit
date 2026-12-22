@@ -2083,10 +2083,9 @@ class Orchestrator:
         that sets nothing changes nothing.
 
         Raises:
-            ContentError: `content.site-too-large` when a parser limit stops
-                the file, or `content.invalid-type` when it holds a list or a
-                value rather than a mapping. Both name the file.
-            yaml.YAMLError: The file is not well-formed YAML.
+            ContentError: As `read_site_document` raises it, or
+                `content.invalid-type` when the file holds a list or a value
+                rather than a mapping. Each names the file.
             OSError: The file cannot be read.
         """
         label = self._origin_label(path)

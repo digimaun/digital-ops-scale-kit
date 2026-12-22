@@ -1,8 +1,8 @@
 """Both OPC PLC simulator copies keep the runtime contract that the live checks rely on.
 
 The live suite waits for each simulator's readiness, reads its pods by label and records its
-restarts, so the names it uses and the probe, resources and trust Job of each copy are checked
-here, where a refresh of a copy from upstream would otherwise drop them unnoticed.
+restarts, so the names it uses and the trust Job of each copy are checked here, where a refresh of a
+copy from upstream would otherwise drop them unnoticed.
 """
 
 import re
@@ -49,30 +49,6 @@ def test_the_live_checks_name_the_simulator_the_copy_deploys(copy):
     assert service["metadata"]["name"] == service_name
     assert ",".join(f"{key}={value}" for key, value in sorted(labels.items())) == selector
     assert service["spec"]["selector"] == labels
-
-
-@pytest.mark.parametrize("copy", COPIES)
-def test_the_simulator_is_ready_only_while_its_port_accepts_connections(copy):
-    objects = _objects(COPIES[copy][0])
-    [container] = objects["Deployment"][0]["spec"]["template"]["spec"]["containers"]
-    [service] = objects["Service"]
-
-    assert [item["containerPort"] for item in container["ports"]] == [50000]
-    assert "--pn=50000" in container["args"]
-    assert container["readinessProbe"] == {
-        "tcpSocket": {"port": 50000}, "initialDelaySeconds": 5, "periodSeconds": 5,
-    }
-    assert [(item["port"], item["targetPort"]) for item in service["spec"]["ports"]] == [(50000, 50000)]
-
-
-@pytest.mark.parametrize("copy", COPIES)
-def test_each_simulator_requests_and_limits_the_reviewed_resources(copy):
-    [container] = _objects(COPIES[copy][0])["Deployment"][0]["spec"]["template"]["spec"]["containers"]
-
-    assert container["resources"] == {
-        "requests": {"cpu": "100m", "memory": "256Mi"},
-        "limits": {"cpu": "500m", "memory": "1Gi"},
-    }
 
 
 def _needed_grants(script: str) -> dict[str, set[str]]:

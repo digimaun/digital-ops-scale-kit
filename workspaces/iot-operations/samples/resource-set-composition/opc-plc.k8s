@@ -43,15 +43,11 @@ spec:
             - "--drurs"
           ports:
             - containerPort: 50000
-          # Requests and limits give the simulator the Burstable class, and .NET
-          # sizes its heap from the memory limit.
+          # The requests reserve node capacity. The simulator has no limits.
           resources:
             requests:
               cpu: 100m
               memory: 256Mi
-            limits:
-              cpu: 500m
-              memory: 1Gi
           readinessProbe:
             tcpSocket:
               port: 50000

@@ -799,14 +799,6 @@ container's last termination before a restart by reason and exit code, such as
 `Error(1)` when the process exited with code 1. `nodePressure` counts the node
 conditions that hold, such as `MemoryPressure`.
 
-When the install phase tests fail, the step **Summarize runner memory after
-failed tests** prints the runner's memory, its memory pressure, and its out of
-memory kills since boot: the kernel's count, the host and cgroup kills in the
-kernel log, and the kills systemd-oomd logged. It prints fixed labels and
-numbers only. It starts only while time remains before the pre-teardown
-deadline. At the deadline it is interrupted, and it is killed if it is still
-running 5 seconds later.
-
 ### Check the role assignment modes
 
 AIO content assigns roles to the managed identities it uses, unless a Site

@@ -78,7 +78,7 @@ The advanced manifest applies the included OPC PLC simulator and creates
 `external-opc-ua` through its own Bicep step before the catalog steps run. The
 simulator manifest is adapted from a pinned upstream commit, as
 `upstream-files.yaml` records, and pins every container image by a digest that
-covers all architectures. The simulator has resource requests, and it reads
+covers all architectures. The simulator has resource requests, and it becomes
 Ready only once its OPC UA port accepts connections. The device is external to
 the catalog even though the sample owns its lifecycle. An external assertion
 validates the declared identity and expected endpoint shape during

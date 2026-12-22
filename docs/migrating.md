@@ -479,7 +479,8 @@ These need action only in uncommon cases.
   password. The samples connect anonymously and need no action. If your own
   client signs in as `user1` or `sysadmin`, set an account in your copy of the
   simulator manifest, with the arguments `--du` and `--dc` for a user or
-  `--au` and `--ac` for an administrator. If the OPC UA solution sample's
+  `--au` and `--ac` for an administrator, and take the password from a
+  Kubernetes Secret. If the OPC UA solution sample's
   telemetry never arrived in an earlier installation, its trust Job may have
   finished with empty certificates. The Job now waits for them, but a finished
   Job does not run again. Deploy the v1.0.0b8 sample first, which updates the

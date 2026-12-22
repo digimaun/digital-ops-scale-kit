@@ -21,7 +21,9 @@ namespace".
 import json
 import subprocess
 import warnings
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
+
+import pytest
 
 from tests.integration.helpers.kube import (
     KubectlError,
@@ -111,6 +113,15 @@ def compose_diagnosis(*sections: str) -> str:
         return text
     end = text.rfind("\n", 0, DIAGNOSTIC_CHARS + 1)
     return f"{text[:end if end > 0 else DIAGNOSTIC_CHARS]}\n(diagnosis cut at {DIAGNOSTIC_CHARS} characters)"
+
+
+def fail_unchained(*sections: str) -> NoReturn:
+    """Fail the test with `compose_diagnosis(*sections)` alone.
+
+    pytest prints the error that a failure was raised from whole in a long traceback, unmasked and unbounded. So a
+    failure in an `except` block goes through here, with what the reader needs from the error among `sections`.
+    """
+    raise pytest.fail.Exception(compose_diagnosis(*sections)) from None
 
 
 def _bounded_log(text: str, site_name: str | None) -> str:

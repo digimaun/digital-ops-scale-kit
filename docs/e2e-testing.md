@@ -752,8 +752,8 @@ out or cannot start reports only its category, such as `forbidden` or
 `timeout`, a failed node read reports `nodePressure=unavailable`, and the
 others still report. Output that is not UTF-8 shows each such byte as U+FFFD
 in logs and error text. A JSON read reports `unreadable output` when its
-output is not UTF-8, not JSON, or not the one resource or the list it asked
-for, so a wrong answer never reads as absent, present or empty. In CI each log
+output is not UTF-8, not JSON, or a list where it asked for one resource, or
+the reverse, so such an answer never reads as absent, present or empty. In CI each log
 line, before it is cut, and then each part go through the output masker's own
 pass, with the Site name, the kubeconfig path as configured, which is how
 kubectl prints it, and the engine's scrub rules added. The credential formats

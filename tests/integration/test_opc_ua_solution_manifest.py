@@ -48,8 +48,8 @@ from tests.integration.helpers.kube import (
 )
 from tests.integration.helpers.mqtt import mqtt_subscriber_pod_manifest
 from tests.integration.helpers.opcua import (
-    compose_diagnosis,
     connector_queries,
+    fail_unchained,
     record_restarts,
     simulator_sections,
 )
@@ -501,13 +501,13 @@ class TestOpcUaSolutionSimulatorRuntime:
                 )
             except _READ_ERRORS as e:
                 closed, logs = simulator_sections(aio_namespace, SIMULATOR_SELECTOR, name)
-                pytest.fail(compose_diagnosis(
+                fail_unchained(
                     f"Site '{site_name_for_output(name)}': simulator deployment "
                     f"`{SIMULATOR_DEPLOYMENT_NAME}` in `{aio_namespace}` never became Ready.",
                     closed,
                     f"[Readiness wait]\n{text_for_output(str(e), name)}",
                     logs,
-                ))
+                )
 
     def test_simulator_service_has_endpoints(
         self, opc_ua_solution_result, aio_namespace, kubectl_available
@@ -529,7 +529,7 @@ class TestOpcUaSolutionSimulatorRuntime:
                     interval=2,
                 )
             except TimeoutError as e:
-                pytest.fail(
+                fail_unchained(
                     f"Site '{site_name_for_output(name)}': Service `{SIMULATOR_SERVICE_NAME}` in "
                     f"`{aio_namespace}` never got a Ready endpoint. The "
                     f"Service selector does not match any Running+Ready "
@@ -600,7 +600,7 @@ class TestOpcUaSolutionDataflowRuntime:
                     ]
                 )
             except KubectlError as e:
-                pytest.fail(
+                fail_unchained(
                     f"Site '{site_name_for_output(name)}': dataflow CR `{OVEN_DATAFLOW_NAME}` not "
                     f"retrievable in `{aio_namespace}` ({error_category(e)})."
                 )
@@ -631,7 +631,7 @@ class TestOpcUaConnectorTemplate:
                     ]
                 )
             except KubectlError as e:
-                pytest.fail(
+                fail_unchained(
                     f"Site '{site_name_for_output(name)}': connector templates not retrievable in "
                     f"`{aio_namespace}` ({error_category(e)})."
                 )
@@ -750,14 +750,14 @@ class TestOpcUaSolutionDataFlowing:
                     queries = connector_queries(
                         OVEN_ASSET_NAME, OVEN_DATAFLOW_NAME, aio_namespace, OVEN_DEVICE_NAME, name
                     )
-                    pytest.fail(compose_diagnosis(
+                    fail_unchained(
                         f"Site '{site_name_for_output(name)}': MQTT subscriber pod did not Succeed.",
                         closed,
                         f"[Subscriber wait]\n{text_for_output(str(e), name)}",
                         f"Subscriber pod logs:\n{logs}",
                         f"OPC UA connector diagnostic:\n{queries}",
                         simulator_logs,
-                    ))
+                    )
                 logs = get_pod_logs(self.POD_NAME, aio_namespace).strip()
                 assert logs, (
                     f"Site '{site_name_for_output(name)}': MQTT subscriber pod produced no output. "
@@ -768,24 +768,22 @@ class TestOpcUaSolutionDataFlowing:
                 first_line = next(
                     (line for line in logs.splitlines() if line.strip()), ""
                 )
-                invalid = None
                 try:
+                    # A log read puts U+FFFD in place of a byte that is not UTF-8, which JSON would accept.
+                    if "\ufffd" in first_line:
+                        raise ValueError("a byte is not UTF-8")
                     payload = json.loads(first_line)
-                except json.JSONDecodeError as e:
-                    invalid = str(e)
-                # Raised outside the handler, so a long traceback does not print the decoder's copy of the payload.
-                if invalid is not None:
-                    pytest.fail(compose_diagnosis(
-                        f"Site '{site_name_for_output(name)}': MQTT payload is not valid JSON: {invalid}. "
+                except ValueError as e:
+                    fail_unchained(
+                        f"Site '{site_name_for_output(name)}': MQTT payload is not valid JSON: {e}. "
                         f"First line: {text_for_output(repr(first_line), name)}"
-                    ))
+                    )
                 observed_keys = set(payload.keys()) if isinstance(payload, dict) else set()
                 shared = observed_keys & EXPECTED_OVEN_DATA_KEYS
                 assert shared, (
                     f"Site '{site_name_for_output(name)}': MQTT payload carries none of the "
                     f"expected oven data points. Expected any of "
-                    f"{sorted(EXPECTED_OVEN_DATA_KEYS)}, observed keys: "
-                    f"{sorted(observed_keys)}."
+                    f"{sorted(EXPECTED_OVEN_DATA_KEYS)}, observed {len(observed_keys)} other keys."
                 )
             except BaseException:
                 # A cleanup that fails must not replace the failure already on its way.
@@ -851,7 +849,7 @@ class TestOpcUaSolutionDataFlowing:
                 )
             except RuntimeError as error:
                 reason = text_for_output(str(error), name).rstrip(".")
-                pytest.fail(
+                fail_unchained(
                     f"Site '{site_name_for_output(name)}': the schema registry could not be read: "
                     f"{reason}."
                 )

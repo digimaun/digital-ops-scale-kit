@@ -40,7 +40,7 @@ from tests.integration.helpers.kube import (
     wait_for_service_endpoints,
 )
 from tests.integration.helpers.mqtt import mqtt_roundtrip_pod_manifest
-from tests.integration.helpers.opcua import compose_diagnosis, record_restarts, simulator_sections
+from tests.integration.helpers.opcua import fail_unchained, record_restarts, simulator_sections
 from tests.integration.helpers.releases import load_aio_release
 
 pytestmark = [
@@ -169,9 +169,9 @@ def _delete_mqtt_clients(
     namespace: str, pod_names: tuple[str, ...], sa_name: str, *, quietly: bool = False
 ) -> None:
     """Delete the MQTT client pods and their service account, each on its own, so one that fails
-    does not skip the rest. Quietly, a failed delete is left for the run's teardown, so cleanup in
-    a `finally` cannot replace a failure on its way. Otherwise the first failure is raised once
-    every delete was tried."""
+    does not skip the rest. Quietly, a failed delete is left for the run's teardown, so cleanup
+    cannot replace a failure on its way. Otherwise the first failure is raised once every delete was
+    tried."""
     failure = None
     for kind, name in (*(("pod", pod_name) for pod_name in pod_names), ("serviceaccount", sa_name)):
         try:
@@ -271,13 +271,10 @@ class TestResourceSetBasicSample:
                     "The beginner roundtrip completed without the current "
                     "run's probe value."
                 )
-        finally:
-            _delete_mqtt_clients(
-                aio_namespace,
-                (pod_name,),
-                sa_name,
-                quietly=True,
-            )
+        except BaseException:
+            _delete_mqtt_clients(aio_namespace, (pod_name,), sa_name, quietly=True)
+            raise
+        _delete_mqtt_clients(aio_namespace, (pod_name,), sa_name)
 
 
 class TestResourceSetCompositionSample:
@@ -376,13 +373,13 @@ class TestResourceSetCompositionSample:
             )
         except (KubectlError, subprocess.TimeoutExpired, OSError) as error:
             closed, logs = simulator_sections(aio_namespace, _SIMULATOR_SELECTOR, site_name)
-            pytest.fail(compose_diagnosis(
+            fail_unchained(
                 f"Site '{site_name_for_output(site_name)}': simulator deployment "
                 f"`{_SIMULATOR_DEPLOYMENT}` in `{aio_namespace}` never became Ready.",
                 closed,
                 f"[Readiness wait]\n{text_for_output(str(error), site_name)}",
                 logs,
-            ))
+            )
         wait_for_service_endpoints(
             _SIMULATOR_SERVICE,
             aio_namespace,

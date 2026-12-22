@@ -331,6 +331,26 @@ def test_a_failed_client_delete_neither_replaces_the_failure_nor_skips_the_rest(
     assert deleted == ["pod", "serviceaccount", "pod", "serviceaccount"]
 
 
+def test_a_refused_cleanup_after_a_successful_roundtrip_fails_once_every_delete_was_tried(monkeypatch):
+    deleted, applied = [], []
+
+    def delete(kind, _name, _namespace, *, wait):
+        deleted.append(kind)
+        if applied:
+            raise FORBIDDEN
+
+    monkeypatch.setattr(sample, "delete_resource", delete)
+    monkeypatch.setattr(sample, "apply_manifest", applied.append)
+    monkeypatch.setattr(sample, "wait_for_pod_phase", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(sample, "get_pod_logs", lambda *_args: applied[0])
+    monkeypatch.setattr(sample, "_single_site_name", lambda _result: "site")
+
+    with pytest.raises(type(FORBIDDEN)) as failure:
+        sample.TestResourceSetBasicSample().test_unique_message_reaches_the_destination(None, "ns", None)
+
+    assert failure.value is FORBIDDEN and deleted == ["pod", "serviceaccount", "pod", "serviceaccount"]
+
+
 def _shell(tmp_path, check, head, rest, *, until=1000, wait="true", apk_exit=0, refused="none"):
     """Run the probe's shell with stand-ins, and return its output and the stand-ins' records.
 

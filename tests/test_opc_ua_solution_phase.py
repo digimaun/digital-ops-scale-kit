@@ -5,6 +5,7 @@ with kubectl replaced. The restart fixture of the resource set phase runs here t
 is on, as in CI, unless a test says otherwise.
 """
 
+import ast
 import json
 import subprocess
 import sys
@@ -183,6 +184,7 @@ def test_a_simulator_that_never_becomes_ready_reports_its_state(monkeypatch):
         )
 
     message = str(failure.value)
+    assert SITE not in str(failure.getrepr(style="long")), "The wait's own error is printed too."
     assert message.startswith("Site '<site>': simulator deployment `opc-plc-000000`")
     assert "lastState: terminated reason=OOMKilled exitCode=137" in message
     assert selectors == [phase.SIMULATOR_SELECTOR]
@@ -284,13 +286,11 @@ def _subscriber(monkeypatch, *, poll, logs, deleted=None, reads=None, pods=None,
     monkeypatch.setattr(phase, "get_pod_logs", read_logs)
     monkeypatch.setattr(phase, "wait_for_pod_phase", failed)
 
-    with pytest.raises(pytest.fail.Exception) as failure:
+    with pytest.raises((pytest.fail.Exception, AssertionError)) as failure:
         phase.TestOpcUaSolutionDataFlowing().test_oven_telemetry_observed_on_mqtt(
             None, "namespace", None, None
         )
     assert selectors == ([] if poll is None else [phase.SIMULATOR_SELECTOR])
-    # A chained decoder error would print the whole payload in a long traceback.
-    assert not isinstance(failure.value.__context__, json.JSONDecodeError)
     return str(failure.value)
 
 
@@ -344,6 +344,30 @@ def test_a_payload_that_is_not_json_is_reported_bounded_after_masking(monkeypatc
     assert kept.startswith("Site '<site>': MQTT payload is not valid JSON")
     # One line, so the bound cuts it at the bound itself, after masking.
     assert len(kept) == opcua.DIAGNOSTIC_CHARS and SITE not in message
+
+
+def test_a_payload_with_a_byte_that_is_not_utf_8_is_not_telemetry(monkeypatch):
+    message = _subscriber(monkeypatch, poll=None, logs='{"Temperature": {"Value": "\ufffd"}}\n')
+
+    assert "MQTT payload is not valid JSON: a byte is not UTF-8." in message
+
+
+def test_a_payload_without_an_expected_key_counts_the_others_without_naming_them(monkeypatch):
+    message = _subscriber(monkeypatch, poll=None, logs=json.dumps({PRIVATE: 1, "other": 2}) + "\n")
+
+    assert "observed 2 other keys." in message and PRIVATE not in message
+
+
+@pytest.mark.parametrize("module", [phase, resource_set], ids=["opc-ua-solution", "resource-set-samples"])
+def test_no_failure_in_an_except_block_prints_the_error_it_handles(module):
+    """A failure raised there needs `fail_unchained`, or a long traceback prints the handled error whole."""
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    chained = [
+        call.lineno for handler in ast.walk(tree) if isinstance(handler, ast.ExceptHandler)
+        for call in ast.walk(handler)
+        if isinstance(call, ast.Call) and ast.unparse(call.func) == "pytest.fail"
+    ]
+    assert not chained, f"Lines {chained} raise a chained failure."
 
 
 def _answer(monkeypatch, document):

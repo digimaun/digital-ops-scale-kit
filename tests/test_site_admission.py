@@ -1709,13 +1709,16 @@ def test_a_type_that_no_site_loader_builds_is_refused_by_its_place_and_type(case
         "content.invalid-type", f"Site 'plant-a' {_unsupported(kind, 'properties.box[1]')}")
 
 
-@pytest.mark.parametrize("role", ["value", "mapping key"])
-@pytest.mark.parametrize("base", [dict, list, tuple, set, frozenset, str, int, float, bytes, date, datetime, object])
+_HASHABLE_BASES = (tuple, frozenset, str, int, float, bytes, date, datetime, object)
+
+
+@pytest.mark.parametrize("base,role", [
+    *((base, "value") for base in (dict, list, set, *_HASHABLE_BASES)),
+    *((base, "mapping key") for base in _HASHABLE_BASES),
+])
 def test_a_refused_type_runs_none_of_its_code(armed, base, role):
     arguments = {date: (2026, 1, 2), datetime: (2026, 1, 2)}.get(base, ())
     value = _watched(base)(*arguments)
-    if role == "mapping key" and base in (dict, list, set):
-        pytest.skip("It has no hash")
     document = {"box": value} if role == "value" else {"box": {value: 1}}
     armed()
     with pytest.raises(ContentError, match=f"holds a {role} of type _Watched at box, which no Site file can hold"):

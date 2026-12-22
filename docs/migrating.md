@@ -501,9 +501,8 @@ These need action only in uncommon cases.
   deployment refuse any other key or value with
   [`content.invalid-type`](diagnostics.md#contentinvalid-type). A subclass of
   one, such as `OrderedDict` or a string enum, is read as that type, so an
-  enum member gives its value. Convert a `frozenset`, a path, a time zone other than a fixed offset, or
-  another object before you pass the Site, and pass a `Site`, not an instance
-  of a subclass of it.
+  enum member gives its value. Convert a `frozenset`, a path, a time zone
+  other than a fixed offset, or another object before you pass the Site.
 - `reads its members through its own`: so that no member of a Site built in
   Python is left out of a deployment unnoticed, Site Ops now refuses a
   mapping, list, tuple or set whose class defines its own way to read

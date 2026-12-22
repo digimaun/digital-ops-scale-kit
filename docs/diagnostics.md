@@ -93,8 +93,7 @@ member goes missing. The message names the plain copy to pass, such as
 `dict(value.items())`. Any other key
 or value, such as a `frozenset`, a path or another object, is refused with
 this code, and so are two keys or set members that are equal, and one that
-holds a mapping, list or set, once read that way. The Site itself must be a
-`siteops.models.Site`, not a subclass of it.
+holds a mapping, list or set, once read that way.
 
 ## content.required-value-empty
 

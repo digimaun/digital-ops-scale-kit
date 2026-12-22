@@ -20,9 +20,10 @@ import json
 import operator
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PosixPath, WindowsPath
+from types import MemberDescriptorType
 from typing import Any
 
 from siteops import name_matching
@@ -252,18 +253,14 @@ def private_site_copy(site: Site) -> Site:
             counting each use of a YAML alias, nests more than 100 levels
             deep, or holds a value that contains itself, and
             `content.invalid-type` when it holds a key or value of a type
-            that no Site file can hold, or when the object is not exactly a
-            `Site` or carries file layers that loading did not build. An
-            object of another class is refused before it is read.
+            that no Site file can hold, or when the object is not a `Site`,
+            does not store a field of one, or carries file layers that
+            loading did not build.
     """
-    if type(site) is not Site:
-        raise ContentError(
-            f"A Site passed from Python is of type {_type_name(site)}. Pass a `siteops.models.Site`, not a subclass "
-            "of it or another object.", code="content.invalid-type", subject="site",
-        )
-    name = bounded_site_value(site.name, "The name of a Site")
+    stored = _stored_fields(site)
+    name = bounded_site_value(stored["name"], "The name of a Site")
     owner = f"Site '{name}'"
-    files = site._layers
+    files = stored["_layers"]
     if type(files) is not tuple or not all(
         type(layer) is SiteLayer
         and (layer.path is None or type(layer.path) is PosixPath or type(layer.path) is WindowsPath)
@@ -274,10 +271,10 @@ def private_site_copy(site: Site) -> Site:
             "without `_layers`.", code="content.invalid-type", subject="site",
         )
     target = bounded_site_value(
-        {"subscription": site.subscription, "resource_group": site.resource_group, "location": site.location}, owner,
+        {key: stored[key] for key in ("subscription", "resource_group", "location")}, owner,
     )
-    containers = bounded_site_value(site_containers(site), owner)
-    features = _plain_features(site.required_features, owner)
+    containers = bounded_site_value({key: stored[key] for key in ("labels", "parameters", "properties")}, owner)
+    features = _plain_features(stored["required_features"], owner)
     layers = []
     for layer in files:
         origin = bounded_site_value(layer.origin, owner)
@@ -285,7 +282,42 @@ def private_site_copy(site: Site) -> Site:
             origin, bounded_site_value(layer.data, origin, layer.path), _plain_features(layer.features, origin),
             layer.path,
         ))
-    return replace(site, name=name, **target, **containers, required_features=features, _layers=tuple(layers))
+    return Site(name=name, **target, **containers, required_features=features, _layers=tuple(layers))
+
+
+def _stored_fields(site: Any) -> dict[str, Any]:
+    """Return what an instance of `Site`, or of a subclass, stores in each field that `Site` declares.
+
+    A subclass keeps a field in the instance's `__dict__` or, as a dataclass
+    with `slots=True` does, in a slot. Both are read past the subclass's own
+    attributes, so none of its code runs. A Site that stores no `_layers`,
+    which only loading sets, has none.
+    """
+    kind = type(site)
+    if not issubclass(kind, Site):
+        raise ContentError(
+            f"A Site passed from Python is of type {_type_name(site)}. Pass a `siteops.models.Site`.",
+            code="content.invalid-type", subject="site",
+        )
+    slots: dict[str, Any] = {}
+    for owner in reversed(type.__dict__["__mro__"].__get__(kind)):
+        members = type.__dict__["__dict__"].__get__(owner)
+        slots.update((name, member) for name, member in members.items() if type(member) is MemberDescriptorType)
+    values = Site.__dict__["__dict__"].__get__(site)
+    stored = {}
+    for item in fields(Site):
+        try:
+            stored[item.name] = slots[item.name].__get__(site) if item.name in slots else dict.__getitem__(
+                values, item.name)
+        except (AttributeError, KeyError):
+            if item.name == "_layers":
+                stored[item.name] = ()
+                continue
+            raise ContentError(
+                f"A Site passed from Python, of type {_type_name(site)}, does not store its `{item.name}`. Pass a "
+                "`siteops.models.Site` built with the value.", code="content.invalid-type", subject="site",
+            ) from None
+    return stored
 
 
 def _plain_features(features: Any, owner: str) -> tuple[Any, ...]:

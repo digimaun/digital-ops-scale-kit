@@ -1699,23 +1699,82 @@ def test_a_private_copy_keeps_no_object_of_the_callers():
     assert repr(copied.properties["moment"].tzinfo) == repr(timezone(timedelta(hours=2)))
 
 
-class _FleetSite(Site):
-    """A Site subclass that fails the test when a route reads an attribute of an instance it refuses."""
+@dataclasses.dataclass
+class _InventorySite(Site):
+    """A Site with a field of the caller's own, which fails the test when a route runs code of its class."""
 
-    watched = False
+    rack: str = "r1"
 
     def __getattribute__(self, name):
-        assert not _FleetSite.watched, f"{name} was read"
+        assert not _InventorySite.watched, f"{name} was read"
         return super().__getattribute__(name)
 
 
+_InventorySite.watched = False
+
+
+@dataclasses.dataclass(slots=True)
+class _SlottedSite(Site):
+    """A Site whose class keeps each field in a slot rather than in the instance's `__dict__`."""
+
+    rack: str = "r1"
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("build", [_InventorySite, _SlottedSite])
+def test_a_site_subclass_prepares_as_the_plain_site_with_its_fields(root, monkeypatch, build):
+    """v1.0.0b7 prepared a Site subclass. Each route copies the base fields it stores into a plain Site, without
+    running the subclass's code."""
+    orchestrator, manifest = Orchestrator(root, executor=_executor()), root / "manifests" / "widget.yaml"
+    fields = {"name": "plant-a", "subscription": "00000000-0000-0000-0000-000000000001", "resource_group": "rg",
+              "location": "eastus", "labels": {"environment": "dev"}, "properties": {"box": [1]},
+              "parameters": {ALL: True}, "required_features": (FEATURE,)}
+    site, plain = build(**fields), Site(**fields)
+    step = orchestrator.load_manifest(manifest).steps[0]
+
+    def outcomes(given):
+        described = orchestrator.build_plan(manifest, intent=PlanIntent.EXECUTABLE, sites=[given])
+        assert described.status is PlanStatus.PLANNED, described.diagnostics
+        return (orchestrator.validate(manifest, sites=[given]).diagnostics, _parameters(described.plan),
+                orchestrator.resolve_parameters(step, given, orchestrator.load_manifest(manifest)))
+
+    expected = outcomes(plain)
+    monkeypatch.setattr(_InventorySite, "watched", True)
+    copied = site_admission.private_site_copy(site)
+    assert (type(copied), copied) == (Site, plain)
+    assert outcomes(site) == expected and expected[0] == ()
+
+
+def test_a_site_subclass_loaded_from_a_file_keeps_its_layers(root):
+    path = _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True}))
+    copied = site_admission.private_site_copy(_InventorySite.from_file(path))
+    assert [layer.path for layer in copied._layers] == [path]
+
+
+class _ComputedLabels(Site):
+    """A Site that computes its labels, so the instance stores none."""
+
+    labels = property(_unread)
+
+    def __init__(self):
+        plain = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus")
+        self.__dict__.update({name: value for name, value in vars(plain).items() if name != "labels"})
+
+
+@pytest.mark.parametrize("build,detail", [
+    pytest.param(_ComputedLabels,
+                 "A Site passed from Python, of type _ComputedLabels, does not store its `labels`. Pass a "
+                 "`siteops.models.Site` built with the value.", id="a computed field"),
+    pytest.param(lambda: Site.__new__(Site),
+                 "A Site passed from Python, of type Site, does not store its `name`. Pass a `siteops.models.Site` "
+                 "built with the value.", id="a Site that was never built"),
+    pytest.param(lambda: _Claims(Site),
+                 "A Site passed from Python is of type _Claims. Pass a `siteops.models.Site`.", id="another object"),
+])
 @pytest.mark.parametrize("route", ["admit_site", "admitted_site", "declare_needed_features", "validate", "plan"])
-def test_a_site_of_another_class_is_refused_before_it_is_read(root, monkeypatch, route):
-    site = _FleetSite("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus")
-    monkeypatch.setattr(_FleetSite, "watched", True)
+def test_a_site_whose_fields_are_not_stored_is_refused_without_running_its_code(root, build, detail, route):
+    site, expected = build(), ("content.invalid-type", detail)
     orchestrator, manifest = Orchestrator(root), root / "manifests" / "widget.yaml"
-    expected = ("content.invalid-type", "A Site passed from Python is of type _FleetSite. Pass a "
-                                        "`siteops.models.Site`, not a subclass of it or another object.")
     if route == "validate":
         found = [(item.code, item.private_detail) for item in orchestrator.validate(manifest, sites=[site]).diagnostics]
     elif route == "plan":

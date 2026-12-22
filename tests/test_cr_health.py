@@ -12,6 +12,7 @@ patch, which lags a successful deploy by up to about two minutes.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import subprocess
@@ -530,6 +531,19 @@ def test_unreadable_json_output_is_a_failure_and_never_an_altered_document(
 
     assert kube.error_category(failure.value) == "unreadable output"
     assert "plc" not in str(failure.value) and "\ufffd" not in str(failure.value)
+
+
+def test_a_truncated_secret_read_keeps_its_values_out_of_a_long_traceback(monkeypatch, tmp_path):
+    """The live run prints long tracebacks, with each frame's arguments and every chained error."""
+    encoded = base64.b64encode(b"planted-secret-value").decode()
+    document = json.dumps({"data": {"key": encoded}, "metadata": {"name": "trust"}})
+    _stand_in(monkeypatch, tmp_path, stdout=document[:-1].encode())
+
+    with pytest.raises(kube.KubectlError) as failure:
+        kube.get_secret_value("trust", "ns", "key")
+
+    report = str(failure.getrepr(style="long", funcargs=True, truncate_args=False))
+    assert "returned non-JSON output" in report and encoded not in report
 
 
 @pytest.mark.parametrize("wait", [

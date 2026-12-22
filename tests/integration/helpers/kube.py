@@ -250,12 +250,13 @@ def kubectl_json(args: list[str], *, timeout: int = 30) -> Any:
             UNREADABLE_OUTPUT,
         ) from None
     except json.JSONDecodeError as e:
+        # The decoder's frames hold the output, which can be a Secret, and a long traceback prints them.
         raise KubectlError(
             f"kubectl {' '.join(args)} returned non-JSON output: {e}",
             0,
             proc.stderr,
             UNREADABLE_OUTPUT,
-        ) from e
+        ) from None
     if not _resource_or_list(document):
         raise KubectlError(
             f"kubectl {' '.join(args)} returned JSON that is neither a resource nor a list.",

@@ -5,6 +5,9 @@
 # See docs/parameter-resolution.md for the inputs/outputs convention.
 # Consumed by: sync-secrets (in _partial.yaml)
 
+# Both name the vault that enablement used. To use another vault, set both in a
+# later parameter file of the step, or set one and clear the other with "".
+keyVaultName: "{{ steps.secretsync.outputs.keyVaultName }}"
 keyVaultResourceId: "{{ steps.secretsync.outputs.keyVaultResourceId }}"
 spcName: "{{ steps.secretsync.outputs.spcResourceName }}"
 managedIdentityClientId: "{{ steps.secretsync.outputs.managedIdentityClientId }}"

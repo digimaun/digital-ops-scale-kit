@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,7 @@ from siteops.orchestrator import Orchestrator
 from siteops.planning import PlanIntent, PlanStatus, resolve_plan_value
 from tests.workspace.bicep_snapshot_helpers import _bicep
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
-from tests.workspace.plan_helpers import _parameters, _session
+from tests.workspace.plan_helpers import _session
 
 LIBRARY = "templates/common/site-scope.bicep"
 # Letters in the Site's subscription let a test change the case of every segment that is compared.
@@ -277,6 +278,15 @@ def _vault(subscription: str, group: str, name: str = "shared-kv") -> str:
 BACKSLASH_VAULT = _vault(VAULT_SUBSCRIPTION, "rg\\vault")
 SHARED_VAULT = _vault(VAULT_SUBSCRIPTION, "rg-shared")
 ENABLED_VAULT = _vault(SITE_SUBSCRIPTION, "rg-plant", "enabled-kv")
+OPERATORS_VAULT = _vault(VAULT_SUBSCRIPTION, "rg-operators", "operators-kv")
+# Where an operator can set a vault for sync-secrets, and what: each value omitted, cleared or set to the vault that
+# enablement used, a vault of the operator or a shared one.
+TIERS = ("manifest", "site", "earlier-step-file", "later-step-file")
+OVERRIDES = [
+    {key: value for key, value in (("keyVaultName", name), ("keyVaultResourceId", vault_id)) if value is not None}
+    for name in (None, "", "Enabled-KV", "operators-kv")
+    for vault_id in (None, "", ENABLED_VAULT, OPERATORS_VAULT, SHARED_VAULT)
+]
 # The parameter file that the v1.0.0b7 sample and Secret Sync guide attach to the sync-secrets step.
 B7_SYNC_INPUTS = {
     "keyVaultName": "{{ steps.secretsync.outputs.keyVaultName }}",
@@ -422,23 +432,30 @@ class TestSyncSecretsVault:
 
     @pytest.mark.parametrize("subscription", [SITE_SUBSCRIPTION, VAULT_SUBSCRIPTION],
                              ids=["another-group", "another-subscription"])
-    @pytest.mark.parametrize("name", [None, "Shared-KV", "stale-kv"], ids=["no-name", "same-name", "other-name"])
-    def test_a_vault_id_decides_the_vault_whatever_name_another_tier_sets(self, site, subscription, name):
-        """The ID names and locates the vault. A keyVaultName that a lower parameter tier or the Site sets, even
-        for another vault, does not change where the secrets go or the vault that the class names."""
+    @pytest.mark.parametrize("name", [None, "", "sHARED-kv"], ids=["no-name", "cleared-name", "same-name"])
+    def test_a_vault_id_locates_the_vault_with_or_without_its_name(self, site, subscription, name):
+        """The ID alone is enough, and a name that differs from it only in case is the same vault."""
         vault = _vault(subscription, "rg-vault", "Shared-KV")
         parameters = {**SECRETS, "keyVaultResourceId": vault}
         if name is None:
             del parameters["keyVaultName"]
         else:
             parameters["keyVaultName"] = name
-        document = _document(site, f"sync-id-{subscription[-1]}-{name or 'none'}", SYNC, parameters)
+        document = _document(site, f"sync-id-{subscription[-1]}-{name}", SYNC, parameters)
         assert [secret["id"] for secret in _resources(document, "Microsoft.KeyVault/vaults/secrets")] == [
             f"{vault}/secrets/written",
         ]
         (spc,) = _resources(document, "Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses")
         assert spc["properties"]["keyvaultName"] == "Shared-KV"
         assert len(_resources(document, "Microsoft.SecretSyncController/secretSyncs")) == 2
+
+    @pytest.mark.parametrize("secrets", [SECRETS["secrets"], [{"secretName": "present", "createInKv": False}]],
+                             ids=["with-a-write", "no-write"])
+    def test_two_vaults_are_refused_with_both_named(self, site, secrets):
+        """The refusal also stops a deployment that writes no secret, because the class would name one of them."""
+        assert _two_vaults("other-kv", "shared-kv") in _refused(site, f"sync-two-{len(secrets)}", SYNC, {
+            **SECRETS, "keyVaultResourceId": _vault(SITE_SUBSCRIPTION, "rg-plant", "other-kv"), "secrets": secrets,
+        })
 
     def test_a_vault_id_with_no_secret_to_write_deploys_no_module(self, site, workspace):
         document = _document(site, "sync-id-none", SYNC, {
@@ -476,67 +493,157 @@ class TestSyncSecretsVault:
                 "keyVaultResourceId to the Key Vault's resource ID, or keyVaultName to the name of a Key Vault in the "
                 "deployment's resource group.") in _refused(site, "sync-no-vault", SYNC, parameters)
 
-    def test_the_sample_passes_the_vault_that_enablement_used(self, workspace):
-        inputs = yaml.safe_load((workspace / "samples" / "secretsync-sample" / "inputs.yaml").read_text(
-            encoding="utf-8"))
-        assert inputs["keyVaultResourceId"] == "{{ steps.secretsync.outputs.keyVaultResourceId }}"
-
-    @pytest.mark.parametrize("source", ["site", "manifest"])
-    @pytest.mark.parametrize(("remedy", "vault"), [
-        pytest.param(None, SHARED_VAULT, id="released-binding"),
-        pytest.param("chain", ENABLED_VAULT, id="chained"),
-        pytest.param("clear", _vault(SITE_SUBSCRIPTION, "rg-plant", "plant-kv"), id="cleared"),
-    ])
-    def test_a_step_that_chains_only_the_name_takes_a_shared_id_until_the_guides_remedy(
-        self, site, workspace, tmp_path, monkeypatch, source, remedy, vault,
+    @pytest.mark.parametrize("tier", TIERS)
+    @pytest.mark.parametrize("binding", ["v1.0.0b7", "shipped"])
+    def test_no_source_moves_the_secrets_to_a_vault_that_another_source_does_not_name(
+        self, site, content, tmp_path, monkeypatch, vault_outcomes, binding, tier,
     ):
-        """v1.0.0b7's sync-secrets declared no keyVaultResourceId, so a step that chained only keyVaultName never
-        received a shared one. It now does, and the ID decides the vault. Each remedy of the migration guide, added
-        to the step as written, chooses the vault it says."""
-        selectors = _planned_vault(workspace, tmp_path, monkeypatch, source, remedy)
-        document = _document(site, f"sync-replay-{source}-{remedy}", SYNC, {**SECRETS, **selectors})
-        assert [secret["id"] for secret in _resources(document, "Microsoft.KeyVault/vaults/secrets")] == [
-            f"{vault}/secrets/written",
-        ]
-        (spc,) = _resources(document, SPC_TYPE)
-        assert spc["properties"]["keyvaultName"] == vault.rsplit("/", 1)[1]
+        """Each pair of values, set where an operator can set it, over the v1.0.0b7 chaining file and over the one
+        in this content. The secrets and the class go to one vault that every nonempty value names, or nothing is
+        written. A Manifest that v1.0.0b7 ran writes to the vault it wrote to there, unless the operator clears its
+        name. The chained file outranks a value that the Site, a Manifest file or an earlier step file sets for the
+        same parameter."""
+        planned = _planned_vaults(content, tmp_path, monkeypatch, binding, tier, OVERRIDES)
+        for override, selectors, outcome in zip(OVERRIDES, planned, vault_outcomes(site, planned), strict=True):
+            chained = {"keyVaultName": "enabled-kv", **({} if binding == "v1.0.0b7" else
+                                                        {"keyVaultResourceId": ENABLED_VAULT})}
+            assert selectors == ({**chained, **override} if tier == "later-step-file" else {**override, **chained})
+            name, vault_id = (selectors.get(key, "") for key in ("keyVaultName", "keyVaultResourceId"))
+            if not name and not vault_id:
+                assert "sync-secrets names no Key Vault, so Site Ops stopped" in outcome, override
+            elif name and vault_id and name.casefold() != _name(vault_id).casefold():
+                assert _two_vaults(_name(vault_id), name) in outcome, override
+            else:
+                assert outcome == (vault_id or _vault(SITE_SUBSCRIPTION, "rg-plant", name)), override
+                released = override.get("keyVaultName", "enabled-kv") if tier == "later-step-file" else "enabled-kv"
+                assert not released or _name(outcome).casefold() == released.casefold(), override
 
-
-def _planned_vault(workspace: Path, folder: Path, monkeypatch, source: str, remedy: str | None) -> dict:
-    """The vault parameters that sync-secrets receives in the prepared plan of a Manifest that keeps the step
-    binding of v1.0.0b7 while its Site or a Manifest parameter file sets a shared vault ID."""
-    path = workspace / "samples" / "secretsync-sample" / "manifest.yaml"
-    manifest = Manifest.from_file(path, workspace_root=workspace)
-    shared = {"keyVaultResourceId": SHARED_VAULT}
-    (folder / "sites").mkdir()
-    (folder / "sites" / "plant.yaml").write_text(yaml.safe_dump({
-        "apiVersion": "siteops/v1", "kind": "Site", "name": "plant", "subscription": SITE_SUBSCRIPTION,
-        "resourceGroup": "rg-plant", "location": "westeurope", "properties": {"aioRelease": "2609"},
-        "parameters": {"aioInstanceName": "plant-aio", **(shared if source == "site" else {})},
-    }), encoding="utf-8")
-    if source == "manifest":
-        (folder / "shared.yaml").write_text(yaml.safe_dump(shared), encoding="utf-8")
-        manifest.parameters.append(str(folder / "shared.yaml"))
-    step = next(step for step in manifest.steps if step.name == "sync-secrets")
-    (folder / "inputs.yaml").write_text(yaml.safe_dump(B7_SYNC_INPUTS), encoding="utf-8")
-    step.parameters[:] = [str(folder / "inputs.yaml")]
-    if remedy is not None:
+    @pytest.mark.parametrize(("binding", "tier", "override"), [
+        pytest.param("shipped", "later-step-file", {"keyVaultName": "operators-kv"}, id="name-after-the-shipped-file"),
+        pytest.param("v1.0.0b7", "site", {"keyVaultResourceId": SHARED_VAULT}, id="shared-id-on-the-site"),
+        pytest.param("v1.0.0b7", "manifest", {"keyVaultResourceId": SHARED_VAULT}, id="shared-id-in-the-manifest"),
+    ])
+    def test_the_migration_guide_resolves_each_refusal_it_describes(
+        self, site, content, tmp_path, monkeypatch, vault_outcomes, binding, tier, override,
+    ):
+        """Without a change, the step stops. Each example of the guide, added as written, chooses the vault it says:
+        the one that keyVaultName names in the deployment resource group, or the one that the ID names."""
         guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
         section = guide.split("### Key Vault for synced secrets\n", 1)[1].split("\n### ", 1)[0]
-        examples = dict(zip(("chain", "clear"), re.findall(r"```yaml\n(.*?)```", section, re.DOTALL), strict=True))
-        (folder / "remedy.yaml").write_text(examples[remedy], encoding="utf-8")
+        (quoted,) = re.findall(r"```text\n(.*?)\n```", section, re.DOTALL)
+        assert quoted == _two_vaults("shared-kv", "plant-kv")
+        keep_name, keep_id = re.findall(r"```yaml\n(.*?)```", section, re.DOTALL)
+
+        for remedy in (None, keep_name, keep_id):
+            folder = tmp_path / str(zlib.crc32((remedy or "").encode()))
+            folder.mkdir()
+            planned = _planned_vaults(content, folder, monkeypatch, binding, tier, [override], remedy)
+            (outcome,) = vault_outcomes(site, planned)
+            name = override.get("keyVaultName", "enabled-kv")
+            vault_id = override.get("keyVaultResourceId", ENABLED_VAULT)
+            assert {
+                None: lambda: _two_vaults(_name(vault_id), name) in outcome,
+                keep_name: lambda: outcome == _vault(SITE_SUBSCRIPTION, "rg-plant", name),
+                keep_id: lambda: outcome == vault_id,
+            }[remedy](), (remedy, outcome)
+
+
+def _name(vault_id: str) -> str:
+    return vault_id.rsplit("/", 1)[1]
+
+
+def _two_vaults(from_id: str, name: str) -> str:
+    return (f"keyVaultResourceId names the Key Vault {from_id}, and keyVaultName names {name}, so Site Ops stopped "
+            f"{SYNC_STOPPED} In the step's last parameter file, set both to the same Key Vault, or clear one with an "
+            "empty string.")
+
+
+@pytest.fixture(scope="module")
+def vault_outcomes():
+    """For each set of vault parameters that sync-secrets receives, the vault that it writes to and that its Secret
+    Provider Class names, or the refusal. Each distinct set is deployed once."""
+    seen = {}
+
+    def outcome(site: Path, key: tuple) -> str:
+        name = f"sync-outcome-{zlib.crc32(repr(key).encode())}"
+        others = {parameter: value for parameter, value in SECRETS.items() if parameter != "keyVaultName"}
+        result = _snapshot(site, name, SYNC, {**others, **dict(key)})
+        snapshot = site / f"{name}.snapshot.json"
+        if result.returncode != 0:
+            assert not snapshot.exists()
+            return " ".join(result.stderr.split())
+        document = json.loads(snapshot.read_text(encoding="utf-8"))
+        (secret,) = _resources(document, "Microsoft.KeyVault/vaults/secrets")
+        (spc,) = _resources(document, SPC_TYPE)
+        vault = secret["id"].removesuffix("/secrets/written")
+        assert spc["properties"]["keyvaultName"] == _name(vault)
+        return vault
+
+    def outcomes(site: Path, planned: list[dict]) -> list[str]:
+        keys = [tuple(sorted(selectors.items())) for selectors in planned]
+        new = [key for key in dict.fromkeys(keys) if key not in seen]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            seen.update(zip(new, pool.map(lambda key: outcome(site, key), new), strict=True))
+        return [seen[key] for key in keys]
+
+    return outcomes
+
+
+@pytest.fixture(scope="module")
+def content(tmp_path_factory) -> Path:
+    """A copy of the workspace, because a parameter path that names a Site must be inside it."""
+    return Path(shutil.copytree(WORKSPACE_PATH, tmp_path_factory.mktemp("content") / "iot-operations",
+                                ignore=shutil.ignore_patterns("sites.local", ".siteops")))
+
+
+def _planned_vaults(content: Path, folder: Path, monkeypatch, binding: str, tier: str, overrides: list[dict],
+                    remedy: str | None = None) -> list[dict]:
+    """The vault parameters that sync-secrets receives in the prepared plan, for a Site with each override. The
+    override is set in one source, over the v1.0.0b7 chaining file or the one that the sample ships. A remedy is the
+    step's last parameter file."""
+    path = content / "samples" / "secretsync-sample" / "manifest.yaml"
+    manifest = Manifest.from_file(path, workspace_root=content)
+    (folder / "sites").mkdir()
+    (content / "overrides").mkdir(exist_ok=True)
+    for index, override in enumerate(overrides):
+        (folder / "sites" / f"plant-{index:02}.yaml").write_text(yaml.safe_dump({
+            "apiVersion": "siteops/v1", "kind": "Site", "name": f"plant-{index:02}", "subscription": SITE_SUBSCRIPTION,
+            "resourceGroup": "rg-plant", "location": "westeurope", "properties": {"aioRelease": "2609"},
+            "labels": {"fleet": "plants"},
+            "parameters": {"aioInstanceName": "plant-aio", **(override if tier == "site" else {})},
+        }), encoding="utf-8")
+        (content / "overrides" / f"plant-{index:02}.yaml").write_text(yaml.safe_dump(override), encoding="utf-8")
+    source = "overrides/{{ site.name }}.yaml"
+    step = next(step for step in manifest.steps if step.name == "sync-secrets")
+    if binding == "v1.0.0b7":
+        (folder / "inputs.yaml").write_text(yaml.safe_dump(B7_SYNC_INPUTS), encoding="utf-8")
+        step.parameters[:] = [str(folder / "inputs.yaml")]
+    if tier == "manifest":
+        manifest.parameters.append(source)
+    elif tier == "earlier-step-file":
+        step.parameters.insert(0, source)
+    elif tier == "later-step-file":
+        step.parameters.append(source)
+    if remedy is not None:
+        (folder / "remedy.yaml").write_text(remedy, encoding="utf-8")
         step.parameters.append(str(folder / "remedy.yaml"))
     monkeypatch.setattr("siteops.orchestrator.TemplateCompilationSession", lambda: _session(folder))
-    built = Orchestrator(workspace, site_config_root=folder).build_plan(
-        path, selector="name=plant", intent=PlanIntent.EXECUTABLE, manifest=manifest,
+    built = Orchestrator(content, site_config_root=folder).build_plan(
+        path, selector="fleet=plants", intent=PlanIntent.EXECUTABLE, manifest=manifest,
     )
     assert built.status is PlanStatus.PLANNED and not built.diagnostics, built.diagnostics
-    enabled = next(op.identity for op in built.plan.targets[0].operations if op.identity.step == "secretsync")
-    outputs = {enabled: {"keyVaultName": "plant-kv", "keyVaultResourceId": ENABLED_VAULT}}
-    return {
-        name: resolve_plan_value(value, outputs) for name, value in _parameters(built.plan, "sync-secrets").items()
-        if name in {"keyVaultName", "keyVaultResourceId"}
-    }
+    received = {}
+    for target in built.plan.targets:
+        operations = {operation.identity.step: operation for operation in target.operations}
+        outputs = {operations["secretsync"].identity: {"keyVaultName": "enabled-kv",
+                                                       "keyVaultResourceId": ENABLED_VAULT}}
+        received[operations["sync-secrets"].identity.target] = {
+            entry.key.value: resolve_plan_value(entry.value, outputs)
+            for entry in operations["sync-secrets"].details.parameters.entries
+            if entry.key.value in {"keyVaultName", "keyVaultResourceId"}
+        }
+    assert len(received) == len(overrides)
+    return [received[key] for key in sorted(received)]
 
 
 def _compiled_resources(template: Path) -> dict:

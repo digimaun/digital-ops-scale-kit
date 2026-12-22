@@ -26,13 +26,14 @@
 // Key Vault write and just sync an already-present value. The entry still
 // participates in the SPC objects list and gets a SecretSync mapping.
 //
-// Key Vault scope: keyVaultResourceId, when set, names the vault and locates
-// it, and a module writes the secrets in its resource group, which can be in
-// another subscription. keyVaultName is then not used, so a name that another
-// parameter file or the Site sets cannot change the vault. With
-// keyVaultResourceId empty, the secrets are written to the vault named
-// keyVaultName in this resource group. The Secret Provider Class names the
-// same vault in both cases.
+// Key Vault scope: keyVaultResourceId or keyVaultName alone names the vault. An
+// ID also locates it, and a module writes the secrets in its resource group,
+// which can be in another subscription. A name alone finds the vault in this
+// resource group. When both are set, they must name the same vault, or the
+// deployment stops before any write, so a value from one parameter source never
+// moves the secrets away from the vault that another source names. Vault names
+// are unique in Azure, so equal names are the same vault. The Secret Provider
+// Class names the vault that receives the secrets.
 //
 // Usage:
 //   Compose this template as a Site Ops manifest step and supply secret values
@@ -48,10 +49,10 @@ import { isResourceIdOf, resourceIdForm } from '../common/site-scope.bicep'
 // Parameters chained from upstream steps
 // =====================================================================================
 
-@description('Name of a Key Vault in this resource group (from secretsync.outputs.keyVaultName). Used only when keyVaultResourceId is empty.')
+@description('Name of the Key Vault (from secretsync.outputs.keyVaultName). When keyVaultResourceId is empty, the vault must be in this resource group. When both are set, they must name the same vault.')
 param keyVaultName string = ''
 
-@description('Full resource ID of the Key Vault (from secretsync.outputs.keyVaultResourceId). When set, it names the vault and locates it in this or another resource group or subscription, and keyVaultName is not used. Empty writes the secrets to the vault named keyVaultName in this resource group.')
+@description('Full resource ID of the Key Vault (from secretsync.outputs.keyVaultResourceId). It locates the vault in this or another resource group or subscription. When keyVaultName is also set, both must name the same vault. Empty writes the secrets to the vault named keyVaultName in this resource group.')
 param keyVaultResourceId string = ''
 
 @description('Name of the custom location (from resolve-aio.outputs.customLocationName).')
@@ -92,7 +93,9 @@ var vaultRefusal = empty(keyVaultResourceId)
     : ''
   : !isResourceIdOf(keyVaultResourceId, 'Microsoft.KeyVault/vaults')
     ? '\'${keyVaultResourceId}\' is not a Key Vault resource ID, so Site Ops stopped before it wrote any secret to a Key Vault. Set keyVaultResourceId to ${resourceIdForm('Microsoft.KeyVault/vaults')}.'
-    : ''
+    : !empty(keyVaultName) && toLower(split(keyVaultResourceId, '/')[8]) != toLower(keyVaultName)
+      ? 'keyVaultResourceId names the Key Vault ${split(keyVaultResourceId, '/')[8]}, and keyVaultName names ${keyVaultName}, so Site Ops stopped before it wrote any secret to a Key Vault. In the step\'s last parameter file, set both to the same Key Vault, or clear one with an empty string.'
+      : ''
 var vaultName = !empty(vaultRefusal) ? fail(vaultRefusal) : empty(keyVaultResourceId) ? keyVaultName : split(keyVaultResourceId, '/')[8]
 var vaultSubscriptionId = empty(keyVaultResourceId) ? subscription().subscriptionId : empty(vaultRefusal) ? split(keyVaultResourceId, '/')[2] : fail(vaultRefusal)
 var vaultResourceGroupName = empty(keyVaultResourceId) ? resourceGroup().name : empty(vaultRefusal) ? split(keyVaultResourceId, '/')[4] : fail(vaultRefusal)

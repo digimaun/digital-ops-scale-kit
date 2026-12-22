@@ -174,7 +174,7 @@ When an existing Key Vault is provided:
 
 The guided `existingVault` input reads a vault in the Site's subscription. For a vault in another subscription, set `existingKeyVaultResourceId` on a configured Site.
 
-`sync-secrets.bicep` writes secrets to the vault that its `keyVaultResourceId` names, as the Secret Sync sample passes it from enablement. See [choose the vault for synced secrets](#choose-the-vault-for-synced-secrets).
+The Secret Sync sample passes this vault from enablement to `sync-secrets.bicep`, so it writes secrets there. See [choose the vault for synced secrets](#choose-the-vault-for-synced-secrets).
 
 ## Give your account access to the vault
 
@@ -221,8 +221,8 @@ The template treats the `secrets` array as the desired state. Each deploy PUTs t
 
 | Parameter | Required | Description |
 |-----------|----------|-------------|
-| `keyVaultResourceId` | No | Key Vault resource ID (from enablement outputs). Names the vault and locates it, in the deployment resource group or another resource group or subscription. When it is set, `keyVaultName` is not used |
-| `keyVaultName` | Without `keyVaultResourceId` | Name of a Key Vault in the deployment resource group |
+| `keyVaultName` | Without `keyVaultResourceId` | Key Vault name (from enablement outputs). Alone, it names a vault in the deployment resource group |
+| `keyVaultResourceId` | Without `keyVaultName` | Key Vault resource ID (from enablement outputs). Locates the vault in the deployment resource group or in another resource group or subscription. When both are set, they must name the same vault |
 | `customLocationName` | Yes | Custom location name (from `resolve-aio` outputs) |
 | `spcName` | Yes | Default SPC name (from enablement outputs) |
 | `managedIdentityClientId` | Yes | Secret Sync MI client ID (from enablement outputs) |
@@ -242,10 +242,23 @@ Fields of each item in `secrets`:
 
 ### Choose the vault for synced secrets
 
-When `keyVaultResourceId` is set, it decides the vault, so a `keyVaultName` that a Site or another parameter file sets does not change where `sync-secrets` writes. In the Secret Sync sample, `sync-secrets` writes to the vault that enablement used, which the Site chooses with `existingKeyVaultResourceId`, as [bringing your own Key Vault](#bringing-your-own-key-vault) describes. In your own Manifest:
+The Secret Sync sample writes to the vault that enablement used, which the Site chooses with `existingKeyVaultResourceId`, as [bringing your own Key Vault](#bringing-your-own-key-vault) describes.
 
-- To write to another vault, set `keyVaultResourceId` to that vault's resource ID in a parameter source that outranks the one that sets the current ID, as the [merge order](parameter-resolution.md#merge-order) ranks them.
-- To write to a vault in the deployment resource group by its name, set `keyVaultResourceId` to an empty string in such a source, and `keyVaultName` to the vault's name.
+To write to another vault from your own Manifest, add a parameter file to the `sync-secrets` step after `samples/secretsync-sample/inputs.yaml`. For a vault in the deployment resource group, set its name and clear the ID:
+
+```yaml
+keyVaultName: my-keyvault
+keyVaultResourceId: ""
+```
+
+For a vault in any resource group or subscription, set its ID and clear the name:
+
+```yaml
+keyVaultName: ""
+keyVaultResourceId: "/subscriptions/.../resourceGroups/shared-rg/providers/Microsoft.KeyVault/vaults/my-keyvault"
+```
+
+You can also set both to the same vault. When they name different vaults, `sync-secrets` stops before it writes any secret. The [merge order](parameter-resolution.md#merge-order) decides each value on its own, so one can come from the step and the other from a Site.
 
 ### Secrets with multiple keys
 
@@ -294,6 +307,7 @@ The chaining file wires upstream step outputs into the sync step, so it attaches
 
 ```yaml
 # samples/secretsync-sample/inputs.yaml
+keyVaultName: "{{ steps.secretsync.outputs.keyVaultName }}"
 keyVaultResourceId: "{{ steps.secretsync.outputs.keyVaultResourceId }}"
 spcName: "{{ steps.secretsync.outputs.spcResourceName }}"
 managedIdentityClientId: "{{ steps.secretsync.outputs.managedIdentityClientId }}"
@@ -399,6 +413,10 @@ If `resolve-aio` fails with an error about a property not existing on the instan
 ### Secret Sync needs the OIDC issuer or workload identity
 
 `check-secretsync-prerequisites` stops before any Secret Sync write when the Arc cluster's `oidcIssuerProfile.enabled` or `securityProfile.workloadIdentity.enabled` is not true, or when the selected issuer URL is empty or does not start with `https://`. Its message names the missing prerequisite. Prepare the cluster as [the AIO guide](https://learn.microsoft.com/azure/iot-operations/secure-iot-ops/howto-enable-secure-settings) describes, then run Secret Sync again.
+
+### Secret Sync names two Key Vaults
+
+`sync-secrets` stops before it writes any secret when `keyVaultResourceId` and `keyVaultName` name different Key Vaults, and its message names both. One of them usually comes from another parameter file or the Site. [Choose the vault](#choose-the-vault-for-synced-secrets) in the step's last parameter file, then deploy again.
 
 ### Secrets stop syncing after a cluster change
 

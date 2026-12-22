@@ -1950,6 +1950,9 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
          "enablement stopped before it assigned any Key Vault role or wrote the Secret Provider Class. Set "
          "existingKeyVaultResourceId to /subscriptions/"
          "<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>."): "does not have the form",
+        ("keyVaultResourceId names the Key Vault other-kv, and keyVaultName names plant-kv, so Site Ops stopped before "
+         "it wrote any secret to a Key Vault. In the step's last parameter file, set both to the same Key Vault, or "
+         "clear one with an empty string."): "names the Key Vault",
         ("sync-secrets names no Key Vault, so Site Ops stopped before it wrote any secret to a Key Vault. Set "
          "keyVaultResourceId to the Key Vault's resource ID, or keyVaultName to the name of a Key Vault in the "
          "deployment's resource group."): "names no Key Vault",

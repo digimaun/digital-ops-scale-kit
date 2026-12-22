@@ -89,7 +89,7 @@ match how you use Scale Kit.
 | Install AIO, or upgrade it with `aio-upgrade` | AIO installation and `aio-upgrade` write only on an Arc cluster that shows connectivity status Connected and provisioning state Succeeded. Deploy when the cluster shows both. See [Arc cluster readiness](#arc-cluster-readiness). |
 | Bootstrap an AKS Edge Essentials host with `aksee-bootstrap` or the `aio-with-aksee-bootstrap` sample | The bootstrap reports success once the Arc cluster shows connectivity status Connected and provisioning state Succeeded, as AIO installation requires, which can take up to 10 more minutes. If Phase 3 stops at that wait, inspect the cluster, then deploy again. See [AKS Edge Essentials bootstrap](#aks-edge-essentials-bootstrap). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
-| Deploy `sync-secrets.bicep` with `keyVaultName` from your own Manifest, while a Site or a parameter file also sets `keyVaultResourceId` | Before the first run, set `keyVaultResourceId` in the step's own parameter file, because the ID now decides the vault that receives the secrets. See [Key Vault for synced secrets](#key-vault-for-synced-secrets). |
+| Deploy `sync-secrets.bicep` from your own Manifest, and set `keyVaultName` after the Secret Sync sample's `inputs.yaml`, or set `keyVaultResourceId` on a Site or in a parameter file | `sync-secrets` now stops before any write when the two name different Key Vaults. Choose the vault in the step's last parameter file. See [Key Vault for synced secrets](#key-vault-for-synced-secrets). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
 
@@ -431,30 +431,35 @@ your step.
 
 ### Key Vault for synced secrets
 
-You need to act if your own Manifest deploys
-`templates/secretsync/sync-secrets.bicep` with `keyVaultName`, and a Site or
-a parameter file that reaches the step also sets `keyVaultResourceId`.
-Before your first v1.0.0b8 run, choose the vault in the step's own parameter
-file, which outranks Sites and Manifest parameter files.
-
-To write to the vault that Secret Sync enablement uses, chain its ID, with
-your enablement step's name in place of `secretsync`:
-
-```yaml
-keyVaultResourceId: "{{ steps.secretsync.outputs.keyVaultResourceId }}"
+```text
+keyVaultResourceId names the Key Vault shared-kv, and keyVaultName names plant-kv, so Site Ops stopped before it wrote any secret to a Key Vault. In the step's last parameter file, set both to the same Key Vault, or clear one with an empty string.
 ```
 
-To keep the vault that `keyVaultName` names in the deployment resource group,
-clear the ID:
+So that your secrets reach only the Key Vault you chose, `sync-secrets.bicep`
+stops before any write when `keyVaultName` and `keyVaultResourceId` name
+different Key Vaults. You need to act if your own Manifest deploys it and
+either:
+
+- sets `keyVaultName` in a parameter file after
+  `samples/secretsync-sample/inputs.yaml`, which now sets both values, or
+- receives `keyVaultResourceId` from a Site or a parameter file, which
+  v1.0.0b7 ignored on this step.
+
+Choose the vault in the step's last parameter file. To keep the vault that
+`keyVaultName` names in the deployment resource group, as in v1.0.0b7, clear
+the ID:
 
 ```yaml
 keyVaultResourceId: ""
 ```
 
-v1.0.0b7 ignored `keyVaultResourceId` on this step. v1.0.0b8 uses it instead
-of `keyVaultName`, so without this change the run can write your secrets to
-another vault, and point the cluster's Secret Provider Class at it, with no
-warning. The Secret Sync sample already chains the ID. See
+To write to the vault that the ID names, clear the name:
+
+```yaml
+keyVaultName: ""
+```
+
+See
 [choose the vault for synced secrets](secret-sync.md#choose-the-vault-for-synced-secrets).
 
 ### AIO releases 2512 and 2602
@@ -1418,6 +1423,7 @@ Find text from the message in the first column, then follow the link.
 | `Arc cluster '` | v1.0.0b8 | [Arc cluster readiness](#arc-cluster-readiness) |
 | `did not reach connected + provisioned status` | v1.0.0b8 | [AKS Edge Essentials bootstrap](#aks-edge-essentials-bootstrap) |
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
+| `and keyVaultName names` | v1.0.0b8 | [Key Vault for synced secrets](#key-vault-for-synced-secrets) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `which no Site file can hold`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

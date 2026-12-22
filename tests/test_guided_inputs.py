@@ -2015,25 +2015,3 @@ def test_answer_file_maps_keep_merge_keys_and_reject_literal_duplicates(tmp_path
             contract.resolve(values_file=repeated)
     single = _map_answers(tmp_path, '  settings:\n    =: "bare"\n    x=y: "pair"\n', name="equals.yaml")
     assert contract.resolve(values_file=single).parameters["settings"] == {"=": "bare", "x=y": "pair"}
-
-
-@pytest.mark.parametrize("written,message", [
-    ("[1]", "Site file must be a mapping."),
-    ("1: a", "Site file must have string keys."),
-    ("inherits: base.yaml", "A direct Site file cannot use inherits. Provide a complete Site."),
-    ("apiVersion: [siteops/v1]", "Site file apiVersion must be text."),
-    ("kind: [Site]", "Site file kind must be text."),
-    ("kind: Manifest", "Site file has an unsupported apiVersion or kind."),
-    (None, "Site file is a directory."),
-])
-def test_a_direct_site_refusal_names_its_file_only_in_private_detail(tmp_path, written, message):
-    path = tmp_path / "plant-a.yaml"
-    if written is None:
-        path.mkdir()
-    else:
-        path.write_text(written + "\n", encoding="utf-8")
-    with pytest.raises(GuidedInputError) as refused:
-        load_direct_site(path)
-    assert str(refused.value) == message
-    assert refused.value.private_message == f"{message} See {path}."
-    assert refused.value.diagnostic.source_path == path

@@ -759,6 +759,7 @@ class ContentError(ValueError):
 
     diagnostic_code = "content.other"
     diagnostic_subject: str | None = None
+    private_message: str | None = None
 
     def __init__(
         self, message: str, *, code: str | None = None,

@@ -9,7 +9,8 @@ import copy
 import json
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import date
@@ -20,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from siteops import name_matching, yamlio
-from siteops.artifacts import open_regular_file
+from siteops.artifacts import ArtifactError, open_regular_file
 from siteops.cache_layout import write_new
 from siteops.diagnostics import ContentError, diagnostic_from_error
 from siteops.models import Site, _validate_resource
@@ -146,11 +147,26 @@ def _file_error(message: str, path: Path, code: str | None = None) -> GuidedInpu
     return error
 
 
+@contextmanager
+def naming_site_file(path: Path) -> Iterator[None]:
+    """Attach the absolute `path` to any refusal of a Site file, whichever reader raised it, in private detail only."""
+    try:
+        yield
+    except ArtifactError as error:
+        raise _file_error(
+            "Site file could not be read. Supply a regular file, not a link or a directory.", path,
+            "content.file-unreadable",
+        ) from error
+    except ContentError as error:
+        detail = getattr(error, "private_message", None) or str(error)
+        error.private_message = detail if str(path) in detail else f"{detail} See {path}."
+        error.diagnostic = diagnostic_from_error(error, subject="site", source=path)
+        raise
+
+
 def _read_yaml(path: Path, *, label: str) -> Any:
     if not path.exists() and not path.is_symlink():
         raise _file_error(f"{label} was not found.", path, "content.file-missing")
-    if path.is_dir():
-        raise _file_error(f"{label} is a directory.", path)
     with open_regular_file(path) as stream:
         raw = stream.read(_MAX_YAML_BYTES + 1)
     if len(raw) > _MAX_YAML_BYTES:
@@ -1433,23 +1449,22 @@ def load_direct_site(path: Path) -> Site:
     data = _read_yaml(path, label="Site file")
     if not isinstance(data, dict):
         raise _file_error("Site file must be a mapping.", path, "content.invalid-type")
-    if any(not isinstance(key, str) for key in data):
-        raise _file_error("Site file must have string keys.", path, "content.invalid-type")
+    _mapping(data, "Site file")
     if "inherits" in data or (
         isinstance(data.get("spec"), dict) and "inherits" in data["spec"]
     ):
-        raise _file_error("A direct Site file cannot use inherits. Provide a complete Site.", path)
+        raise GuidedInputError("A direct Site file cannot use inherits. Provide a complete Site.")
     if "apiVersion" in data and not isinstance(data["apiVersion"], str):
-        raise _file_error("Site file apiVersion must be text.", path, "content.invalid-type")
+        raise GuidedInputError("Site file apiVersion must be text.", code="content.invalid-type", subject="site")
     if data.get("kind") is not None and not isinstance(data["kind"], str):
-        raise _file_error("Site file kind must be text.", path, "content.invalid-type")
+        raise GuidedInputError("Site file kind must be text.", code="content.invalid-type", subject="site")
     try:
         _validate_resource(data, "Site", path)
     except ValueError as error:
-        message = "Site file has an unsupported apiVersion or kind."
-        refused = GuidedInputError(message, diagnostic=diagnostic_from_error(error, subject="site", source=path))
-        refused.private_message = f"{message} See {path}."
-        raise refused from error
+        raise GuidedInputError(
+            "Site file has an unsupported apiVersion or kind.",
+            diagnostic=diagnostic_from_error(error, subject="site", source=path),
+        ) from error
     return Site.from_data(data, source=path, default_name=path.stem)
 
 

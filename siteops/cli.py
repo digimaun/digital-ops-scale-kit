@@ -81,6 +81,7 @@ from siteops.guided_inputs import (
     ResourceInputError,
     load_contract,
     load_direct_site,
+    naming_site_file,
     write_yaml_exclusive,
 )
 from siteops.manifest_selection import (
@@ -1147,8 +1148,10 @@ def _explicit_site(
             raise ExplicitSiteConflict(
                 "--site-file cannot be combined with --input-file or --input."
             )
-        _require_operator_file_path(site_file, args)
-        site = load_direct_site(site_file)
+        site_file = site_file.absolute()
+        with naming_site_file(site_file):
+            _require_operator_file_path(site_file, args)
+            site = load_direct_site(site_file)
         _require_site_match(requirement, site.name, site.labels)
         return site
     if input_file is not None:

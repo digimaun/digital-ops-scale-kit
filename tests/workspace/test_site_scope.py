@@ -498,7 +498,7 @@ def test_the_migration_guide_claims_only_the_reads_that_are_checked(workspace):
     guide = " ".join(text.split())
     section = guide.split("### Instance resources in the Site's resource group", 1)[1].split(" ### ", 1)[0]
     for text in (section, row):
-        assert "no longer reads a custom location or Arc cluster that only shares a name" in text, text
+        assert "stops before it reads one in another subscription or resource group" in text, text
         assert "Azure CLI" in text, text
     resolve = (workspace / "templates" / "aio" / "resolve-aio.bicep").read_text(encoding="utf-8")
     if "last(split(activeInstance.adrNamespaceResourceId, '/'))" in resolve:

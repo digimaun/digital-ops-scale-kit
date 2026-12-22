@@ -349,3 +349,48 @@ def test_every_message_the_b8_migration_quotes_leads_from_the_index_to_its_secti
     assert quoted >= 10
     other = [fragment for fragments, section in rows if section == "other-changes-in-v100b8" for fragment in fragments]
     assert "Duplicate step name 'check-aio-prerequisites'" in other
+
+
+def _first_sentence(text: str) -> str:
+    return re.split(r"(?<=\.) ", " ".join(text.replace("`", "").split()), maxsplit=1)[0]
+
+
+def _settled_states() -> list[str]:
+    source = (ROOT / "workspaces" / "iot-operations" / "templates" / "aio" / "upgrade" / "upgrade-path.bicep")
+    return re.findall(r"'(\w+)'", re.search(r"func settledProblem\(.*?contains\(\[([^\]]*)\]",
+                                            source.read_text(encoding="utf-8"), re.S)[1])
+
+
+SITE_SCOPE = "in the Site's subscription and resource group"
+
+
+@pytest.mark.parametrize(("section", "refusal", "requirement"), [
+    ("Upgrade path check", "The AIO extension '", _settled_states()),
+    ("Instance resources in the Site's resource group", "is outside the Site's", [SITE_SCOPE]),
+    ("Arc cluster readiness", "Arc cluster '", ["connectivity status Connected", "provisioning state Succeeded"]),
+    ("AKS Edge Essentials bootstrap", "did not reach connected + provisioned status",
+     ["connectivity status Connected", "provisioning state Succeeded"]),
+])
+def test_each_b8_check_entry_leads_with_what_the_check_requires(section, refusal, requirement):
+    """After the refusal it quotes, a migration entry for a check opens with what the check requires, the scope
+    or the states it accepts, so a reader learns what to prepare before the history of the change."""
+    guide = (DOCS / "migrating.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    release = guide.split("\n## To v1.0.0b8", 1)[1].split("\n## To v1.0.0b7", 1)[0]
+    body = release.split(f"\n### {section}\n", 1)[1].split("\n### ", 1)[0]
+    block = next(block for block in re.findall(r"```text\n.*?\n```", body, re.DOTALL) if refusal in block)
+    lead = _first_sentence(body.split(block, 1)[1].strip().split("\n\n", 1)[0])
+    for text in requirement:
+        assert text.lower() in lead.lower(), (section, lead)
+
+
+@pytest.mark.parametrize(("row", "requirement"), [
+    ("| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample", [SITE_SCOPE]),
+    ("| Install AIO, or upgrade it with `aio-upgrade` |", ["connectivity status Connected", "provisioning state Succeeded"]),
+    ("| Bootstrap an AKS Edge Essentials host", ["connectivity status Connected", "provisioning state Succeeded"]),
+])
+def test_each_b8_check_row_leads_with_what_the_check_requires(row, requirement):
+    guide = (DOCS / "migrating.md").read_text(encoding="utf-8")
+    (line,) = [line for line in guide.splitlines() if line.startswith(row)]
+    lead = _first_sentence(line.split(" | ")[1])
+    for text in requirement:
+        assert text in lead, (row, lead)

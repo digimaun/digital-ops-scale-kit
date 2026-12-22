@@ -85,8 +85,8 @@ match how you use Scale Kit.
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
 | Upgrade AIO with `aio-upgrade` | `aio-upgrade` now stops before any change on an upgrade path that Microsoft does not support, and on an instance on AIO 1.1, whose migrations only the AIO CLI runs. When the message names an intermediate AIO release, upgrade to it first, such as AIO release 2606 with AIO CLI v2.7.0 for an instance on AIO 1.1. For the other remedies, see [upgrade path check](#upgrade-path-check). |
-| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Site Ops no longer reads a custom location or Arc cluster that only shares a name with the instance's own. It runs these routes on an instance whose custom location and Arc cluster are in the Site's subscription and resource group. For another layout, use the Azure CLI or your own templates. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
-| Install AIO, or upgrade it with `aio-upgrade` | AIO writes no longer start on an Arc cluster that cannot complete them. Deploy when the cluster shows connectivity status Connected and provisioning state Succeeded. See [Arc cluster readiness](#arc-cluster-readiness). |
+| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | These routes act on the instance's own custom location and Arc cluster, which must be in the Site's subscription and resource group. Site Ops stops before it reads one in another subscription or resource group. For another layout, use the Azure CLI or your own templates. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
+| Install AIO, or upgrade it with `aio-upgrade` | AIO installation and `aio-upgrade` write only on an Arc cluster that shows connectivity status Connected and provisioning state Succeeded. Deploy when the cluster shows both. See [Arc cluster readiness](#arc-cluster-readiness). |
 | Bootstrap an AKS Edge Essentials host with `aksee-bootstrap` or the `aio-with-aksee-bootstrap` sample | The bootstrap reports success once the Arc cluster shows connectivity status Connected and provisioning state Succeeded, as AIO installation requires, which can take up to 10 more minutes. If Phase 3 stops at that wait, inspect the cluster, then deploy again. See [AKS Edge Essentials bootstrap](#aks-edge-essentials-bootstrap). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
@@ -309,14 +309,14 @@ message names no release, so choose a path on that page instead. See
 The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updating, so aio-upgrade stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.
 ```
 
-`aio-upgrade` no longer writes over a change in progress on the AIO
-extension. It stops while the extension reports `Creating`, `Updating`,
-`Deleting` or another state of a change in progress, where earlier releases
-updated it anyway. Wait for the change to finish, then run
-`aio-upgrade` again. The check and the extension update decide on the same
-snapshot of the extension, taken before any change, so make no other change
-to the cluster's extensions, such as with `az iot ops upgrade` or the Azure
-portal, until `aio-upgrade` finishes.
+`aio-upgrade` changes the AIO extension only when the extension reports a
+settled provisioning state: `Succeeded`, `Failed` or `Canceled`. It stops
+while the extension reports `Creating`, `Updating`, `Deleting` or another
+state of a change in progress, and when it reports none. Wait for the change
+to finish, then run `aio-upgrade` again. The check and the extension update
+decide on the same snapshot of the extension, taken before any change, so
+make no other change to the cluster's extensions, such as with
+`az iot ops upgrade` or the Azure portal, until `aio-upgrade` finishes.
 After a `Failed` or `Canceled` change, run `aio-upgrade` again with the
 Site's AIO release to repair it. When the extension reports no provisioning
 state, inspect it in Azure. Custom content that passes its own AIO extension
@@ -329,21 +329,20 @@ snapshot to `check-upgrade-path` or `update-extensions` must include its
 The instance's custom location /subscriptions/<subscription>/resourceGroups/rg-iot-shared/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl is outside the Site's subscription and resource group, so Site Ops stopped this Site before reading it, and no later step ran. Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and resource group. Manage this instance with the Azure CLI, such as az iot ops, or your own templates.
 ```
 
-Site Ops no longer reads a custom location or Arc cluster that only shares a
-name with the instance's own. `secretsync`, `aio-resources`, `aio-upgrade`
-and the samples that run on an existing instance now stop before they read
-the instance's custom location or Arc cluster when the instance names one in
-another subscription or resource group. Earlier releases read a resource
-with the same name in the Site's resource group instead.
+`secretsync`, `aio-resources`, `aio-upgrade` and the samples that run on an
+existing instance act on the instance's own custom location and Arc cluster,
+which must be in the Site's subscription and resource group. Site Ops checks
+the full ID of each, as the instance and its custom location name them, and
+stops before it reads one in another subscription or resource group, rather
+than read a resource with the same name in the Site's resource group. For an
+instance with another layout, use the Azure CLI, such as `az iot ops`, or
+your own templates.
 
-Site Ops runs these routes on an instance whose custom location and Arc
-cluster are in the Site's subscription and resource group, and it checks
-where both are. Secret Sync passes on the instance's ADR namespace by its
-full ID, and `aio-upgrade` does not use it. The catalog's asset steps, as in
+Secret Sync passes on the instance's ADR namespace by its full ID, and
+`aio-upgrade` does not use it. The catalog's asset steps, as in
 `aio-resources`, and the OPC UA solution sample take only the namespace's
 name, and each finds the ADR namespace by its name in the Site's resource
-group, so keep the namespace there for them. For an instance with another
-layout, use the Azure CLI, such as `az iot ops`, or your own templates.
+group, so keep the namespace there for them.
 
 ### Arc cluster readiness
 
@@ -352,13 +351,14 @@ Arc cluster 'munich-dev-arc' reports connectivity status Offline, not Connected,
 Arc cluster 'munich-dev-arc' reports provisioning state Updating, not Succeeded, so Site Ops stopped this Site before any AIO write in resource group 'rg-iot-munich-dev'. Wait for the operation on the cluster to finish, or repair its Arc connection if it failed, then deploy again.
 ```
 
-AIO writes no longer start on an Arc cluster that cannot complete them.
-`aio-install` and the samples that install AIO now read the Arc cluster at
-the new `check-aio-prerequisites` step, and `aio-upgrade` reads it before
-any change. Both stop when the cluster does not report connectivity status
-`Connected` and provisioning state `Succeeded`, and the message names the
-state and what to do. Steps at subscription scope and a host bootstrap run
-before the check. Wait until the cluster shows both, for example with
+`aio-install`, the samples that install AIO and `aio-upgrade` write AIO
+resources only on an Arc cluster that reports connectivity status
+`Connected` and provisioning state `Succeeded`. The installations read the
+Arc cluster at the new `check-aio-prerequisites` step, and `aio-upgrade`
+reads it before any change. Both stop on any other state, and the message
+names the state and what to do. Steps at subscription scope and a host
+bootstrap run before the check. Wait until the cluster shows both, for
+example with
 `az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv`,
 then deploy again.
 
@@ -388,14 +388,14 @@ Cluster munich-dev-arc did not reach connected + provisioned status within 600s.
 ```
 
 The AKS Edge Essentials bootstrap reports success only once the Arc cluster
-is ready for AIO, in `aksee-bootstrap` and in the `aio-with-aksee-bootstrap`
-sample. After its last change to the cluster, Phase 3 waits up to 10 minutes
-for connectivity status `Connected` and provisioning state `Succeeded`,
-which [the AIO installation checks](#arc-cluster-readiness), so a bootstrap
-can take that much longer. If the wait ends first, Phase 3 fails with this
-message in the worker's `state.json`, and `wait-for-bootstrap` stops. Inspect
-the cluster, wait for any operation on it to finish or repair its Arc
-connection, then deploy again. See
+reports connectivity status `Connected` and provisioning state `Succeeded`,
+which [the AIO installation checks](#arc-cluster-readiness). This holds in
+`aksee-bootstrap` and in the `aio-with-aksee-bootstrap` sample. After its
+last change to the cluster, Phase 3 waits up to 10 minutes for both, so a
+bootstrap can take that much longer. If the wait ends first, Phase 3 fails
+with this message in the worker's `state.json`, and `wait-for-bootstrap`
+stops. Inspect the cluster, wait for any operation on it to finish or repair
+its Arc connection, then deploy again. See
 [Phase 3 stops waiting for the Arc cluster](../workspaces/iot-operations/manifests/aksee-bootstrap/README.md#phase-3-stops-waiting-for-the-arc-cluster).
 
 ### Secret Sync prerequisites

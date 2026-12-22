@@ -560,79 +560,93 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
        values, so a Site that means the same to both stays usable on both.
     """
     site = private_site_copy(site)
-    diagnostics = list(feature_diagnostics(site, provided))
-    listed = interface.listed_paths
-    if not listed and not interface.renamed:
-        return Admission(site, tuple(diagnostics))
+    diagnostics = feature_diagnostics(site, provided)
+    if not interface.listed_paths and not interface.renamed:
+        return Admission(site, diagnostics)
     segments = _segments(interface)
     named = _named(segments)
     layers, files = _layers(site, list(segments.values()), named)
 
-    refused = False
-    for layer, containers in zip(layers, files):
-        for mapping in named:
-            node = read_site_value(containers, mapping)
-            templated = _templated(node)
-            for key in node if templated else ():
-                if key in templated:
-                    refused = True
-                    diagnostics.append(ContentDiagnostic(
-                        "content.site-path-templated",
-                        f"{layer.origin} names the parameter '{key}' with a template, under "
-                        f"{'.'.join(mapping)}, where the content declares settings that validation checks before "
-                        "deployment. Write the name without a template, so validation can see which setting the "
-                        "Site sets.",
-                        "site", source_path=layer.path,
-                    ))
-        for item in interface.renamed:
-            if (
-                read_site_value(containers, segments[item.path]) is not SITE_VALUE_ABSENT
-                and read_site_value(containers, segments[item.replacement]) is not SITE_VALUE_ABSENT
-            ):
-                refused = True
-                diagnostics.append(ContentDiagnostic(
-                    "content.site-path-conflict",
-                    f"{layer.origin} sets {item.path} and {item.replacement}. Keep {item.replacement} and "
-                    f"remove {item.path} in that file.",
-                    "site", source_path=layer.path,
-                ))
-        for path, (_, neutral) in listed.items():
-            value = read_site_value(containers, segments[path])
-            if value is SITE_VALUE_ABSENT or type(value) is type(neutral):
-                continue
-            refused = True
-            name, phrase, remedy = _KINDS[type(neutral)]
-            detail = (
-                f"{layer.origin} sets {path} to null. Remove it to inherit the value, or set {phrase}."
-                if value is None else
-                f"{layer.origin} sets {path} to {value_kind(value)}. It takes {name}. {remedy}"
-            )
-            diagnostics.append(ContentDiagnostic("content.invalid-type", detail, "site", source_path=layer.path))
-        blocked: set[tuple[str, ...]] = set()
-        for path in listed:
-            for depth in range(1, len(segments[path])):
-                above = segments[path][:depth]
-                value = read_site_value(containers, above)
-                if value is SITE_VALUE_ABSENT or value is None or isinstance(value, dict) or above in blocked:
-                    continue
-                refused = True
-                blocked.add(above)
-                diagnostics.append(ContentDiagnostic(
-                    "content.invalid-type",
-                    f"{layer.origin} sets {'.'.join(above)} to {value_kind(value)}. It contains {path}, so it "
-                    "takes a mapping.",
-                    "site", source_path=layer.path,
-                ))
-    if refused:
-        return Admission(site, tuple(diagnostics))
+    refusals = [
+        refusal for layer, containers in zip(layers, files)
+        for refusal in _file_refusals(layer, containers, interface, segments, named)
+    ]
+    if refusals:
+        return Admission(site, (*diagnostics, *refusals))
 
-    merged = site_containers(site)
     resolved = _resolved_parameter_renames(site, interface, files)
-    admitted = {
-        "labels": site.labels, "parameters": _placed(site.parameters, resolved, aliases=False),
-        "properties": site.properties,
-    }
-    writers = {path: _merged(files, path_segments)[1] for path, path_segments in segments.items()}
+    undeclared, needed = _undeclared_features(site, interface, segments, layers, files, resolved)
+    return Admission(
+        site, (*diagnostics, *undeclared), _rename_warnings(site, interface, segments, layers, files, resolved), needed,
+    )
+
+
+def _file_refusals(
+    layer: SiteLayer, containers: dict[str, Any], interface: ContentInterface,
+    segments: dict[str, tuple[str, ...]], named: list[tuple[str, ...]],
+) -> list[ContentDiagnostic]:
+    """Apply the rules that one file of a Site can break by itself, rules 1 and 2 of `admit_site`."""
+    refusals = []
+    for mapping in named:
+        node = read_site_value(containers, mapping)
+        templated = _templated(node)
+        for key in node if templated else ():
+            if key in templated:
+                refusals.append(ContentDiagnostic(
+                    "content.site-path-templated",
+                    f"{layer.origin} names the parameter '{key}' with a template, under "
+                    f"{'.'.join(mapping)}, where the content declares settings that validation checks before "
+                    "deployment. Write the name without a template, so validation can see which setting the "
+                    "Site sets.",
+                    "site", source_path=layer.path,
+                ))
+    for item in interface.renamed:
+        if (
+            read_site_value(containers, segments[item.path]) is not SITE_VALUE_ABSENT
+            and read_site_value(containers, segments[item.replacement]) is not SITE_VALUE_ABSENT
+        ):
+            refusals.append(ContentDiagnostic(
+                "content.site-path-conflict",
+                f"{layer.origin} sets {item.path} and {item.replacement}. Keep {item.replacement} and "
+                f"remove {item.path} in that file.",
+                "site", source_path=layer.path,
+            ))
+    listed = interface.listed_paths
+    for path, (_, neutral) in listed.items():
+        value = read_site_value(containers, segments[path])
+        if value is SITE_VALUE_ABSENT or type(value) is type(neutral):
+            continue
+        name, phrase, remedy = _KINDS[type(neutral)]
+        detail = (
+            f"{layer.origin} sets {path} to null. Remove it to inherit the value, or set {phrase}."
+            if value is None else
+            f"{layer.origin} sets {path} to {value_kind(value)}. It takes {name}. {remedy}"
+        )
+        refusals.append(ContentDiagnostic("content.invalid-type", detail, "site", source_path=layer.path))
+    blocked: set[tuple[str, ...]] = set()
+    for path in listed:
+        for depth in range(1, len(segments[path])):
+            above = segments[path][:depth]
+            value = read_site_value(containers, above)
+            if value is SITE_VALUE_ABSENT or value is None or isinstance(value, dict) or above in blocked:
+                continue
+            blocked.add(above)
+            refusals.append(ContentDiagnostic(
+                "content.invalid-type",
+                f"{layer.origin} sets {'.'.join(above)} to {value_kind(value)}. It contains {path}, so it "
+                "takes a mapping.",
+                "site", source_path=layer.path,
+            ))
+    return refusals
+
+
+def _rename_warnings(
+    site: Site, interface: ContentInterface, segments: dict[str, tuple[str, ...]],
+    layers: tuple[SiteLayer, ...], files: list[dict[str, Any]], resolved: list[tuple[str, str, Any, bool]],
+) -> tuple[str, ...]:
+    """Return a local warning for each renamed parameter the Site sets under its old name, with the files that do."""
+    merged = site_containers(site)
+    listed = interface.listed_paths
     renamed_from = {site_path_segments(item.path)[1]: item for item in interface.renamed}
     warnings = []
     for old_name, *_ in resolved:
@@ -645,10 +659,23 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
         warnings.append(_renamed_warning(
             old_layers, item, read_site_value(merged, old), listed.get(item.replacement), site.required_features,
         ))
+    return tuple(warnings)
 
+
+def _undeclared_features(
+    site: Site, interface: ContentInterface, segments: dict[str, tuple[str, ...]],
+    layers: tuple[SiteLayer, ...], files: list[dict[str, Any]], resolved: list[tuple[str, str, Any, bool]],
+) -> tuple[list[ContentDiagnostic], tuple[str, ...]]:
+    """Refuse each listed setting whose feature the Site must add, rule 5 of `admit_site`, and list those features."""
+    merged = site_containers(site)
+    admitted = {
+        "labels": site.labels, "parameters": _placed(site.parameters, resolved, aliases=False),
+        "properties": site.properties,
+    }
     replaced = {item.replacement: item.path for item in interface.renamed}
+    diagnostics = []
     needed: list[str] = []
-    for path, (feature, neutral) in listed.items():
+    for path, (feature, neutral) in interface.listed_paths.items():
         if feature in site.required_features:
             continue
         new_value = read_site_value(admitted, segments[path])
@@ -663,16 +690,16 @@ def admit_site(site: Site, interface: ContentInterface, provided: frozenset[str]
             f"Add {feature} to the Site's requiredFeatures, so content that cannot honor the setting "
             "refuses the Site."
         )
-        if old_value is SITE_VALUE_ABSENT:
+        if old_path is None or old_value is SITE_VALUE_ABSENT:
             detail = f"Site '{site.name}' sets {path}, which needs {feature}. {remedy}"
         else:
+            writer = _merged(files, segments[old_path])[1]
             detail = (
                 f"Site '{site.name}' sets {path}, which overrides {old_path} from "
-                f"{layers[writers[old_path]].origin} and needs {feature}. {remedy}"
+                f"{layers[writer].origin} and needs {feature}. {remedy}"
             )
         diagnostics.append(ContentDiagnostic("content.site-feature-undeclared", detail, "site"))
-
-    return Admission(site, tuple(diagnostics), tuple(warnings), tuple(needed))
+    return diagnostics, tuple(needed)
 
 
 def _resolved_parameter_renames(

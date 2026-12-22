@@ -1,9 +1,11 @@
 # CI/CD Setup
 
 This guide covers CI/CD configuration for automated testing and deployments.
-Deployment steps, wait steps and resource reads need Azure CLI. `kubectl`
-steps also need `kubectl` and the Azure CLI connectedk8s extension, as
+Deployment steps, wait steps, read steps and resource reads need Azure CLI.
+`kubectl` steps also need `kubectl` and the Azure CLI connectedk8s extension, as
 described in [Azure CLI and az login](install-siteops.md#azure-cli-and-az-login).
+A runner behind a proxy that inspects TLS needs `REQUESTS_CA_BUNDLE`, as that
+section describes, because read steps do not run with verification turned off.
 The platforms install the Site Ops engine differently:
 
 | Platform | Location | Engine installation | Role |

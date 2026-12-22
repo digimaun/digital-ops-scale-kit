@@ -113,6 +113,9 @@ clExtensionIds: "{{ steps.aio-enablement.outputs.clExtensionIds }}"
 > records them as typed deferred references rather than resolving them to
 > values.
 
+A [read step](manifest-reference.md#pass-the-result-to-a-template) has one
+output, `result`, which goes whole to one object parameter.
+
 ## Parameter sources and resource sets
 
 Shared defaults and step wiring live under `parameters`. Reusable workload
@@ -163,7 +166,9 @@ level must be selected in the same command. See
 Parameters are automatically filtered to include only values accepted by each
 template. Executable preparation then requires every parameter that is not
 nullable and has no default. Nullable parameters and parameters with explicit defaults
-may be omitted. A name at the top level derived from a prior operation stays deferred
+may be omitted. A read step's result is the exception: Site Ops refuses it for a
+parameter that the template does not declare. A name at the top level derived
+from a prior operation stays deferred
 until the output resolves, when the same schema check runs again. This enables
 shared parameter files without postponing known missing inputs:
 

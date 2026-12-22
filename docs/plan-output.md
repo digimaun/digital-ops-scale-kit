@@ -22,7 +22,8 @@ the canonical plan. It performs no Azure or Kubernetes mutation.
 An explicit resource ID answer authorizes bounded Azure reads of the
 declared resource and related resources while resolving the Site. The
 planner itself reads no Azure resources, so without such an answer,
-planning makes no Azure reads. `validate` never reads them. `inputs`, which
+planning makes no Azure reads. A read step in the Manifest reads only during
+`deploy`. `validate` never reads them. `inputs`, which
 only inspects, requires `--read-resources` to preview or save a Site from an ID.
 
 Ordinary local workspaces submit source Bicep. Their plans record the
@@ -119,6 +120,16 @@ Site says how many skip it, for example `skipped for 2 of 3 Sites`. A
 `Reason:` line says why, such as a `when:` condition that is false for that
 Site (`Condition not met: ...`). `Operations:` counts one operation per
 selected Site and step, and the redacted plain plan reports the same counts.
+
+A [read step](manifest-reference.md#read-steps) shows what it will list, the
+cluster and any filter. The plan does not run it, so it shows no result:
+
+```text
+    + 1. read-extensions (read)
+         list: arc-cluster-extensions
+         cluster: {{ site.parameters.clusterName }}
+         filter: extensionType = contoso.monitoring
+```
 
 The plan shows the first paragraph of the manifest description, and
 `siteops browse NAME` shows the authored guidance. When more than one Site is

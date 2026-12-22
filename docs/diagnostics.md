@@ -292,7 +292,8 @@ also holds for a reference that Site values contribute. The subscription is a
 GUID, and the resource group and cluster name start with a letter A to Z or a
 digit and hold only those and `._()-`. `filter` gives `extensionType`, `name` or both, each
 as literal text. Checks of values from Site variables run for each Site the
-step applies to.
+step applies to. [Read steps](manifest-reference.md#read-steps) has a complete
+example.
 
 ## content.read-output-invalid
 

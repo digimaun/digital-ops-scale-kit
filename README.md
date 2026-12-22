@@ -36,7 +36,7 @@ IoT Operations workspace covers AIO installation, upgrades, workload resources,
 and host lifecycle operations.
 
 **Site Ops** is the reusable engine. It orchestrates your Bicep, ARM, kubectl,
-and wait steps, so you can also use it with infrastructure beyond AIO.
+wait and read steps, so you can also use it with infrastructure beyond AIO.
 
 A **Site** describes one deployment target and its settings. A **manifest**
 describes the steps to run. A **workspace** groups those files with their

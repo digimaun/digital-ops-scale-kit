@@ -715,7 +715,7 @@ cannot run and `deploy` submits nothing. A missing tool reports
 
 | Steps | Install |
 |---|---|
-| Deployment and wait steps | Azure CLI 2.70.0 or newer. Run `az upgrade`. |
+| Deployment, wait and read steps | Azure CLI 2.70.0 or newer. Run `az upgrade`. |
 | Bicep template steps | Azure CLI with Bicep. Run `az bicep install`. |
 | kubectl steps | Azure CLI, kubectl and the connectedk8s extension. Run `az extension add --name connectedk8s`. |
 

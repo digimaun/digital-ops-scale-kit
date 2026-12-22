@@ -1445,7 +1445,7 @@ def load_direct_site(path: Path) -> Site:
         data = _read_yaml(path, label="Site file")
     except (ArtifactError, OSError) as error:
         raise _file_error(
-            "Site file could not be read. Supply a regular file, not a link or a directory.", path,
+            "Site file could not be read. It must be a regular file, not a link or a directory, that you can open.", path,
             "content.file-unreadable",
         ) from error
     if not isinstance(data, dict):

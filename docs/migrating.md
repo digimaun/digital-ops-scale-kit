@@ -482,9 +482,11 @@ These need action only in uncommon cases.
   `--au` and `--ac` for an administrator. If the OPC UA solution sample's
   telemetry never arrived in an earlier installation, its trust Job may have
   finished with empty certificates. The Job now waits for them, but a finished
-  Job does not run again. Run
-  `kubectl delete job opcplc-000000-execute-mutual-trust -n azure-iot-operations`,
-  then deploy the sample again.
+  Job does not run again. Deploy the v1.0.0b8 sample first, which updates the
+  script that the Job runs. Then run
+  `kubectl delete job opcplc-000000-execute-mutual-trust -n azure-iot-operations`
+  and deploy the sample again. In the other order, the new Job can start with
+  the old script.
 - `update-extensions would apply AIO`: every AIO version change that
   `aio-upgrade` makes now passes its upgrade path check, so custom content
   that sets `aioVersion` or

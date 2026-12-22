@@ -220,6 +220,11 @@ the next. Local output names the Site and the setting. Write the setting as a
 list, or as the exact text. A value that is one whole reference, such as
 `{{ site.properties.tags }}`, writes no text and is not refused with this code.
 
+`siteops validate` reports one that a Manifest parameter file, a file path or a
+condition reads. `siteops plan` also reports one in the Site's `parameters` and
+in a step's own parameter files and fields, which it resolves for the
+deployment.
+
 ## content.site-too-large
 
 A Site, or a file it merges, holds more than 100,000 values, counting each

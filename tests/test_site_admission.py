@@ -47,8 +47,10 @@ from siteops.models import (
     ParameterSource,
     Site,
     SiteLayer,
+    read_site_features,
     read_site_value,
     site_containers,
+    without_site_features,
 )
 from siteops.orchestrator import Orchestrator
 from siteops.planning import (
@@ -828,6 +830,72 @@ def test_the_value_form_tells_types_order_and_members_apart():
     cyclic.append(cyclic)
     with pytest.raises(ValueError, match="contains itself"):
         value_digest(cyclic)
+
+
+# One file of a Site in each shape a reader can meet, before anything validates it: the features it lists, the file
+# without them, and the containers that it sets.
+_ENGINE_FEATURE = "step-reports/v1"
+_LISTED = {"requiredFeatures": [_ENGINE_FEATURE]}
+_FILE_SHAPES = {
+    "flat": ({"labels": {"a": "b"}, "parameters": None, **_LISTED}, (_ENGINE_FEATURE,),
+             {"labels": {"a": "b"}, "parameters": None}, {"labels": {"a": "b"}, "parameters": None}),
+    "nested": ({"metadata": {"labels": None}, "spec": {"parameters": {"p": 1}, "properties": [1], **_LISTED}},
+               (_ENGINE_FEATURE,), {"metadata": {"labels": None}, "spec": {"parameters": {"p": 1}, "properties": [1]}},
+               {"parameters": {"p": 1}, "properties": [1], "labels": None}),
+    "metadata alone": ({"metadata": {"labels": {"a": "b"}}, "parameters": {"p": 1}, **_LISTED}, (), None,
+                       {"labels": {"a": "b"}}),
+    "both shapes": ({"labels": {"a": "b"}, "spec": {"properties": {"p": 1}, **_LISTED}, "requiredFeatures": 3},
+                    (_ENGINE_FEATURE,),
+                    {"labels": {"a": "b"}, "spec": {"properties": {"p": 1}}, "requiredFeatures": 3},
+                    {"properties": {"p": 1}}),
+    "null spec": ({"spec": None, **_LISTED}, (), None, {"parameters": None, "properties": None}),
+    "spec that is a list": ({"spec": [1]}, (), None, {"parameters": None, "properties": None}),
+    "null metadata": ({"metadata": None, "spec": {}}, (), None, {"labels": None}),
+    "metadata that is text": ({"metadata": "x"}, (), None, {"labels": None}),
+    "empty": ({}, (), {}, {}),
+    "a list": ([1], (), None, {}),
+}
+
+
+@pytest.mark.parametrize("shape", _FILE_SHAPES)
+def test_each_reader_of_one_site_file_keeps_its_own_rule_for_every_shape(shape):
+    document, features, without, containers = _FILE_SHAPES[shape]
+    given = copy.deepcopy(document)
+    assert read_site_features(document, "The file") == features
+    stripped = without_site_features(document)
+    assert stripped == (document if without is None else without) and (stripped is document) is (without is None)
+    found = site_admission._containers(document)
+    assert found == containers and list(found) == list(containers)
+    assert document == given
+
+
+@pytest.mark.parametrize("value,kind", [
+    (None, None), (True, "a boolean"), (3, "a number"), (0.5, "a number"), ("x", "a string"), ({}, "a mapping"),
+    ([], "a list"), ({1}, "a set"), ((1,), "a tuple"), (b"x", "a bytes"), (date(2026, 1, 2), "a date"),
+])
+def test_each_refusal_names_the_kind_of_a_value_and_never_the_value(value, kind):
+    """A listed setting has its own text for null."""
+    if not isinstance(value, list):
+        with pytest.raises(ContentError) as refused:
+            read_site_features({"requiredFeatures": value}, "The file")
+        assert str(refused.value) == (
+            f"The file sets requiredFeatures to {kind or 'null'}. It takes a list of feature names.")
+    interface = parse_content_interface({
+        "apiVersion": "siteops/v1", "kind": "ContentInterface",
+        "features": [{"name": FEATURE, "sitePaths": {"parameters.box.on": False, "parameters.count": 7}}]})
+
+    def details(parameters):
+        site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", parameters=parameters)
+        return [item.private_detail for item in admit_site(site, interface, interface.feature_names).diagnostics]
+
+    if type(value) is not int:
+        assert details({"count": value}) == [
+            "Site 'plant-a' sets parameters.count to null. Remove it to inherit the value, or set a whole number."
+            if value is None else
+            f"Site 'plant-a' sets parameters.count to {kind}. It takes a whole number. Write a whole number without "
+            "quotes."]
+    assert details({"box": value}) == ([] if value is None or value == {} else [
+        f"Site 'plant-a' sets parameters.box to {kind}. It contains parameters.box.on, so it takes a mapping."])
 
 
 BOX_NEW = "properties.newBox.val"

@@ -200,8 +200,8 @@ def test_the_bootstrap_wait_retries_a_failed_read_and_reports_the_last_one(tmp_p
 
 
 @pytest.mark.parametrize(("guide", "cluster", "group", "subscription"), [
-    ("docs/migrating.md", "munich-dev-arc", "rg-iot-munich-dev", "<subscription>"),
-    ("workspaces/iot-operations/manifests/aksee-bootstrap/README.md", "my-aksee-cluster", "my-rg", "<sub>"),
+    ("docs/migrating.md", "munich-dev-arc", "rg-iot-munich-dev", "<subscription-ID>"),
+    ("workspaces/iot-operations/manifests/aksee-bootstrap/README.md", "my-aksee-cluster", "my-rg", "<subscription-ID>"),
 ])
 def test_the_guides_quote_the_bootstrap_timeout_as_the_worker_words_it(tmp_path, guide, cluster, group,
                                                                        subscription) -> None:

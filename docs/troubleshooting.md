@@ -920,8 +920,8 @@ An earlier log line names the cause, as described in the entries below.
 
 **Solution**:
 
-1. Verify cluster is connected: `az connectedk8s show -n <cluster> -g <rg>`
-2. Enable cluster connect: `az connectedk8s enable-features -n <cluster> -g <rg> --features cluster-connect`
+1. Verify cluster is connected: `az connectedk8s show --subscription <subscription-ID> -n <cluster> -g <rg>`
+2. Enable cluster connect: `az connectedk8s enable-features --subscription <subscription-ID> -n <cluster> -g <rg> --features cluster-connect`
 
 ### "Arc proxy needs the Azure CLI connectedk8s extension"
 
@@ -947,7 +947,7 @@ connections on its local port. On first use it also downloads its proxy
 binary, which needs network access.
 
 **Solution**: Check the cluster with
-`az connectedk8s show -n <cluster> -g <rg>`, enable cluster connect as shown
+`az connectedk8s show --subscription <subscription-ID> -n <cluster> -g <rg>`, enable cluster connect as shown
 above, and confirm that the account signed in to Azure CLI can access the
 cluster resource. Then retry.
 
@@ -961,7 +961,7 @@ Arc proxy opened local port 47021 but did not become responsive within 180s. Che
 cluster's API server through it before the deadline.
 
 **Solution**: Confirm the cluster is connected and its agents are healthy with
-`az connectedk8s show -n <cluster> -g <rg>`. Check that the account can use
+`az connectedk8s show --subscription <subscription-ID> -n <cluster> -g <rg>`. Check that the account can use
 cluster connect on the cluster, then retry.
 
 ### "Connection refused" during Arc proxy setup

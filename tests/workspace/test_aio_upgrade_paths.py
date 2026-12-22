@@ -1685,15 +1685,70 @@ def test_the_upgrade_guide_states_the_identity_and_broker_read_boundaries():
         assert phrase in text, phrase
 
 
-@pytest.mark.parametrize("command", ["az iot ops upgrade", "az k8s-extension show"])
-def test_each_recovery_command_in_the_upgrade_guide_names_the_sites_subscription(workspace, command):
-    """The same resource group, instance and extension names can exist in another subscription, so each command
-    that the guide gives to recover from a refusal names the subscription as well as the resource group."""
-    guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
-    lines = [line for line in guide.splitlines() if line.startswith(command)]
-    assert lines, command
-    for line in lines:
-        assert " --subscription <subscription-ID> " in line and " --resource-group <resource-group> " in line, line
+GUIDES_WITH_AZ_COMMANDS = (
+    "docs/aio-releases.md", "docs/ci-cd-setup.md", "docs/diagnostics.md", "docs/e2e-testing.md",
+    "docs/getting-started.md", "docs/guided-inputs.md", "docs/migrating.md", "docs/plan-output.md",
+    "docs/run-output.md", "docs/secret-sync.md", "docs/troubleshooting.md",
+    "plugins/siteops/skills/deploy-aio/SKILL.md", "plugins/siteops/skills/upgrade-aio/SKILL.md",
+    "plugins/siteops/skills/troubleshoot-siteops/references/errors.md",
+    "workspaces/iot-operations/manifests/aio-install/README.md",
+    "workspaces/iot-operations/manifests/aio-upgrade/README.md",
+    "workspaces/iot-operations/manifests/aksee-bootstrap/README.md",
+    "workspaces/iot-operations/manifests/secretsync/README.md",
+    "workspaces/iot-operations/samples/aio-with-aksee-bootstrap/README.md",
+    "workspaces/iot-operations/templates/secretsync/enable-secretsync.bicep",
+)
+
+
+def _az_commands(text: str, *, code: bool = False) -> list[str]:
+    """Each Azure CLI command in a guide: an inline code span, or a line of a code block with the lines that
+    continue it. With code, every line counts as a code block line, as in a template's comments."""
+    commands, fenced, prose = [], code, []
+    lines = text.replace("\r\n", "\n").split("\n")
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if not fenced:
+            prose.append(line)
+        elif re.search(r"\baz [a-z]", line):
+            command = line
+            while command.rstrip().endswith("\\") and index + 1 < len(lines):
+                index += 1
+                command = command.rstrip()[:-1] + " " + lines[index]
+            commands.append(" ".join(command.split()))
+    spans = re.findall(r"`([^`]+)`", "\n".join(prose))
+    commands += [" ".join(span.split()) for span in spans if re.search(r"(?:^|\$\()az [a-z]", span)]
+    return commands
+
+
+@pytest.mark.parametrize("guide", GUIDES_WITH_AZ_COMMANDS)
+def test_each_az_command_that_names_a_resource_group_names_its_subscription(guide):
+    """The same resource group and resource names can exist in another subscription, so each Azure CLI command
+    that a guide gives with a resource group also names the subscription, rather than act in the one that Azure
+    CLI has selected."""
+    text = (WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8")
+    grouped = [command for command in _az_commands(text, code=guide.endswith(".bicep"))
+               if re.search(r"(?:--resource-group|(?<!\S)-g)\s", command)]
+    for command in grouped:
+        assert re.search(r"--subscription\s+\S", command), (guide, command)
+    if guide.endswith("aio-upgrade/README.md"):
+        for start in ("az iot ops upgrade", "az k8s-extension show", "az k8s-extension list"):
+            assert any(command.startswith(start) for command in grouped), start
+
+
+def test_the_az_command_reader_finds_inline_split_and_template_commands():
+    """A negative control for the guide check: each form of a command that names a group without a subscription
+    is found."""
+    text = ("Run `az connectedk8s show -n <cluster>\n-g <rg>` first.\n\n```bash\naz resource show \\\n"
+            "  --resource-group <rg> --name <name>\nx=$(az identity list -g <rg>)\n```\n")
+    assert _az_commands(text) == [
+        "az resource show --resource-group <rg> --name <name>", "x=$(az identity list -g <rg>)",
+        "az connectedk8s show -n <cluster> -g <rg>",
+    ]
+    assert _az_commands("//   az deployment group create -g <rg> -f main.bicep \\\n//     -p a=b", code=True) == [
+        "// az deployment group create -g <rg> -f main.bicep // -p a=b",
+    ]
 
 
 def _plan(workspace: Path, tmp_path: Path, monkeypatch, *, release: str = "2609", cluster: str | None = "plant-arc",

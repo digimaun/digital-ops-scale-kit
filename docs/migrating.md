@@ -384,7 +384,7 @@ Without them, the check reports that the cluster has no connectivity status.
 ### AKS Edge Essentials bootstrap
 
 ```text
-Cluster munich-dev-arc did not reach connected + provisioned status within 600s. Last read: connectivity=Connected provisioning=Updating. Inspect it with 'az connectedk8s show --subscription <subscription> --name munich-dev-arc --resource-group rg-iot-munich-dev', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again.
+Cluster munich-dev-arc did not reach connected + provisioned status within 600s. Last read: connectivity=Connected provisioning=Updating. Inspect it with 'az connectedk8s show --subscription <subscription-ID> --name munich-dev-arc --resource-group rg-iot-munich-dev', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again.
 ```
 
 The AKS Edge Essentials bootstrap reports success only once the Arc cluster
@@ -411,7 +411,7 @@ when either is not enabled, or when the issuer URL does not start with
 `https://`. Enable both on the cluster:
 
 ```bash
-az connectedk8s update --name <cluster> --resource-group <resource-group> --enable-oidc-issuer --enable-workload-identity
+az connectedk8s update --name <cluster> --resource-group <resource-group> --subscription <subscription-ID> --enable-oidc-issuer --enable-workload-identity
 ```
 
 Then configure the cluster's API server to issue tokens with its issuer URL,

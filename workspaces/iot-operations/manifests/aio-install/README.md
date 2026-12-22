@@ -269,7 +269,7 @@ registry, and that a new assignment has had time to take effect, before
 removing Contributor:
 
 ```bash
-az k8s-extension show --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --name "<AIO-extension-name>" --query identity.principalId -o tsv
+az k8s-extension show --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --subscription "<subscription-ID>" --name "<AIO-extension-name>" --query identity.principalId -o tsv
 az role assignment list --assignee "<AIO-extension-principal-ID>" --scope "<schema-registry-resource-ID>" --role "12675fd7-7f59-493f-9201-f7944860a2f1" --query "[].id" -o tsv
 az role assignment list --assignee "<AIO-extension-principal-ID>" --scope "<schema-registry-resource-ID>" --role "b24988ac-6180-42a0-ab88-20f7382dd24c" --query "[].id" -o tsv
 az role assignment delete --ids "<Contributor-role-assignment-ID>"

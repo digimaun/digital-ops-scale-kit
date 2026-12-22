@@ -40,7 +40,7 @@ The extension's `version` is the version it requests. The two differ while an
 earlier change has not completed. Read both, with the release train:
 
 ```bash
-az k8s-extension list --cluster-name <cluster> --resource-group <resource-group> --cluster-type connectedClusters --query "[?extensionType=='microsoft.iotoperations'].{installed: currentVersion, requested: version, train: releaseTrain}" --output table
+az k8s-extension list --cluster-name <cluster> --resource-group <resource-group> --subscription <subscription-ID> --cluster-type connectedClusters --query "[?extensionType=='microsoft.iotoperations'].{installed: currentVersion, requested: version, train: releaseTrain}" --output table
 ```
 
 When the instance runs an AIO release from this workspace, `installed`

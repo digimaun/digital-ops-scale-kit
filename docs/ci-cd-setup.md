@@ -104,18 +104,18 @@ Look up each principal and scope:
 
 ```bash
 # The schema registry's identity and the container that it uses. The registry is named <site>-sr unless the Site sets schemaRegistryName
-az resource show --resource-type Microsoft.DeviceRegistry/schemaRegistries --resource-group "<resource-group>" --name "<schema-registry>" --query "{principalId: identity.principalId, registry: id, container: properties.storageAccountContainerUrl}"
+az resource show --resource-type Microsoft.DeviceRegistry/schemaRegistries --resource-group "<resource-group>" --subscription "<subscription-ID>" --name "<schema-registry>" --query "{principalId: identity.principalId, registry: id, container: properties.storageAccountContainerUrl}"
 # The storage account named in that container URL
-az storage account show --resource-group "<resource-group>" --name "<storage-account>" --query id -o tsv
+az storage account show --resource-group "<resource-group>" --subscription "<subscription-ID>" --name "<storage-account>" --query id -o tsv
 # The AIO extension's identity, with the k8s-extension Azure CLI extension (az extension add --name k8s-extension)
-az k8s-extension list --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --query "[?extensionType=='microsoft.iotoperations'].identity.principalId" -o tsv
+az k8s-extension list --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --subscription "<subscription-ID>" --query "[?extensionType=='microsoft.iotoperations'].identity.principalId" -o tsv
 # The Secret Sync managed identity, named mi-aio-... unless the Site sets managedIdentityName
-az identity list --resource-group "<resource-group>" --query "[?starts_with(name, 'mi-aio-')].{name: name, principalId: principalId}"
+az identity list --resource-group "<resource-group>" --subscription "<subscription-ID>" --query "[?starts_with(name, 'mi-aio-')].{name: name, principalId: principalId}"
 # The Key Vault that Secret Sync created, named kvaio... unless the Site sets keyVaultName.
 # With existingKeyVaultResourceId, that ID is the scope.
-az keyvault list --resource-group "<resource-group>" --query "[?starts_with(name, 'kvaio')].id" -o tsv
+az keyvault list --resource-group "<resource-group>" --subscription "<subscription-ID>" --query "[?starts_with(name, 'kvaio')].id" -o tsv
 # The OPC UA solution sample's Event Hubs namespace, named aio-eh-... unless the Site sets eventHubName
-az eventhubs namespace list --resource-group "<resource-group>" --query "[?starts_with(name, 'aio-eh-')].id" -o tsv
+az eventhubs namespace list --resource-group "<resource-group>" --subscription "<subscription-ID>" --query "[?starts_with(name, 'aio-eh-')].id" -o tsv
 ```
 
 Grant each role with its ID from the table in [Assign Azure roles](#assign-azure-roles). The container's scope is `<storage-account-ID>/blobServices/default/containers/<container>`. Then confirm the grants:

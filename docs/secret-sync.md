@@ -405,8 +405,8 @@ If `resolve-aio` fails with an error about a property not existing on the instan
 Workload identity federation needs three issuers to match exactly, including any trailing slash: the Arc cluster's issuer in Azure, the issuer in the Secret Sync federated identity credential, and the issuer in the cluster's service account tokens. Compare them:
 
 ```bash
-az connectedk8s show --name <cluster> --resource-group <resource-group> --query oidcIssuerProfile.issuerUrl --output tsv
-az identity federated-credential show --identity-name <identity> --resource-group <resource-group> --name <credential> --query issuer --output tsv
+az connectedk8s show --name <cluster> --resource-group <resource-group> --subscription <subscription-ID> --query oidcIssuerProfile.issuerUrl --output tsv
+az identity federated-credential show --identity-name <identity> --resource-group <resource-group> --subscription <subscription-ID> --name <credential> --query issuer --output tsv
 ```
 
 When `resolve-aio` selects the cluster's self-hosted issuer, through the parameter `useSelfHostedIssuer: true`, Secret Sync federates with that issuer, so query `oidcIssuerProfile.selfHostedIssuerUrl` instead of `oidcIssuerProfile.issuerUrl`.

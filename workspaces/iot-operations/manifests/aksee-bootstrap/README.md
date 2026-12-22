@@ -35,7 +35,7 @@ The VM must already be onboarded to Azure Arc as a `Microsoft.HybridCompute/mach
 The bootstrap uses no service principal. The worker authenticates as the Arc machine's system-assigned managed identity for everything it does in Azure: the Phase 3 Arc connection, the AIO feature enablement, and the Phase 99 state tag write. Grant that identity access on the Site's resource group, either `Contributor` (simplest) or, for least privilege, `Kubernetes Cluster - Azure Arc Onboarding` (connect and enable features) plus `Tag Contributor` (for the `Microsoft.Resources/tags/write` the tag needs).
 
 ```bash
-ARC_PRINCIPAL_ID=$(az resource show -g <rg> -n <vm-name> --resource-type Microsoft.HybridCompute/machines --query "identity.principalId" -o tsv)
+ARC_PRINCIPAL_ID=$(az resource show --subscription <subscription-ID> -g <rg> -n <vm-name> --resource-type Microsoft.HybridCompute/machines --query "identity.principalId" -o tsv)
 # Simplest: one Contributor grant on the resource group.
 az role assignment create --assignee-object-id $ARC_PRINCIPAL_ID --assignee-principal-type ServicePrincipal --role "Contributor" --scope "/subscriptions/<sub>/resourceGroups/<rg>"
 ```
@@ -150,14 +150,14 @@ $env:KUBECONFIG = 'C:\ProgramData\siteops\aksee-bootstrap\kubeconfig'
 kubectl get nodes
 # Expect: one node, status Ready
 
-az connectedk8s show --name <cluster-name> --resource-group <rg> --query "[connectivityStatus, provisioningState]"
+az connectedk8s show --subscription <subscription-ID> --name <cluster-name> --resource-group <rg> --query "[connectivityStatus, provisioningState]"
 # Expect: Connected, Succeeded
 ```
 
 If you bootstrapped with workload identity enabled (see "Optional flags" below), additionally verify the OIDC issuer and workload identity surface:
 
 ```powershell
-az connectedk8s show --name <cluster-name> --resource-group <rg> --query "{oidc:oidcIssuerProfile.enabled, wi:securityProfile.workloadIdentity.enabled}"
+az connectedk8s show --subscription <subscription-ID> --name <cluster-name> --resource-group <rg> --query "{oidc:oidcIssuerProfile.enabled, wi:securityProfile.workloadIdentity.enabled}"
 # Expect: oidc=true, wi=true
 ```
 
@@ -198,13 +198,13 @@ fails, and the error in `state.json` names the last states read, or the last
 read error, for example:
 
 ```text
-Cluster my-aksee-cluster did not reach connected + provisioned status within 600s. Last read: connectivity=Connected provisioning=Updating. Inspect it with 'az connectedk8s show --subscription <sub> --name my-aksee-cluster --resource-group my-rg', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again.
+Cluster my-aksee-cluster did not reach connected + provisioned status within 600s. Last read: connectivity=Connected provisioning=Updating. Inspect it with 'az connectedk8s show --subscription <subscription-ID> --name my-aksee-cluster --resource-group my-rg', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again.
 ```
 
 Inspect the cluster in the Site's subscription and resource group:
 
 ```powershell
-az connectedk8s show --subscription <sub> --name <cluster-name> --resource-group <rg> --query "[connectivityStatus, provisioningState]"
+az connectedk8s show --subscription <subscription-ID> --name <cluster-name> --resource-group <rg> --query "[connectivityStatus, provisioningState]"
 ```
 
 Wait for any operation on it to finish, or repair its Arc connection if it

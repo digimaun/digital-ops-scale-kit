@@ -23,7 +23,7 @@
 //   parameter file maps those outputs to this template's parameters.
 //
 // Usage (standalone):
-//   az deployment group create -g <rg> -f enable-secretsync.bicep \
+//   az deployment group create --subscription <subscription-ID> -g <rg> -f enable-secretsync.bicep \
 //     -p aioInstanceName=<name> customLocationId=<clId> customLocationName=<cl> \
 //        customLocationNamespace=<ns> connectedClusterName=<cluster> \
 //        oidcIssuerUrl=<issuer> instanceLocation=<location> \

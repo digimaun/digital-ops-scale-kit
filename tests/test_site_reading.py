@@ -20,6 +20,7 @@ from siteops.executor import DeploymentResult
 from siteops.guided_inputs import load_direct_site
 from siteops.orchestrator import Orchestrator
 from siteops.planning import PlanIntent, PlanStatus, resolve_plan_value
+from siteops.site_admission import bounded_site_value
 
 SUB = "00000000-0000-0000-0000-000000000001"
 HEAD = f"apiVersion: siteops/v1\nkind: Site\nname: plant\nsubscription: '{SUB}'\nresourceGroup: rg-plant\nlocation: eastus\n"
@@ -264,3 +265,175 @@ def test_the_content_interface_keeps_its_depth(tmp_path, depth, refused):
         read_content_interface(path)
     expected = "within the size limits" if refused else "neutral value"
     assert expected in str(error.value)
+
+# The parser limits that every Site reader applies, as each route reports them.
+
+SYNTAX = "nests more than 100 levels deep as written. Write it with fewer levels."
+
+
+def _deep_site(root: Path, position: str, depth: int = 1000) -> dict:
+    """Write a Site file nested `depth` lists deep as written in `position`, returning the CLI options it needs."""
+    body = f"properties:\n  deep: {_nested(depth)}\n"
+    _workspace(root)
+    if position == "base":
+        _write(root, "sites/plant.yaml", HEAD + body)
+    elif position == "template":
+        _write(root, "sites/fleet.yaml", "apiVersion: siteops/v1\nkind: SiteTemplate\n" + body)
+        _write(root, "sites/plant.yaml", HEAD + "inherits: fleet.yaml\n")
+    elif position == "overlay":
+        _write(root, "sites.local/plant.yaml", "apiVersion: siteops/v1\nkind: Site\n" + body)
+    elif position == "extra directory":
+        _write(root, "extra/plant.yaml", "apiVersion: siteops/v1\nkind: Site\n" + body)
+        return {"options": ["--extra-sites-dir", str(root / "extra")]}
+    else:
+        _write(root, "sites/other.yaml", HEAD.replace("name: plant", "name: other") + body)
+        _workspace(root, sites=None)
+        return {"selector": ["-l", "location=eastus"]}
+    return {}
+
+
+COMMANDS = {
+    "validate": ["validate"], "plan": ["plan"], "deploy": ["deploy", "--yes"],
+}
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("position", ["base", "template", "overlay", "extra directory", "unselected"])
+def test_a_site_file_nested_past_the_limit_as_written_is_refused_on_every_route(
+    tmp_path, monkeypatch, capsys, command, position,
+):
+    """Composing 490 or more levels raised `RecursionError` through each route, with no JSON."""
+    setup = _deep_site(tmp_path, position)
+    code, out, err = _cli(
+        monkeypatch, capsys, "-w", str(tmp_path), *setup.get("options", ()), *COMMANDS[command],
+        str(tmp_path / "manifests/widget.yaml"), *setup.get("selector", ()), "--output", "json",
+    )
+    document = json.loads(out)
+    assert code == 1, err
+    # JSON keeps local text out of its documents. The parser's line marks a refusal made as the file was read.
+    expected = {"base": "sites/plant.yaml", "template": "sites/fleet.yaml", "overlay": "sites.local/plant.yaml",
+                "extra directory": "extra/plant.yaml", "unselected": "sites/other.yaml"}[position]
+    found = [
+        (item["code"], Path(item["context"]["sourcePath"]).relative_to(tmp_path).as_posix())
+        for item in document["diagnostics"] if "line" in item.get("context", {})
+    ]
+    assert found == [("content.site-too-large", expected)], document["diagnostics"]
+
+
+@pytest.mark.parametrize("position", ["base", "unselected"])
+def test_sites_reports_a_site_file_nested_past_the_limit_on_stderr(tmp_path, monkeypatch, capsys, position):
+    _deep_site(tmp_path, position, depth=490)
+    code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "sites", "--output", "json")
+    assert (code, out) == (1, "")
+    assert SYNTAX in " ".join(err.split()), err
+
+
+def test_the_syntax_and_decoded_depth_limits_are_separate(tmp_path):
+    """A mapping under an inline `<<` adds a level as written that the merge removes once decoded."""
+    inline = "properties:\n  box: " + "[" * 97 + "{<<: {leaf: 1}}" + "]" * 97 + "\n"
+    _workspace(tmp_path, HEAD + inline)
+    decoded = yaml.load(HEAD + inline, Loader=yaml.SafeLoader)
+    assert bounded_site_value(decoded, "the decoded file") == decoded
+    with pytest.raises(ContentError) as refused:
+        Orchestrator(tmp_path).load_site("plant")
+    assert (refused.value.diagnostic.code, str(refused.value)) == (
+        "content.site-too-large", f"sites/plant.yaml {SYNTAX}",
+    )
+    assert refused.value.diagnostic.line is not None
+
+
+def test_a_parameter_file_nested_past_the_limit_as_written_is_refused(tmp_path):
+    path = _write(tmp_path, "parameters/deep.yaml", f"values: {_nested(100)}\n")
+    with pytest.raises(ContentError, match=r"cannot be read: it nests deeper than 100 levels as written\.$"):
+        Orchestrator(tmp_path).load_parameters(path)
+
+
+@pytest.mark.parametrize("depth", [101, 1000])
+def test_a_manifest_nested_past_the_limit_as_written_is_refused(tmp_path, depth):
+    manifest = _workspace(tmp_path)
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8") + f"description: {_nested(depth)}\n", encoding="utf-8",
+    )
+    result = Orchestrator(tmp_path).validate(manifest)
+    assert [(item.code, item.private_detail.endswith(SYNTAX)) for item in result.diagnostics] == [
+        ("content.other", True)]
+
+
+def test_a_composition_contract_nested_past_the_limit_as_written_is_refused(tmp_path):
+    manifest = _workspace(tmp_path)
+    _write(tmp_path, "contracts/things.yaml", f"apiVersion: siteops/v1\nkind: ParameterComposition\n"
+                                             f"name: things\ncollections: {_nested(1000)}\n")
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["parameterCompositions"] = ["contracts/things.yaml"]
+    _write(tmp_path, "manifests/widget.yaml", data)
+    details = [item.private_detail for item in Orchestrator(tmp_path).validate(manifest).diagnostics]
+    assert any(SYNTAX in detail and "things.yaml" in detail for detail in details), details
+
+
+@pytest.mark.parametrize("reader", ["site", "parameter", "manifest"])
+def test_a_yaml_file_past_the_size_limit_is_refused_before_it_is_parsed(tmp_path, monkeypatch, reader):
+    monkeypatch.setattr(yamlio, "MAX_BYTES", 2048)
+    padding = "# " + "x" * 2100 + "\n"
+    manifest = _workspace(tmp_path)
+    if reader == "site":
+        _write(tmp_path, "sites/plant.yaml", HEAD + padding)
+        with pytest.raises(ContentError) as refused:
+            Orchestrator(tmp_path).load_site("plant")
+        assert (refused.value.diagnostic.code, str(refused.value)) == (
+            "content.site-too-large",
+            "sites/plant.yaml is larger than 2,048 bytes. Split its values into a SiteTemplate and overlays.",
+        )
+    elif reader == "parameter":
+        path = _write(tmp_path, "parameters/shared.yaml", "tierName: gold\n" + padding)
+        with pytest.raises(ContentError, match=r"cannot be read: it is larger than 2,048 bytes\. Split its values"):
+            Orchestrator(tmp_path).load_parameters(path)
+    else:
+        manifest.write_text(manifest.read_text(encoding="utf-8") + padding, encoding="utf-8")
+        (item,) = Orchestrator(tmp_path).validate(manifest).diagnostics
+        assert item.code == "content.other"
+        assert item.private_detail.endswith("is larger than 2,048 bytes. Split its steps into included files.")
+
+
+def test_a_site_file_that_repeats_aliases_past_the_rule_is_refused(tmp_path):
+    levels = "".join(f"  v{n}: &v{n} {{left: *v{n - 1}, right: *v{n - 1}}}\n" for n in range(1, 18))
+    _workspace(tmp_path, HEAD + "properties:\n  v0: &v0 {k: v}\n" + levels)
+    with pytest.raises(ContentError) as refused:
+        Orchestrator(tmp_path).load_site("plant")
+    assert (refused.value.diagnostic.code, str(refused.value)) == (
+        "content.site-too-large",
+        "sites/plant.yaml repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases.",
+    )
+
+
+# A Site file that holds a list or a value, or that a parser limit stops, is reported on every route that
+# reads it, and a readable Site beside it still resolves.
+
+@pytest.mark.parametrize("content", ["- a\n- b\n", "just text\n"], ids=["list", "scalar"])
+def test_a_site_file_that_is_not_a_mapping_is_refused_beside_a_readable_site(tmp_path, monkeypatch, capsys, content):
+    """Classification read the file's `kind` with `.get`, so a list or a value raised `AttributeError`."""
+    manifest = _workspace(tmp_path)
+    _write(tmp_path, "sites/other.yaml", content)
+    expected = "Site file sites/other.yaml must contain a mapping."
+    assert Orchestrator(tmp_path).validate(manifest).diagnostics == ()
+    by_label = _workspace(tmp_path, sites=None)
+    result = Orchestrator(tmp_path).validate(by_label, "location=eastus")
+    assert [(item.code, item.private_detail) for item in result.diagnostics][:1] == [("content.invalid-type", expected)]
+    assert "plan.target-set-incomplete" in [item.code for item in result.diagnostics]
+    code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "sites", "--output", "json")
+    assert (code, out) == (1, "")
+    assert expected in err
+
+
+def test_a_lookup_by_a_name_an_unreadable_file_may_declare_names_that_file(tmp_path):
+    _workspace(tmp_path)
+    _write(tmp_path, "sites/west.yaml", HEAD.replace("name: plant", "name: western") + f"properties: {_nested(200)}\n")
+    engine = Orchestrator(tmp_path)
+    assert engine.load_site("plant").name == "plant"
+    with pytest.raises(FileNotFoundError) as missing:
+        engine.load_site("western")
+    assert str(missing.value).startswith("Site file not found: western (searched sites/).")
+    assert (
+        "Site Ops could not read 1 trusted Site file, and the name may be declared there. "
+        f"sites/west.yaml {SYNTAX}"
+    ) in str(missing.value)

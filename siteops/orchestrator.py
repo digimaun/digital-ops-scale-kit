@@ -106,9 +106,12 @@ from siteops.models import (
     parse_selector,
     property_path_segments,
     read_property_path,
+    read_site_document,
     read_site_features,
+    require_site_mapping,
     value_digest,
     without_site_features,
+    yaml_limit_error,
 )
 from siteops.planning import (
     STEP_OUTPUT_PATTERN,
@@ -1072,6 +1075,10 @@ class Orchestrator:
         # Avoids 3N+ YAML re-parses across `_get_all_site_names`,
         # `_build_site_indexes`, and per-site `load_site` calls.
         self._template_check_cache: dict[Path, bool] = {}
+        # Why each trusted Site file that classification or the name index
+        # could not read failed, by resolved path, so a lookup that finds no
+        # file can say that an unreadable file may declare the name.
+        self._unreadable_site_files: dict[Path, str] = {}
         # Memo of the deduped site list returned by `load_all_sites`.
         self._all_sites_cache: list[Site] | None = None
         # Sites that failed to load on the last `load_all_sites`, as
@@ -1504,10 +1511,11 @@ class Orchestrator:
         internal_name_to_path: dict[str, Path] = {}
         for path in basename_to_path.values():
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    data = _normalize_null_site_mappings(yamlio.load(f) or {})
-            except (yaml.YAMLError, OSError):
-                # Defer parse errors to load_site() for context-rich reporting.
+                data = _normalize_null_site_mappings(self._read_site_document(path))
+            except (yaml.YAMLError, OSError, ValueError) as error:
+                # load_site() reports it with context. A lookup by a name the
+                # file may declare reports it too.
+                self._note_unreadable_site(path, error)
                 continue
             internal_name = self._read_internal_name(data)
             if not internal_name or internal_name == path.stem:
@@ -1827,8 +1835,7 @@ class Orchestrator:
         if not path.exists():
             raise FileNotFoundError(f"Inherited file not found: {path}")
 
-        with open(path, "r", encoding="utf-8") as f:
-            data = _normalize_null_site_mappings(yamlio.load(f) or {})
+        data = _normalize_null_site_mappings(self._read_site_document(path))
 
         # Inherits parents must be SiteTemplates. A `kind: Site` parent
         # would chain deployable sites together, where editing one would
@@ -1960,10 +1967,7 @@ class Orchestrator:
             for ext in (".yaml", ".yml"):
                 path = sites_dir / f"{name}{ext}"
                 if path.exists():
-                    with open(path, "r", encoding="utf-8") as f:
-                        data = _normalize_null_site_mappings(
-                            yamlio.load(f) or {}
-                        )
+                    data = _normalize_null_site_mappings(self._read_site_document(path))
                     data, layer = self._site_file_layer(data, path)
 
                     # Process inheritance only on the first file found (the base)
@@ -2053,6 +2057,43 @@ class Orchestrator:
             bounded_site_value(merged_data, f"Site '{name}', merged from {merged_from},", base_path)
         return merged_data, tuple(layers)
 
+    def _read_site_document(self, path: Path) -> dict[str, Any]:
+        """Read one trusted Site or SiteTemplate file within the parser limits, as a mapping.
+
+        A file that holds nothing reads as an empty mapping, so an overlay
+        that sets nothing changes nothing.
+
+        Raises:
+            ContentError: `content.site-too-large` when a parser limit stops
+                the file, or `content.invalid-type` when it holds a list or a
+                value rather than a mapping. Both name the file.
+            yaml.YAMLError: The file is not well-formed YAML.
+            OSError: The file cannot be read.
+        """
+        label = self._origin_label(path)
+        return require_site_mapping(read_site_document(path, label) or {}, label, path)
+
+    def _note_unreadable_site(self, path: Path, error: Exception) -> None:
+        """Keep why a trusted Site file could not be read, for a lookup that finds no file."""
+        diagnostic = getattr(error, "diagnostic", None)
+        detail = getattr(diagnostic, "private_detail", None) or str(error) or type(error).__name__
+        label = self._origin_label(path)
+        self._unreadable_site_files.setdefault(
+            path.resolve(), detail if detail.startswith(label) else f"{label}: {detail}",
+        )
+
+    def _unreadable_site_note(self) -> str:
+        """Name the trusted Site files that could not be read, which may declare a name a lookup missed."""
+        if not self._unreadable_site_files:
+            return ""
+        count = len(self._unreadable_site_files)
+        files = "1 trusted Site file" if count == 1 else f"{count} trusted Site files"
+        details = " ".join(
+            detail if detail.endswith(".") else f"{detail}."
+            for detail in self._unreadable_site_files.values()
+        )
+        return f". Site Ops could not read {files}, and the name may be declared there. {details}"
+
     def _origin_label(self, path: Path) -> str:
         """Return a stable configuration-root-relative label for a Site source.
 
@@ -2121,7 +2162,7 @@ class Orchestrator:
             where = "sites/"
             if self._extra_trusted_sites_dirs:
                 where += " or extra trusted sites dirs"
-            raise FileNotFoundError(f"Site file not found: {name} (searched {where})")
+            raise FileNotFoundError(f"Site file not found: {name} (searched {where}){self._unreadable_site_note()}")
         if self._is_site_template(site_path):
             raise ValueError(
                 f"Cannot load '{name}' as a site: it is a SiteTemplate "
@@ -2247,7 +2288,7 @@ class Orchestrator:
             where = "sites/"
             if self._extra_trusted_sites_dirs:
                 where += " or extra trusted sites dirs"
-            raise FileNotFoundError(f"Site file not found: {name} (searched {where})")
+            raise FileNotFoundError(f"Site file not found: {name} (searched {where}){self._unreadable_site_note()}")
 
         # Canonical id keys the overlay merge in `_load_site_data`.
         # Equal to the basename for flat layouts, or to the relative
@@ -2342,11 +2383,10 @@ class Orchestrator:
         if cached is not None:
             return cached
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = yamlio.load(f)
-            result = bool(data and data.get("kind") == "SiteTemplate")
-        except (yaml.YAMLError, OSError):
-            # Let load_site() handle parsing errors with full context
+            result = self._read_site_document(path).get("kind") == "SiteTemplate"
+        except (yaml.YAMLError, OSError, ValueError) as error:
+            # Read as a Site, so load_site() reports it with full context.
+            self._note_unreadable_site(path, error)
             result = False
         self._template_check_cache[resolved] = result
         return result
@@ -2434,6 +2474,15 @@ class Orchestrator:
             raise ContentError(
                 f"Parameter file '{path}' cannot be read: it nests deeper than {_PARAMETER_MAX_DEPTH} levels.",
                 subject="parameters", source=path,
+            ) from None
+        except yamlio.YamlStructureLimitError as error:
+            reason = {
+                "bytes": f"it is larger than {yamlio.size_limit_text()}. Split its values into several files.",
+                "depth": f"it nests deeper than {yamlio.MAX_DEPTH} levels as written.",
+            }.get(error.limit, "it repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases.")
+            raise yaml_limit_error(
+                f"Parameter file '{path}' cannot be read: {reason}", error,
+                code="content.other", subject="parameters", source=path,
             ) from None
         if result is None:
             result = {}

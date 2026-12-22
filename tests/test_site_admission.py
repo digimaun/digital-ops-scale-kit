@@ -1656,13 +1656,16 @@ def test_the_depth_limit_reads_a_value_at_the_limit_and_refuses_one_level_more()
 
 
 def test_a_site_file_nested_past_the_depth_limit_fails_to_load(root):
-    """A Site file is read under the same limit as it loads, naming the file."""
+    """A Site file written past the nesting limit is refused as the parser reads it, naming the file."""
     (root / "sites").mkdir(exist_ok=True)
     path = root / "sites" / "plant-a.yaml"
     path.write_text(SITE_HEADER + "properties:\n  box: " + "[" * 150 + "leaf" + "]" * 150 + "\n", encoding="utf-8")
     with pytest.raises(ContentError) as refused:
         Orchestrator(root).load_site("plant-a")
-    assert (refused.value.diagnostic.code, str(refused.value)) == ("content.site-too-large", f"sites/plant-a.yaml {DEEP}")
+    assert (refused.value.diagnostic.code, str(refused.value)) == (
+        "content.site-too-large",
+        "sites/plant-a.yaml nests more than 100 levels deep as written. Write it with fewer levels.",
+    )
     assert [item.code for item in _validate(root).diagnostics if item.code == "content.site-too-large"] == [
         "content.site-too-large"]
 
@@ -1929,12 +1932,11 @@ def test_the_value_walk_holds_memory_in_proportion_to_a_chain_s_depth():
 
 def test_yaml_pairs_count_toward_the_value_limit(root):
     """!!pairs loads as a list of tuples, so aliases inside it count each use, as they do in a mapping."""
-    levels = "".join(f"  v{n}: &v{n} !!pairs [left: *v{n - 1}, right: *v{n - 1}]\n" for n in range(1, 18))
     (root / "sites").mkdir(exist_ok=True)
     (root / "sites" / "plant-b.yaml").write_text(
         "apiVersion: siteops/v1\nkind: Site\nname: plant-b\nsubscription: 00000000-0000-0000-0000-000000000001\n"
         "resourceGroup: rg-plant-b\nlocation: eastus\nlabels: {environment: dev}\nproperties:\n"
-        "  v0: &v0 {k: v}\n" + levels,
+        + _doubled(5, pairs=True),
         encoding="utf-8",
     )
     with pytest.raises(ContentError, match="holds more than 100,000 values") as refused:
@@ -1967,11 +1969,10 @@ def test_a_file_that_a_site_merged_is_read_under_the_value_limit_too(root):
     with pytest.raises(ContentError, match="sites/fleet.yaml holds a mapping or list that contains itself.") as refused:
         Orchestrator(root).admitted_site(site)
     assert refused.value.diagnostic.code == "content.site-too-large"
-    levels = "".join(f"    v{n}: &v{n} {{left: *v{n - 1}, right: *v{n - 1}}}\n" for n in range(1, 18))
     fleet = root / "sites" / "fleet.yaml"
     fleet.parent.mkdir(parents=True, exist_ok=True)
     fleet.write_text(
-        "apiVersion: siteops/v1\nkind: SiteTemplate\nproperties:\n  box:\n    v0: &v0 {k: v}\n" + levels,
+        "apiVersion: siteops/v1\nkind: SiteTemplate\nproperties:\n  box:\n" + _doubled(5, indent="    "),
         encoding="utf-8",
     )
     _write(root / "sites" / "plant-a.yaml", _site(inherits="fleet.yaml", properties={"box": "small"}))
@@ -2373,10 +2374,26 @@ def test_setup_logging_filters_its_stderr_handler(monkeypatch):
 
 
 def _aliased(prefix, key):
-    """YAML for a mapping under `key` that holds 61,774 values once its aliases expand."""
-    numbers = ", ".join(str(number) for number in range(100))
+    """YAML for a mapping under `key` that holds 71,080 values once its aliases expand.
+
+    A thousand of them are written out, so aliases supply less of the document than the parser's alias rule
+    refuses.
+    """
+    numbers = ", ".join(str(number) for number in range(1000))
     return (f"  {key}:\n    a: &{prefix}a [{numbers}]\n    b: &{prefix}b [{', '.join([f'*{prefix}a'] * 10)}]\n"
-            f"    c: [{', '.join([f'*{prefix}b'] * 60)}]\n")
+            f"    c: [{', '.join([f'*{prefix}b'] * 6)}]\n")
+
+
+def _doubled(levels, indent="  ", pairs=False):
+    """YAML for values `v0` to `v<levels>`, each holding the one before it twice, from 4,000 written numbers.
+
+    They hold about 4,000 times 2 to the power `levels + 1` values once the aliases expand, and the written
+    numbers keep aliases below the share of the document that the parser's alias rule refuses.
+    """
+    numbers = ", ".join(str(number) for number in range(4000))
+    entry = "!!pairs [left: *v{p}, right: *v{p}]" if pairs else "{{left: *v{p}, right: *v{p}}}"
+    return f"{indent}v0: &v0 [{numbers}]\n" + "".join(
+        f"{indent}v{n}: &v{n} " + entry.format(p=n - 1) + "\n" for n in range(1, levels + 1))
 
 
 _SITE_X = ("apiVersion: siteops/v1\nkind: Site\nname: plant-x\nsubscription: 00000000-0000-0000-0000-000000000001\n"
@@ -2447,9 +2464,8 @@ def test_a_site_loads_when_a_later_file_replaces_a_large_value_it_inherits(root)
 
 
 def test_a_site_file_read_on_its_own_is_read_under_the_value_limit(tmp_path):
-    levels = "".join(f"  v{n}: &v{n} {{left: *v{n - 1}, right: *v{n - 1}}}\n" for n in range(1, 18))
     path = tmp_path / "plant-a.yaml"
-    path.write_text(SITE_HEADER + "properties:\n  v0: &v0 {k: v}\n" + levels, encoding="utf-8")
+    path.write_text(SITE_HEADER + "properties:\n" + _doubled(5), encoding="utf-8")
     with pytest.raises(ContentError, match="holds more than 100,000 values") as refused:
         Site.from_file(path)
     assert (refused.value.diagnostic.code, refused.value.diagnostic.source_path) == ("content.site-too-large", path)

@@ -27,6 +27,7 @@ from siteops import name_matching
 from siteops.content_interface import ContentInterface, RenamedSitePath, site_path_segments
 from siteops.diagnostics import ContentDiagnostic, ContentError
 from siteops.models import (
+    SITE_TOO_LARGE,
     SITE_VALUE_ABSENT,
     Site,
     SiteLayer,
@@ -261,7 +262,6 @@ _MAX_SITE_VALUES = 100_000
 # that the walk and every later step that recurses into a value stay well
 # within Python's recursion limit.
 _MAX_SITE_DEPTH = 100
-SITE_TOO_LARGE = "content.site-too-large"
 # The types the Site loaders build, and so the only ones a Site holds: what the
 # YAML loader's constructors build, which a test derives from its constructor
 # table, and of which the JSON loaders for answer and parameter files build a

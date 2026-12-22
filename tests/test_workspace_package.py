@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from siteops import artifacts, package_builder
+from siteops import artifacts, package_builder, yamlio
 from siteops import workspace_package as package
 from siteops.artifacts import (
     ArtifactError,
@@ -938,6 +938,47 @@ def test_manifest_shaped_parameter_data_is_not_a_package_entry(snapshot, tmp_pat
         "templates/storage.template.json",
     }
 
+
+_EXTRA_STEP = "name: extra\nsteps:\n  - name: extra\n    template: templates/storage.template.json\n    scope: resourceGroup\n"
+
+
+@pytest.mark.parametrize("relative,content,reason", [
+    ("custom/extensionless", "apiVersion: siteops/v1\nkind: Manifest\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n",
+     "is larger than 4,096 bytes"),
+    ("custom/kindless.yaml", _EXTRA_STEP + "# " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
+    ("custom/deep", "kind: Manifest\n" + _EXTRA_STEP + "description: " + "[" * 101 + "x" + "]" * 101 + "\n",
+     "nests more than 100 levels deep as written"),
+])
+def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it_out(
+    snapshot, tmp_path, monkeypatch, relative, content, reason,
+):
+    """Discovery recognizes explicit-path Manifests by parsing them, so one that a parser limit stops is refused,
+    since skipping it as unreadable collateral would publish a package without it."""
+    monkeypatch.setattr(yamlio, "MAX_BYTES", 4096)
+    manifest = snapshot.joinpath("workspace", *relative.split("/"))
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(content, encoding="utf-8")
+    with pytest.raises(ArtifactError) as error:
+        _build(snapshot, tmp_path / "package.zip")
+    assert error.value.code == "content.other"
+    assert f"{relative} {reason}, so Site Ops cannot tell whether it is a Manifest" in error.value.private_message
+
+
+@pytest.mark.parametrize("content", [
+    "apiVersion: v1\nkind: ConfigMap\ndata:\n  blob: FILL\n",
+    "kind: Deployment\nspec:\n  blob: FILL\n",
+    "values:\n  blob: FILL\n",
+    "- FILL\n",
+    "apiVersion: v1\nkind: List\nitems: " + "[" * 120 + "x" + "]" * 120 + "\n",
+], ids=["kubernetes", "kind-only", "data", "list", "deep"])
+def test_collateral_past_a_parser_limit_is_still_packaged(snapshot, tmp_path, monkeypatch, content):
+    """Its first keys prove it is no Manifest, so discovery skips it as before, and the package keeps the file."""
+    monkeypatch.setattr(yamlio, "MAX_BYTES", 4096)
+    collateral = snapshot / "workspace" / "data" / "collateral.yaml"
+    collateral.parent.mkdir(parents=True, exist_ok=True)
+    collateral.write_text(content.replace("FILL", "y" * 5000), encoding="utf-8")
+    built = _build(snapshot, tmp_path / "package.zip")
+    assert "workspace/data/collateral.yaml" in {entry.path for entry in built.metadata.files}
 
 def test_mis_cased_workspace_configuration_is_rejected():
     document, files = _bicep_document()

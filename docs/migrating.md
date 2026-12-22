@@ -458,7 +458,39 @@ These need action only in uncommon cases.
   selected. Write repeated values with fewer YAML aliases, nest values in
   fewer levels, and remove any alias that refers back to the value that
   holds it.
-- `which no Site file can hold`: a Site that a Python caller builds now holds
+- `is larger than 4 MiB`: Site Ops now reads at most 4 MiB of each YAML file
+  that it parses, and refuses a larger file before parsing it. This covers
+  configured Sites, SiteTemplates and overlays, YAML parameter files,
+  Manifests and their includes, and parameter composition contracts. A Site
+  file fails to load with
+  [`content.site-too-large`](diagnostics.md#contentsite-too-large), and the
+  other files fail naming the file. Split Site values into a SiteTemplate and
+  overlays, parameter values into several files, and steps into included
+  Manifests. `--site-file`, input contracts and answer files keep their
+  128 KiB limit.
+- `nests more than 100 levels deep as written` or
+  `nests deeper than 100 levels as written`: Site Ops now counts how deep
+  each YAML file nests as written, before it builds any value, and refuses
+  more than 100 levels. Manifests, includes and parameter composition
+  contracts, which earlier releases read at any depth until a Python
+  traceback stopped them near 490 levels, now have this limit. For
+  configured Sites, SiteTemplates, overlays and YAML parameter files, the
+  count also includes a mapping written inline under a merge key `<<`,
+  which the merge then removes, so a file within the limit of 100 levels
+  once read can be refused. Move such a mapping to an anchor at a shallower
+  level and merge it through an alias, or write the value with fewer levels.
+- `repeats YAML aliases more than Site Ops reads`: Site Ops now refuses a
+  YAML file in which aliases supply almost all of the values, by the rule of
+  Go's yaml.v3: once more than 100 values come from aliases and more than
+  1,000 are read in all, aliases may supply at most 99 percent of them, a
+  share that falls to 10 percent at 4,000,000 values. A merge key `<<` counts
+  as an alias. Write repeated values out, or reuse fewer aliases.
+- `cannot tell whether it is a Manifest`: building a package now refuses a
+  workspace file that one of the limits above stops, unless the file's first
+  keys show it is not a Manifest, since the package would otherwise leave out
+  a Manifest that a path selects. Bring the file within the limits, or, when
+  it is not a Manifest, give it a top-level `kind` other than Manifest, as
+  Kubernetes manifests do.- `which no Site file can hold`: a Site that a Python caller builds now holds
   only what a Site file can, mappings, lists, tuples, sets, strings,
   numbers, booleans, null, dates and bytes, and validation, planning and
   deployment refuse any other key or value with
@@ -1262,7 +1294,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `which no Site file can hold`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `is larger than 4 MiB`, `as written`, `repeats YAML aliases more than Site Ops reads`, `cannot tell whether it is a Manifest`, `which no Site file can hold`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

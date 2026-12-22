@@ -47,7 +47,15 @@ from siteops.compilation import (
 from siteops.content_interface import read_content_interface
 from siteops.diagnostics import ContentError
 from siteops.guided_inputs import GuidedInputError, contract_path, declares_string_map
-from siteops.models import DeploymentStep, Manifest, _parse_manifest_spec
+from siteops.models import (
+    _MANIFEST_FLAT_KNOWN_KEYS,
+    _MANIFEST_NESTED_TOP_KEYS,
+    SUPPORTED_API_VERSIONS,
+    DeploymentStep,
+    Manifest,
+    _parse_manifest_spec,
+    yaml_limit_error,
+)
 from siteops.runtime import RuntimePaths
 from siteops.workspace_compatibility import (
     CONTENT_INTERFACE_FEATURE,
@@ -178,6 +186,62 @@ def _content_failure(error: ContentError, workspace_path: Path) -> ArtifactError
     return failure
 
 
+_MANIFEST_TOP_KEYS = frozenset(_MANIFEST_FLAT_KNOWN_KEYS | _MANIFEST_NESTED_TOP_KEYS)
+
+
+def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
+    """Whether a document's first events prove it is no Manifest, without building it.
+
+    A Manifest is a mapping whose top-level keys are Manifest fields, whose
+    `kind`, when set, is Manifest, and whose `apiVersion`, when set, is one this
+    engine reads. Text that is not UTF-8 or YAML before the end of `prefix` is
+    no Manifest either. A prefix of a `truncated` file that ends before any of
+    these shows proves nothing.
+    """
+    try:
+        text = prefix.decode("utf-8")
+    except UnicodeDecodeError as error:
+        # A character cut at the end of a truncated prefix is not evidence.
+        if not truncated or error.start < len(prefix) - 3:
+            return True
+        text = prefix[: error.start].decode("utf-8")
+    depth = 0
+    expecting_key = False
+    field = None
+    try:
+        for event in yaml.parse(text):
+            if isinstance(event, (yaml.StreamStartEvent, yaml.DocumentStartEvent)):
+                continue
+            if depth == 0:
+                if not isinstance(event, yaml.MappingStartEvent):
+                    return True
+                depth, expecting_key = 1, True
+            elif depth == 1 and expecting_key:
+                if isinstance(event, yaml.MappingEndEvent) or not isinstance(event, yaml.ScalarEvent):
+                    return False
+                if event.value not in _MANIFEST_TOP_KEYS:
+                    return event.value != "<<"
+                field, expecting_key = event.value, False
+            elif depth == 1:
+                if isinstance(event, yaml.CollectionStartEvent) and field in ("kind", "apiVersion"):
+                    return True
+                if isinstance(event, yaml.ScalarEvent) and (
+                    (field == "kind" and event.value != "Manifest")
+                    or (field == "apiVersion" and event.value not in SUPPORTED_API_VERSIONS)
+                ):
+                    return True
+                if isinstance(event, yaml.CollectionStartEvent):
+                    depth += 1
+                expecting_key = True
+            elif isinstance(event, yaml.CollectionStartEvent):
+                depth += 1
+            elif isinstance(event, yaml.CollectionEndEvent):
+                depth -= 1
+    except yaml.YAMLError:
+        return not truncated
+    return False
+
+
 def _discover_template_sources(root: Path, workspace: str) -> tuple[str, ...]:
     return _discover_workspace(root, workspace)[1]
 
@@ -218,15 +282,26 @@ def _discover_workspace(root: Path, workspace: str) -> tuple[tuple[str, ...], tu
                 continue
             try:
                 with open_regular_file(path) as stream:
-                    raw = stream.read(package.MAX_FILE_BYTES + 1)
-                if len(raw) > package.MAX_FILE_BYTES:
-                    raise ArtifactError("A package source file exceeds its byte limit.")
+                    raw = stream.read(yamlio.MAX_BYTES + 1)
+                if len(raw) > yamlio.MAX_BYTES:
+                    raise yamlio.YamlStructureLimitError("YAML input is too large.", "bytes")
                 document = yamlio.load(raw.decode("utf-8"))
                 if not isinstance(document, dict):
                     continue
                 _parse_manifest_spec(document, path)
             except ArtifactError:
                 raise
+            except yamlio.YamlStructureLimitError as error:
+                # A file the parser limits stop may still be a Manifest, which the
+                # package must not omit. Its first events can prove it is not one.
+                if _not_a_manifest(raw[: yamlio.MAX_BYTES], truncated=len(raw) > yamlio.MAX_BYTES):
+                    continue
+                raise yaml_limit_error(
+                    f"{manifest_path} {yamlio.limit_predicate(error)}, so Site Ops cannot tell whether it is a "
+                    "Manifest, and the package would omit it. Bring it within the limit, or, when it is not a "
+                    "Manifest, give it a top-level `kind` other than Manifest.",
+                    error, code="content.other", subject="manifest", source=path,
+                ) from None
             except (ValueError, yaml.YAMLError):
                 continue
             try:

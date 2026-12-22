@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Protocol, TypeVar
 
 from siteops import name_matching, yamlio
-from siteops.diagnostics import ContentError, diagnostic_from_error, warn
+from siteops.diagnostics import ContentDiagnostic, ContentError, diagnostic_from_error, warn
 from siteops.sanitize import is_redaction_enabled
 from siteops.workspace_compatibility import (
     FEATURE_NAME_GUIDANCE,
@@ -328,6 +328,50 @@ def validate_site_keys(data: dict, source: Path | str) -> None:
                         f"this label matches nothing. Quote the value.",
                         code="content.invalid-type", subject="site", schema_field="labels",
                     )
+
+
+SITE_TOO_LARGE = "content.site-too-large"
+
+
+def yaml_limit_error(
+    message: str, error: yamlio.YamlStructureLimitError, *, code: str, subject: str, source: Path,
+) -> ContentError:
+    """A reader's refusal for a file that a parser limit stopped, at the line where the parser stopped."""
+    mark = error.problem_mark
+    return ContentError(message, diagnostic=ContentDiagnostic(
+        code, message, subject, source_path=source,
+        line=mark.line + 1 if mark is not None else None, column=mark.column + 1 if mark is not None else None,
+    ))
+
+
+def read_site_document(path: Path, label: str) -> Any:
+    """Read one Site or SiteTemplate file within the parser limits and return what it holds.
+
+    Returns:
+        The parsed document, or `None` when the file holds nothing.
+
+    Raises:
+        ContentError: `content.site-too-large`, naming the file by `label`,
+            when it is larger than 4 MiB, nests more than 100 levels as
+            written, or repeats YAML aliases past the parser's rule.
+        yaml.YAMLError: The file is not well-formed YAML.
+        OSError: The file cannot be read.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return yamlio.load(f)
+    except yamlio.YamlStructureLimitError as error:
+        message = yamlio.limit_sentence(label, error, "Split its values into a SiteTemplate and overlays.")
+        raise yaml_limit_error(message, error, code=SITE_TOO_LARGE, subject="site", source=path) from None
+
+
+def require_site_mapping(data: Any, label: str, source: Path) -> dict[str, Any]:
+    """Return a Site file's document, refusing one that holds a list or a value rather than a mapping."""
+    if not isinstance(data, dict):
+        raise ContentError(
+            f"Site file {label} must contain a mapping.", code="content.invalid-type", subject="site", source=source,
+        )
+    return data
 
 
 def site_feature_label(source: Path | str) -> str:
@@ -1325,13 +1369,12 @@ class Site:
         # Imported here, since admission reads this module's Site model.
         from siteops.site_admission import bounded_site_value
 
-        with open(path, "r", encoding="utf-8") as f:
-            data = yamlio.load(f)
+        data = read_site_document(path, str(path))
 
         if not data:
             raise ValueError(f"Empty or invalid YAML file: {path}")
 
-        data = bounded_site_value(data, str(path), path)
+        data = bounded_site_value(require_site_mapping(data, str(path), path), str(path), path)
         _validate_resource(data, "Site", path)
         return cls.from_data(data, source=path, default_name=path.stem)
 
@@ -2032,8 +2075,12 @@ def _read_manifest_spec(
     """
     if input_path_guard is not None:
         path = input_path_guard(path)
-    with open(path, "r", encoding="utf-8") as f:
-        data = yamlio.load(f)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = yamlio.load(f)
+    except yamlio.YamlStructureLimitError as error:
+        message = yamlio.limit_sentence(str(path), error, "Split its steps into included files.")
+        raise yaml_limit_error(message, error, code="content.other", subject="manifest", source=path) from None
 
     if isinstance(data, dict):
         _refuse_unsupported_declared_features(data, path)

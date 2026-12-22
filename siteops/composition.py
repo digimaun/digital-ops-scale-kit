@@ -656,8 +656,13 @@ def _parse_references(
 
 def load_contract(path: Path) -> CompositionContract:
     """Load one strict `ParameterComposition` contract."""
-    with open(path, "r", encoding="utf-8") as handle:
-        data = yamlio.load(handle)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = yamlio.load(handle)
+    except yamlio.YamlStructureLimitError as error:
+        raise CompositionError(
+            yamlio.limit_sentence(f"Parameter composition '{path}'", error, "Shorten it.")
+        ) from None
     body = _require_mapping(data, f"Parameter composition '{path}'")
     _known_keys(
         body,

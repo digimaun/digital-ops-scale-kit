@@ -6,6 +6,8 @@ downstream can see it, and the deploy reports success having written something
 other than what was authored.
 """
 
+import io
+
 import pytest
 import yaml
 
@@ -116,3 +118,116 @@ class TestOrdinaryDocuments:
         assert loaded == yaml.load(document, Loader=yaml.SafeLoader)
         assert loaded["child"]["label"] == "own"
         assert loaded["child"]["region"] == "beta"
+
+def _laughs(levels, width=10):
+    """Anchors that each repeat the one before `width` times, from `width` written scalars."""
+    lines = ["a0: &a0 [" + ", ".join(["x"] * width) + "]"]
+    lines += [f"a{n}: &a{n} [" + ", ".join([f"*a{n - 1}"] * width) + "]" for n in range(1, levels + 1)]
+    return "\n".join(lines) + "\n"
+
+
+class TestParserLimits:
+    """`load` bounds the work a document causes from the parser's events, before it builds a node."""
+
+    @pytest.mark.parametrize("style", ["flow", "block"])
+    def test_nesting_is_read_to_the_limit_and_refused_one_level_past_it(self, style):
+        def nested(depth):
+            if style == "flow":
+                return "[" * depth + "1" + "]" * depth
+            return "".join("  " * level + "k:\n" for level in range(depth - 1)) + "  " * (depth - 1) + "k: 1\n"
+
+        assert yamlio.load(nested(yamlio.MAX_DEPTH)) is not None
+        with pytest.raises(yamlio.YamlStructureLimitError) as refused:
+            yamlio.load(nested(yamlio.MAX_DEPTH + 1))
+        assert refused.value.limit == "depth"
+        assert refused.value.problem_mark is not None
+
+    def test_a_document_nested_far_past_the_limit_is_refused_before_anything_is_built(self, monkeypatch):
+        """Composition recursed once per level, so 5,000 levels raised `RecursionError`. The limit stops first."""
+        monkeypatch.setattr(yamlio._StrictLoader, "construct_document", lambda *a: pytest.fail("constructed"))
+        with pytest.raises(yamlio.YamlStructureLimitError, match="as written"):
+            yamlio.load("[" * 5000 + "1" + "]" * 5000)
+
+    def test_the_input_size_is_read_to_the_limit_and_refused_one_byte_past_it(self, monkeypatch):
+        monkeypatch.setattr(yamlio, "MAX_BYTES", 64)
+        assert yamlio.load("k: " + "v" * 61) == {"k": "v" * 61}
+        with pytest.raises(yamlio.YamlStructureLimitError, match="larger than 64 bytes") as refused:
+            yamlio.load("k: " + "v" * 62)
+        assert refused.value.limit == "bytes"
+        # The limit counts encoded bytes, so 64 characters with a two-byte character are past it.
+        with pytest.raises(yamlio.YamlStructureLimitError):
+            yamlio.load("k: " + "\u00e9" + "v" * 60)
+
+    def test_a_file_is_read_no_further_than_one_byte_past_the_limit(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(yamlio, "MAX_BYTES", 64)
+        path = tmp_path / "large.yaml"
+        path.write_text("k: " + "v" * 10_000, encoding="utf-8")
+        reads = []
+
+        class Recorded(io.TextIOWrapper):
+            def read(self, size=-1):
+                reads.append(size)
+                return super().read(size)
+
+        with open(path, "rb") as raw, Recorded(raw, encoding="utf-8") as stream:
+            with pytest.raises(yamlio.YamlStructureLimitError):
+                yamlio.load(stream)
+        assert reads == [65]
+
+    def test_the_size_limit_is_four_mebibytes(self):
+        assert (yamlio.MAX_BYTES, yamlio.size_limit_text()) == (4 * 1024 * 1024, "4 MiB")
+
+    @pytest.mark.parametrize("decoded,share", [
+        (1_001, 0.99), (400_000, 0.99), (2_200_000, 0.545), (4_000_000, 0.10), (9_000_000, 0.10),
+    ])
+    def test_aliases_may_supply_the_share_that_yaml_v3_allows(self, decoded, share):
+        assert yamlio.allowed_alias_share(decoded) == pytest.approx(share)
+
+    def test_repeated_aliases_are_refused_before_anything_is_built(self, monkeypatch):
+        monkeypatch.setattr(yamlio._StrictLoader, "construct_document", lambda *a: pytest.fail("constructed"))
+        with pytest.raises(yamlio.YamlStructureLimitError, match="repeats aliases") as refused:
+            yamlio.load(_laughs(8))
+        assert refused.value.limit == "aliases"
+
+    def test_ordinary_alias_reuse_loads(self):
+        """Twenty anchored mappings used thirty times each come mostly, but not almost wholly, from aliases."""
+        anchors = "".join(
+            f"m{n}: &m{n} {{host: h{n}, port: {n}, tls: true, zone: z{n}, tier: t{n}}}\n" for n in range(20))
+        uses = "uses:\n" + "".join(f"  - {{site: s{use}, endpoint: *m{use % 20}}}\n" for use in range(600))
+        loaded = yamlio.load(anchors + uses)
+        assert loaded["uses"][599]["endpoint"] == loaded["m19"]
+
+    def test_a_small_document_may_come_almost_wholly_from_aliases(self):
+        """The rule waits for more than 1,000 decoded nodes, as yaml.v3 does."""
+        assert len(yamlio.load(_laughs(2))["a2"]) == 10
+
+    def test_a_long_chain_of_merges_is_refused_and_a_short_one_loads(self, monkeypatch):
+        """Each merge copies the pairs of the mapping it names, so a chain's work grows with its square."""
+        def chain(links):
+            return "m0: &m0 {k0: 0}\n" + "".join(f"m{n}: &m{n} {{<<: *m{n - 1}, k{n}: {n}}}\n" for n in range(1, links))
+
+        assert len(yamlio.load(chain(100))["m99"]) == 100
+        monkeypatch.setattr(yamlio._StrictLoader, "construct_document", lambda *a: pytest.fail("constructed"))
+        with pytest.raises(yamlio.YamlStructureLimitError, match="repeats aliases"):
+            yamlio.load(chain(1000))
+
+    def test_a_value_that_contains_itself_is_left_to_the_reader(self):
+        """An alias to a node still open adds nothing, so the reader's own check names the value that holds itself."""
+        loaded = yamlio.load("box: &box {k: v, self: *box}\n")
+        assert loaded["box"]["self"] is loaded["box"]
+
+    def test_a_duplicate_key_within_the_limits_is_still_reported(self):
+        with pytest.raises(yamlio.DuplicateKeyError):
+            yamlio.load(_laughs(1) + "a0: again\n")
+
+    def test_a_limit_is_reported_before_a_duplicate_key(self):
+        with pytest.raises(yamlio.YamlStructureLimitError):
+            yamlio.load("k: 1\nk: " + "[" * 200 + "1" + "]" * 200 + "\n")
+
+    def test_inspection_keeps_its_own_budget_without_the_alias_rule(self):
+        """`load_bounded` admits up to 10,000 expanded nodes, which a document mostly made of aliases fits."""
+        document = _laughs(2) + "a3: [" + ", ".join(["*a2"] * 5) + "]\n"
+        assert len(yamlio.load_bounded(document)["a3"]) == 5
+        with pytest.raises(yamlio.YamlStructureLimitError) as refused:
+            yamlio.load(document)
+        assert refused.value.limit == "aliases"

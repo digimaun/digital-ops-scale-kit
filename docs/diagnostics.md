@@ -83,6 +83,10 @@ the file. Remove a `null` to inherit the value, or set the type the setting
 takes, such as `true` or `false` without quotes for a boolean, or a mapping
 above it.
 
+Planning refuses with this code an integer that Python cannot write in
+decimal, one with more than 4,300 digits by default, where a deployment
+receives it or a template or condition reads it as text. Write it as a string.
+
 A Site built in Python holds only the keys and values that a Site file can:
 mappings, lists, tuples, sets, strings, numbers, booleans, null, dates, and
 bytes, with a date and time in a fixed offset or none. A subclass of one,

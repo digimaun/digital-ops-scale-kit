@@ -510,6 +510,12 @@ These need action only in uncommon cases.
   [`content.site-set-in-text`](diagnostics.md#contentsite-set-in-text). Write
   the setting as a list, or as the exact text, which also keeps a name that an
   earlier deployment used.
+- `holds an integer with more than 4,300 digits`: so that Site Ops calls a
+  plan ready only when it can send the deployment, planning now refuses an
+  integer too long for Python to write in decimal where a deployment receives
+  it or text includes it, with
+  [`content.invalid-type`](diagnostics.md#contentinvalid-type). Write it as a
+  string.
 - `reads its members through its own`: so that no member of a Site built in
   Python is left out of a deployment unnoticed, Site Ops now refuses a
   mapping, list, tuple or set whose class defines its own way to read
@@ -1311,7 +1317,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `is larger than 4 MiB`, `as written`, `repeats YAML aliases more than Site Ops reads`, `cannot tell whether it is a Manifest`, `which no Site file can hold`, `which a template writes into text`, `which a condition compares as text`, `reads its members through its own`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `is larger than 4 MiB`, `as written`, `repeats YAML aliases more than Site Ops reads`, `cannot tell whether it is a Manifest`, `which no Site file can hold`, `which a template writes into text`, `which a condition compares as text`, `holds an integer with more than`, `reads its members through its own`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

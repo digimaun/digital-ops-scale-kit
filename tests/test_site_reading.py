@@ -21,6 +21,7 @@ from siteops.guided_inputs import load_direct_site
 from siteops.models import Site
 from siteops.orchestrator import Orchestrator
 from siteops.planning import PlanIntent, PlanStatus, resolve_plan_value
+from siteops.results import SiteStatus
 from siteops.site_admission import bounded_site_value
 
 SUB = "00000000-0000-0000-0000-000000000001"
@@ -254,6 +255,127 @@ def test_json_gives_the_remedy_for_a_set_that_a_template_writes_into_text(tmp_pa
     assert (code, item["code"]) == (1, "content.site-set-in-text")
     assert "Write the setting as a list, or as the exact text" in item["guidance"]
     assert ("properties.tags" in err + out) is False or not redacted
+
+
+# Python writes no integer past a digit limit, 4,300 by default, in decimal, so no template or deployment can.
+# YAML reads one written in hexadecimal.
+
+LIMIT = 10 ** 4300
+
+
+@pytest.fixture
+def digit_limit():
+    """Change Python's digit limit for one test."""
+    released = sys.get_int_max_str_digits()
+    yield sys.set_int_max_str_digits
+    sys.set_int_max_str_digits(released)
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("value", ["{n}", "{{box: [{n}]}}", "!!pairs [{{k: {n}}}]", "!!set {{{n}}}", "{{? {n} : 1}}"],
+                         ids=["whole", "nested", "pairs", "set", "key"])
+@pytest.mark.parametrize("container", ["properties", "parameters"])
+def test_a_huge_integer_that_nothing_deploys_stops_no_command(tmp_path, container, value):
+    """The cache key formatted every Site value, so one that nothing read stopped each command."""
+    held = value.format(n=f"{LIMIT:#x}")
+    manifest = _workspace(tmp_path, HEAD + f"{container}:\n  unread: {held}\n", parameters={"tierName": "x"})
+    assert Orchestrator(tmp_path).validate(manifest).diagnostics == ()
+    assert _plan(tmp_path, manifest) == {"tierName": "x"}
+    (deployed,) = Orchestrator(tmp_path, executor=_Executor()).deploy(manifest).sites
+    assert deployed.status is SiteStatus.SUCCEEDED
+
+
+@pytest.mark.parametrize("wrap", [
+    lambda n: n, lambda n: {"k": [n]}, lambda n: [("k", n)], lambda n: {n}, lambda n: {n: 1},
+], ids=["whole", "nested", "pairs", "set", "key"])
+def test_sites_that_differ_in_a_huge_integer_share_no_cached_parameters(tmp_path, wrap):
+    manifest = _workspace(tmp_path, parameters={"copied": "{{ site.properties.held }}"})
+    engine = Orchestrator(tmp_path)
+    loaded = engine.load_manifest(manifest)
+    for number in (LIMIT, LIMIT + 1, -LIMIT, LIMIT):
+        site = Site("plant", SUB, "rg-plant", "eastus", properties={"held": wrap(number)})
+        assert engine._resolve_manifest_parameters(loaded, site)[0] == {"copied": wrap(number)}
+
+
+HUGE_DETAIL = "holds an integer with more than {limit} digits, which"
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("held,place", [
+    (lambda n: n, ""), (lambda n: {"k": [1, n]}, ".k[1]"), (lambda n: {"k": {n: 1}}, ".k.<key>"),
+], ids=["whole", "nested", "key"])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_huge_integer_that_a_deployment_would_send_is_refused_by_the_plan(tmp_path, held, place, sign):
+    """The deployment's parameters are JSON, which Python would not write, after the plan called them ready."""
+    manifest = _workspace(tmp_path, parameters={"copied": "{{ site.properties.n }}"})
+
+    def planned(number):
+        site = Site("plant", SUB, "rg-plant", "eastus", properties={"n": held(number)})
+        return Orchestrator(tmp_path, executor=_Executor()).build_plan(
+            manifest, intent=PlanIntent.EXECUTABLE, sites=[site])
+
+    accepted = planned(sign * (LIMIT - 1))
+    assert accepted.status is PlanStatus.PLANNED, accepted.diagnostics
+    json.dumps(resolve_plan_value(accepted.plan.targets[0].operations[0].details.parameters, {}))
+    result = planned(sign * LIMIT)
+    assert not result.executable
+    assert {(item.code, item.detail) for item in result.diagnostics if item.content_diagnostic} == {(
+        "content.invalid-type",
+        f"Plan value at 'plant.widget.parameters.copied{place}' {HUGE_DETAIL.format(limit='4,300')} deployment cannot "
+        "encode. Write it as a string.")}
+
+
+@pytest.mark.parametrize("sink", ["text", "nested text", "parameter text", "label", "manifest path", "condition"])
+def test_a_huge_integer_that_a_template_reads_as_text_is_refused_by_validation(tmp_path, sink):
+    template, setting = {
+        "text": ("x {{ site.properties.n }}", "properties.n"),
+        "nested text": ("x {{ site.properties.box }}", "properties.box.k[0]"),
+        "parameter text": ("x {{ site.parameters.n }}", "parameters.n"),
+        "label": ("x {{ site.labels.n }}", "labels.n"),
+        "manifest path": ("x", "properties.n"), "condition": ("x", "properties.n"),
+    }[sink]
+    manifest = _workspace(tmp_path, parameters={"rendered": template},
+                          when="{{ site.properties.n == 'x' }}" if sink == "condition" else None)
+    if sink == "manifest path":
+        document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        document["parameters"] = ["parameters/x-{{ site.properties.n }}.yaml"]
+        _write(tmp_path, "manifests/widget.yaml", document)
+
+    def codes(number):
+        site = Site("plant", SUB, "rg-plant", "eastus", labels={"n": number} if sink == "label" else {},
+                    properties={"n": number, "box": {"k": [number]}}, parameters={"n": number})
+        return [(item.code, item.subject, item.private_detail.split(" (step")[0])
+                for item in Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics]
+
+    assert codes(LIMIT) == [(
+        "content.invalid-type", "site",
+        f"Site 'plant' {setting} {HUGE_DETAIL.format(limit='4,300')} Site Ops cannot write as text. Write it as a "
+        "string.")]
+    if sink != "manifest path":
+        assert codes(LIMIT - 1) == []
+
+
+def test_a_condition_can_ask_whether_a_huge_integer_is_set(tmp_path):
+    site = Site("plant", SUB, "rg-plant", "eastus", properties={"n": LIMIT})
+    assert Orchestrator(tmp_path)._evaluate_condition("{{ site.properties.n }}", site) is True
+
+
+@pytest.mark.parametrize("limit,digits,refused", [(700, 700, None), (700, 701, "700"), (0, 5000, None)])
+def test_the_digit_limit_is_the_one_python_runs_with(tmp_path, digit_limit, limit, digits, refused):
+    digit_limit(limit)
+    manifest = _workspace(tmp_path, parameters={"rendered": "x {{ site.properties.n }}"})
+    site = Site("plant", SUB, "rg-plant", "eastus", properties={"n": 10 ** (digits - 1)})
+    details = [item.private_detail for item in Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics]
+    assert [HUGE_DETAIL.format(limit=refused) in detail for detail in details] == ([True] if refused else [])
+
+
+def test_a_python_without_a_digit_limit_has_none(tmp_path, monkeypatch, digit_limit):
+    """Python 3.10 gained the limit in a patch release."""
+    digit_limit(0)
+    monkeypatch.delattr(sys, "get_int_max_str_digits")
+    manifest = _workspace(tmp_path, parameters={"rendered": "x {{ site.properties.n }}"})
+    site = Site("plant", SUB, "rg-plant", "eastus", properties={"n": LIMIT})
+    assert Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics == ()
 
 
 # A nested overlay or template that writes a bare `labels:` without `spec` keeps

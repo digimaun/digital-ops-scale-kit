@@ -17,6 +17,7 @@ Resources support K8s-style apiVersion/kind validation:
 import copy
 import hashlib
 import re
+import sys
 import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
@@ -1179,44 +1180,72 @@ def read_site_value(containers: dict[str, Any], segments: tuple[str, ...]) -> An
     return node
 
 
-def _set_place(value: Any) -> str | None:
-    """Return where the first set in a Site value sits, below the value, such as `.box[0]`, or None."""
-    if isinstance(value, set):
-        return ""
+def exceeded_digit_limit(value: int) -> int | None:
+    """Return Python's limit on the decimal digits of an integer when `value` passes it, or None.
+
+    Python then raises rather than write the integer in decimal, in text or
+    in JSON. A limit of 0, or a Python 3.10 patch release from before the
+    limit, has none. The conversion itself decides, and stops at the limit.
+    """
+    # No limit that Python accepts, 640 digits at the least, is shorter than 2,000 bits.
+    limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+    if not limit or value.bit_length() < 2_000:
+        return None
+    try:
+        str(value)
+    except ValueError:
+        return limit
+    return None
+
+
+def _textless(value: Any) -> tuple[str, Any] | None:
+    """Find the first set or huge integer in a Site value, with its place below the value, such as `.box[0]`."""
+    if isinstance(value, set) or (type(value) is int and exceeded_digit_limit(value) is not None):
+        return "", value
     if isinstance(value, dict):
-        # A key that is not text has no path form, so the message stops at the mapping.
-        members = [(f".{key}" if isinstance(key, str) else None, item) for key, item in value.items()]
+        # A key that is not text has no path form, so the place stops at the mapping, as it does for a key itself.
+        members = [pair for key, item in value.items()
+                   for pair in ((None, key), (f".{key}" if isinstance(key, str) else None, item))]
     elif isinstance(value, (list, tuple)):
         members = [(f"[{index}]", item) for index, item in enumerate(value)]
     else:
         return None
     for step, item in members:
-        place = _set_place(item)
-        if place is not None:
-            return "" if step is None else step + place
+        found = _textless(item)
+        if found is not None:
+            return ("" if step is None else step + found[0]), found[1]
     return None
 
 
-def refuse_set_in_text(
+def refuse_without_text(
     site_name: str, setting: str, value: Any, *, use: str = "a template writes into text",
     error_type: type[ContentError] = ContentError,
 ) -> None:
-    """Refuse a Site value that is a set, or holds one at any depth, where its text form is read.
+    """Refuse a Site value where its text form is read, when it is or holds, at any depth, a value with none.
 
     A set iterates in no fixed order, and Python orders text members anew in
-    each run, so the text could differ between a plan and a deployment.
+    each run, so the text could differ between a plan and a deployment. An
+    integer past Python's digit limit cannot be written in decimal.
 
     Raises:
-        ContentError: `content.site-set-in-text`, or `error_type` with it,
-            naming where the set sits in `setting`.
+        ContentError: `content.site-set-in-text` or `content.invalid-type`, or
+            `error_type` with it, naming where the value sits in `setting`.
     """
-    place = _set_place(value)
-    if place is not None:
+    found = _textless(value)
+    if found is None:
+        return
+    place, item = found
+    if isinstance(item, set):
         raise error_type(
             f"Site '{site_name}' holds a set at {setting}{place}, which {use}. A set has no fixed order, so the text "
             f"could change from one run to the next. Write it as a list, or write {setting} as the exact text.",
             code="content.site-set-in-text", subject="site",
         )
+    raise error_type(
+        f"Site '{site_name}' {setting}{place} holds an integer with more than {exceeded_digit_limit(item):,} digits, "
+        "which Site Ops cannot write as text. Write it as a string.",
+        code="content.invalid-type", subject="site",
+    )
 
 
 class _Collected:
@@ -1234,7 +1263,8 @@ def value_digest(value: Any) -> bytes:
     Types count at every level. A mapping's keys count in their order, since
     labels resolve in order and a mapping embedded in text keeps it, and a
     set's members count in no order. A dataclass reads as its fields in
-    order, a path as its text, and any other value as its type and `repr`.
+    order, a path as its text, an integer in hexadecimal, which has no digit
+    limit, and any other value as its type and `repr`.
 
     Raises:
         ValueError: The value contains itself.
@@ -1260,7 +1290,7 @@ def value_digest(value: Any) -> bytes:
         elif isinstance(node, (list, tuple, set, frozenset)):
             parts = list(node)
         else:
-            text = str(node) if isinstance(node, Path) else repr(node)
+            text = str(node) if isinstance(node, Path) else hex(node) if type(node) is int else repr(node)
             finished.append(_digest(b"L", kind, text.encode("utf-8", "surrogatepass")))
             continue
         if id(node) in opened:
@@ -1999,7 +2029,7 @@ class Manifest:
         for key, value in site.labels.items():
             reference = f"{{{{ site.labels.{key} }}}}"
             if reference in result:
-                refuse_set_in_text(site.name, f"labels.{key}", value, error_type=ParameterSelectionError)
+                refuse_without_text(site.name, f"labels.{key}", value, error_type=ParameterSelectionError)
                 result = result.replace(reference, value)
 
         for match in SITE_PROPERTIES_PATTERN.finditer(result):
@@ -2026,7 +2056,7 @@ class Manifest:
                         f"path: {item_path!r} and forEach: "
                         f"'{{{{ site.properties.{prop_path} }}}}'."
                     )
-                refuse_set_in_text(site.name, f"properties.{prop_path}", value, error_type=ParameterSelectionError)
+                refuse_without_text(site.name, f"properties.{prop_path}", value, error_type=ParameterSelectionError)
                 result = result.replace(match.group(0), str(value))
 
         return result

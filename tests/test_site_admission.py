@@ -70,6 +70,8 @@ INTERFACE = parse_content_interface(
     yaml.safe_load((FIXTURE / "contracts" / "content-interface.yaml").read_text(encoding="utf-8"))
 )
 PARAMETER_PATH_RENAMED = "deprecation.parameter-path-renamed"
+# More digits than Python writes as decimal text. A YAML file can hold it in hexadecimal.
+HUGE = 16 ** 4000
 STILL = "The old name still works, and content from before the rename reads only it."
 WHEN = "Once every pipeline that reads that file uses content with the new name"
 ENGINE = "Site Ops v1.0.0b8 or later"
@@ -447,6 +449,9 @@ def test_composition_origins_compare_the_admitted_site_with_the_admitted_site(ro
                  id="a set to a frozenset"),
     pytest.param(lambda properties: properties.update(box={"b": 2, "a": 1}), "<runtime site state>",
                  id="a mapping reordered"),
+    pytest.param(lambda properties: properties["huge"].append(1), "<runtime site state>", id="beside a huge integer"),
+    pytest.param(lambda properties: properties["huge"].__setitem__(0, -HUGE), "<runtime site state>",
+                 id="a huge integer's sign"),
     pytest.param(lambda properties: None, "sites/plant-a.yaml", id="unchanged"),
 ])
 def test_composition_origins_name_runtime_state_for_any_change_to_a_site_value(root, edit, origin):
@@ -455,7 +460,8 @@ def test_composition_origins_name_runtime_state_for_any_change_to_a_site_value(r
     _write(root / "parameters" / "sets" / "one.yaml", {"widgetSize": 2})
     (root / "sites").mkdir(exist_ok=True)
     (root / "sites" / "plant-a.yaml").write_text(yaml.safe_dump(_site(), sort_keys=False) + (
-        "properties:\n  sets: [one]\n  count: 1\n  tags: !!set {1: null}\n  box: {a: 1, b: 2}\n"), encoding="utf-8")
+        "properties:\n  sets: [one]\n  count: 1\n  tags: !!set {1: null}\n  box: {a: 1, b: 2}\n"
+        f"  huge: [{HUGE:#x}]\n"), encoding="utf-8")
     orchestrator = Orchestrator(root)
     site = orchestrator.admitted_site(orchestrator.load_site("plant-a"))
     edit(site.properties)
@@ -688,6 +694,11 @@ def _bag_site(root, written):
                  id="pairs, inside, 1 to true"),
     pytest.param("!!pairs [{a: 1}]", lambda bag: bag.update(oldBag=[("b", 1)]), id="pairs, at"),
     pytest.param("1", lambda bag: bag.update(oldBag=True), id="number, at, 1 to true"),
+    pytest.param(f"{HUGE:#x}", lambda bag: bag.update(oldBag=HUGE + 1), id="huge integer, at"),
+    pytest.param(f"[{HUGE:#x}]", lambda bag: bag["oldBag"].__setitem__(0, HUGE + 1), id="huge integer, in a list"),
+    pytest.param(f"!!pairs [{{a: {HUGE:#x}}}]", lambda bag: bag["oldBag"].__setitem__(0, ("a", HUGE + 1)),
+                 id="huge integer, in pairs"),
+    pytest.param(f"!!set {{{HUGE:#x}}}", lambda bag: bag.update(oldBag={HUGE + 1}), id="huge integer, in a set"),
 ])
 def test_a_site_whose_value_at_or_inside_a_setting_changed_after_loading_is_read_as_one_layer(root, written, edit):
     """Admission reads the whole value of a renamed setting, so the Site's files say what the Site holds only while
@@ -801,7 +812,8 @@ def test_the_value_form_tells_types_order_and_members_apart():
     from siteops.models import value_digest
 
     point = namedtuple("point", "x")
-    pairs = [({"a": 1, "b": 2}, {"b": 2, "a": 1}), ({"a": 1}, OrderedDict(a=1)), ((1,), point(1)), (0.0, -0.0),
+    pairs = [(HUGE, HUGE + 1), (HUGE, -HUGE), (HUGE, f"{HUGE:#x}"), ({HUGE: 1}, {HUGE + 1: 1}),
+             ({"a": 1, "b": 2}, {"b": 2, "a": 1}), ({"a": 1}, OrderedDict(a=1)), ((1,), point(1)), (0.0, -0.0),
              (1, True), (1, 1.0), ("x", Path("x")), ({1}, frozenset({1})), ([1], (1,))]
     assert all(value_digest(first) != value_digest(second) for first, second in pairs)
     colliding = {1 + index * (2 ** 61 - 1) for index in range(5)}
@@ -2614,6 +2626,8 @@ def _strict_json(text: str):
     (".inf", ".inf"),
     ("-.inf", "-.inf"),
     (".nan", ".nan"),
+    # Python writes no integer of more than 4,300 digits in decimal.
+    (f"[{HUGE:#x}, {{? {-HUGE:#x} : a}}]", [f"{HUGE:#x}", {f"{-HUGE:#x}": "a"}]),
     ("[.nan, {2026-01-01: .inf}]", [".nan", {"2026-01-01": ".inf"}]),
     # Keys that read the same as text keep each entry, as a key and value pair.
     ('{2: a, "2": b}', [[2, "a"], ["2", "b"]]),

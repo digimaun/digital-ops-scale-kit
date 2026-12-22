@@ -109,7 +109,7 @@ from siteops.models import (
     read_property_path,
     read_site_document,
     read_site_features,
-    refuse_set_in_text,
+    refuse_without_text,
     require_site_mapping,
     value_digest,
     without_site_features,
@@ -2621,9 +2621,10 @@ class Orchestrator:
             Value with all site templates resolved
 
         Raises:
-            ContentError: `content.site-set-in-text`, when a template writes a
-                set, or a value that holds one, into text. A value that is one
-                template passes a set through whole.
+            ContentError: `content.site-set-in-text` or `content.invalid-type`,
+                when a template writes into text a set or an integer past
+                Python's digit limit, or a value that holds one. A value that
+                is one template passes it through whole.
         """
         if isinstance(value, str):
             if OPTIONAL_LABEL_VALUE_PATTERN.search(value):
@@ -2639,7 +2640,7 @@ class Orchestrator:
             for key, val in site.labels.items():
                 reference = f"{{{{ site.labels.{key} }}}}"
                 if reference in result:
-                    refuse_set_in_text(site.name, f"labels.{key}", val)
+                    refuse_without_text(site.name, f"labels.{key}", val)
                     result = result.replace(reference, str(val))
 
             # Properties (complex paths) - may return non-string for entire object/array templates
@@ -2665,7 +2666,7 @@ class Orchestrator:
                     label = optional.group(1)
                     if label not in site.labels:
                         continue
-                    refuse_set_in_text(site.name, f"labels.{label}", site.labels[label])
+                    refuse_without_text(site.name, f"labels.{label}", site.labels[label])
                     item = str(site.labels[label])
                 selected[key] = item
             return _resolve_parameter_mapping(
@@ -2706,7 +2707,7 @@ class Orchestrator:
             path = match.group(1)
             resolved = self._resolve_property_path(parameters, path)
             if resolved is not None:
-                refuse_set_in_text(site_name, f"parameters.{path}", resolved)
+                refuse_without_text(site_name, f"parameters.{path}", resolved)
                 return str(resolved)
             return match.group(0)  # Return original if not found
 
@@ -2743,7 +2744,7 @@ class Orchestrator:
             path = match.group(1)
             resolved = self._resolve_property_path(properties, path)
             if resolved is not None:
-                refuse_set_in_text(site_name, f"properties.{path}", resolved)
+                refuse_without_text(site_name, f"properties.{path}", resolved)
                 # Convert to string for embedded templates
                 if isinstance(resolved, (dict, list)):
                     return json.dumps(resolved)
@@ -3614,7 +3615,11 @@ class Orchestrator:
             elif isinstance(raw_value, bool):
                 actual_value = "true" if raw_value else "false"
             else:
-                actual_value = str(raw_value)
+                try:
+                    actual_value = str(raw_value)
+                except ValueError:
+                    # An integer past Python's digit limit, for which validation refuses the comparison.
+                    actual_value = ""
         else:
             logger.warning(f"Unknown condition field type: {field_path}")
             return True
@@ -3641,21 +3646,21 @@ class Orchestrator:
 
         return True
 
-    def _refuse_set_comparison(self, condition: str | AnyCondition | None, site: Site) -> None:
-        """Refuse a condition that compares a Site property that is or holds a set, which it would read as text.
+    def _refuse_comparison_without_text(self, condition: str | AnyCondition | None, site: Site) -> None:
+        """Refuse a condition that compares a Site property as text when `refuse_without_text` refuses the property.
 
         Raises:
-            ContentError: `content.site-set-in-text`.
+            ContentError: As `refuse_without_text` raises it.
         """
         if isinstance(condition, AnyCondition):
             for expression in condition.expressions:
-                self._refuse_set_comparison(expression, site)
+                self._refuse_comparison_without_text(expression, site)
             return
         match = CONDITION_PATTERN.fullmatch(condition.strip()) if condition else None
         if match is None or match.group(2) is None or not match.group(1).startswith("properties."):
             return
         setting = match.group(1)
-        refuse_set_in_text(
+        refuse_without_text(
             site.name, setting, self._resolve_property_path(site.properties, setting.removeprefix("properties.")),
             use="a condition compares as text",
         )
@@ -4631,7 +4636,7 @@ class Orchestrator:
         for step in manifest.steps:
             for site in sites:
                 try:
-                    self._refuse_set_comparison(step.when, site)
+                    self._refuse_comparison_without_text(step.when, site)
                 except ContentError as e:
                     errors = errors.error(e, detail=f"{e} (step: {step.name})")
 
@@ -5098,7 +5103,7 @@ class Orchestrator:
                 logger.debug(
                     scrub_for_output(
                         f"Step '{step.name}': Filtered out parameters not "
-                        f"in template: {unused}"
+                        f"in template: {[key for key in unused if isinstance(key, str)]}"
                     )
                 )
             classified = classify_plan_value(

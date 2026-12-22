@@ -1906,6 +1906,40 @@ def test_a_target_set_only_on_the_writer_stops_before_any_write(
     assert not (templates / f"{name}.snapshot.json").exists()
 
 
+@pytest.mark.parametrize("kept", ["resolve-extensions", "update-extensions", "deploy-release-resources"])
+def test_the_upgrade_steps_of_v1_0_0b7_stop_at_plan_with_the_message_the_migration_guide_quotes(
+    workspace, tmp_path, monkeypatch, kept,
+):
+    """v1.0.0b7's aio-upgrade had no resolve-aio-extension or check-upgrade-path step. A Manifest that copied its
+    steps, or only some of them, is refused before any deployment, and its message leads to the guide's entry."""
+    from siteops.models import Manifest
+    from siteops.orchestrator import Orchestrator
+    from siteops.planning import PlanIntent, PlanStatus
+
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "plant.yaml").write_text(yaml.safe_dump({
+        "apiVersion": "siteops/v1", "kind": "Site", "name": "plant",
+        "subscription": "00000000-0000-0000-0000-000000000001", "resourceGroup": "rg-plant", "location": "eastus",
+        "properties": {"aioRelease": "2609", "deployOptions": {"enableCertManager": True}}, "parameters": {},
+    }), encoding="utf-8")
+    path = workspace / "manifests" / "aio-upgrade" / "manifest.yaml"
+    manifest = Manifest.from_file(path, workspace_root=workspace)
+    released = ("resolve-aio", "resolve-extensions", "update-extensions", "deploy-release-resources")
+    manifest.steps[:] = [step for step in manifest.steps if step.name in released[:released.index(kept) + 1]]
+    monkeypatch.setattr("siteops.orchestrator.TemplateCompilationSession",
+                        lambda: pytest.fail("a refused Manifest compiles nothing"))
+    built = Orchestrator(workspace, site_config_root=tmp_path).build_plan(
+        path, selector="name=plant", intent=PlanIntent.EXECUTABLE, manifest=manifest,
+    )
+    assert built.status is PlanStatus.INVALID and built.plan is None
+    message = "references unknown step 'resolve-aio-extension'"
+    assert any(f"Step '{kept}' {message}" in problem.detail for problem in built.diagnostics), built.diagnostics
+    guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
+    changes = guide.split("### Other changes in v1.0.0b8\n", 1)[1].split("\n## ", 1)[0]
+    index = guide.split("## If you see this message\n", 1)[1]
+    assert f"- `{message}`:" in changes and f"`{message}`" in index
+
+
 def test_the_broker_is_read_with_the_extension_before_any_write(workspace, tmp_path, monkeypatch):
     """resolve-aio-extension reads the default broker at the identity read's API version, and
     check-upgrade-path decides on that factor before update-extensions runs."""

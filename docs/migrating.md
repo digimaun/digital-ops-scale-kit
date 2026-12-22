@@ -619,6 +619,13 @@ These need action only in uncommon cases.
   that sets `aioVersion` or
   `aioTrain` on the `update-extensions` step of `aio-upgrade` must set it on
   the Site or on `check-upgrade-path` instead.
+- `references unknown step 'resolve-aio-extension'`: so that an upgrade
+  changes only the instance it checked, the parameter files of `aio-upgrade`
+  now take the outputs of its new check steps. If your own Manifest copies
+  the upgrade steps of an earlier release, replace them with the steps and
+  the `requiredFeatures` of the current
+  [`aio-upgrade` Manifest](../workspaces/iot-operations/manifests/aio-upgrade/manifest.yaml).
+  Site Ops stops the old steps before any deployment.
 - `aio-upgrade` now reads the default broker to check its redundancy, and
   checks that the custom location, Arc cluster and AIO extension it reads
   belong to the instance. The deployment identity needs
@@ -1425,7 +1432,7 @@ Find text from the message in the first column, then follow the link.
 | `and keyVaultName names` | v1.0.0b8 | [Key Vault for synced secrets](#key-vault-for-synced-secrets) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `which no Site file can hold`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `which no Site file can hold`, `must be a whole number`, `update-extensions would apply AIO`, `references unknown step 'resolve-aio-extension'`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

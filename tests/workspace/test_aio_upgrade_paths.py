@@ -58,6 +58,12 @@ FACTOR_UNREAD = (
 )
 REPLICATED = {"name": "default", "redundancyFactor": 2}
 SINGLE = {"name": "default", "redundancyFactor": 1}
+# A floor below every version that a fixture table lists, so a fixture decides its paths with no source too old.
+NO_FLOOR = {"version": "0.0.0", "upgradeWith": {"release": "none", "aioCli": "v0.0.0"}}
+INCOMPLETE = (
+    "The AIO upgrade path data needs releases and an oldestSource with a version, an upgradeWith release and an "
+    "aioCli, so aio-upgrade stopped before any change. Complete the data as upgrade-paths.yaml does."
+)
 SITE_SCOPE = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-plant/providers"
 OTHER_SCOPE = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-other/providers"
 LOCATION = f"{SITE_SCOPE}/Microsoft.ExtendedLocation/customLocations/plant-location"
@@ -503,7 +509,7 @@ class TestDecision:
 
     @pytest.mark.parametrize("paths", [
         pytest.param(None, id="shipped"),
-        pytest.param({"releases": {
+        pytest.param({"oldestSource": NO_FLOOR, "releases": {
             "ga-1": {"version": "1.0.0", "train": "stable", "upgradeFrom": ["0.9.0"]},
             "ga-2": {"version": "1.1.0", "train": "stable", "upgradeFrom": ["1.0.0"]},
             "ga-3": {"version": "1.2.0", "train": "stable", "upgradeFrom": ["1.1.0"]},
@@ -514,8 +520,7 @@ class TestDecision:
     def test_every_listed_pair_matches_an_independent_oracle(self, templates, paths):
         """Each source the table names, on its own train, against each listed target on its train."""
         rows = (paths or _table())["releases"]
-        oldest = (paths or _table()).get("oldestSource")
-        assert (oldest is None) is (paths is not None)
+        oldest = (paths or _table())["oldestSource"]
         trains = {row["version"]: row["train"] for row in rows.values()}
         sources = sorted({row["version"] for row in rows.values()} | {
             version for row in rows.values() for version in _sources(row)
@@ -528,7 +533,7 @@ class TestDecision:
             assert (decision["status"], decision["nextHop"]) == _expected(rows, case[0], case[1], name, oldest), case
 
     def test_the_next_hop_follows_a_path_that_reaches_the_target(self, templates):
-        paths = {"releases": {
+        paths = {"oldestSource": NO_FLOOR, "releases": {
             "old": {"version": "1.0.0", "train": "stable", "upgradeFrom": ["0.9.0"]},
             "viable": {"version": "1.1.0", "train": "stable", "upgradeFrom": ["1.0.0"]},
             "newer": {"version": "1.1.5", "train": "stable", "upgradeFrom": ["1.0.0"]},
@@ -549,7 +554,7 @@ class TestDecision:
 
     def test_the_next_hop_prefers_fewer_hops_over_a_newer_release(self, templates):
         """A newer first hop that is farther from the target loses to an older one that is nearer."""
-        paths = {"releases": {
+        paths = {"oldestSource": NO_FLOOR, "releases": {
             "near": {"version": "1.1.0", "train": "stable", "upgradeFrom": ["1.0.0"]},
             "far": {"version": "1.5.0", "train": "stable", "upgradeFrom": ["1.0.0"]},
             "middle": {"version": "1.6.0", "train": "stable", "upgradeFrom": ["1.5.0"]},
@@ -561,7 +566,7 @@ class TestDecision:
 
     def test_an_addition_is_a_supported_source_and_a_hop(self, templates):
         source = "https://learn.microsoft.com/azure/iot-operations/"
-        paths = {"releases": {
+        paths = {"oldestSource": NO_FLOOR, "releases": {
             "first": {"version": "1.0.0", "train": "stable", "upgradeFrom": []},
             "patched": {"version": "1.0.5", "train": "stable", "upgradeFrom": [],
                         "additionalUpgradeFrom": [{"version": "1.0.0", "source": source}]},
@@ -1313,13 +1318,26 @@ class TestOldestSource:
         text = " ".join((WORKSPACE_PATH.parents[1] / guide).read_text(encoding="utf-8").replace("`", "").split())
         assert f"When AIO release {release} lists the instance's exact version" in text, guide
 
-    def test_a_table_without_an_oldest_source_sets_no_floor(self, templates):
-        """Custom content can pass a table with no oldestSource, which sets no floor, so an AIO 1.1 source that
-        the target lists is supported rather than failing on the missing field."""
-        table = {key: value for key, value in _table().items() if key != "oldestSource"}
+    @pytest.mark.parametrize(("name", "change"), [
+        ("no-oldest-source", lambda table: table.pop("oldestSource")),
+        ("no-version", lambda table: table["oldestSource"].pop("version")),
+        ("unreadable-version", lambda table: table["oldestSource"].update(version="1.2")),
+        ("no-upgrade-with", lambda table: table["oldestSource"].pop("upgradeWith")),
+        ("empty-release", lambda table: table["oldestSource"]["upgradeWith"].update(release="")),
+        ("no-aio-cli", lambda table: table["oldestSource"]["upgradeWith"].pop("aioCli")),
+        ("no-releases", lambda table: table.pop("releases")),
+    ])
+    def test_data_without_a_complete_oldest_source_stops_the_decision(self, templates, name, change):
+        """The floor keeps an AIO 1.1 source from skipping the migrations that only the AIO CLI runs, so data
+        that drops any part of it decides nothing: the source that the floor refuses, an upgrade that the
+        table supports and a settled rerun all stop."""
+        table = json.loads(json.dumps(_table()))
+        change(table)
         target = _table()["releases"]["2606"]["version"]
-        decisions = _decide(templates, "oldest-absent", [("1.1.69", "stable", target, "stable")], table)
-        assert [decision["status"] for decision in decisions] == ["supported"]
+        cases = [("1.1.69", "stable", target, "stable"), ("1.4.73", "stable", "1.4.112", "stable"),
+                 ("1.4.112", "stable", "1.4.112", "stable")]
+        decisions = _decide(templates, f"incomplete-{name}", cases, table)
+        assert decisions == [{"status": "refused", "message": INCOMPLETE, "nextHop": ""}] * len(cases)
 
     def test_a_preview_source_keeps_the_preview_rules(self, templates):
         """The floor applies to GA versions. A preview build is never upgraded to GA in place."""

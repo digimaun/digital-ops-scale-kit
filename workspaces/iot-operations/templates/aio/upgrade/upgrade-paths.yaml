@@ -14,7 +14,9 @@
 # older GA version needs one time migrations that only the AIO CLI runs, so
 # aio-upgrade refuses it. upgradeWith names the newest release here that lists
 # an older source, and the AIO CLI version that upgrades to it with those
-# migrations, as Microsoft's IoT Operations versions page gives them.
+# migrations, as Microsoft's IoT Operations versions page gives them. The
+# decision refuses every change when oldestSource or one of its fields is
+# missing.
 #
 # upgrade-path.bicep loads this file at compile time. Sites cannot change it.
 

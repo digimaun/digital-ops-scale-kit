@@ -13,7 +13,8 @@
 // version needs migrations that only the AIO CLI runs, so the decision
 // refuses it whatever the target, a rerun at that version included, and names
 // the AIO release and AIO CLI version that upgrade it when that release lists
-// the installed version. A table without oldestSource sets no floor.
+// the installed version. The decision needs both releases and a complete
+// oldestSource, and refuses every change on data without them.
 //
 // Versions follow Semantic Versioning 2.0.0 (https://semver.org). Precedence
 // compares MAJOR.MINOR.PATCH, then the prerelease identifiers, and ignores
@@ -53,6 +54,7 @@
 //
 // Decision, first match wins. Every refusal that the target alone, or the
 // target and a readable installed version, establishes comes before a warning:
+//   data without releases or oldestSource     refused
 //   target version unreadable                 refused
 //   recorded train contradicts installed      refused
 //   target train contradicts its version      refused
@@ -78,17 +80,19 @@ var upgradePaths = loadYamlContent('upgrade-paths.yaml')
 @export()
 @description('Decides whether aio-upgrade may change an instance from its installed AIO version and train to the target. Returns status, message and nextHop.')
 func upgradeDecision(installedVersion string, installedTrain string, targetVersion string, targetTrain string, paths object) object =>
-  !isReadableVersion(targetVersion)
-    ? result('refused', 'The target AIO version "${targetVersion}" is not a valid semantic version, such as 1.4.112 or 1.6.0-preview.60. Set aioVersion to the AIO version to apply.', '')
-    : contradicts(installedVersion, toLower(installedTrain))
-      ? result('refused', 'The AIO extension records the ${toLower(installedTrain)} train, but the installed AIO ${installedVersion} is a ${channelOf(installedVersion)} version. Make the extension\'s release train match the installed version, then run aio-upgrade again.', '')
-      : contradicts(targetVersion, toLower(targetTrain))
-        ? result('refused', 'The target AIO ${targetVersion} is a ${channelOf(targetVersion)} version, but the target train is ${toLower(targetTrain)}. Set aioVersion and aioTrain to a matching pair.', '')
-        : !isReadableVersion(installedVersion)
-          ? result('unverified', 'aio-upgrade could not read the installed AIO version, so it did not check the upgrade path.', '')
-          : isBelowOldestSource(installedVersion, paths)
-            ? refuseOldSource(installedVersion, paths.oldestSource, rowsOf(paths))
-            : decideFromInstalled(installedVersion, toLower(installedTrain), targetVersion, toLower(targetTrain), rowsOf(paths))
+  !isCompleteData(paths)
+    ? result('refused', 'The AIO upgrade path data needs releases and an oldestSource with a version, an upgradeWith release and an aioCli, so aio-upgrade stopped before any change. Complete the data as upgrade-paths.yaml does.', '')
+    : !isReadableVersion(targetVersion)
+      ? result('refused', 'The target AIO version "${targetVersion}" is not a valid semantic version, such as 1.4.112 or 1.6.0-preview.60. Set aioVersion to the AIO version to apply.', '')
+      : contradicts(installedVersion, toLower(installedTrain))
+        ? result('refused', 'The AIO extension records the ${toLower(installedTrain)} train, but the installed AIO ${installedVersion} is a ${channelOf(installedVersion)} version. Make the extension\'s release train match the installed version, then run aio-upgrade again.', '')
+        : contradicts(targetVersion, toLower(targetTrain))
+          ? result('refused', 'The target AIO ${targetVersion} is a ${channelOf(targetVersion)} version, but the target train is ${toLower(targetTrain)}. Set aioVersion and aioTrain to a matching pair.', '')
+          : !isReadableVersion(installedVersion)
+            ? result('unverified', 'aio-upgrade could not read the installed AIO version, so it did not check the upgrade path.', '')
+            : isBelowOldestSource(installedVersion, paths)
+              ? refuseOldSource(installedVersion, paths.oldestSource, rowsOf(paths))
+              : decideFromInstalled(installedVersion, toLower(installedTrain), targetVersion, toLower(targetTrain), rowsOf(paths))
 
 @export()
 @description('Why aio-upgrade must not change the extension while its provisioning state is not settled, or empty when it is Succeeded, Failed or Canceled, compared without regard to case. Surrounding whitespace is not part of the state.')
@@ -202,10 +206,14 @@ func decideFromInstalled(installed string, installedTrain string, target string,
                 ? result('supported', '', '')
                 : refusePath(installed, rowsFor(rows, target, targetTrain)[0], nextHop(installed, rows, hopsTo(rows, rowsFor(rows, target, targetTrain)[0].name)))
 
+// The floor that oldestSource sets protects the migrations that the AIO CLI
+// runs, so data without it, or without the release and AIO CLI version that
+// a refusal names, decides nothing.
+func isCompleteData(paths object) bool =>
+  contains(paths, 'releases') && isReadableVersion(paths.?oldestSource.?version ?? '') && !empty(paths.?oldestSource.?upgradeWith.?release ?? '') && !empty(paths.?oldestSource.?upgradeWith.?aioCli ?? '')
+
 func isBelowOldestSource(installed string, paths object) bool =>
-  contains(paths, 'oldestSource')
-    ? !isPreviewVersion(installed) && compareVersions(installed, paths.oldestSource.version) < 0
-    : false
+  !isPreviewVersion(installed) && compareVersions(installed, paths.oldestSource.version) < 0
 
 // The release that upgrades an older source runs its migrations only through
 // the AIO CLI version that oldestSource names, and only from a version that

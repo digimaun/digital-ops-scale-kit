@@ -71,14 +71,14 @@ def test_bootstrap_succeeds_only_after_the_cluster_settles_after_its_last_change
     assert waits and all(" -Subscription $sub" in call for call in waits), waits
 
 @pytest.mark.parametrize(
-    ("observations", "retries", "outcome"),
+    ("observations", "limit", "outcome"),
     [
-        pytest.param([("Connected", "Updating"), ("Connected", "Succeeded")], 5, "ready after 2", id="settles"),
-        pytest.param([("Connected", "Updating")] * 3, 3, "not ready", id="stays-updating"),
-        pytest.param([("Offline", "Succeeded")] * 3, 3, "not ready", id="offline"),
+        pytest.param([("Connected", "Updating"), ("Connected", "Succeeded")], 50, "ready after 2", id="settles"),
+        pytest.param([("Connected", "Updating")] * 3, 30, "not ready", id="stays-updating"),
+        pytest.param([("Offline", "Succeeded")] * 3, 30, "not ready", id="offline"),
     ],
 )
-def test_powershell_bootstrap_waits_for_connected_and_succeeded(tmp_path, observations, retries, outcome) -> None:
+def test_powershell_bootstrap_waits_for_connected_and_succeeded(tmp_path, observations, limit, outcome) -> None:
     path = shutil.which("pwsh") or shutil.which("powershell")
     if path is None:
         pytest.skip("PowerShell is unavailable.")
@@ -90,13 +90,15 @@ def test_powershell_bootstrap_waits_for_connected_and_succeeded(tmp_path, observ
         "$ErrorActionPreference = 'Stop'",
         f"$script:replies = Get-Content -Raw -LiteralPath '{tmp_path / 'replies.json'}' | ConvertFrom-Json",
         "$script:calls = 0",
+        "$script:clock = 0",
         "function Write-Log { param($Message) }",
-        "function Start-Sleep { param($Seconds) }",
+        "function Get-MonotonicSeconds { return $script:clock }",
+        "function Start-Sleep { param($Seconds) $script:clock += $Seconds }",
         "function az { $global:LASTEXITCODE = 0; $script:calls++; return $script:replies[$script:calls - 1] }",
         _function(worker, "Get-Prop"),
         _function(worker, "Wait-ArcClusterReady"),
         "try {",
-        f"  Wait-ArcClusterReady -ClusterName plant-arc -ResourceGroup rg-plant -MaxRetries {retries}",
+        f"  Wait-ArcClusterReady -ClusterName plant-arc -ResourceGroup rg-plant -TimeoutSeconds {limit}",
         "  Write-Output \"ready after $script:calls\"",
         "} catch { Write-Output \"not ready: $($_.Exception.Message)\" }",
     ])
@@ -113,13 +115,16 @@ def test_powershell_bootstrap_waits_for_connected_and_succeeded(tmp_path, observ
 
 # A stand-in for the Azure CLI as a native command, so its error reaches the worker on a real stderr pipe.
 NATIVE_AZ = """
-import json, pathlib, sys
+import json, pathlib, sys, time
 folder = pathlib.Path(sys.argv[1])
 replies = json.loads((folder / "replies.json").read_text(encoding="utf-8"))
 counter = folder / "calls"
 calls = int(counter.read_text()) if counter.exists() else 0
 counter.write_text(str(calls + 1))
 reply = replies[min(calls, len(replies) - 1)]
+clock = folder / "clock"
+clock.write_text(str(int(clock.read_text()) + reply.pop("takes", 0)))
+time.sleep(reply.pop("sleeps", 0))
 if "error" in reply:
     sys.stderr.write(reply["error"] + "\\n")
     sys.exit(1)
@@ -134,15 +139,19 @@ NEXT_STEP = (
 
 
 def _wait(folder: Path, shell: str, replies: list[dict], *, cluster: str = "plant-arc", group: str = "rg-plant",
-          subscription: str = SUBSCRIPTION, retries: int = 2, retry_seconds: int = 10) -> str:
+          subscription: str = SUBSCRIPTION, limit: int | None = None, retry_seconds: int = 10,
+          real_clock: bool = False) -> str:
     """Run the worker's wait for the Arc cluster in a shell, against a native Azure CLI stand-in that gives each
-    reply in turn and then repeats the last, and return what it reports."""
+    reply in turn and then repeats the last, and return what it reports. No limit takes the worker's own. The clock
+    counts the seconds that each pause and each reply's `takes` add, unless the test asks for the worker's clock."""
     path = shutil.which(shell)
     if path is None:
         pytest.skip(f"{shell} is unavailable.")
     double = folder / "az.py"
     double.write_text(NATIVE_AZ, encoding="utf-8")
     (folder / "replies.json").write_text(json.dumps(replies), encoding="utf-8")
+    clock = folder / "clock"
+    clock.write_text("0", encoding="utf-8")
     if os.name == "nt":
         (folder / "az.cmd").write_text(f'@"{sys.executable}" "{double}" "{folder}" %*\r\n@exit /b %errorlevel%\r\n',
                                        encoding="ascii")
@@ -155,13 +164,17 @@ def _wait(folder: Path, shell: str, replies: list[dict], *, cluster: str = "plan
         "Set-StrictMode -Version Latest",
         "$ErrorActionPreference = 'Stop'",
         "function Write-Log { param($Message) }",
-        "function Start-Sleep { param($Seconds) }",
+        *([_function(worker, "Get-MonotonicSeconds")] if real_clock else [
+            f"function Get-MonotonicSeconds {{ return [int](Get-Content -LiteralPath '{clock}') }}",
+            "function Start-Sleep { param([int]$Seconds) "
+            f"Set-Content -LiteralPath '{clock}' -Value ((Get-MonotonicSeconds) + $Seconds) }}",
+        ]),
         _function(worker, "Get-Prop"),
         _function(worker, "Wait-ArcClusterReady"),
         f"$calls = '{folder / 'calls'}'",
         "try {",
         f"  Wait-ArcClusterReady -ClusterName '{cluster}' -ResourceGroup '{group}' -Subscription '{subscription}' "
-        f"-MaxRetries {retries} -RetrySeconds {retry_seconds}",
+        f"-RetrySeconds {retry_seconds}" + ("" if limit is None else f" -TimeoutSeconds {limit}"),
         "  Write-Output \"ready after $(Get-Content -LiteralPath $calls)\"",
         "} catch { Write-Output \"not ready after $(Get-Content -LiteralPath $calls): $($_.Exception.Message)\" }",
     ])
@@ -196,7 +209,38 @@ def test_the_bootstrap_wait_retries_a_failed_read_and_reports_the_last_one(tmp_p
     """The worker runs under Windows PowerShell with ErrorActionPreference Stop, where a native command's stderr
     is a terminating error. A failed read of the cluster is retried, and a timeout names the last states or the
     last read error, and what to do next."""
-    assert _wait(tmp_path, shell, replies) == outcome
+    assert _wait(tmp_path, shell, replies, limit=20) == outcome
+
+
+UPDATING = {"connectivityStatus": "Connected", "provisioningState": "Updating"}
+READY = {"connectivityStatus": "Connected", "provisioningState": "Succeeded"}
+
+
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+@pytest.mark.parametrize(
+    ("replies", "outcome", "ended"),
+    [
+        # Reads start every 55 seconds, the last at 550, and the pause after it is cut to the 5 seconds left.
+        pytest.param([{**UPDATING, "takes": 45}], "not ready after 11", 600, id="slow-reads"),
+        pytest.param([{**UPDATING, "takes": 350}], "not ready after 2", 710, id="read-in-progress-at-the-limit"),
+        pytest.param([{**UPDATING, "takes": 350}, {**READY, "takes": 350}], "ready after 2", 710,
+                     id="ready-on-the-read-in-progress"),
+    ],
+)
+def test_the_bootstrap_wait_counts_slow_reads_toward_its_limit(tmp_path, shell, replies, outcome, ended) -> None:
+    """The worker's own limit is 600 seconds of elapsed time. No read or pause starts after it, and a read in
+    progress when it passes finishes and counts."""
+    reported = _wait(tmp_path, shell, replies)
+    assert reported.split(":")[0] == outcome
+    assert ("within 600s." in reported) is outcome.startswith("not ready")
+    assert int((tmp_path / "clock").read_text(encoding="utf-8-sig")) == ended
+
+
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+def test_the_bootstrap_wait_measures_a_slow_read_on_its_own_clock(tmp_path, shell) -> None:
+    """One read outlasts the limit in real time, so no second read starts."""
+    reported = _wait(tmp_path, shell, [{**UPDATING, "sleeps": 2.5}], limit=2, retry_seconds=1, real_clock=True)
+    assert reported.startswith("not ready after 1: ") and "within 2s." in reported, reported
 
 
 @pytest.mark.parametrize(("guide", "cluster", "group", "subscription"), [

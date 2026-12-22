@@ -393,10 +393,12 @@ reports connectivity status `Connected` and provisioning state `Succeeded`,
 which [the AIO installation checks](#arc-cluster-readiness). This holds in
 `aksee-bootstrap` and in the `aio-with-aksee-bootstrap` sample. After its
 last change to the cluster, Phase 3 waits up to 10 minutes for both, so a
-bootstrap can take that much longer. If the wait ends first, Phase 3 fails
-with this message in the worker's `state.json`, and `wait-for-bootstrap`
-stops. Inspect the cluster, wait for any operation on it to finish or repair
-its Arc connection, then deploy again. See
+bootstrap can take that much longer. The 10 minutes include the time that
+each read of the cluster takes, and a read in progress when they pass can
+finish. If the wait ends first, Phase 3 fails with this message in the
+worker's `state.json`, and `wait-for-bootstrap` stops. Inspect the cluster,
+wait for any operation on it to finish or repair its Arc connection, then
+deploy again. See
 [Phase 3 stops waiting for the Arc cluster](../workspaces/iot-operations/manifests/aksee-bootstrap/README.md#phase-3-stops-waiting-for-the-arc-cluster).
 
 ### Secret Sync prerequisites

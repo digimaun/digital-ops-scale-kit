@@ -210,6 +210,13 @@ az connectedk8s show --subscription <subscription-ID> --name <cluster-name> --re
 Wait for any operation on it to finish, or repair its Arc connection if it
 failed, then run the `siteops deploy` command again.
 
+The 10 minutes include the time that each read of the cluster takes. When
+they pass, Phase 3 starts no new read, but a read in progress can finish. If
+that read hangs, the deployment stops when the Manifest's
+`wait-for-bootstrap` step reaches its own timeout of 60 minutes. The 10
+minute limit also applies to Phase 3's earlier wait, for the cluster to
+connect or, with workload identity, for its OIDC issuer URL.
+
 ### Scheduled Task is not firing
 
 ```powershell
@@ -278,7 +285,7 @@ resumes at Phase 2 after the reboot.
 
 Phase 3 adds features specific to AIO on top of the basic cluster connected to Azure Arc. The reason for layering instead of doing everything in Phase 2: the inner `aksedge-config.json` schema does not recognize OIDC issuer, workload identity, or custom locations fields. Phase 3 handles them explicitly through `az connectedk8s` commands.
 
-Phase 3 ends when the cluster reports connectivity status `Connected` and provisioning state `Succeeded` after its last change, the custom locations feature, because AIO installation checks both before it writes. That wait can take up to 10 minutes before Phase 99.
+Phase 3 ends when the cluster reports connectivity status `Connected` and provisioning state `Succeeded` after its last change, the custom locations feature, because AIO installation checks both before it writes. That wait can take up to 10 minutes before Phase 99, plus the rest of a read in progress when they pass.
 
 ## Bootstrap state tag
 

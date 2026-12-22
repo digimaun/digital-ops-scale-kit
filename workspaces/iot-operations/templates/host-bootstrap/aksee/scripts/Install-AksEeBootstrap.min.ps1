@@ -253,17 +253,21 @@ return $cluster.connectivityStatus -eq 'Connected'
 return $false
 }
 }
+function Get-MonotonicSeconds {
+return [Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency
+}
 function Wait-ArcClusterReady {
 param(
 [string]$ClusterName,
 [string]$ResourceGroup,
 [string]$Subscription,
-[int]$RetrySeconds = 10,
-[int]$MaxRetries   = 60,
+[int]$RetrySeconds   = 10,
+[int]$TimeoutSeconds = 600,
 [switch]$WaitForIssuerUrl
 )
 $last = 'none'
-for ($i = 0; $i -lt $MaxRetries; $i++) {
+$deadline = (Get-MonotonicSeconds) + $TimeoutSeconds
+while ((Get-MonotonicSeconds) -lt $deadline) {
 $out = & { $ErrorActionPreference = 'Continue'; & az connectedk8s show --name $ClusterName --resource-group $ResourceGroup --output json 2>&1 }
 $exitCode = $LASTEXITCODE
 if ($exitCode -eq 0) {
@@ -292,9 +296,10 @@ return $issuerUrl
 $last = "read error (exit $exitCode): $((@($out | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }) -join ' ').Trim())"
 Write-Log "Arc cluster $last"
 }
-if ($i -lt $MaxRetries - 1) { Start-Sleep -Seconds $RetrySeconds }
+$left = [Math]::Ceiling($deadline - (Get-MonotonicSeconds))
+if ($left -gt 0) { Start-Sleep -Seconds ([Math]::Min($RetrySeconds, $left)) }
 }
-throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + provisioned + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected + provisioned' }) status within $($MaxRetries * $RetrySeconds)s. Last read: $($last.TrimEnd('.')). Inspect it with 'az connectedk8s show --subscription $Subscription --name $ClusterName --resource-group $ResourceGroup', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again."
+throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + provisioned + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected + provisioned' }) status within ${TimeoutSeconds}s. Last read: $($last.TrimEnd('.')). Inspect it with 'az connectedk8s show --subscription $Subscription --name $ClusterName --resource-group $ResourceGroup', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again."
 }
 function Patch-K3sApiServer {
 param([string]$IssuerUrl)

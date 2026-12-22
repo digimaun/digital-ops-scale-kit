@@ -489,6 +489,11 @@ function Test-ClusterArcConnected {
     }
 }
 
+function Get-MonotonicSeconds {
+    # Seconds on a clock that a change of the system time does not move.
+    return [Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency
+}
+
 function Wait-ArcClusterReady {
     # Poll the connectedk8s resource until connectivityStatus is Connected and
     # provisioningState is Succeeded, the readiness that AIO installation
@@ -498,16 +503,19 @@ function Wait-ArcClusterReady {
     # finish rolling out, so gating on all three keeps the apiserver patch
     # from racing the rollout. A failed read is retried, and the timeout
     # names the last states read, or the last read error, and the next step.
+    # TimeoutSeconds counts the time that each read takes. No read starts
+    # after it, and a read in progress when it passes runs to its end.
     param(
         [string]$ClusterName,
         [string]$ResourceGroup,
         [string]$Subscription,
-        [int]$RetrySeconds = 10,
-        [int]$MaxRetries   = 60,
+        [int]$RetrySeconds   = 10,
+        [int]$TimeoutSeconds = 600,
         [switch]$WaitForIssuerUrl
     )
     $last = 'none'
-    for ($i = 0; $i -lt $MaxRetries; $i++) {
+    $deadline = (Get-MonotonicSeconds) + $TimeoutSeconds
+    while ((Get-MonotonicSeconds) -lt $deadline) {
         # Windows PowerShell turns a native command's stderr into a terminating
         # error under ErrorActionPreference Stop, so the read relaxes it to keep
         # the error text.
@@ -542,9 +550,11 @@ function Wait-ArcClusterReady {
             $last = "read error (exit $exitCode): $((@($out | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }) -join ' ').Trim())"
             Write-Log "Arc cluster $last"
         }
-        if ($i -lt $MaxRetries - 1) { Start-Sleep -Seconds $RetrySeconds }
+        # Windows PowerShell sleeps in whole seconds.
+        $left = [Math]::Ceiling($deadline - (Get-MonotonicSeconds))
+        if ($left -gt 0) { Start-Sleep -Seconds ([Math]::Min($RetrySeconds, $left)) }
     }
-    throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + provisioned + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected + provisioned' }) status within $($MaxRetries * $RetrySeconds)s. Last read: $($last.TrimEnd('.')). Inspect it with 'az connectedk8s show --subscription $Subscription --name $ClusterName --resource-group $ResourceGroup', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again."
+    throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + provisioned + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected + provisioned' }) status within ${TimeoutSeconds}s. Last read: $($last.TrimEnd('.')). Inspect it with 'az connectedk8s show --subscription $Subscription --name $ClusterName --resource-group $ResourceGroup', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again."
 }
 
 function Patch-K3sApiServer {

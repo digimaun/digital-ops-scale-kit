@@ -14,12 +14,17 @@ from siteops import workspace_package as package
 from siteops.artifacts import ArtifactError, PayloadFile
 from siteops.content_interface import (
     EMPTY_INTERFACE,
+    ContentInterface,
     ContentInterfaceError,
+    InterfaceFeature,
+    RenamedSitePath,
     local_interface_path,
     parse_content_interface,
     read_content_interface,
 )
+from siteops.models import Site
 from siteops.orchestrator import Orchestrator
+from siteops.site_admission import admit_site
 from siteops.workspace_compatibility import CONTENT_INTERFACE_FEATURE, SUPPORTED_FEATURES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +141,80 @@ def test_a_document_outside_the_schema_is_refused(document):
     diagnostic = caught.value.diagnostic
     assert (diagnostic.code, diagnostic.subject) == ("content.invalid-type", "workspace")
     assert str(caught.value).startswith("The content interface contracts/content-interface.yaml is invalid: ")
+
+
+def _rename(path, replacement):
+    return {"path": path, "replacement": replacement}
+
+
+def test_a_document_with_several_problems_reports_the_first_in_the_schema_s_order():
+    """Fixing the reported problem uncovers the next: the header, both lists, each feature with its paths, each rename,
+    then paths that nest."""
+    document = {
+        "extra": 1, "apiVersion": "siteops/v2", "kind": "ContentInterface", "features": None, "deprecatedSitePaths": None,
+    }
+    many = [_feature(f"f.n{index}/v1", _paths(52, f"n{index}x")) for index in range(5)]
+    feature = _feature(FEATURE, {"parameters.new": False, "parameters.box": 1, "parameters.box.on": False,
+                                 "properties.mode": "x"})
+    fixes = [
+        ("it has unknown fields 'extra'", lambda: document.pop("extra")),
+        ("it must declare apiVersion siteops/v1", lambda: document.update(apiVersion="siteops/v1")),
+        ("features must be a list", lambda: document.update(features=[feature, 3])),
+        ("deprecatedSitePaths must be a list", lambda: document.update(deprecatedSitePaths=[3])),
+        ("each feature must have exactly the fields", lambda: document.update(features=[_feature("Bad", 3)])),
+        ("a feature name must be a content feature name", lambda: document.update(
+            features=[feature, _feature(FEATURE, 3)])),
+        (f"feature {FEATURE} is declared more than once", lambda: document.update(features=[_feature(FEATURE, 3)])),
+        (f"sitePaths of {FEATURE} must be a mapping", lambda: document.update(
+            features=[_feature(FEATURE, {"bad": None})])),
+        ("a Site path must name a key", lambda: document.update(
+            features=[feature, _feature("example.other/v1", {"parameters.new": None})])),
+        ("parameters.new is listed by more than one feature", lambda: document.update(
+            features=[_feature(FEATURE, {"labels.tier": None})])),
+        ("the neutral value of labels.tier must be a boolean", lambda: document.update(
+            features=[_feature(FEATURE, {"labels.tier": 1})])),
+        ("the neutral value of labels.tier must be a string", lambda: document.update(features=many)),
+        ("it lists more than 256 Site paths", lambda: document.update(features=[feature])),
+        ("each deprecated Site path must have exactly", lambda: document.update(
+            deprecatedSitePaths=[_rename("bad", "bad")])),
+        ("a Site path must name a key", lambda: document.update(
+            deprecatedSitePaths=[_rename("parameters.new", "parameters.unlisted")])),
+        ("parameters.new is both listed and deprecated", lambda: document.update(
+            deprecatedSitePaths=[_rename("parameters.old", "parameters.unlisted")])),
+        ("the replacement of parameters.old must be a Site path", lambda: document.update(
+            deprecatedSitePaths=[_rename("parameters.old", "parameters.new"), _rename("parameters.old", "parameters.new")])),
+        ("parameters.old is deprecated more than once", lambda: document.update(
+            deprecatedSitePaths=[_rename("parameters.old", "parameters.new"), _rename("properties.a", "parameters.new")])),
+        ("parameters.new replaces more than one", lambda: document.update(
+            deprecatedSitePaths=[_rename("properties.a", "parameters.new")])),
+        ("properties.a and its replacement must be in the same Site container", lambda: document.update(
+            deprecatedSitePaths=[_rename("properties.a", "properties.mode")])),
+        ("deprecatedSitePaths supports only top-level parameters", lambda: document.update(
+            deprecatedSitePaths=[_rename("parameters.old", "parameters.new")])),
+        ("parameters.box contains parameters.box.on. Site paths must not nest", lambda: feature["sitePaths"].pop(
+            "parameters.box")),
+    ]
+    for problem, fix in fixes:
+        with pytest.raises(ContentInterfaceError) as refused:
+            parse_content_interface(document, Path("contracts/content-interface.yaml"))
+        assert str(refused.value).startswith(
+            f"The content interface contracts/content-interface.yaml is invalid: {problem}")
+        assert refused.value.diagnostic.source_path == Path("contracts/content-interface.yaml")
+        fix()
+    assert parse_content_interface(document) == ContentInterface(
+        (InterfaceFeature(FEATURE, (("parameters.new", False), ("parameters.box.on", False), ("properties.mode", "x"))),),
+        (RenamedSitePath("parameters.old", "parameters.new"),))
+
+
+@pytest.mark.parametrize("interface", [
+    ContentInterface((InterfaceFeature(FEATURE, (("parameters", False),)),)),
+    ContentInterface(renamed=(RenamedSitePath("parameters", "parameters.new"),)),
+], ids=["listed", "renamed"])
+def test_an_interface_built_in_python_with_an_invalid_path_fails_when_a_site_is_admitted(interface):
+    """Only the parser checks paths. One that it did not read has no segments for admission to follow."""
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus")
+    with pytest.raises(TypeError):
+        admit_site(site, interface, interface.feature_names)
 
 
 @pytest.mark.parametrize("value", [False, True, "", "text", 0, 7])

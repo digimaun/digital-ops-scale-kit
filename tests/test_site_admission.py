@@ -1143,7 +1143,7 @@ def test_a_plan_uses_the_site_it_validated_when_the_caller_changes_it_meanwhile(
     orchestrator = Orchestrator(root)
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
                 labels={"environment": "dev", "roleSkip": ALL})
-    validate = orchestrator.validate
+    validate = orchestrator._validate_and_admit
 
     def validate_then_change(*arguments, **options):
         result = validate(*arguments, **options)
@@ -1151,7 +1151,7 @@ def test_a_plan_uses_the_site_it_validated_when_the_caller_changes_it_meanwhile(
         site.parameters[TEMPLATED] = True
         return result
 
-    monkeypatch.setattr(orchestrator, "validate", validate_then_change)
+    monkeypatch.setattr(orchestrator, "_validate_and_admit", validate_then_change)
     result = orchestrator.build_plan(root / "manifests" / "widget.yaml", sites=[site], intent=PlanIntent.EXECUTABLE)
     assert result.status is PlanStatus.PLANNED, result.diagnostics
     assert ALL not in _parameters(result.plan)
@@ -1830,17 +1830,33 @@ def test_a_refused_site_is_checked_on_the_copy_that_admission_read(root, route):
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
                 parameters={ALL: True}, properties={"payload": text})
     orchestrator, manifest = Orchestrator(root), root / "manifests" / "widget.yaml"
-    seen = []
-    tier = orchestrator._resolve_manifest_parameters
+    seen, admissions = [], []
+    tier, admit = orchestrator._resolve_manifest_parameters, orchestrator._admit
 
     def recorded(manifest, checked):
         seen.append(checked)
         return tier(manifest, checked)
 
     orchestrator._resolve_manifest_parameters = recorded
+    orchestrator._admit = lambda given: admissions.append(admit(given)) or admissions[-1]
     result = (orchestrator.validate if route == "validate" else orchestrator.build_plan)(manifest, sites=[site])
     assert [code for code in _codes(result) if code != "validation.failed"] == ["content.site-feature-undeclared"]
-    assert [checked.name for checked in seen] == ["plant-a"] and seen[0] is not site
+    # The plan passes validation a copy of the caller's Site, so only the admission's own copy tells the two apart.
+    (checked,), (admission,) = seen, admissions
+    assert checked is admission.copy
+
+
+def test_a_plan_reads_the_site_that_validation_admitted(root):
+    """Validation and the plan admit each Site once, so they cannot read two different admissions of it."""
+    orchestrator, manifest = Orchestrator(root), root / "manifests" / "widget.yaml"
+    admissions, planned = [], []
+    admit, skipped = orchestrator._admit, orchestrator._static_step_skip_reason
+    orchestrator._admit = lambda given: admissions.append(admit(given)) or admissions[-1]
+    orchestrator._static_step_skip_reason = lambda step, given: planned.append(given) or skipped(step, given)
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"})
+    assert orchestrator.build_plan(manifest, sites=[site]).status is PlanStatus.PLANNED
+    (admission,) = admissions
+    assert planned and all(given is admission.copy for given in planned)
 
 
 def test_declared_features_come_with_values_that_the_caller_cannot_change(root):

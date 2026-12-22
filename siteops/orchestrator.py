@@ -4127,6 +4127,21 @@ class Orchestrator:
         Returns:
             A typed result, including every independent content issue.
         """
+        return self._validate_and_admit(manifest_path, selector, manifest=manifest, sites=sites)[0]
+
+    def _validate_and_admit(
+        self,
+        manifest_path: Path,
+        selector: str | None = None,
+        *,
+        manifest: Manifest | None = None,
+        sites: list[Site] | None = None,
+    ) -> tuple[ValidationResult, list[Site]]:
+        """Validate as `validate` does, and also return the copy of each Site that admission read.
+
+        When the result has no diagnostics, every selected Site is among them
+        and admitted, so a plan can read the Sites that validation read.
+        """
         errors = DiagnosticCollector()
 
         try:
@@ -4144,7 +4159,7 @@ class Orchestrator:
             return ValidationResult(
                 errors.error(e, subject="manifest", source=manifest_path).diagnostics,
                 target_resolution="incomplete", source_path=manifest_path,
-            )
+            ), []
 
         resolve_targets = sites is None
         try:
@@ -4641,7 +4656,7 @@ class Orchestrator:
         return ValidationResult(
             errors.diagnostics, resolution if requested else "not-requested",
             manifest.name, manifest_path,
-        )
+        ), sites
 
     def _composition_source_origins(
         self,
@@ -6050,17 +6065,15 @@ class Orchestrator:
                 code="plan.targeting.empty",
                 summary="No Sites matched the selected criteria.",
             )
-        errors = self.validate(
+        # The plan reads each Site as validation admitted it.
+        validation, sites = self._validate_and_admit(
             manifest_path,
             selector,
             manifest=manifest,
             sites=sites,
         )
-        if errors.diagnostics:
-            return self._invalid_preparation(errors.diagnostics, intent)
-        # Validation admitted each Site, so the plan reads the admitted values,
-        # with each renamed setting under its new name.
-        sites = [self.admitted_site(site) for site in sites]
+        if validation.diagnostics:
+            return self._invalid_preparation(validation.diagnostics, intent)
         interface = self.content_interface()
         plan_steps = tuple(
             self._build_plan_step(step, sequence)

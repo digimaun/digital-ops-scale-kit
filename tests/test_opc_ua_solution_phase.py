@@ -289,6 +289,8 @@ def _subscriber(monkeypatch, *, poll, logs, deleted=None, reads=None, pods=None,
             None, "namespace", None, None
         )
     assert selectors == ([] if poll is None else [phase.SIMULATOR_SELECTOR])
+    # A chained decoder error would print the whole payload in a long traceback.
+    assert not isinstance(failure.value.__context__, json.JSONDecodeError)
     return str(failure.value)
 
 

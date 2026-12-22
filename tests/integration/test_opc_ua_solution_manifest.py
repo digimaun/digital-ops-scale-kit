@@ -768,11 +768,15 @@ class TestOpcUaSolutionDataFlowing:
                 first_line = next(
                     (line for line in logs.splitlines() if line.strip()), ""
                 )
+                invalid = None
                 try:
                     payload = json.loads(first_line)
                 except json.JSONDecodeError as e:
+                    invalid = str(e)
+                # Raised outside the handler, so a long traceback does not print the decoder's copy of the payload.
+                if invalid is not None:
                     pytest.fail(compose_diagnosis(
-                        f"Site '{site_name_for_output(name)}': MQTT payload is not valid JSON: {e}. "
+                        f"Site '{site_name_for_output(name)}': MQTT payload is not valid JSON: {invalid}. "
                         f"First line: {text_for_output(repr(first_line), name)}"
                     ))
                 observed_keys = set(payload.keys()) if isinstance(payload, dict) else set()

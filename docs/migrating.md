@@ -87,6 +87,7 @@ match how you use Scale Kit.
 | Upgrade AIO with `aio-upgrade` | `aio-upgrade` now stops before any change on an upgrade path that Microsoft does not support, and on an instance on AIO 1.1, whose migrations only the AIO CLI runs. When the message names an intermediate AIO release, upgrade to it first, such as AIO release 2606 with AIO CLI v2.7.0 for an instance on AIO 1.1. For the other remedies, see [upgrade path check](#upgrade-path-check). |
 | Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | Site Ops no longer reads a custom location or Arc cluster that only shares a name with the instance's own. It runs these routes on an instance whose custom location and Arc cluster are in the Site's subscription and resource group. For another layout, use the Azure CLI or your own templates. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
 | Install AIO, or upgrade it with `aio-upgrade` | AIO writes no longer start on an Arc cluster that cannot complete them. Deploy when the cluster shows connectivity status Connected and provisioning state Succeeded. See [Arc cluster readiness](#arc-cluster-readiness). |
+| Bootstrap an AKS Edge Essentials host with `aksee-bootstrap` or the `aio-with-aksee-bootstrap` sample | The bootstrap reports success once the Arc cluster shows connectivity status Connected and provisioning state Succeeded, as AIO installation requires, which can take up to 10 more minutes. If Phase 3 stops at that wait, inspect the cluster, then deploy again. See [AKS Edge Essentials bootstrap](#aks-edge-essentials-bootstrap). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
@@ -379,6 +380,23 @@ include. Custom content that passes its own `identity` to
 `check-upgrade-path` must include `clusterConnectivityStatus` and
 `clusterProvisioningState`, as `resolve-aio-extension` outputs them.
 Without them, the check reports that the cluster has no connectivity status.
+
+### AKS Edge Essentials bootstrap
+
+```text
+Cluster munich-dev-arc did not reach connected + provisioned status within 600s. Last read: connectivity=Connected provisioning=Updating. Inspect it with 'az connectedk8s show --subscription <subscription> --name munich-dev-arc --resource-group rg-iot-munich-dev', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again.
+```
+
+The AKS Edge Essentials bootstrap reports success only once the Arc cluster
+is ready for AIO, in `aksee-bootstrap` and in the `aio-with-aksee-bootstrap`
+sample. After its last change to the cluster, Phase 3 waits up to 10 minutes
+for connectivity status `Connected` and provisioning state `Succeeded`,
+which [the AIO installation checks](#arc-cluster-readiness), so a bootstrap
+can take that much longer. If the wait ends first, Phase 3 fails with this
+message in the worker's `state.json`, and `wait-for-bootstrap` stops. Inspect
+the cluster, wait for any operation on it to finish or repair its Arc
+connection, then deploy again. See
+[Phase 3 stops waiting for the Arc cluster](../workspaces/iot-operations/manifests/aksee-bootstrap/README.md#phase-3-stops-waiting-for-the-arc-cluster).
 
 ### Secret Sync prerequisites
 
@@ -1364,6 +1382,7 @@ Find text from the message in the first column, then follow the link.
 | `Microsoft's supported upgrade list for AIO release`, `The instance runs AIO` or `The AIO extension '` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
 | `is outside the Site's subscription and resource group` | v1.0.0b8 | [Instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group) |
 | `Arc cluster '` | v1.0.0b8 | [Arc cluster readiness](#arc-cluster-readiness) |
+| `did not reach connected + provisioned status` | v1.0.0b8 | [AKS Edge Essentials bootstrap](#aks-edge-essentials-bootstrap) |
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

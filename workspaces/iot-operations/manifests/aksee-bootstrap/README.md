@@ -189,6 +189,27 @@ Get-ChildItem 'C:\ProgramData\siteops\aksee-bootstrap\aksee-deploy-*.log*' | Sor
 }
 ```
 
+### Phase 3 stops waiting for the Arc cluster
+
+After its last change to the Arc cluster, Phase 3 waits up to 10 minutes
+for connectivity status `Connected` and provisioning state `Succeeded`, the
+state that AIO installation requires. When that wait ends first, Phase 3
+fails, and the error in `state.json` names the last states read, or the last
+read error, for example:
+
+```text
+Cluster my-aksee-cluster did not reach connected + provisioned status within 600s. Last read: connectivity=Connected provisioning=Updating. Inspect it with 'az connectedk8s show --subscription <sub> --name my-aksee-cluster --resource-group my-rg', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again.
+```
+
+Inspect the cluster in the Site's subscription and resource group:
+
+```powershell
+az connectedk8s show --subscription <sub> --name <cluster-name> --resource-group <rg> --query "[connectivityStatus, provisioningState]"
+```
+
+Wait for any operation on it to finish, or repair its Arc connection if it
+failed, then run the `siteops deploy` command again.
+
 ### Scheduled Task is not firing
 
 ```powershell

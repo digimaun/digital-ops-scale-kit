@@ -1,9 +1,11 @@
 """Static contracts for AKS Edge Essentials host launchers."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -64,7 +66,9 @@ def test_bootstrap_succeeds_only_after_the_cluster_settles_after_its_last_change
     assert phase.count("$featuresOut = & az connectedk8s enable-features") == 1
     final_wait = phase.index("Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg", features)
     assert features < final_wait < phase.index("Set-State -Phase 99")
-
+    # Each wait names the subscription in the command that its timeout gives the operator to run.
+    waits = re.findall(r"Wait-ArcClusterReady [^\n]*", phase)
+    assert waits and all(" -Subscription $sub" in call for call in waits), waits
 
 @pytest.mark.parametrize(
     ("observations", "retries", "outcome"),
@@ -105,6 +109,109 @@ def test_powershell_bootstrap_waits_for_connected_and_succeeded(tmp_path, observ
     assert result.stdout.strip().startswith(outcome), result.stdout
     if outcome == "not ready":
         assert "did not reach connected + provisioned status" in result.stdout
+
+
+# A stand-in for the Azure CLI as a native command, so its error reaches the worker on a real stderr pipe.
+NATIVE_AZ = """
+import json, pathlib, sys
+folder = pathlib.Path(sys.argv[1])
+replies = json.loads((folder / "replies.json").read_text(encoding="utf-8"))
+counter = folder / "calls"
+calls = int(counter.read_text()) if counter.exists() else 0
+counter.write_text(str(calls + 1))
+reply = replies[min(calls, len(replies) - 1)]
+if "error" in reply:
+    sys.stderr.write(reply["error"] + "\\n")
+    sys.exit(1)
+sys.stdout.write(json.dumps(reply) + "\\n")
+"""
+READ_ERROR = "ERROR: (ResourceNotFound) The Resource 'plant-arc' was not found."
+SUBSCRIPTION = "00000000-0000-0000-0000-0000000000ab"
+NEXT_STEP = (
+    f"Inspect it with 'az connectedk8s show --subscription {SUBSCRIPTION} --name plant-arc --resource-group rg-plant', "
+    "wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again."
+)
+
+
+def _wait(folder: Path, shell: str, replies: list[dict], *, cluster: str = "plant-arc", group: str = "rg-plant",
+          subscription: str = SUBSCRIPTION, retries: int = 2, retry_seconds: int = 10) -> str:
+    """Run the worker's wait for the Arc cluster in a shell, against a native Azure CLI stand-in that gives each
+    reply in turn and then repeats the last, and return what it reports."""
+    path = shutil.which(shell)
+    if path is None:
+        pytest.skip(f"{shell} is unavailable.")
+    double = folder / "az.py"
+    double.write_text(NATIVE_AZ, encoding="utf-8")
+    (folder / "replies.json").write_text(json.dumps(replies), encoding="utf-8")
+    if os.name == "nt":
+        (folder / "az.cmd").write_text(f'@"{sys.executable}" "{double}" "{folder}" %*\r\n@exit /b %errorlevel%\r\n',
+                                       encoding="ascii")
+    else:
+        posix = folder / "az"
+        posix.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{double}" "{folder}" "$@"\n', encoding="utf-8")
+        posix.chmod(0o755)
+    worker = _read(BOOTSTRAP / "scripts" / "worker.ps1")
+    script = "\n".join([
+        "Set-StrictMode -Version Latest",
+        "$ErrorActionPreference = 'Stop'",
+        "function Write-Log { param($Message) }",
+        "function Start-Sleep { param($Seconds) }",
+        _function(worker, "Get-Prop"),
+        _function(worker, "Wait-ArcClusterReady"),
+        f"$calls = '{folder / 'calls'}'",
+        "try {",
+        f"  Wait-ArcClusterReady -ClusterName '{cluster}' -ResourceGroup '{group}' -Subscription '{subscription}' "
+        f"-MaxRetries {retries} -RetrySeconds {retry_seconds}",
+        "  Write-Output \"ready after $(Get-Content -LiteralPath $calls)\"",
+        "} catch { Write-Output \"not ready after $(Get-Content -LiteralPath $calls): $($_.Exception.Message)\" }",
+    ])
+    (folder / "wait.ps1").write_text(script, encoding="utf-8")
+    environment = {**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"}
+    result = subprocess.run(
+        [path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(folder / "wait.ps1")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=120,
+        env=environment,
+    )
+    assert result.returncode == 0, result.stderr
+    return " ".join(result.stdout.split())
+
+
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+@pytest.mark.parametrize(
+    ("replies", "outcome"),
+    [
+        pytest.param([{"error": READ_ERROR}, {"connectivityStatus": "Connected", "provisioningState": "Succeeded"}],
+                     "ready after 2", id="read-error-then-ready"),
+        pytest.param([{"error": READ_ERROR}], (
+            "not ready after 2: Cluster plant-arc did not reach connected + provisioned status within 20s. Last read: "
+            f"read error (exit 1): {READ_ERROR} {NEXT_STEP}"
+        ), id="read-error-until-timeout"),
+        pytest.param([{"connectivityStatus": "Connected", "provisioningState": "Updating"}], (
+            "not ready after 2: Cluster plant-arc did not reach connected + provisioned status within 20s. Last read: "
+            f"connectivity=Connected provisioning=Updating. {NEXT_STEP}"
+        ), id="updating-until-timeout"),
+    ],
+)
+def test_the_bootstrap_wait_retries_a_failed_read_and_reports_the_last_one(tmp_path, shell, replies, outcome) -> None:
+    """The worker runs under Windows PowerShell with ErrorActionPreference Stop, where a native command's stderr
+    is a terminating error. A failed read of the cluster is retried, and a timeout names the last states or the
+    last read error, and what to do next."""
+    assert _wait(tmp_path, shell, replies) == outcome
+
+
+@pytest.mark.parametrize(("guide", "cluster", "group", "subscription"), [
+    ("docs/migrating.md", "munich-dev-arc", "rg-iot-munich-dev", "<subscription>"),
+    ("workspaces/iot-operations/manifests/aksee-bootstrap/README.md", "my-aksee-cluster", "my-rg", "<sub>"),
+])
+def test_the_guides_quote_the_bootstrap_timeout_as_the_worker_words_it(tmp_path, guide, cluster, group,
+                                                                       subscription) -> None:
+    text = (WORKSPACE.parents[1] / guide).read_text(encoding="utf-8")
+    (quote,) = [line for line in text.splitlines() if " did not reach connected + provisioned status " in line]
+    shell = "pwsh" if shutil.which("pwsh") else "powershell"
+    replies = [{"connectivityStatus": "Connected", "provisioningState": "Updating"}]
+    reported = _wait(tmp_path, shell, replies, cluster=cluster, group=group, subscription=subscription,
+                     retry_seconds=300)
+    assert reported == f"not ready after 2: {quote}"
 
 
 @pytest.mark.parametrize(

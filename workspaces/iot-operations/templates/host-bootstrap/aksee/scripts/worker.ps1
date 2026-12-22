@@ -280,18 +280,25 @@ function Wait-ArcClusterReady {
     # oidcIssuerProfile.issuerUrl, arcAgentProfile.agentState=Succeeded, and
     # workload identity enabled. The issuer URL can appear before the agents
     # finish rolling out, so gating on all three keeps the apiserver patch
-    # from racing the rollout.
+    # from racing the rollout. A failed read is retried, and the timeout
+    # names the last states read, or the last read error, and the next step.
     param(
         [string]$ClusterName,
         [string]$ResourceGroup,
+        [string]$Subscription,
         [int]$RetrySeconds = 10,
         [int]$MaxRetries   = 60,
         [switch]$WaitForIssuerUrl
     )
+    $last = 'none'
     for ($i = 0; $i -lt $MaxRetries; $i++) {
-        $json = & az connectedk8s show --name $ClusterName --resource-group $ResourceGroup --output json 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            $cluster = $json | ConvertFrom-Json
+        # Windows PowerShell turns a native command's stderr into a terminating
+        # error under ErrorActionPreference Stop, so the read relaxes it to keep
+        # the error text.
+        $out = & { $ErrorActionPreference = 'Continue'; & az connectedk8s show --name $ClusterName --resource-group $ResourceGroup --output json 2>&1 }
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -eq 0) {
+            $cluster = (@($out | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n") | ConvertFrom-Json
             $obj = Get-Prop $cluster 'properties' $cluster
             $connStatus = Get-Prop $obj 'connectivityStatus'
             $provisioningState = Get-Prop $obj 'provisioningState'
@@ -302,11 +309,11 @@ function Wait-ArcClusterReady {
             $agentState = Get-Prop (Get-Prop $obj 'arcAgentProfile') 'agentState'
             $wi         = Get-Prop (Get-Prop $obj 'securityProfile') 'workloadIdentity'
             $wiEnabled  = [bool](Get-Prop $wi 'enabled')
+            $last = "connectivity=$connStatus provisioning=$provisioningState"
             if ($WaitForIssuerUrl) {
-                Write-Log "Arc cluster status: connectivity=$connStatus provisioning=$provisioningState agentState=$agentState issuerUrl=$(if ($issuerUrl) { 'present' } else { '(none)' }) wiEnabled=$wiEnabled"
-            } else {
-                Write-Log "Arc cluster status: connectivity=$connStatus provisioning=$provisioningState"
+                $last += " agentState=$agentState issuerUrl=$(if ($issuerUrl) { 'present' } else { '(none)' }) wiEnabled=$wiEnabled"
             }
+            Write-Log "Arc cluster status: $last"
             if ($connStatus -eq 'Connected' -and $provisioningState -eq 'Succeeded') {
                 if (-not $WaitForIssuerUrl) {
                     return
@@ -315,10 +322,13 @@ function Wait-ArcClusterReady {
                     return $issuerUrl
                 }
             }
+        } else {
+            $last = "read error (exit $exitCode): $((@($out | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }) -join ' ').Trim())"
+            Write-Log "Arc cluster $last"
         }
-        Start-Sleep -Seconds $RetrySeconds
+        if ($i -lt $MaxRetries - 1) { Start-Sleep -Seconds $RetrySeconds }
     }
-    throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + provisioned + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected + provisioned' }) status within $($MaxRetries * $RetrySeconds)s"
+    throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + provisioned + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected + provisioned' }) status within $($MaxRetries * $RetrySeconds)s. Last read: $($last.TrimEnd('.')). Inspect it with 'az connectedk8s show --subscription $Subscription --name $ClusterName --resource-group $ResourceGroup', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again."
 }
 
 function Patch-K3sApiServer {
@@ -764,7 +774,7 @@ function Invoke-Phase3 {
         # (plus agentState + wiEnabled) rather than the looser
         # connectivityStatus.
         Write-Log 'Waiting for Arc to provision the OIDC issuer URL'
-        $issuerUrl = Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -WaitForIssuerUrl
+        $issuerUrl = Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub -WaitForIssuerUrl
         Write-Log "OIDC issuer URL: $issuerUrl"
 
         Patch-K3sApiServer -IssuerUrl $issuerUrl
@@ -780,7 +790,7 @@ function Invoke-Phase3 {
         if ($LASTEXITCODE -ne 0) { Write-Log 'WARNING: rollout status (azure-arc) did not complete in 300s.' }
     } else {
         Write-Log 'Workload identity not requested. Verifying basic Arc connection only.'
-        Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg
+        Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub
     }
 
     # Custom locations gates AIO extension-based component installs.
@@ -800,7 +810,7 @@ function Invoke-Phase3 {
     # refuses a cluster that is not Connected and Succeeded, so the bootstrap
     # reports success only once the cluster has settled after it.
     Write-Log 'Waiting for the Arc cluster to settle after enabling features'
-    Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg
+    Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub
 
     Set-State -Phase 99 -Status 'running'
     Write-Log "Phase 3: complete (cluster Arc-connected, custom-locations enabled$(if ($enableWi) { ', OIDC issuer wired' }))"

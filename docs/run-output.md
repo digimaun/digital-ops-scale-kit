@@ -226,7 +226,21 @@ explains the outcome but does not change its status, retries or exit code.
 | `timeout` | Local execution or observation reached its deadline | None |
 | `other` | The cause is unrecognized or completion cannot be established | None |
 | `read-parent-shared` | A read step names an Arc cluster that another Site read earlier in the run | None |
+| `read-parent-invalid` | A read step does not name one Arc cluster in the Site's subscription and resource group | None |
+| `read-not-found` | The Arc cluster that a read step names was not found | None |
+| `read-throttled` | Azure throttled a read step | None |
+| `read-server-error` | Azure reported a server error for a read step | None |
+| `read-timeout` | A read step reached its time limit | None |
+| `read-response-invalid` | Azure returned a response that a read step cannot use | None |
+| `read-incomplete` | A read step reached its limit before Azure returned the whole list | None |
+| `read-failed` | A read step failed for another reason | None |
+| `not-logged-in` | Azure CLI is not signed in | None |
+| `tls-verification-disabled` | Azure CLI's TLS certificate verification is turned off | None |
 | `check-refused` | Reserved and not reported in this release. A template that stops a Site through its own check, such as a Bicep `fail()`, reports its own category, usually `other` | None |
+
+Only a read step reports the `read-` categories, `not-logged-in` and
+`tls-verification-disabled`. A failed read changed nothing, so each `read-`
+category gives the next action without asking you to confirm work in Azure.
 
 Azure codes are admitted only from supported structured error fields, with
 exact case. Text alone can explain a category but cannot supply an Azure code.

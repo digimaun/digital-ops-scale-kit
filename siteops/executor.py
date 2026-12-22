@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, ClassVar, TextIO
 
 from siteops import azure_cli_errors, process_supervision
@@ -35,6 +36,8 @@ from siteops.arm_resources import (
     LIST_DEFINITIONS,
     ArmResourceError,
     ArmResourceReader,
+    ArmResourceRef,
+    ListDefinition,
     ListRequest,
     ascii_fold,
     filter_items,
@@ -1185,6 +1188,74 @@ class WaitResult:
 
     def __post_init__(self) -> None:
         _validate_completion(self.success, self.unconfirmed, self.stopped_before_start)
+
+
+# The category of each reader error that has its own next action. Every other code is `read-failed`.
+_READ_CATEGORIES: Mapping[str, str] = MappingProxyType({
+    "INVALID_ID": "read-parent-invalid",
+    "TYPE_MISMATCH": "read-parent-invalid",
+    "NOT_FOUND": "read-not-found",
+    "THROTTLED": "read-throttled",
+    "SERVER_ERROR": "read-server-error",
+    "TIMEOUT": "read-timeout",
+    "INVALID_OBSERVATION": "read-response-invalid",
+    "READ_INCOMPLETE": "read-incomplete",
+    "NOT_LOGGED_IN": "not-logged-in",
+    "TLS_VERIFICATION_DISABLED": "tls-verification-disabled",
+    "FORBIDDEN": "authorization-failed",
+    "SUBSCRIPTION_MISSING": "subscription-not-visible",
+    "TOOL_MISSING": "tool-unavailable",
+})
+
+
+def _read_failure(
+    error: ArmResourceError, definition: ListDefinition, parent: ArmResourceRef,
+) -> tuple[str, ProviderFailure]:
+    """Name the cause of a failed read locally, and its category.
+
+    The category's guidance carries the remedy, so the message repeats none.
+    A message gives its own next action only where that guidance is general.
+    """
+    failure = ProviderFailure(_READ_CATEGORIES.get(error.code, "read-failed"))
+    named = f"{definition.parent_label} '{parent.name}'"
+    budget = definition.budget
+    causes = {
+        "NOT_FOUND": f"{named} was not found in resource group '{parent.resource_group}'.",
+        "THROTTLED": f"Azure throttled the read of {named}.",
+        "SERVER_ERROR": f"Azure reported a server error for the read of {named}.",
+        "TIMEOUT": (
+            f"The read of {named} did not finish within its limits, {budget.seconds:.0f} seconds in all and "
+            f"{budget.call_seconds:.0f} for each call to Azure."
+        ),
+        "INVALID_OBSERVATION": f"Azure returned a response about {named} that Site Ops cannot use.",
+        "READ_INCOMPLETE": (
+            f"The read of {named} reached its limit of {budget.children} {definition.children_label}, "
+            f"{budget.calls - 1} pages or {budget.output_bytes // (1024 * 1024)} MiB of output before Azure "
+            "returned the whole list."
+        ),
+        "NOT_LOGGED_IN": "Azure CLI is not signed in.",
+        "TLS_VERIFICATION_DISABLED": (
+            f"The read of {named} did not start, because Azure CLI's TLS certificate verification is turned off."
+        ),
+        "FORBIDDEN": (
+            f"The account signed in to Azure CLI cannot read {named} or its {definition.children_label}. The read "
+            "changed nothing. Ask for a role that grants read access, such as Reader."
+        ),
+        "SUBSCRIPTION_MISSING": (
+            "The Site's subscription is not visible to the account signed in to Azure CLI. The read changed "
+            "nothing. Run `az account list` to see the subscriptions this account can use."
+        ),
+        "FAILED": f"The read of {named} failed.",
+    }
+    message = causes.get(error.code)
+    if message is None:
+        # The reader's own text names the cause, and the remedy where there is one.
+        return str(error), failure
+    if error.detail is not None:
+        message += f" {error.detail} End any Azure CLI process from this read that is still running."
+    elif error.code == "FAILED":
+        message += f" Run `az resource show --ids {parent.resource_id}` to see whether Azure CLI reports an error."
+    return message, failure
 
 
 @dataclass
@@ -2941,7 +3012,7 @@ class AzCliExecutor:
             )
             return ReadResult(True, step_name, site_name)
 
-        def failed(error: str, failure: ProviderFailure = OTHER_FAILURE) -> ReadResult:
+        def failed(error: str, failure: ProviderFailure) -> ReadResult:
             return ReadResult(False, step_name, site_name, error=error, failure=failure)
 
         if not self.az_path:
@@ -2959,7 +3030,8 @@ class AzCliExecutor:
         ):
             return failed(
                 f"'{parent_id}' does not name one {definition.parent_label} in the Site's subscription and "
-                f"resource group '{resource_group}'."
+                f"resource group '{resource_group}'.",
+                ProviderFailure("read-parent-invalid"),
             )
         earlier = claim(ascii_fold(parent.resource_id))
         if earlier is not None:
@@ -2978,7 +3050,7 @@ class AzCliExecutor:
                     False, step_name, site_name, stopped_before_start=True,
                     error="Site Ops stopped the read before it finished. The read changed nothing.",
                 )
-            return failed(str(error))
+            return failed(*_read_failure(error, definition, parent))
         return ReadResult(True, step_name, site_name, outputs={"result": {
             "clusterId": listed.parent_id,
             "items": [dict(item) for item in filter_items(listed.items, filter)],

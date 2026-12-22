@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from siteops import __version__, process_supervision
-from siteops.arm_resources import _ERROR_TEXT
+from siteops.arm_resources import _ERROR_TEXT, ARC_CLUSTER_EXTENSIONS
 from siteops.diagnostics import REGISTRY, ProviderFailure
 from siteops.orchestrator import Orchestrator
 from siteops.planning import OperationIdentity, OperationKind, PlanProjection, TargetKind
@@ -91,6 +91,20 @@ def test_documented_failure_aggregate_matches_logical_operations_and_registry():
 def test_the_diagnostic_guide_quotes_the_sigchld_refusal_as_a_deployment_step_reports_it():
     guide = " ".join((DOCS / "diagnostics.md").read_text(encoding="utf-8").split())
     assert f"`{process_supervision._sigchld_refusal('Azure CLI')}`" in guide
+
+
+def test_the_diagnostic_guide_states_the_limits_of_a_read_step():
+    guide = " ".join((DOCS / "diagnostics.md").read_text(encoding="utf-8").split())
+    budget = ARC_CLUSTER_EXTENSIONS.budget
+    mebibytes = budget.output_bytes / (1024 * 1024)
+    assert f"at most {budget.children} extensions, {budget.calls - 1} pages and {mebibytes:.0f} MiB of output" in guide
+    assert f"One read may take {budget.seconds:.0f} seconds in all, and each call to Azure {budget.call_seconds:.0f}." in guide
+
+
+def test_the_diagnostic_guide_quotes_the_input_messages_that_a_read_step_reports():
+    guide = " ".join((DOCS / "diagnostics.md").read_text(encoding="utf-8").split())
+    for message in (process_supervision._input_failed("Azure CLI"), process_supervision._sigpipe_refusal("Azure CLI")):
+        assert f"`{message}`" in guide
 
 
 _PROXY_GUIDE = "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy"

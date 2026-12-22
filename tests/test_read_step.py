@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from siteops.arm_resources import LIST_DEFINITIONS
-from siteops.diagnostics import OTHER_FAILURE, ContentError, ProviderFailure
+from siteops.arm_resources import _ERROR_TEXT, LIST_DEFINITIONS, ArmResourceError
+from siteops.diagnostics import OTHER_FAILURE, ContentError, ProviderFailure, provider_document
 from siteops.executor import DeploymentResult, ReadResult
 from siteops.models import (
     NEWER_ENGINE_HINT,
@@ -52,6 +52,7 @@ from siteops.results import (
 )
 from siteops.workspace_compatibility import READ_STEPS_FEATURE
 from tests.test_arm_resources import ScriptedAzureCli
+from tests.test_content_diagnostics import _adapter
 
 SUBSCRIPTION = "00000000-0000-0000-0000-000000000000"
 CLUSTER_ID = (
@@ -922,6 +923,7 @@ class TestReadStepExecution:
         operations = run.execute()
         refused = operations["munich", "inspect"]
         assert refused.status is OperationStatus.FAILED
+        assert refused.failure == ProviderFailure("read-parent-invalid")
         assert refused.reason.local_message() == (
             f"'{value}' does not name one Arc cluster in the Site's subscription and resource group 'rg-munich'."
         )
@@ -1065,3 +1067,114 @@ class TestReadStepProgress:
         for now[0] in (60, 120):
             owner.waiting()
         assert [event.operation_kind for event in events] == [OperationKind.READ] * 3
+
+
+_NAMED = "Arc cluster 'arc'"
+_UNCONFIRMED = "Site Ops could not confirm that Azure CLI and every process it started stopped."
+# Each reader error: the category it reports, and its local message, or None for the reader's own text.
+_READ_FAILURES = {
+    "INVALID_ID": ("read-parent-invalid", None),
+    "TYPE_MISMATCH": ("read-parent-invalid", None),
+    "NOT_FOUND": ("read-not-found", f"{_NAMED} was not found in resource group 'rg-munich'."),
+    "THROTTLED": ("read-throttled", f"Azure throttled the read of {_NAMED}."),
+    "SERVER_ERROR": ("read-server-error", f"Azure reported a server error for the read of {_NAMED}."),
+    "TIMEOUT": (
+        "read-timeout",
+        f"The read of {_NAMED} did not finish within its limits, 120 seconds in all and 60 for each call to Azure.",
+    ),
+    "INVALID_OBSERVATION": (
+        "read-response-invalid", f"Azure returned a response about {_NAMED} that Site Ops cannot use."),
+    "READ_INCOMPLETE": (
+        "read-incomplete",
+        f"The read of {_NAMED} reached its limit of 64 extensions, 4 pages or 2 MiB of output before Azure returned "
+        "the whole list.",
+    ),
+    "NOT_LOGGED_IN": ("not-logged-in", "Azure CLI is not signed in."),
+    "TLS_VERIFICATION_DISABLED": (
+        "tls-verification-disabled",
+        f"The read of {_NAMED} did not start, because Azure CLI's TLS certificate verification is turned off.",
+    ),
+    "FORBIDDEN": (
+        "authorization-failed",
+        f"The account signed in to Azure CLI cannot read {_NAMED} or its extensions. The read changed nothing. Ask "
+        "for a role that grants read access, such as Reader.",
+    ),
+    "SUBSCRIPTION_MISSING": (
+        "subscription-not-visible",
+        "The Site's subscription is not visible to the account signed in to Azure CLI. The read changed nothing. "
+        "Run `az account list` to see the subscriptions this account can use.",
+    ),
+    "TOOL_MISSING": ("tool-unavailable", None),
+    "FAILED": (
+        "read-failed",
+        f"The read of {_NAMED} failed. Run `az resource show --ids {CLUSTER_ID}` to see whether Azure CLI reports "
+        "an error.",
+    ),
+    **dict.fromkeys((
+        "INVALID_ENDPOINT", "INVALID_TYPE", "INVALID_API_VERSION", "RESPONSE_LIMIT", "UNSUPPORTED_FACT",
+        "UNSUPPORTED_REFERENCE", "UNSUPPORTED_PROVIDER",
+    ), ("read-failed", None)),
+}
+
+
+class TestReadStepFailures:
+    def _fail(self, tmp_workspace, monkeypatch, azure, answer):
+        azure.answer(_cluster_url(CLUSTER_ID), answer)
+        run = _Run(tmp_workspace, monkeypatch, [_read(), _consumer(tmp_workspace)], _site())
+        operations = run.execute()
+        assert _statuses(operations) == {
+            ("munich", "inspect"): OperationStatus.FAILED, ("munich", "report"): OperationStatus.NOT_RUN,
+        }
+        assert run.deployed == {} and operations["munich", "inspect"].copy_outputs() == {}
+        return run, operations["munich", "inspect"]
+
+    def test_every_reader_error_has_a_decided_outcome(self):
+        assert set(_READ_FAILURES) | {"CANCELLED"} == set(_ERROR_TEXT)
+
+    @pytest.mark.parametrize("code", _READ_FAILURES)
+    def test_each_reader_error_reports_its_category_and_cause(self, tmp_workspace, monkeypatch, azure, code):
+        category, message = _READ_FAILURES[code]
+        run, operation = self._fail(tmp_workspace, monkeypatch, azure, ArmResourceError(code))
+        assert operation.failure == ProviderFailure(category)
+        assert operation.reason.local_message() == (message or _ERROR_TEXT[code])
+        document = json.loads(serialize_run_json(run.result, PlanProjection.PUBLISHABLE, engine_version="1.0.0"))
+        [group] = document["summary"]["operations"]["failureDiagnostics"]
+        assert group == {"status": "failed", "count": 1, **provider_document(ProviderFailure(category))}
+        if category.startswith("read-"):
+            assert "changed nothing" in group["guidance"]
+            assert "Confirm" not in group["guidance"]
+        for platform in ("ado", "github"):
+            logs, _, valid = _adapter().render(document, "DeploymentRun", 1, platform)
+            assert valid and f"failed: {category}, 1 operation" in "\n".join(logs)
+
+    def test_a_call_that_may_still_run_says_what_to_do_about_it(self, tmp_workspace, monkeypatch, azure):
+        _, operation = self._fail(tmp_workspace, monkeypatch, azure, ArmResourceError("FAILED", detail=_UNCONFIRMED))
+        assert operation.failure == ProviderFailure("read-failed")
+        assert operation.reason.local_message() == (
+            f"The read of {_NAMED} failed. {_UNCONFIRMED} End any Azure CLI process from this read that is still "
+            "running."
+        )
+
+    def test_nothing_that_azure_returned_reaches_any_document(self, tmp_workspace, monkeypatch, azure):
+        body = b'ERROR: Not Found({"error": {"code": "ResourceNotFound", "message": "private-server-text"}})'
+        run, operation = self._fail(tmp_workspace, monkeypatch, azure, (3, b"private-stdout", body))
+        assert operation.failure == ProviderFailure("read-not-found")
+        documents = [
+            serialize_run_json(run.result, projection, engine_version="test") for projection in PlanProjection
+        ]
+        for text in (*documents, *(render_plain_run(run.result, redacted=redacted) for redacted in (True, False))):
+            assert "private-" not in text and "ResourceNotFound" not in text
+        for document in (*documents, render_plain_run(run.result, redacted=True)):
+            assert "'arc'" not in document and "rg-munich" not in document
+
+    @pytest.mark.parametrize(("value", "message"), [
+        (None, "Step 'resolve' on Site 'munich' has no available outputs."),
+        (["arc"], "Read step `arc.id` must resolve to a scalar value, got list."),
+        (" ", "Read step `arc.id` must resolve to a non-empty value."),
+    ], ids=["missing", "list", "blank"])
+    def test_an_output_that_gives_no_id_points_at_the_output(self, tmp_workspace, monkeypatch, azure, value, message):
+        run = _Run(tmp_workspace, monkeypatch, [_RESOLVE, _FROM_OUTPUT], _site(), outputs={"munich": value})
+        operation = run.execute()["munich", "inspect"]
+        assert operation.status is OperationStatus.FAILED and azure.calls == []
+        assert operation.failure == ProviderFailure("read-parent-invalid")
+        assert operation.reason.local_message() == message

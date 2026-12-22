@@ -47,6 +47,13 @@ def test_structured_provider_codes_are_explicitly_admitted(code, category):
     assert result.azure_code == (code if category != "other" else None)
 
 
+@pytest.mark.parametrize("code", [
+    "ResourceNotFound", "TooManyRequests", "InternalServerError", "GatewayTimeout",
+])
+def test_a_deployment_failure_never_takes_a_read_category(code):
+    assert diagnostics.arm_failure([{"code": code}]) == diagnostics.OTHER_FAILURE
+
+
 @pytest.mark.parametrize("children,category,code", [
     ([{"code": "InvalidTemplate"}, {"code": "InvalidTemplate"}], "template-invalid", "InvalidTemplate"),
     ([{"code": "InvalidTemplate"}, {"code": "AuthorizationFailed"}], "other", None),

@@ -60,6 +60,7 @@ from siteops.diagnostics import (
     ContentDiagnostic,
     ContentError,
     DiagnosticCollector,
+    ProviderFailure,
     SiteLoadFailure,
     ValidationResult,
     diagnostic_from_error,
@@ -7166,11 +7167,17 @@ class Orchestrator:
                     f"Read step '{operation.identity.step}' on Site "
                     f"'{operation.identity.target}' has no prepared inputs."
                 )
-            cluster = self._resolved_plan_string(
-                resolve_plan_value(details.cluster, outputs, mode=execution_mode),
-                f"Read step {details.cluster_field}",
-                allow_deferred=execution_mode is PlanExecutionMode.PREVIEW,
-            )
+            try:
+                cluster = self._resolved_plan_string(
+                    resolve_plan_value(details.cluster, outputs, mode=execution_mode),
+                    f"Read step `{details.cluster_field}`",
+                    allow_deferred=execution_mode is PlanExecutionMode.PREVIEW,
+                )
+            except ValueError as error:
+                return ReadResult(
+                    False, operation.identity.step, target.name, error=str(error),
+                    failure=ProviderFailure("read-parent-invalid"),
+                )
             claims = read_claims if read_claims is not None else _ReadClaims()
             return self._dispatcher(execution_mode).read_list(
                 details.list_name,

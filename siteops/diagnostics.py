@@ -41,6 +41,14 @@ PREPARATION_REPRODUCTION = (
     "Run `siteops plan <manifest>` locally for the detailed error. " + _SAME_SELECTION
     + " Leave out `--yes`, which only `deploy` accepts."
 )
+# The one remedy for Azure CLI's disabled TLS certificate verification, wherever a read reports it.
+_TLS_REMEDY = (
+    "Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS certificate verification for any "
+    "nonempty value, including 0 and false. Behind a proxy that inspects TLS, set REQUESTS_CA_BUNDLE to a CA "
+    "bundle that also holds the proxy's certificate, as "
+    "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
+    "describes."
+)
 BICEP_COMPILER_SUMMARY = (
     "Azure CLI (`az`) with Bicep is required for Bicep template steps. Install "
     "Azure CLI from https://aka.ms/installazurecli, run `az bicep install`, "
@@ -237,6 +245,34 @@ _PROVIDERS = (
     ("read-parent-shared", "A read step names a resource that another Site read earlier in this run.",
      "The read did not start and changed nothing, but the Site's earlier steps may have run. Select one Site per "
      "Arc cluster, or correct the step's `arc` or the output that it reads, then deploy again."),
+    ("read-parent-invalid", "A read step does not name an Arc cluster that its Site can read.",
+     "The read did not start and changed nothing. Check the step's `arc`, or the output that it reads. It must "
+     "name one Arc cluster in the Site's subscription and resource group."),
+    ("read-not-found", "The resource that a read step names was not found.",
+     "The read changed nothing. Check the cluster's name, the subscription and the resource group, then deploy "
+     "again."),
+    ("read-throttled", "Azure throttled a read step.",
+     "The read changed nothing. Wait a few minutes, or deploy fewer Sites at once with `--parallel`, then deploy "
+     "again."),
+    ("read-server-error", "Azure reported a server error for a read step.",
+     "The read changed nothing. Deploy again later."),
+    ("read-timeout", "A read step reached its time limit.",
+     "The read changed nothing. Check network access to Azure, then deploy again. If Azure is throttling reads, "
+     "wait a few minutes first."),
+    ("read-response-invalid", "Azure returned a response that a read step cannot use.",
+     "The read changed nothing. Deploy again. If the failure repeats, report it with the Site Ops and Azure CLI "
+     "versions."),
+    ("read-incomplete", "A read step reached its limit before Azure returned the whole list.",
+     "The read changed nothing, and another run stops at the same limit. If the cluster has more items than you "
+     "expect, remove those it does not need. Otherwise, report the limit with the Site Ops version."),
+    ("read-failed", "A read step failed.",
+     "The read changed nothing. Inspect the detailed error locally and fix the cause before you deploy again. "
+     "Behind a proxy that inspects TLS, check that REQUESTS_CA_BUNDLE names a CA bundle that also holds the "
+     "proxy's certificate."),
+    ("not-logged-in", "Azure CLI is not signed in.",
+     "Run `az login`, or check the pipeline's Azure identity, then run the command again."),
+    ("tls-verification-disabled", "Azure CLI TLS certificate verification is turned off.",
+     _TLS_REMEDY + " Then run the command again."),
 )
 _definitions.extend(_definition("provider." + code, summary, guidance) for code, summary, guidance in _PROVIDERS)
 _PROVIDER_CATEGORIES = frozenset(code for code, _, _ in _PROVIDERS)
@@ -385,13 +421,7 @@ _RESOURCE_GUIDANCE = {
     ),
     "throttled": "The read changed nothing. Wait a few minutes, then run the command again.",
     "server-error": "The read changed nothing. Run the command again later.",
-    "tls-verification-disabled": (
-        "The read did not start. Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS "
-        "certificate verification for any nonempty value, including 0 and false. Behind a proxy that "
-        "inspects TLS, set REQUESTS_CA_BUNDLE to a CA bundle that also holds the proxy's certificate, as "
-        "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
-        "describes. Then run the command again."
-    ),
+    "tls-verification-disabled": f"The read did not start. {_TLS_REMEDY} Then run the command again.",
     "invalid-endpoint": (
         "The read did not start. Run `az cloud show` and check `endpoints.resourceManager`. It must be an HTTPS "
         "address that names only a host and optionally a port, such as https://management.azure.com/. Run "
@@ -473,11 +503,7 @@ _definitions.append(_definition(
 TLS_VERIFICATION_DISABLED = "run.tls-verification-disabled"
 _definitions.append(_definition(
     TLS_VERIFICATION_DISABLED, "A read step needs Azure CLI TLS certificate verification, which is turned off.",
-    "Nothing was submitted. Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS certificate "
-    "verification for any nonempty value, including 0 and false. Behind a proxy that inspects TLS, set "
-    "REQUESTS_CA_BUNDLE to a CA bundle that also holds the proxy's certificate, as "
-    "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
-    "describes. Then deploy again.",
+    f"Nothing was submitted. {_TLS_REMEDY} Then deploy again.",
 ))
 # Warnings that the engine logs on stderr and also records for result documents.
 CLEANUP_INCOMPLETE = "warning.cleanup-incomplete"

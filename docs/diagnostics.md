@@ -776,6 +776,10 @@ Check the identity and its access at the required Azure scope. For unknown
 work, confirm the provider state before another deployment.
 The admitted structured Azure code is `AuthorizationFailed`.
 
+A read step reports this category, without an Azure code, when the account
+cannot read the Arc cluster or its extensions. The read changed nothing. Give
+the account a role with read access to them, such as Reader.
+
 When the denied action is `Microsoft.Authorization/roleAssignments/write`,
 the content writes role assignments that the identity may not write.
 [AuthorizationFailed](troubleshooting.md#authorizationfailed) shows the
@@ -816,6 +820,93 @@ have run. The first Site keeps the cluster for the whole run, even when its
 read fails. The local message names both Sites. Select one Site per Arc
 cluster, or correct the step's `arc` or the output that it reads, then deploy
 again.
+
+## provider.read-parent-invalid
+
+A read step does not name one Arc cluster in its Site's subscription and
+resource group, or the output that gives `arc.id` is missing or is not text.
+The read did not start and changed nothing. Check the step's `arc`, or the
+output of the earlier step that it reads. The local message shows the value that
+the step gave, or says why the output gave none.
+
+## provider.read-not-found
+
+The Arc cluster that a read step names was not found. The read changed nothing.
+Check the cluster's name, the subscription and the resource group, then deploy
+again.
+
+## provider.read-throttled
+## provider.read-server-error
+
+Azure throttled a read step, or reported a server error for it. The read
+changed nothing, and Site Ops does not repeat it. For `read-throttled`, wait a
+few minutes, or deploy fewer Sites at once with `--parallel`, then deploy
+again. For `read-server-error`, deploy again later.
+
+## provider.read-timeout
+
+A read step did not finish within its time limit. One read may take 120
+seconds in all, and each call to Azure 60. The read changed nothing. Check
+network access to Azure, then deploy again. If Azure is throttling reads, wait
+a few minutes first, since Azure CLI retries a throttled call itself until the
+time limit.
+
+## provider.read-response-invalid
+
+Azure returned a response that a read step cannot use, such as one for another
+resource. The read changed nothing, and Site Ops does not use part of a list.
+Deploy again. If the failure repeats, report it with the Site Ops and Azure CLI
+versions.
+
+## provider.read-incomplete
+
+A read step reached its limit before Azure returned the whole list. One read
+takes at most 64 extensions, 4 pages and 2 MiB of output. Site Ops never passes
+a partial list to a later step. The read changed nothing, and another run stops
+at the same limit. If the cluster has more extensions than you expect, remove
+those it does not need. Otherwise, report the limit with the Site Ops version.
+
+## provider.read-failed
+
+A read step failed for a reason without its own category. The read changed
+nothing. Inspect the detailed error locally and fix the cause before you deploy
+again, since a failure such as a certificate error repeats. Behind a proxy that
+inspects TLS, check that `REQUESTS_CA_BUNDLE` names a CA bundle that also holds
+the proxy's certificate.
+
+The local message can name the cause:
+
+- `This read did not start. It needs the active Azure CLI cloud's Resource
+  Manager endpoint to be an HTTPS address` starts a message that tells you how
+  to check and correct the endpoint, as
+  [`inputs.resource.invalid-endpoint`](#inputsresourceinvalid-endpoint) does.
+- `Site Ops could not confirm that Azure CLI and every process it started
+  stopped.` On Linux and macOS the message ends `every process in its process
+  group stopped.` End any Azure CLI process from the read that is still
+  running, then deploy again.
+- `Site Ops could not pass the input to Azure CLI.` Azure CLI may have ended
+  before it read its request. Check that `az version` runs, then deploy again.
+- `Site Ops cannot pass input to Azure CLI while SIGPIPE is not ignored,
+  because a closed pipe would end Site Ops. Ignore SIGPIPE first.` This comes
+  from a program that runs Site Ops in its own process on Linux or macOS.
+  Python ignores SIGPIPE when it starts, so restore that before the program
+  calls Site Ops.
+- Any other message about supervising Azure CLI has the cause that
+  [`provider.other`](#providerother) gives for it. After a read, there is
+  nothing to confirm in Azure.
+
+## provider.not-logged-in
+
+Azure CLI is not signed in, so a read step could not run. Run `az login`, or
+check the pipeline's Azure identity, then run the command again.
+
+## provider.tls-verification-disabled
+
+Azure CLI's TLS certificate verification is turned off, so a read step did not
+start. `deploy` checks this before it submits anything and reports
+[`run.tls-verification-disabled`](#runtls-verification-disabled), which gives
+the remedy. This category covers a variable that a program running Site Ops
+sets after that check.
 
 ## provider.check-refused
 

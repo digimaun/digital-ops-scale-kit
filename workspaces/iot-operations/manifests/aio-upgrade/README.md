@@ -94,11 +94,12 @@ The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrad
 
 When AIO release 2606 lists the instance's exact version, upgrade it to
 2606 with AIO CLI v2.7.0, as Microsoft's
-[IoT Operations versions](https://aka.ms/aio-versions) page lists:
+[IoT Operations versions](https://aka.ms/aio-versions) page lists. Name the
+instance's subscription and resource group, which are the Site's:
 
 ```bash
 az extension add --upgrade --name azure-iot-ops --version 2.7.0
-az iot ops upgrade --resource-group <resource-group> --name <instance>
+az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> --name <instance>
 ```
 
 Then run `aio-upgrade` to your target. For a version that 2606 does not
@@ -121,10 +122,11 @@ The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updati
 ```
 
 Wait for the change to finish, then run `aio-upgrade` again. This shows the
-state of the extension that the message names:
+state of the extension that the message names, on the Arc cluster in the
+Site's subscription and resource group:
 
 ```bash
-az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> --resource-group <resource-group> --name <extension> --query provisioningState
+az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> --resource-group <resource-group> --subscription <subscription-ID> --name <extension> --query provisioningState
 ```
 
 A `Failed` or `Canceled` change is settled, so the check decides on it, and

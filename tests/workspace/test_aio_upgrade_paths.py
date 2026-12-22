@@ -1355,7 +1355,8 @@ class TestOldestSource:
         upgrade_with = _table()["oldestSource"]["upgradeWith"]
         guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
         assert (f"```bash\naz extension add --upgrade --name azure-iot-ops --version {upgrade_with['aioCli'][1:]}\n"
-                "az iot ops upgrade --resource-group <resource-group> --name <instance>\n```") in guide.replace("\r\n", "\n")
+                "az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> "
+                "--name <instance>\n```") in guide.replace("\r\n", "\n")
         prose = " ".join(guide.split())
         assert (f"lists the instance's exact version, upgrade it to {upgrade_with['release']} with AIO CLI "
                 f"{upgrade_with['aioCli']}") in prose
@@ -1664,6 +1665,18 @@ def test_the_upgrade_guide_states_the_identity_and_broker_read_boundaries():
         "A failed broker read", "instances/brokers/read", "update-extensions would apply AIO",
     ):
         assert phrase in text, phrase
+
+
+@pytest.mark.parametrize("command", ["az iot ops upgrade", "az k8s-extension show"])
+def test_each_recovery_command_in_the_upgrade_guide_names_the_sites_subscription(workspace, command):
+    """The same resource group, instance and extension names can exist in another subscription, so each command
+    that the guide gives to recover from a refusal names the subscription as well as the resource group."""
+    guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
+    lines = [line for line in guide.splitlines() if line.startswith(command)]
+    assert lines, command
+    for line in lines:
+        assert " --subscription <subscription-ID> " in line and " --resource-group <resource-group> " in line, line
+
 
 def _plan(workspace: Path, tmp_path: Path, monkeypatch, *, release: str = "2609", cluster: str | None = "plant-arc",
           step: str | None = None, target: dict | None = None):

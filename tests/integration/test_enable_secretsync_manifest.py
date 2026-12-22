@@ -1,6 +1,7 @@
 """Integration tests for the secretsync.yaml manifest."""
 
 import json
+import os
 
 import pytest
 
@@ -124,6 +125,18 @@ class TestSecretSyncEnablement:
             step = assert_step_succeeded(secretsync_result, name, "secretsync")
             assert_output_exists(step, "keyVaultName")
             assert_output_starts_with(step, "keyVaultResourceId", "/subscriptions/")
+
+    def test_the_site_uses_the_vault_that_the_run_created_in_another_group(self, secretsync_result):
+        expected = os.environ.get("E2E_EXISTING_KEY_VAULT_ID", "")
+        if not expected:
+            pytest.skip("The run sets no vault-resource-group.")
+        for name in site_names(secretsync_result):
+            step = assert_step_succeeded(secretsync_result, name, "secretsync")
+            vault = assert_output_exists(step, "keyVaultResourceId")
+            assert vault.casefold() == expected.casefold(), "Secret Sync uses another vault than the run created."
+            # The Secret Provider Class is in the Site's resource group.
+            site_group = assert_output_exists(step, "spcResourceId").split("/")[4]
+            assert vault.split("/")[4].casefold() != site_group.casefold(), "The vault is in the Site's resource group."
 
     def test_federated_credential_created(self, secretsync_result):
         for name in site_names(secretsync_result):

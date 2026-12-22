@@ -48,6 +48,7 @@ FULL_ENV = {
     "E2E_ENABLE_SECRET_SYNC": "true",
     "E2E_OPCUA_MODE": "Stable",
     "E2E_ROLE_ASSIGNMENT_MODE": "managed",
+    "E2E_EXISTING_KEY_VAULT_ID": "",
 }
 
 
@@ -227,6 +228,17 @@ class TestRealTemplate:
         assert doc["subscription"] == FULL_ENV["E2E_SUBSCRIPTION"]
         assert doc["properties"]["aioRelease"] == FULL_ENV["E2E_AIO_RELEASE"]
         assert doc["properties"]["deployOptions"]["enableSecretSync"] is True
+
+    def test_an_existing_vault_reaches_the_site_only_when_the_run_names_one(self):
+        template = Path(__file__).parent / "e2e" / "sites" / "e2e-test.yaml.tmpl"
+        vault = "/subscriptions/sub/resourceGroups/rg-vault/providers/Microsoft.KeyVault/vaults/kv-e2e"
+        rendered = {
+            value: yaml.safe_load(render_e2e_site.render(template, {**FULL_ENV, "E2E_EXISTING_KEY_VAULT_ID": value}))
+            for value in ("", vault)
+        }
+        assert "existingKeyVaultResourceId" not in rendered[""]["parameters"]
+        assert rendered[vault]["parameters"].pop("existingKeyVaultResourceId") == vault
+        assert rendered[vault] == rendered[""]
 
     def test_secret_sync_disabled_renders_boolean_false(self):
         template = Path(__file__).parent.parent / "tests" / "e2e" / "sites" / "e2e-test.yaml.tmpl"

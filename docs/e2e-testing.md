@@ -133,6 +133,7 @@ From the **Actions** tab, dispatch **E2E Tests** with the defaults to run one AI
 | `environment` | `dev` | GitHub Environment whose secrets/approvers apply. With required reviewers, the jobs that select Site groups and reconciliation locks need approval too. |
 | `location` | `eastus2` | ephemeral mode only. Persistent derives from the RG. |
 | `resource-group` | empty (pool when `E2E_SITE_RESOURCE_GROUPS` is set, otherwise ephemeral) or existing RG (persistent) | A pool run behaves as a persistent run on each cell's member. A name that contains `/`, `\`, `?`, `#` or `%`, or is `.` or `..`, is refused. |
+| `vault-resource-group` | empty or another existing RG | Source AIO runs only. The run creates one Key Vault there and uses it for Secret Sync, as [Check a Key Vault in another resource group](#check-a-key-vault-in-another-resource-group) describes. The same characters are refused as for `resource-group`. |
 | `cluster-name` | empty | Arc cluster name to register. Generated automatically if empty. The same characters are refused as for `resource-group`. |
 | `custom-locations-oid` | tenant value | See prerequisite 2. |
 | `skip-teardown` | false | Preserve the deployment for inspection. Scope depends on mode (see below). |
@@ -801,6 +802,52 @@ the other grants. The `sync-secrets` and `opc-ua-solution` phases of a
 Receiver to that identity, as [Modes](#modes) describes, so the condition
 allows those two IDs too. Owner without a condition needs no change.
 Teardown removes the harness's grants with the resources the run creates.
+
+### Check a Key Vault in another resource group
+
+Set `vault-resource-group` to an existing resource group, in the run's
+subscription, to have Secret Sync use a Key Vault that is not in the Site's
+group:
+
+```bash
+gh workflow run e2e-test.yaml \
+  -f aio-releases=2609 \
+  -f tests=aio-install,enable-secretsync,sync-secrets \
+  -f vault-resource-group=<another-existing-rg>
+```
+
+Each cell creates one vault with RBAC authorization in that group and sets
+`existingKeyVaultResourceId` to its ID on the rendered Site. The tests then
+check that enablement uses that vault, that the vault is not in the Site's
+resource group, that it assigns both Key Vault roles there, and that secrets
+written to it reach Kubernetes Secrets on the cluster. The run does not prove a
+vault in another subscription.
+
+The input needs `secret-sync-modes=enabled`, `role-assignment-modes=managed`,
+and tests that include `enable-secretsync` and `sync-secrets`. It is refused
+with `published-release` or `candidate`, and when it names `resource-group`, a
+pool member, or another configured Site or fleet group. Do not name a group
+that another run deploys into, because that run's cleanup would delete the
+vault.
+
+On the second group, the SP needs `Contributor`, and Role Based Access Control
+Administrator that allows Key Vault Secrets User, Key Vault Reader and Key
+Vault Secrets Officer.
+
+The group can hold other resources. The run never lists, changes or deletes
+them, and deletes only its own vault. It computes the vault's ID before the
+create call, so teardown also covers a run that stops halfway. Teardown reads
+that one ID, and deletes the vault only when its tags name this run and
+attempt, after it removes the role assignments at the vault's scope. It then
+confirms that the vault is gone. A failed removal fails the cell and gives the
+tags to search for, not the name. Work before teardown ends 8 minutes earlier
+to leave time for this. With `skip-teardown: true`, the vault stays, and you
+delete it.
+
+Two records stay behind. The deleted vault stays soft deleted for 7 days, and
+the nested deployments `kv-roles-*` and `kv-secrets-*` stay in the second
+group's deployment history. If the runner is lost, no teardown runs, so delete
+the vault that carries the run's `run_id` and `run_attempt` tags.
 
 ### Check a Windows runner before installer qualification
 

@@ -583,7 +583,7 @@ def test_target_input_mask_precedes_local_step_outputs(
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == expected_mask
-    assert outputs.read_text(encoding="utf-8") == expected_outputs
+    assert outputs.read_text(encoding="utf-8") == expected_outputs + "vault_rg_in=\n"
 
 
 @pytest.mark.parametrize(
@@ -3180,14 +3180,15 @@ def test_candidate_deployment_receipt_names_prepublication_transport(tmp_path):
     assert receipt["transport"] == "prepublication" and "release" not in receipt
 
 
-def _select_site_groups(site="", fleet="", *, pool="", candidate="true", development="",
+def _select_site_groups(site="", fleet="", *, pool="", candidate="true", development="", vault="",
                         versions='["2609"]', modes='["disabled", "enabled", "existing"]', opcua='["Stable"]',
                         max_parallel="3", run_number="1"):
     workflow = cached_safe_load(_workflow())
     job = workflow["jobs"]["site-groups"]
     with tempfile.TemporaryDirectory() as directory:
         output, event = Path(directory) / "output", Path(directory) / "event.json"
-        event.write_text(json.dumps({"inputs": {"resource-group": development}}), encoding="utf-8")
+        event.write_text(json.dumps({"inputs": {"resource-group": development, "vault-resource-group": vault}}),
+                         encoding="utf-8")
         result = subprocess.run(
             [sys.executable, "-c", job["steps"][0]["run"]],
             env={**os.environ, "SITE_GROUP": site, "FLEET_GROUPS": fleet, "POOL_GROUPS": pool,
@@ -3733,6 +3734,14 @@ def test_ephemeral_teardown_waits_for_a_group_creation_that_azure_lists_late(tmp
 def test_the_job_clock_starts_at_job_setup_and_reserves_the_teardown_window(tmp_path):
     job = cached_safe_load(_workflow())["jobs"]["e2e"]
     clock = next(step for step in job["steps"] if step.get("id") == "clock")
+    vault = next(step for step in job["steps"] if step.get("name") == _VAULT_REMOVAL)
+    for group, seconds in (("", 0), ("rg-vault-marker", 480)):
+        given = evaluate(clock["env"]["VAULT_REMOVAL_SECONDS"].removeprefix("${{").removesuffix("}}"),
+                         {"steps": {"target-inputs": {"outputs": {"vault_rg_in": group}}}})
+        assert given == seconds
+    # The vault's own minutes hold the visibility window, its budget and the end of a call that is cut off.
+    assert vault["timeout-minutes"] * 60 == 480 >= (
+        int(vault["env"]["ARM_VISIBILITY_SECONDS"]) + int(vault["env"]["REMOVE_BUDGET_SECONDS"]) + 5 + 30)
     assert clock["env"]["JOB_TIMEOUT_MINUTES"] == job["timeout-minutes"]
     # The reserve covers a hung step that ends two minutes after the deadline, then the ephemeral teardown
     # or the candidate Site cleanup.
@@ -3758,6 +3767,13 @@ def test_the_job_clock_starts_at_job_setup_and_reserves_the_teardown_window(tmp_
         assert started == written if written < now else now <= started <= int(time.time())
         assert environment.read_text(encoding="utf-8") == (
             f"E2E_PRE_TEARDOWN_DEADLINE={started + 180 * 60 - 2400}\nE2E_JOB_END={started + 180 * 60}\n")
+    environment.unlink()
+    result = run_script(clock["run"], tmp_path, {
+        "GITHUB_EVENT_PATH": event.as_posix(), "GITHUB_OUTPUT": output.as_posix(),
+        "GITHUB_ENV": environment.as_posix(), "JOB_TIMEOUT_MINUTES": "180", "VAULT_REMOVAL_SECONDS": "480",
+    })
+    deadline, end = (int(line.split("=")[1]) for line in environment.read_text(encoding="utf-8").splitlines())
+    assert result.returncode == 0 and end - deadline == 2400 + 480
     steps = {step.get("name"): step for step in job["steps"]}
     assert steps["Deploy AIO through the published engine and package"]["env"]["JOB_START_EPOCH"] == (
         "${{ steps.clock.outputs.started }}")
@@ -3903,3 +3919,309 @@ def test_candidate_cases_take_their_region_from_the_selected_group(tmp_path, per
     })
     assert result.returncode == 0, result.stderr
     assert output.read_text(encoding="utf-8") == f"location={expected}\n"
+
+
+# A Key Vault that the run creates in another resource group. The group can hold resources of other owners.
+_VAULT_CREATION = "Create the Key Vault in the other resource group"
+_VAULT_REMOVAL = "Remove the Key Vault from the other resource group"
+_VAULT_GROUP = "rg-vault-marker"
+_VAULT_TESTS = "aio-install,enable-secretsync,sync-secrets"
+
+
+@pytest.mark.parametrize("tests", ["", _VAULT_TESTS], ids=["all-tests", "secret-sync-tests"])
+@pytest.mark.parametrize("group", ["", "rg-private-marker"], ids=["ephemeral-or-pool", "persistent"])
+def test_a_source_secret_sync_run_can_name_a_group_for_its_vault(tests, group):
+    result = _parse_inputs(INPUT_VAULT_RG=f" {_VAULT_GROUP} ", INPUT_TESTS=tests, INPUT_RG=group)
+    assert result.returncode == 0, result.stderr
+    assert _outputs(result) == _outputs(_parse_inputs(INPUT_TESTS=tests, INPUT_RG=group))
+    assert _VAULT_GROUP not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("changes", [
+    pytest.param({"INPUT_SECRET_SYNC_MODES": "disabled", "INPUT_TESTS": "aio-install"}, id="secret-sync-disabled"),
+    pytest.param({"INPUT_SECRET_SYNC_MODES": "enabled,disabled", "INPUT_TESTS": "aio-upgrade"}, id="both-modes"),
+    pytest.param({"INPUT_TESTS": "aio-install,enable-secretsync"}, id="no-secret-writes"),
+    pytest.param({"INPUT_TESTS": "aio-install,sync-secrets"}, id="no-vault-check"),
+    pytest.param({"INPUT_ROLE_ASSIGNMENT_MODES": "skip-all"}, id="skip-all"),
+    pytest.param({"INPUT_CANDIDATE_SET": "true"}, id="candidate"),
+    pytest.param({"INPUT_PUBLISHED_RELEASE": "v1.0.0b7", "INPUT_PUBLISHED_SOURCE_SHA": "a" * 40,
+                  "INPUT_RG": "rg-private-marker", "INPUT_TESTS": "aio-install",
+                  "INPUT_PUBLISHED_JOURNEY": "guided"}, id="published-release"),
+])
+def test_a_vault_group_is_refused_where_no_test_would_use_it(changes):
+    refused = _parse_inputs(INPUT_VAULT_RG=_VAULT_GROUP, **changes)
+    assert refused.returncode != 0 and "vault-resource-group needs secret-sync-modes=enabled" in refused.stderr
+    assert _VAULT_GROUP not in refused.stdout + refused.stderr
+    assert _parse_inputs(**changes).returncode == 0
+
+
+@pytest.mark.parametrize("value", ["rg/../other", "rg?x", "rg#x", "rg%2fx", "..", "rg\\x"])
+def test_a_vault_group_name_cannot_leave_the_resource_path(value):
+    result = _parse_inputs(INPUT_VAULT_RG=value)
+    assert result.returncode != 0 and "vault-resource-group must be one resource name" in result.stderr
+
+
+def test_a_vault_group_belongs_to_no_run():
+    pool = "rg-pool-alpha,RG-Pool-Beta"
+    for site, fleet, members, development, vault in (
+        ("", "", "", "RG-Vault-Marker", _VAULT_GROUP),
+        ("rg-single-site", "", "", "", "RG-SINGLE-SITE"),
+        ("", "", pool, "", "rg-pool-beta"),
+        ("", "rg-fleet-one,rg-fleet-two", "", "", "rg-fleet-two"),
+    ):
+        result, values = _select_site_groups(site, fleet, pool=members, candidate="false", development=development,
+                                             vault=vault)
+        assert result.returncode != 0 and values == {}
+        assert "vault-resource-group must differ from every resource group that a run deploys into." in result.stderr
+        assert vault.casefold() not in (result.stdout + result.stderr).casefold()
+    for members in ("", pool):
+        result, values = _select_site_groups(pool=members, candidate="false", vault=_VAULT_GROUP)
+        assert result.returncode == 0 and values == _select_site_groups(pool=members, candidate="false")[1]
+
+
+@pytest.mark.parametrize("name", ["vault-resource-group", "resource-group"])
+def test_a_candidate_scenario_refuses_a_group_input(tmp_path, name):
+    step = cached_safe_load(_workflow())["jobs"]["fleet-request"]["steps"][0]
+    event = tmp_path / "event.json"
+    for value, code in (("", 0), (_VAULT_GROUP, 1)):
+        event.write_text(json.dumps({"inputs": {"scenario": "fleet", "candidate": "selected", name: value}}),
+                         encoding="utf-8")
+        result = subprocess.run([sys.executable, "-c", step["run"]], capture_output=True, text=True, check=False,
+                                env={**os.environ, "GITHUB_EVENT_PATH": str(event)})
+        assert result.returncode == code and _VAULT_GROUP not in result.stdout + result.stderr
+
+
+def test_a_vault_group_is_masked_like_the_other_target_inputs(tmp_path):
+    event, outputs = tmp_path / "event.json", tmp_path / "outputs.txt"
+    event.write_text(json.dumps({"inputs": {"vault-resource-group": f" {_VAULT_GROUP} "}}), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-c", _embedded_python(_step_run("Mask operator target inputs"))[0]],
+        env={**os.environ, "GITHUB_EVENT_PATH": str(event), "GITHUB_OUTPUT": str(outputs)},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0 and result.stdout == f"::add-mask::{_VAULT_GROUP}\n"
+    assert outputs.read_text(encoding="utf-8").splitlines()[-1] == f"vault_rg_in={_VAULT_GROUP}"
+
+
+def _vault_id(tmp_path, *, group=_VAULT_GROUP, attempt="1", release="2609", opcua="Stable") -> str | None:
+    """The vault's ID as `Compute names` records it for later steps."""
+    environment, output = tmp_path / "github-env", tmp_path / "github-output"
+    environment.unlink(missing_ok=True)
+    result = run_script(_step_run("Compute names"), tmp_path, {
+        "RG_IN": "rg-private-marker", "CL_IN": "", "VAULT_RG_IN": group, "RELEASE": release,
+        "SECRET_SYNC_MODE": "enabled", "E2E_OPCUA_MODE": opcua, "RUN_ID": "42", "RUN_ATTEMPT": attempt,
+        "AZURE_SUBSCRIPTION_ID": "sub", "GITHUB_OUTPUT": output.as_posix(), "GITHUB_ENV": environment.as_posix(),
+    })
+    assert result.returncode == 0, result.stderr
+    if not environment.exists():
+        return None
+    name, value = environment.read_text(encoding="utf-8").strip().split("=", 1)
+    assert name == "E2E_EXISTING_KEY_VAULT_ID" and f"::add-mask::{value.rsplit('/', 1)[1]}\n" in result.stdout
+    return value
+
+
+def test_the_vault_id_is_recorded_before_any_azure_write_and_is_unique_to_the_cell_and_attempt(tmp_path):
+    names = [step.get("name") for step in cached_safe_load(_workflow())["jobs"]["e2e"]["steps"]]
+    assert names.index("Compute names") < names.index("Snapshot RG resources (persistent mode)")
+    assert names.index("Compute names") < names.index(_VAULT_CREATION) < names.index("Render E2E site")
+    assert _vault_id(tmp_path, group="") is None
+    ids = [_vault_id(tmp_path), _vault_id(tmp_path, attempt="2"), _vault_id(tmp_path, release="2610"),
+           _vault_id(tmp_path, opcua="Disabled")]
+    assert ids[0] == _vault_id(tmp_path) and len(set(ids)) == 4
+    for vault in ids:
+        assert re.fullmatch(rf"/subscriptions/sub/resourceGroups/{_VAULT_GROUP}/providers/Microsoft\.KeyVault/vaults/"
+                            r"[a-z][a-z0-9]{2,23}", vault)
+
+
+@pytest.mark.parametrize(("vault", "creation", "skip", "cancelled", "removed"), [
+    pytest.param("", "skipped", False, False, False, id="no-vault-group"),
+    pytest.param("id", "success", False, False, True, id="created"),
+    pytest.param("id", "failure", False, False, True, id="creation-failed"),
+    pytest.param("id", "cancelled", False, True, True, id="cancelled-in-creation"),
+    pytest.param("id", "success", False, True, True, id="cancelled-later"),
+    pytest.param("id", "skipped", False, False, False, id="stopped-before-creation"),
+    pytest.param("id", "success", True, False, False, id="operator-keeps-the-vault"),
+])
+def test_the_vault_is_created_only_on_request_and_removed_on_every_outcome(
+    vault, creation, skip, cancelled, removed,
+):
+    workflow = cached_safe_load(_workflow())
+    contexts = {"env": {"E2E_EXISTING_KEY_VAULT_ID": vault}, "inputs": dispatch_inputs(workflow, skip_teardown=skip),
+                "steps": {"other-group-vault": {"outcome": creation}}}
+    assert truthy(evaluate(_e2e_step(_VAULT_CREATION)["if"], contexts)) is bool(vault)
+    removal = _e2e_step(_VAULT_REMOVAL)["if"]
+    # Without a status function, Actions would skip removal after a failure or a cancellation.
+    assert removal.startswith("always() && ")
+    assert truthy(evaluate(removal, contexts, cancelled=cancelled)) is removed
+    names = [step.get("name") for step in workflow["jobs"]["e2e"]["steps"]]
+    # It comes first, so a cancelled run still reaches it.
+    assert names.index(_VAULT_REMOVAL) + 1 == names.index("Teardown (ephemeral mode, delete RG)") < names.index(_TEARDOWN)
+
+
+@pytest.mark.parametrize("code", [0, 1], ids=["created", "refused"])
+def test_the_vault_is_created_with_rbac_and_the_tags_of_this_run(tmp_path, code):
+    vault = _vault_id(tmp_path)
+    (tmp_path / "bin").mkdir()
+    log = tmp_path / "az.log"
+    write_executable(tmp_path / "bin" / "az", "#!/usr/bin/env bash\n"
+                     f'printf "%s\\n" "$*" >> {shlex.quote(log.as_posix())}\necho "{vault}" >&2\nexit {code}\n')
+    result = run_script(_step_run(_VAULT_CREATION), tmp_path, {
+        "E2E_EXISTING_KEY_VAULT_ID": vault, "VAULT_RG": _VAULT_GROUP, "AZURE_SUBSCRIPTION_ID": "sub", "RUN_ID": "42",
+        "RUN_ATTEMPT": "1", "RUNNER_TEMP": tmp_path.as_posix(),
+    })
+    name = vault.rsplit("/", 1)[1]
+    assert result.returncode == code
+    assert _VAULT_GROUP not in result.stdout + result.stderr and name not in result.stdout + result.stderr
+    # Without a location, the Azure CLI takes the group's, so no step reads the group.
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        f"keyvault create --subscription sub --resource-group {_VAULT_GROUP} --name {name} --enable-rbac-authorization "
+        "true --retention-days 7 --tags managedBy=siteops-e2e run_id=42 run_attempt=1 --only-show-errors --output none",
+    ]
+    assert (tmp_path / "e2e-mask-values").read_text(encoding="utf-8").split() == [_VAULT_GROUP, name]
+    # The wrapper keeps the marker of a creation that failed, so removal waits for a late request.
+    assert _e2e_step(_VAULT_CREATION)["shell"] == _BEFORE_TEARDOWN
+
+
+def test_the_rendered_site_and_the_tests_use_the_recorded_vault():
+    steps = cached_safe_load(_workflow())["jobs"]["e2e"]["steps"]
+    # The ID comes from the job environment, so the upgrade render and its tests keep the same vault.
+    for step in steps:
+        assert "E2E_EXISTING_KEY_VAULT_ID" not in step.get("env", {}), step["name"]
+    for name in ("Render E2E site", "Re-render E2E site at upgrade-to"):
+        assert "clusterName|existingKeyVaultResourceId)" in _step_run(name)
+
+
+# Answers for one vault and the role assignments at its scope, and refuses any other request.
+_VAULT_AZ_DOUBLE = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_AZ_LOG"
+state="$FAKE_AZ_STATE"
+case "$1 $2 $3" in
+  "resource show --ids")
+    if [[ "$FAKE_AZ_MODE" == unreadable ]]; then echo "ERROR: (AuthorizationFailed) $4" >&2; exit 1; fi
+    if [[ "$FAKE_AZ_MODE" == group-absent ]]; then echo "ERROR: (ResourceGroupNotFound) $4" >&2; exit 3; fi
+    if [[ -f "$state/deleted" || "$FAKE_AZ_MODE" == absent ]] \
+      || { [[ "$FAKE_AZ_MODE" == late ]] && (( $(date +%s) < FAKE_AZ_VISIBLE_AT )); }; then
+      echo "ERROR: (ResourceNotFound) The Resource $4 was not found." >&2; exit 3
+    fi
+    printf '%s\n' "$FAKE_AZ_OWNER" ;;
+  "resource delete --ids")
+    [[ "$FAKE_AZ_MODE" != delete-refused ]] || { echo "ERROR: (ScopeLocked) $4" >&2; exit 1; }
+    : > "$state/deleted"
+    [[ "$FAKE_AZ_MODE" != assigned-late ]] || printf '%s/providers/Microsoft.Authorization/roleAssignments/late\n' "$4" >> "$state/assignments" ;;
+  "role assignment list")
+    [[ "$FAKE_AZ_MODE" != assignments-unreadable ]] || { echo "ERROR: (AuthorizationFailed)" >&2; exit 1; }
+    cat "$state/assignments" ;;
+  "role assignment delete")
+    [[ "$FAKE_AZ_MODE" != assignment-kept ]] || { echo "ERROR: (AuthorizationFailed)" >&2; exit 1; }
+    grep -vxF "$5" "$state/assignments" > "$state/left" || true
+    mv "$state/left" "$state/assignments" ;;
+  *) exit 99 ;;
+esac
+"""
+
+
+@pytest.mark.parametrize(("mode", "code", "deleted", "message"), [
+    ("present", 0, True, "The Key Vault in the other resource group and its role assignments are removed."),
+    ("assigned-late", 0, True, "The Key Vault in the other resource group and its role assignments are removed."),
+    # The creation was stopped, and Azure shows the vault only after the first possible read.
+    ("late", 0, True, "teardown waits 120s"),
+    ("absent", 0, False, "The other resource group holds no Key Vault from this run."),
+    ("group-absent", 0, False, "The other resource group holds no Key Vault from this run."),
+    ("unreadable", 1, False, "::error::The Key Vault could not be read, so it may remain."),
+    ("another-run", 1, False, "::error::The Key Vault's tags do not name this run and attempt, so it was not deleted."),
+    ("another-attempt", 1, False, "::error::The Key Vault's tags do not name this run and attempt"),
+    ("untagged", 1, False, "::error::The Key Vault's tags do not name this run and attempt"),
+    ("inherited-assignment", 1, False, "::error::The role assignments on the Key Vault could not be removed"),
+    ("assignments-unreadable", 1, False, "::error::The role assignments on the Key Vault could not be removed"),
+    ("assignment-kept", 1, False, "::error::The role assignments on the Key Vault could not be removed"),
+    ("delete-refused", 1, True, "::error::The Key Vault could not be confirmed as deleted."),
+])
+def test_only_the_vault_of_this_run_and_attempt_is_removed(tmp_path, mode, code, deleted, message):
+    vault = _vault_id(tmp_path)
+    clock = _fake_clock(tmp_path / "bin", 1_000_000)
+    write_executable(tmp_path / "bin" / "az", _VAULT_AZ_DOUBLE)
+    state = tmp_path / "state"
+    state.mkdir()
+    scope = vault.rsplit("/providers/", 1)[0] if mode == "inherited-assignment" else vault.upper()
+    (state / "assignments").write_text(
+        "".join(f"{scope}/providers/Microsoft.Authorization/roleAssignments/{name}\n" for name in ("one", "two")),
+        encoding="utf-8", newline="\n")
+    markers = tmp_path / "e2e-unfinished-steps"
+    if mode == "late":
+        markers.mkdir()
+        (markers / "step-1").write_text("", encoding="utf-8")
+    owner = {"another-run": "siteops-e2e/7/1", "another-attempt": "siteops-e2e/42/2", "untagged": "none/none/none"}
+    step = _e2e_step(_VAULT_REMOVAL)
+    result = run_script(step["run"], tmp_path, {
+        "E2E_EXISTING_KEY_VAULT_ID": vault, "RUN_ID": "42", "RUN_ATTEMPT": "1", "RUNNER_TEMP": tmp_path.as_posix(),
+        "GITHUB_STEP_SUMMARY": (tmp_path / "summary.md").as_posix(), "FAKE_AZ_LOG": (tmp_path / "az.log").as_posix(),
+        "FAKE_AZ_STATE": state.as_posix(), "FAKE_AZ_MODE": mode, "FAKE_CLOCK": clock.as_posix(),
+        "FAKE_AZ_VISIBLE_AT": str(1_000_000 + 119), "FAKE_AZ_OWNER": owner.get(mode, "siteops-e2e/42/1"),
+        **{name: value for name, value in step["env"].items() if name.endswith("_SECONDS")},
+    })
+    assert result.returncode == code, result.stdout + result.stderr
+    assert message in result.stdout
+    summary = tmp_path / "summary.md"
+    public = result.stdout + result.stderr + (summary.read_text(encoding="utf-8") if summary.exists() else "")
+    assert _VAULT_GROUP not in public and vault.rsplit("/", 1)[1] not in public
+    assert ("removal not confirmed" in public) is (code == 1)
+    # Every request names this one vault or a role assignment at exactly its scope.
+    calls = (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
+    assignment = f"{vault}/providers/Microsoft.Authorization/roleAssignments/".casefold()
+    for call in calls:
+        words = call.split()
+        assert (words[:2] in (["resource", "show"], ["resource", "delete"]) and words[2:4] == ["--ids", vault]
+                or words[:5] == ["role", "assignment", "list", "--scope", vault]
+                or words[:4] == ["role", "assignment", "delete", "--ids"] and words[4].casefold().startswith(assignment)
+                ), call
+    assert any(call.startswith("resource delete") for call in calls) is deleted
+    if code == 0 and deleted:
+        assert (state / "assignments").read_text(encoding="utf-8") == ""
+    assert not markers.exists()
+
+
+@pytest.mark.parametrize("recorded", [
+    "", "/subscriptions/sub/resourceGroups/rg-vault-marker",
+    "/subscriptions/sub/resourceGroups/rg-vault-marker/providers/Microsoft.KeyVault/vaults/someone-elses",
+    "/subscriptions/sub/resourceGroups/rg-vault-marker/providers/Microsoft.KeyVault/vaults/kve2e0123456789abcdef/secrets/x",
+])
+def test_removal_sends_no_request_for_an_id_that_is_not_one_vault_of_a_run(tmp_path, recorded):
+    (tmp_path / "bin").mkdir()
+    log = tmp_path / "az.log"
+    write_executable(tmp_path / "bin" / "az", f"#!/usr/bin/env bash\necho called >> {shlex.quote(log.as_posix())}\n")
+    result = run_script(_step_run(_VAULT_REMOVAL), tmp_path, {
+        "E2E_EXISTING_KEY_VAULT_ID": recorded, "RUN_ID": "42", "RUN_ATTEMPT": "1",
+        "RUNNER_TEMP": tmp_path.as_posix(), "GITHUB_STEP_SUMMARY": (tmp_path / "summary.md").as_posix(),
+        "ARM_VISIBILITY_SECONDS": "0", "REMOVE_BUDGET_SECONDS": "5", "REMOVE_POLL_SECONDS": "1",
+    })
+    assert result.returncode == 1 and "so nothing was deleted." in result.stdout
+    assert not log.exists() and _VAULT_GROUP not in result.stdout + result.stderr
+
+
+def test_the_live_tests_take_the_vault_from_enablement_and_check_its_group(monkeypatch):
+    from tests.integration import test_enable_secretsync_manifest as live
+
+    for path in (ROOT / "tests" / "integration").rglob("*.py"):
+        assert "Microsoft.KeyVault/vaults/" not in path.read_text(encoding="utf-8"), path.name
+    sync = (ROOT / "tests" / "integration" / "test_sync_secrets_manifest.py").read_text(encoding="utf-8")
+    assert '"keyVaultResourceId": {"value": vault_id},' in sync
+
+    vault = f"/subscriptions/sub/resourceGroups/{_VAULT_GROUP}/providers/Microsoft.KeyVault/vaults/kve2e"
+    own = vault.replace(_VAULT_GROUP, "RG-Site")
+    outputs = {"spcResourceId": "/subscriptions/sub/resourceGroups/rg-site/providers/x/y/spc"}
+    monkeypatch.setattr(live, "site_names", lambda result: ["plant"])
+    monkeypatch.setattr(live, "assert_step_succeeded", lambda result, name, step: outputs)
+    monkeypatch.setattr(live, "assert_output_exists", lambda step, name: step[name])
+    check = live.TestSecretSyncEnablement().test_the_site_uses_the_vault_that_the_run_created_in_another_group
+    monkeypatch.delenv("E2E_EXISTING_KEY_VAULT_ID", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        check(None)
+    monkeypatch.setenv("E2E_EXISTING_KEY_VAULT_ID", vault)
+    outputs["keyVaultResourceId"] = vault.upper()
+    check(None)
+    outputs["keyVaultResourceId"] = own
+    with pytest.raises(AssertionError, match="another vault than the run created"):
+        check(None)
+    monkeypatch.setenv("E2E_EXISTING_KEY_VAULT_ID", own)
+    with pytest.raises(AssertionError, match="in the Site's resource group"):
+        check(None)

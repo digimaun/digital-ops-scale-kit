@@ -195,9 +195,11 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
     file cannot undo: a document that is not a mapping, a top-level key that no
     Manifest has, a `kind` that is set and is not Manifest, or an `apiVersion`
     this engine does not read, as `_validate_resource` and `_parse_manifest_spec`
-    check them. Text that is not UTF-8, or not YAML, is no Manifest either. In a
-    `truncated` prefix, an event that reaches the cut, or a prefix with no
-    document before it, proves nothing, so the caller refuses the file.
+    check them. A collection there proves nothing, since a tag can make it a
+    scalar, as in `kind: !!str {=: Manifest}`. Text that is not UTF-8, or not
+    YAML, is no Manifest either. In a `truncated` prefix, an event that reaches
+    the cut, or a prefix with no document before it, proves nothing, so the
+    caller refuses the file.
     """
     try:
         text = prefix.decode("utf-8")
@@ -231,8 +233,6 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
             if depth == 1:
                 expecting_key = True
                 if isinstance(event, yaml.CollectionStartEvent):
-                    if field == "kind":
-                        return True
                     depth += 1
                 elif isinstance(event, yaml.ScalarEvent) and field in ("kind", "apiVersion"):
                     tag = event.tag

@@ -951,6 +951,11 @@ _EXTRA_STEP = "name: extra\nsteps:\n  - name: extra\n    template: templates/sto
     # A null `kind` passes the Manifest header check, so it proves nothing.
     ("custom/null-kind", "kind: null\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
     ("custom/empty-kind", "kind:\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
+    # YAML's value key `=` lets a tagged mapping give a scalar, here `Manifest` and null, which the header accepts.
+    ("custom/tagged-kind", "kind: !!str {=: Manifest}\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n",
+     "is larger than 4,096 bytes"),
+    ("custom/tagged-null-kind", "kind: !!null {=: null}\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n",
+     "is larger than 4,096 bytes"),
     # The limit cuts `kind: Manifest` after `Manif`, which a cut scalar must not be read as.
     ("custom/cut-kind", "# " + "x" * 4082 + "\nkind: Manifest\n" + _EXTRA_STEP, "is larger than 4,096 bytes"),
     # Nothing but a comment comes before the limit, so no document has started.

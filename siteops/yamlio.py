@@ -35,6 +35,7 @@ _ALIAS_RATIO_LOW = 400_000
 _ALIAS_RATIO_HIGH = 4_000_000
 _ALIAS_MIN_ALIASED = 100
 _ALIAS_MIN_DECODED = 1_000
+_UNKNOWN_TAG = "found a tag that Site Ops does not read. Quote a value that begins with !."
 
 
 class DuplicateKeyError(yaml.constructor.ConstructorError):
@@ -168,6 +169,28 @@ class _StrictLoader(yaml.SafeLoader):
             self._budget.take(event)
         return event
 
+    # PyYAML repeats an unknown alias or tag in its message. Each is often a value, such as a password, that
+    # begins with `*` or `!` and needs quotes, so these messages give its place and the remedy instead.
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent) and self.peek_event().anchor not in self.anchors:
+            raise yaml.composer.ComposerError(
+                None, None, "found an alias that no anchor defines. Quote a value that begins with *.",
+                self.peek_event().start_mark,
+            )
+        return super().compose_node(parent, index)
+
+    def parse_node(self, block=False, indentless_sequence=False):
+        try:
+            return super().parse_node(block, indentless_sequence)
+        except yaml.parser.ParserError as error:
+            if not error.problem.startswith("found undefined tag handle"):
+                raise
+            raise yaml.parser.ParserError(None, None, _UNKNOWN_TAG, error.problem_mark) from None
+
+    def construct_undefined(self, node):
+        raise yaml.constructor.ConstructorError(None, None, _UNKNOWN_TAG, node.start_mark)
+
 
 def _construct_mapping(loader: _StrictLoader, node: yaml.MappingNode, deep: bool = False):
     # A generator, matching the constructor it replaces. PyYAML yields the
@@ -211,6 +234,7 @@ def _construct_mapping(loader: _StrictLoader, node: yaml.MappingNode, deep: bool
 _StrictLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
 )
+_StrictLoader.add_constructor(None, _StrictLoader.construct_undefined)
 
 
 class _NamedText(io.StringIO):

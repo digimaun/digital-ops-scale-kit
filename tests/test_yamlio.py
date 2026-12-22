@@ -13,6 +13,27 @@ import yaml
 from siteops import yamlio
 
 
+@pytest.mark.parametrize("value,remedy", [
+    pytest.param("*hunter2", "Quote a value that begins with *.", id="alias"),
+    pytest.param("!hunter2", "Quote a value that begins with !.", id="tag"),
+    pytest.param("!hunter2!x", "Quote a value that begins with !.", id="tag handle"),
+])
+@pytest.mark.parametrize("place", ["password: {}\n", "list:\n  - {}\n", "{} : 1\n"])
+def test_an_unquoted_value_that_yaml_reads_as_an_alias_or_tag_stays_out_of_the_message(tmp_path, place, value, remedy):
+    """The message gives the line and the remedy. PyYAML's own text would repeat the value."""
+    path = tmp_path / "site.yaml"
+    path.write_text("name: a\n" + place.format(value), encoding="utf-8")
+    with open(path, encoding="utf-8") as stream, pytest.raises(yaml.YAMLError) as refused:
+        yamlio.load(stream)
+    message = str(refused.value)
+    assert remedy in message and "line " in message and "hunter2" not in message
+    assert refused.value.__suppress_context__ or refused.value.__context__ is None
+
+
+def test_known_aliases_and_tags_still_load():
+    assert yamlio.load("a: &x [1]\nb: *x\nc: !!str 2\nd: &r {self: *r}\n")["c"] == "2"
+
+
 class TestDuplicateKeys:
     def test_a_duplicated_key_is_rejected(self):
         with pytest.raises(yamlio.DuplicateKeyError):

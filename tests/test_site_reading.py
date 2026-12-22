@@ -18,6 +18,7 @@ from siteops.content_interface import read_content_interface
 from siteops.diagnostics import ContentError
 from siteops.executor import DeploymentResult
 from siteops.guided_inputs import load_direct_site
+from siteops.models import Site
 from siteops.orchestrator import Orchestrator
 from siteops.planning import PlanIntent, PlanStatus, resolve_plan_value
 from siteops.site_admission import bounded_site_value
@@ -129,17 +130,130 @@ def test_an_overlay_without_values_changes_nothing(tmp_path, overlay):
     assert (after.labels, after.properties, after.parameters) == (before.labels, before.properties, before.parameters)
 
 
+# A set has no fixed order, so no template may write one into text.
+
+_SET_ROUTES = ["configured", "saved", "python"]
+
+
+def _set_site(root: Path, route: str, fields: str) -> dict:
+    """Give the Site `fields`, YAML text, on one route, and return the options that select it."""
+    if route == "configured":
+        # A parent holds them, so the Site is one that a merge builds.
+        _write(root, "sites/fleet.yaml", "apiVersion: siteops/v1\nkind: SiteTemplate\n" + fields)
+        _write(root, "sites/plant.yaml", HEAD + "inherits: fleet.yaml\n")
+        return {}
+    if route == "saved":
+        return {"sites": [load_direct_site(_write(root, "saved.yaml", HEAD + fields))]}
+    return {"sites": [Site("plant", SUB, "rg-plant", "eastus", **yaml.safe_load(fields))]}
+
+
+def _set_refusal(where: str, setting: str, use: str = "a template writes into text") -> str:
+    return (
+        f"Site 'plant' holds a set at {where}, which {use}. A set has no fixed order, so the text could change from "
+        f"one run to the next. Write it as a list, or write {setting} as the exact text."
+    )
+
+
+_SETS_IN_TEXT = {
+    "a property": ("properties:\n  tags: !!set {b, a}\n", "x {{ site.properties.tags }}", "properties.tags",
+                   "properties.tags"),
+    "a parameter": ("parameters:\n  tags: !!set {b, a}\n", "x {{ site.parameters.tags }}", "parameters.tags",
+                    "parameters.tags"),
+    "a mapping that holds one": (
+        "properties:\n  box:\n    inner: [1, {tags: !!set {b, a}}]\n", "x {{ site.properties.box }}",
+        "properties.box.inner[1].tags", "properties.box"),
+    "pairs that hold one": (
+        "parameters:\n  box: !!pairs [{k: !!set {b, a}}]\n", "x {{ site.parameters.box }}",
+        "parameters.box[0][1]", "parameters.box"),
+}
+
+
 @pytest.mark.usefixtures("deterministic_local_tools")
-def test_a_set_renders_as_v1_0_0b7_renders_it_through_configured_and_saved_sites(tmp_path):
-    """Integer members hash the same in every run, so v1.0.0b7 embeds these in a fixed order for each route. The
-    merge of a configured Site builds the set again, so that order differs from a saved Site's."""
-    members = "{28: null, 5: null, 71: null, 17: null, 37: null, 53: null, 18: null, 69: null, 15: null, 73: null}"
-    site = HEAD + f"properties:\n  values: !!set {members}\n"
-    manifest = _workspace(tmp_path, site, parameters={"rendered": "values {{ site.properties.values }}"})
-    configured = _plan(tmp_path, manifest)
-    saved = _plan(tmp_path, manifest, sites=[load_direct_site(_write(tmp_path, "saved.yaml", site))])
-    assert configured == {"rendered": "values {5, 69, 37, 71, 73, 15, 17, 18, 53, 28}"}
-    assert saved == {"rendered": "values {5, 37, 71, 69, 73, 15, 17, 18, 53, 28}"}
+@pytest.mark.parametrize("route", _SET_ROUTES)
+@pytest.mark.parametrize("case", _SETS_IN_TEXT)
+@pytest.mark.parametrize("tier", ["manifest", "step"])
+def test_a_set_that_a_template_writes_into_text_is_refused(tmp_path, route, case, tier):
+    """A set of text values prints in another order in each run, so the text, such as a resource name, would too."""
+    fields, template, where, setting = _SETS_IN_TEXT[case]
+    manifest = _workspace(tmp_path, parameters={"rendered": template} if tier == "manifest" else {"tierName": "x"})
+    if tier == "step":
+        document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        document["steps"][0]["parameters"] = ["parameters/step.yaml"]
+        _write(tmp_path, "parameters/step.yaml", {"rendered": template})
+        _write(tmp_path, "manifests/widget.yaml", document)
+    options = _set_site(tmp_path, route, fields)
+    result = Orchestrator(tmp_path, executor=_Executor()).build_plan(manifest, intent=PlanIntent.EXECUTABLE, **options)
+    assert not result.executable
+    refused = {(item.code, item.detail) for item in result.diagnostics if item.content_diagnostic}
+    assert refused == {("content.site-set-in-text", _set_refusal(where, setting))}
+
+
+@pytest.mark.parametrize("sink", ["parameter name", "manifest path", "step path", "kubectl file", "condition",
+                                  "condition in any"])
+@pytest.mark.parametrize("route", _SET_ROUTES)
+def test_a_set_that_any_other_template_reads_as_text_is_refused_by_validation(tmp_path, route, sink):
+    template = "x-{{ site.properties.tags }}"
+    manifest = _workspace(tmp_path, parameters={template: 1} if sink == "parameter name" else {"tierName": "x"})
+    document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    (step,) = document["steps"]
+    if sink == "manifest path":
+        document["parameters"] = [f"parameters/{template}.yaml"]
+    elif sink == "step path":
+        step["parameters"] = [f"parameters/{template}.yaml"]
+    elif sink == "kubectl file":
+        document["steps"].append({"name": "apply", "type": "kubectl", "operation": "apply",
+                                  "arc": {"name": "c", "resourceGroup": "rg"}, "files": [f"files/{template}.yaml"]})
+    elif sink.startswith("condition"):
+        condition = "{{ site.properties.tags == 'x' }}"
+        step["when"] = condition if sink == "condition" else {"any": ["{{ site.properties.on == true }}", condition]}
+    _write(tmp_path, "manifests/widget.yaml", document)
+    options = _set_site(tmp_path, route, "properties:\n  tags: !!set {b, a}\n")
+    use = "a condition compares as text" if sink.startswith("condition") else "a template writes into text"
+    result = Orchestrator(tmp_path).validate(manifest, **options)
+    assert {(item.code, item.subject) for item in result.diagnostics} == {("content.site-set-in-text", "site")}
+    assert all(_set_refusal("properties.tags", "properties.tags", use) in item.private_detail
+               for item in result.diagnostics)
+
+
+@pytest.mark.parametrize("template", ["x {{ site.labels.tier }}", "{{ site.labels.tier? }}"])
+def test_a_set_that_a_python_site_gives_as_a_label_is_refused_where_text_reads_it(tmp_path, template):
+    """A Site file's labels must be text, so only a Site built in Python can hold one."""
+    manifest = _workspace(tmp_path, parameters={"rendered": template})
+    site = Site("plant", SUB, "rg-plant", "eastus", labels={"tier": {"a", "b"}, "unread": {"c"}})
+    (refused,) = Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics
+    assert (refused.code, refused.private_detail) == (
+        "content.site-set-in-text", _set_refusal("labels.tier", "labels.tier"))
+    unread = _workspace(tmp_path, parameters={"rendered": "x {{ site.name }}"})
+    assert Orchestrator(tmp_path).validate(unread, sites=[site]).diagnostics == ()
+
+
+@pytest.mark.parametrize("route", _SET_ROUTES)
+def test_a_set_that_a_template_passes_whole_keeps_its_value(tmp_path, route):
+    """A value that is one template keeps its type, a condition can ask whether a set is empty, and a value beside a
+    set in the same mapping is still written into text."""
+    fields = "properties:\n  tags: !!set {b, a}\n  box: {tags: !!set {c}, name: gold}\n"
+    parameters = {"whole": "{{ site.properties.tags }}", "box": "{{ site.properties.box }}",
+                  "text": "x {{ site.properties.box.name }}"}
+    manifest = _workspace(tmp_path, parameters=parameters, when="{{ site.properties.tags }}")
+    options = _set_site(tmp_path, route, fields)
+    engine = Orchestrator(tmp_path)
+    assert engine.validate(manifest, **options).diagnostics == ()
+    loaded = engine.load_manifest(manifest)
+    (site,) = options.get("sites") or engine.resolve_sites(loaded)
+    assert engine._resolve_manifest_parameters(loaded, site)[0] == {
+        "whole": {"a", "b"}, "box": {"tags": {"c"}, "name": "gold"}, "text": "x gold"}
+
+
+@pytest.mark.parametrize("redacted", [False, True], ids=["local", "redacted"])
+def test_json_gives_the_remedy_for_a_set_that_a_template_writes_into_text(tmp_path, monkeypatch, capsys, redacted):
+    manifest = _workspace(tmp_path, HEAD + "properties:\n  tags: !!set {b, a}\n",
+                          parameters={"rendered": "x {{ site.properties.tags }}"})
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1" if redacted else "0")
+    code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "--output", "json")
+    (item,) = json.loads(out)["diagnostics"]
+    assert (code, item["code"]) == (1, "content.site-set-in-text")
+    assert "Write the setting as a list, or as the exact text" in item["guidance"]
+    assert ("properties.tags" in err + out) is False or not redacted
 
 
 # A nested overlay or template that writes a bare `labels:` without `spec` keeps

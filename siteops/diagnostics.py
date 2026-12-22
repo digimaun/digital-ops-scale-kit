@@ -157,6 +157,9 @@ _CONTENT = (
     ("site-path-templated", "A Site uses a template in a parameter name where the content declares settings that "
      "validation checks.",
      "Write that parameter name without a template, so validation sees which setting the Site sets."),
+    ("site-set-in-text", "A template or condition reads a set from a Site as text.",
+     "A set has no fixed order, so the text, such as a resource name, could change from one run to the next. "
+     "Write the setting as a list, or as the exact text. Local output names the Site and the setting."),
     ("site-too-large", "A Site, or a file it merges, holds more values or levels than Site Ops reads, counting "
      "each use of a YAML alias, or a value that contains itself.",
      "Site Ops checks each Site file as it loads, and the Site that its files merge into, so the Site fails to "

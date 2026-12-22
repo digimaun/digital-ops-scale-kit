@@ -1179,6 +1179,46 @@ def read_site_value(containers: dict[str, Any], segments: tuple[str, ...]) -> An
     return node
 
 
+def _set_place(value: Any) -> str | None:
+    """Return where the first set in a Site value sits, below the value, such as `.box[0]`, or None."""
+    if isinstance(value, set):
+        return ""
+    if isinstance(value, dict):
+        # A key that is not text has no path form, so the message stops at the mapping.
+        members = [(f".{key}" if isinstance(key, str) else None, item) for key, item in value.items()]
+    elif isinstance(value, (list, tuple)):
+        members = [(f"[{index}]", item) for index, item in enumerate(value)]
+    else:
+        return None
+    for step, item in members:
+        place = _set_place(item)
+        if place is not None:
+            return "" if step is None else step + place
+    return None
+
+
+def refuse_set_in_text(
+    site_name: str, setting: str, value: Any, *, use: str = "a template writes into text",
+    error_type: type[ContentError] = ContentError,
+) -> None:
+    """Refuse a Site value that is a set, or holds one at any depth, where its text form is read.
+
+    A set iterates in no fixed order, and Python orders text members anew in
+    each run, so the text could differ between a plan and a deployment.
+
+    Raises:
+        ContentError: `content.site-set-in-text`, or `error_type` with it,
+            naming where the set sits in `setting`.
+    """
+    place = _set_place(value)
+    if place is not None:
+        raise error_type(
+            f"Site '{site_name}' holds a set at {setting}{place}, which {use}. A set has no fixed order, so the text "
+            f"could change from one run to the next. Write it as a list, or write {setting} as the exact text.",
+            code="content.site-set-in-text", subject="site",
+        )
+
+
 class _Collected:
     """A collection whose members' digests wait on the stack to be combined."""
 
@@ -1188,15 +1228,13 @@ class _Collected:
         self.kind, self.count, self.unordered, self.identity = kind, count, unordered, identity
 
 
-def value_digest(value: Any, *, ordered_sets: bool = False) -> bytes:
+def value_digest(value: Any) -> bytes:
     """Return a digest that two values share only when they are the same, built without recursion.
 
     Types count at every level. A mapping's keys count in their order, since
     labels resolve in order and a mapping embedded in text keeps it, and a
-    set's members count in no order unless `ordered_sets` is true, as when
-    keying a cache whose output formats sets in iteration order. A dataclass
-    reads as its fields in order, a path as its text, and any other value as
-    its type and `repr`.
+    set's members count in no order. A dataclass reads as its fields in
+    order, a path as its text, and any other value as its type and `repr`.
 
     Raises:
         ValueError: The value contains itself.
@@ -1209,7 +1247,7 @@ def value_digest(value: Any, *, ordered_sets: bool = False) -> bytes:
         if isinstance(node, _Collected):
             members = finished[len(finished) - node.count:]
             del finished[len(finished) - node.count:]
-            if node.unordered and not ordered_sets:
+            if node.unordered:
                 members.sort()
             opened.discard(node.identity)
             finished.append(_digest(b"C", node.kind, node.count.to_bytes(8, "big") + b"".join(members)))
@@ -1959,7 +1997,10 @@ class Manifest:
         result = result.replace("{{ site.subscription }}", site.subscription)
 
         for key, value in site.labels.items():
-            result = result.replace(f"{{{{ site.labels.{key} }}}}", value)
+            reference = f"{{{{ site.labels.{key} }}}}"
+            if reference in result:
+                refuse_set_in_text(site.name, f"labels.{key}", value, error_type=ParameterSelectionError)
+                result = result.replace(reference, value)
 
         for match in SITE_PROPERTIES_PATTERN.finditer(result):
             prop_path = match.group(1)
@@ -1985,6 +2026,7 @@ class Manifest:
                         f"path: {item_path!r} and forEach: "
                         f"'{{{{ site.properties.{prop_path} }}}}'."
                     )
+                refuse_set_in_text(site.name, f"properties.{prop_path}", value, error_type=ParameterSelectionError)
                 result = result.replace(match.group(0), str(value))
 
         return result

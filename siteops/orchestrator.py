@@ -109,6 +109,7 @@ from siteops.models import (
     read_property_path,
     read_site_document,
     read_site_features,
+    refuse_set_in_text,
     require_site_mapping,
     value_digest,
     without_site_features,
@@ -210,12 +211,6 @@ from siteops.workspace_compatibility import (
 from siteops.workspace_package import MaterializedPackageBinding, workspace_payload_path
 
 logger = logging.getLogger(__name__)
-
-
-def _cache_state_digest(value: Any) -> str:
-    """Key a cache on runtime state, preserving set iteration order since templates format sets in order."""
-    return value_digest(value, ordered_sets=True).hex()
-
 
 
 # A template whose closing delimiter is intact but whose opening one is not,
@@ -2624,6 +2619,11 @@ class Orchestrator:
 
         Returns:
             Value with all site templates resolved
+
+        Raises:
+            ContentError: `content.site-set-in-text`, when a template writes a
+                set, or a value that holds one, into text. A value that is one
+                template passes a set through whole.
         """
         if isinstance(value, str):
             if OPTIONAL_LABEL_VALUE_PATTERN.search(value):
@@ -2637,17 +2637,20 @@ class Orchestrator:
 
             # Labels
             for key, val in site.labels.items():
-                result = result.replace(f"{{{{ site.labels.{key} }}}}", str(val))
+                reference = f"{{{{ site.labels.{key} }}}}"
+                if reference in result:
+                    refuse_set_in_text(site.name, f"labels.{key}", val)
+                    result = result.replace(reference, str(val))
 
             # Properties (complex paths) - may return non-string for entire object/array templates
-            result = self._resolve_properties_templates(result, site.properties)
+            result = self._resolve_properties_templates(result, site.properties, site.name)
 
             # Parameters (complex paths) - only if result is still a string
             # (properties resolution may have returned a list/dict for templates like {{ site.properties.endpoints }})
             if isinstance(result, str) and "site.parameters" in result:
                 # A Site that writes a renamed parameter's old name reads it under either name.
                 result = self._resolve_parameters_templates(
-                    result, reference_parameters(site, self.content_interface()),
+                    result, reference_parameters(site, self.content_interface()), site.name,
                 )
 
             return result
@@ -2662,6 +2665,7 @@ class Orchestrator:
                     label = optional.group(1)
                     if label not in site.labels:
                         continue
+                    refuse_set_in_text(site.name, f"labels.{label}", site.labels[label])
                     item = str(site.labels[label])
                 selected[key] = item
             return _resolve_parameter_mapping(
@@ -2671,7 +2675,7 @@ class Orchestrator:
             return [self._resolve_template_strings(v, site, step_outputs) for v in value]
         return value
 
-    def _resolve_parameters_templates(self, value: str, parameters: dict[str, Any]) -> Any:
+    def _resolve_parameters_templates(self, value: str, parameters: dict[str, Any], site_name: str) -> Any:
         """Resolve {{ site.parameters.<path> }} templates in a string.
 
         Supports nested paths like:
@@ -2681,6 +2685,7 @@ class Orchestrator:
         Args:
             value: String potentially containing parameter templates
             parameters: Site parameters dict
+            site_name: The Site to name when a value cannot be written into text
 
         Returns:
             Resolved value (may be non-string if entire value is a single template)
@@ -2701,12 +2706,13 @@ class Orchestrator:
             path = match.group(1)
             resolved = self._resolve_property_path(parameters, path)
             if resolved is not None:
+                refuse_set_in_text(site_name, f"parameters.{path}", resolved)
                 return str(resolved)
             return match.group(0)  # Return original if not found
 
         return SITE_PARAMETERS_PATTERN.sub(replacer, value)
 
-    def _resolve_properties_templates(self, value: str, properties: dict[str, Any]) -> Any:
+    def _resolve_properties_templates(self, value: str, properties: dict[str, Any], site_name: str) -> Any:
         """Resolve {{ site.properties.<path> }} templates in a string.
 
         Supports nested paths like:
@@ -2717,6 +2723,7 @@ class Orchestrator:
         Args:
             value: String potentially containing property templates
             properties: Site properties dict
+            site_name: The Site to name when a value cannot be written into text
 
         Returns:
             Resolved value (may be non-string if entire value is a single template)
@@ -2736,6 +2743,7 @@ class Orchestrator:
             path = match.group(1)
             resolved = self._resolve_property_path(properties, path)
             if resolved is not None:
+                refuse_set_in_text(site_name, f"properties.{path}", resolved)
                 # Convert to string for embedded templates
                 if isinstance(resolved, (dict, list)):
                     return json.dumps(resolved)
@@ -3127,9 +3135,9 @@ class Orchestrator:
         }
         key = (
             manifest_key,
-            _cache_state_digest(manifest_state),
+            value_digest(manifest_state),
             site.name,
-            _cache_state_digest(site_state),
+            value_digest(site_state),
         )
         with self._composition_cache_lock:
             cached = self._composition_cache.get(key)
@@ -3632,6 +3640,25 @@ class Orchestrator:
             return actual_value != expected_value
 
         return True
+
+    def _refuse_set_comparison(self, condition: str | AnyCondition | None, site: Site) -> None:
+        """Refuse a condition that compares a Site property that is or holds a set, which it would read as text.
+
+        Raises:
+            ContentError: `content.site-set-in-text`.
+        """
+        if isinstance(condition, AnyCondition):
+            for expression in condition.expressions:
+                self._refuse_set_comparison(expression, site)
+            return
+        match = CONDITION_PATTERN.fullmatch(condition.strip()) if condition else None
+        if match is None or match.group(2) is None or not match.group(1).startswith("properties."):
+            return
+        setting = match.group(1)
+        refuse_set_in_text(
+            site.name, setting, self._resolve_property_path(site.properties, setting.removeprefix("properties.")),
+            use="a condition compares as text",
+        )
 
     @staticmethod
     def _check_step_site_compatibility(step: ManifestStep, site: Site) -> str | None:
@@ -4420,10 +4447,14 @@ class Orchestrator:
                             is not None
                         ):
                             continue
-                        resolved_path = self._resolve_template_strings(
-                            declared_path,
-                            site,
-                        )
+                        try:
+                            resolved_path = self._resolve_template_strings(
+                                declared_path,
+                                site,
+                            )
+                        except ContentError as e:
+                            errors = errors.error(e, detail=f"{e} (step: {step.name})")
+                            continue
                         if not isinstance(resolved_path, str):
                             errors = errors.add(
                                 f"Kubectl file path '{declared_path}' "
@@ -4494,8 +4525,8 @@ class Orchestrator:
                     if "{{" in param_path:
                         # Dynamic path: validate resolved path for each site
                         for site in sites:
-                            resolved = manifest.resolve_parameter_path(param_path, site)
                             try:
+                                resolved = manifest.resolve_parameter_path(param_path, site)
                                 self._require_selected_parameter_file(
                                     param_path, resolved, site, self.workspace, "Step"
                                 )
@@ -4596,6 +4627,13 @@ class Orchestrator:
                         f"Invalid 'when' condition in step '{step.name}': "
                         f"{step.when}", code="content.condition-invalid", subject="manifest",
                     )
+
+        for step in manifest.steps:
+            for site in sites:
+                try:
+                    self._refuse_set_comparison(step.when, site)
+                except ContentError as e:
+                    errors = errors.error(e, detail=f"{e} (step: {step.name})")
 
         for step in manifest.steps:
             if isinstance(step, DeploymentStep) and step.scope == "resourceGroup":

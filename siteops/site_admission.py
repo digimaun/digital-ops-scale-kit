@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import copy
 import json
-import operator
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, fields, replace
@@ -543,12 +542,7 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
                 return [copied(item) for item in members(node, list.__iter__)]
             if base is tuple:
                 return tuple([copied(item) for item in members(node, tuple.__iter__)])
-            # A set made from a set copies its table without hashing a member. A set built from the members can
-            # iterate in another order, and a template that embeds the set writes that order.
-            table = set(node)
-            items = [copied(item) for item in table]
-            if all(map(operator.is_, items, table)):
-                return table
+            items = [copied(item) for item in members(node, set.__iter__)]
             try:
                 unique = set(items)
             except TypeError:

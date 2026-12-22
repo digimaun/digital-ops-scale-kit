@@ -1867,20 +1867,6 @@ def test_declared_features_come_with_values_that_the_caller_cannot_change(root):
     assert declared.required_features == (FEATURE,) and _state(declared) == _state(_python_site(False))
 
 
-def test_a_set_keeps_the_order_it_was_loaded_in_through_each_admission(root, tmp_path):
-    """A template that embeds a set writes its members in the order the set iterates, so a copy of the set that
-    iterates in another order would deploy other text. Integers hash the same in every run."""
-    members = [15, 32, 72, 17, 97, 8]
-    path = tmp_path / "saved.yaml"
-    path.write_text(SITE_HEADER + f"properties:\n  box: !!set {{{', '.join(map(str, members))}}}\n", encoding="utf-8")
-    loaded = yamlio.load(path.read_text(encoding="utf-8"))["properties"]["box"]
-    assert list(set(list(loaded))) != list(loaded), "The members must show a set built again from its members"
-    site = load_direct_site(path)
-    for _ in range(3):
-        assert list(site.properties["box"]) == list(loaded)
-        site = Orchestrator(root).admitted_site(site)
-
-
 def test_feature_names_are_compared_only_as_text(root):
     """RUP7-C: a name that is not text is refused as an invalid name, each one, with no comparison that reads into
     it, and a name listed twice is read once."""
@@ -3874,38 +3860,6 @@ def test_a_warm_orchestrator_prepares_each_site_as_a_cold_one(root, case, interf
     for order in ((0, 1), (1, 0)):
         engine = Orchestrator(root)
         assert [_prepared_by(engine, manifest, sites[index]) for index in order] == [cold[index] for index in order]
-
-
-@pytest.mark.parametrize("container,written,read", [
-    pytest.param("properties", "bag", "bag", id="property"),
-    pytest.param("parameters", "bag", "bag", id="parameter"),
-    pytest.param("parameters", OLD, VAULT, id="old name read under the new name"),
-])
-def test_sites_whose_sets_iterate_in_another_order_resolve_as_each_does_alone(root, container, written, read):
-    """RUP2-C: a set inside text renders in the order it iterates in, so two Sites whose sets hold the same members
-    in another order resolve differently. The cache keys on that order, so through one Orchestrator, in either
-    order, each resolves as it does alone."""
-    values = [13 + index * sys.hash_info.modulus for index in range(6)]
-    first, second = set(values), set(reversed(values))
-    assert first == second and str(first) != str(second)
-    _write(root / "parameters" / "common.yaml", {"widgetName": f"tag-{{{{ site.{container}.{read} }}}}"})
-    document = yaml.safe_load((root / "manifests" / "widget.yaml").read_text(encoding="utf-8"))
-    document["parameters"] = ["parameters/common.yaml"]
-    path = _write(root / "manifests" / "widget.yaml", document)
-    sites = [_typed(labels={"environment": "dev"}, **{container: {written: members}}) for members in (first, second)]
-
-    def resolved(engine, manifest, site):
-        return engine._resolve_manifest_parameters(manifest, site)[0]["widgetName"]
-
-    cold = []
-    for site in sites:
-        engine = Orchestrator(root)
-        cold.append(resolved(engine, engine.load_manifest(path), site))
-    assert cold[0] != cold[1]
-    for order in ((0, 1), (1, 0)):
-        engine = Orchestrator(root)
-        manifest = engine.load_manifest(path)
-        assert [resolved(engine, manifest, sites[index]) for index in order] == [cold[index] for index in order]
 
 
 def test_sites_whose_files_give_a_renamed_parameter_different_values_resolve_as_each_does_alone(root):

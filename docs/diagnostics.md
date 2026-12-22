@@ -211,6 +211,15 @@ outside those mappings still works, such as one under `siteRoles` with the
 shipped AIO content. See
 [templates in a parameter name](site-configuration.md#templates-in-a-parameter-name).
 
+## content.site-set-in-text
+
+A template writes a YAML set (`!!set`) from a Site, or a value that holds one,
+into other text, or a `when` condition compares one with text. A set has no
+fixed order, so the text, such as a resource name, could change from one run to
+the next. Local output names the Site and the setting. Write the setting as a
+list, or as the exact text. A value that is one whole reference, such as
+`{{ site.properties.tags }}`, writes no text and is not refused with this code.
+
 ## content.site-too-large
 
 A Site, or a file it merges, holds more than 100,000 values, counting each

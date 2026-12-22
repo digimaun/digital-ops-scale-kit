@@ -1062,7 +1062,7 @@ def _validate_resource(data: dict[str, Any], expected_kind: str | list[str], pat
     # Normalize expected_kind to a list for consistent handling
     expected_kinds = [expected_kind] if isinstance(expected_kind, str) else list(expected_kind)
 
-    if api_version not in SUPPORTED_API_VERSIONS:
+    if not isinstance(api_version, str) or api_version not in SUPPORTED_API_VERSIONS:
         supported = ", ".join(sorted(SUPPORTED_API_VERSIONS))
         raise ContentError(
             f"Unsupported apiVersion '{api_version}' in {path}. Supported: {supported}",

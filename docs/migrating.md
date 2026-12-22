@@ -89,6 +89,7 @@ match how you use Scale Kit.
 | Install AIO, or upgrade it with `aio-upgrade` | AIO installation and `aio-upgrade` write only on an Arc cluster that shows connectivity status Connected and provisioning state Succeeded. Deploy when the cluster shows both. See [Arc cluster readiness](#arc-cluster-readiness). |
 | Bootstrap an AKS Edge Essentials host with `aksee-bootstrap` or the `aio-with-aksee-bootstrap` sample | The bootstrap reports success once the Arc cluster shows connectivity status Connected and provisioning state Succeeded, as AIO installation requires, which can take up to 10 more minutes. If Phase 3 stops at that wait, inspect the cluster, then deploy again. See [AKS Edge Essentials bootstrap](#aks-edge-essentials-bootstrap). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
+| Deploy `sync-secrets.bicep` with `keyVaultName` from your own Manifest, while a Site or a parameter file also sets `keyVaultResourceId` | Before the first run, set `keyVaultResourceId` in the step's own parameter file, because the ID now decides the vault that receives the secrets. See [Key Vault for synced secrets](#key-vault-for-synced-secrets). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
 
@@ -422,6 +423,34 @@ Because the check runs as its own step, a custom Manifest that includes the
 Secret Sync partial and already has a step named
 `check-secretsync-prerequisites` stops with `Duplicate step name`. Rename
 your step.
+
+### Key Vault for synced secrets
+
+You need to act if your own Manifest deploys
+`templates/secretsync/sync-secrets.bicep` with `keyVaultName`, and a Site or
+a parameter file that reaches the step also sets `keyVaultResourceId`.
+Before your first v1.0.0b8 run, choose the vault in the step's own parameter
+file, which outranks Sites and Manifest parameter files.
+
+To write to the vault that Secret Sync enablement uses, chain its ID, with
+your enablement step's name in place of `secretsync`:
+
+```yaml
+keyVaultResourceId: "{{ steps.secretsync.outputs.keyVaultResourceId }}"
+```
+
+To keep the vault that `keyVaultName` names in the deployment resource group,
+clear the ID:
+
+```yaml
+keyVaultResourceId: ""
+```
+
+v1.0.0b7 ignored `keyVaultResourceId` on this step. v1.0.0b8 uses it instead
+of `keyVaultName`, so without this change the run can write your secrets to
+another vault, and point the cluster's Secret Provider Class at it, with no
+warning. The Secret Sync sample already chains the ID. See
+[choose the vault for synced secrets](secret-sync.md#choose-the-vault-for-synced-secrets).
 
 ### AIO releases 2512 and 2602
 

@@ -14,8 +14,12 @@ from pathlib import Path
 import pytest
 import yaml
 
+from siteops.models import Manifest
+from siteops.orchestrator import Orchestrator
+from siteops.planning import PlanIntent, PlanStatus, resolve_plan_value
 from tests.workspace.bicep_snapshot_helpers import _bicep
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
+from tests.workspace.plan_helpers import _parameters, _session
 
 LIBRARY = "templates/common/site-scope.bicep"
 # Letters in the Site's subscription let a test change the case of every segment that is compared.
@@ -271,6 +275,16 @@ def _vault(subscription: str, group: str, name: str = "shared-kv") -> str:
 
 
 BACKSLASH_VAULT = _vault(VAULT_SUBSCRIPTION, "rg\\vault")
+SHARED_VAULT = _vault(VAULT_SUBSCRIPTION, "rg-shared")
+ENABLED_VAULT = _vault(SITE_SUBSCRIPTION, "rg-plant", "enabled-kv")
+# The parameter file that the v1.0.0b7 sample and Secret Sync guide attach to the sync-secrets step.
+B7_SYNC_INPUTS = {
+    "keyVaultName": "{{ steps.secretsync.outputs.keyVaultName }}",
+    "spcName": "{{ steps.secretsync.outputs.spcResourceName }}",
+    "managedIdentityClientId": "{{ steps.secretsync.outputs.managedIdentityClientId }}",
+    "customLocationName": "{{ steps.resolve-aio.outputs.customLocationName }}",
+    "instanceLocation": "{{ steps.resolve-aio.outputs.instanceLocation }}",
+}
 
 
 def _resources(document: dict, kind: str) -> list[dict]:
@@ -466,6 +480,63 @@ class TestSyncSecretsVault:
         inputs = yaml.safe_load((workspace / "samples" / "secretsync-sample" / "inputs.yaml").read_text(
             encoding="utf-8"))
         assert inputs["keyVaultResourceId"] == "{{ steps.secretsync.outputs.keyVaultResourceId }}"
+
+    @pytest.mark.parametrize("source", ["site", "manifest"])
+    @pytest.mark.parametrize(("remedy", "vault"), [
+        pytest.param(None, SHARED_VAULT, id="released-binding"),
+        pytest.param("chain", ENABLED_VAULT, id="chained"),
+        pytest.param("clear", _vault(SITE_SUBSCRIPTION, "rg-plant", "plant-kv"), id="cleared"),
+    ])
+    def test_a_step_that_chains_only_the_name_takes_a_shared_id_until_the_guides_remedy(
+        self, site, workspace, tmp_path, monkeypatch, source, remedy, vault,
+    ):
+        """v1.0.0b7's sync-secrets declared no keyVaultResourceId, so a step that chained only keyVaultName never
+        received a shared one. It now does, and the ID decides the vault. Each remedy of the migration guide, added
+        to the step as written, chooses the vault it says."""
+        selectors = _planned_vault(workspace, tmp_path, monkeypatch, source, remedy)
+        document = _document(site, f"sync-replay-{source}-{remedy}", SYNC, {**SECRETS, **selectors})
+        assert [secret["id"] for secret in _resources(document, "Microsoft.KeyVault/vaults/secrets")] == [
+            f"{vault}/secrets/written",
+        ]
+        (spc,) = _resources(document, SPC_TYPE)
+        assert spc["properties"]["keyvaultName"] == vault.rsplit("/", 1)[1]
+
+
+def _planned_vault(workspace: Path, folder: Path, monkeypatch, source: str, remedy: str | None) -> dict:
+    """The vault parameters that sync-secrets receives in the prepared plan of a Manifest that keeps the step
+    binding of v1.0.0b7 while its Site or a Manifest parameter file sets a shared vault ID."""
+    path = workspace / "samples" / "secretsync-sample" / "manifest.yaml"
+    manifest = Manifest.from_file(path, workspace_root=workspace)
+    shared = {"keyVaultResourceId": SHARED_VAULT}
+    (folder / "sites").mkdir()
+    (folder / "sites" / "plant.yaml").write_text(yaml.safe_dump({
+        "apiVersion": "siteops/v1", "kind": "Site", "name": "plant", "subscription": SITE_SUBSCRIPTION,
+        "resourceGroup": "rg-plant", "location": "westeurope", "properties": {"aioRelease": "2609"},
+        "parameters": {"aioInstanceName": "plant-aio", **(shared if source == "site" else {})},
+    }), encoding="utf-8")
+    if source == "manifest":
+        (folder / "shared.yaml").write_text(yaml.safe_dump(shared), encoding="utf-8")
+        manifest.parameters.append(str(folder / "shared.yaml"))
+    step = next(step for step in manifest.steps if step.name == "sync-secrets")
+    (folder / "inputs.yaml").write_text(yaml.safe_dump(B7_SYNC_INPUTS), encoding="utf-8")
+    step.parameters[:] = [str(folder / "inputs.yaml")]
+    if remedy is not None:
+        guide = (WORKSPACE_PATH.parents[1] / "docs" / "migrating.md").read_text(encoding="utf-8")
+        section = guide.split("### Key Vault for synced secrets\n", 1)[1].split("\n### ", 1)[0]
+        examples = dict(zip(("chain", "clear"), re.findall(r"```yaml\n(.*?)```", section, re.DOTALL), strict=True))
+        (folder / "remedy.yaml").write_text(examples[remedy], encoding="utf-8")
+        step.parameters.append(str(folder / "remedy.yaml"))
+    monkeypatch.setattr("siteops.orchestrator.TemplateCompilationSession", lambda: _session(folder))
+    built = Orchestrator(workspace, site_config_root=folder).build_plan(
+        path, selector="name=plant", intent=PlanIntent.EXECUTABLE, manifest=manifest,
+    )
+    assert built.status is PlanStatus.PLANNED and not built.diagnostics, built.diagnostics
+    enabled = next(op.identity for op in built.plan.targets[0].operations if op.identity.step == "secretsync")
+    outputs = {enabled: {"keyVaultName": "plant-kv", "keyVaultResourceId": ENABLED_VAULT}}
+    return {
+        name: resolve_plan_value(value, outputs) for name, value in _parameters(built.plan, "sync-secrets").items()
+        if name in {"keyVaultName", "keyVaultResourceId"}
+    }
 
 
 def _compiled_resources(template: Path) -> dict:

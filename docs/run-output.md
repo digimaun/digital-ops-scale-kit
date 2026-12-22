@@ -27,7 +27,8 @@ download, verification and plan preparation phases. While preparation compiles
 templates and checks local tools, a line reports elapsed time after 10 seconds
 and then every 30 seconds. These lines do not expose a percentage or turn
 stderr into publishable output. Waiting operations report elapsed time at most
-once per minute, not invented completion progress.
+once per minute, not invented completion progress. A read step's line says
+`reading` instead of `waiting`.
 The final summary is the record of what happened, not a prediction.
 
 ## Read the summary
@@ -127,7 +128,7 @@ Every prepared operation is accounted for, including work that never started.
 | `failed` | The operation was attempted and failed, locally or in Azure |
 | `skipped` | A condition or scope excluded the operation, so nothing was attempted |
 | `not-run` | The operation was prepared but never started, such as after an earlier failure |
-| `cancelled` | The operation was still queued when the run was asked to stop |
+| `cancelled` | The operation was still queued when the run was asked to stop, or was a read step that stopped before it finished |
 | `unknown` | The operation may have completed, but its final state was not confirmed |
 
 A Site carries the same set of values, aggregated from its operations. A run
@@ -135,7 +136,8 @@ adds `invalid`, which means preparation failed and nothing was executed.
 
 `unknown` means an operation's final effect or observation could not be
 confirmed. This includes ambiguous submission, lost observation, and a
-kubectl apply that may have applied only some resources. For ARM deployments,
+kubectl apply that may have applied only some resources. A read step changes
+nothing, so it is never `unknown`. For ARM deployments,
 the local summary names the deployment so its state can be checked in Azure.
 An observed failure can also leave partial resource changes. Neither failure
 nor interruption implies rollback.
@@ -223,6 +225,7 @@ explains the outcome but does not change its status, retries or exit code.
 | `tool-unavailable` | A required local tool is unavailable | None |
 | `timeout` | Local execution or observation reached its deadline | None |
 | `other` | The cause is unrecognized or completion cannot be established | None |
+| `read-parent-shared` | A read step names an Arc cluster that another Site read earlier in the run | None |
 | `check-refused` | Reserved and not reported in this release. A template that stops a Site through its own check, such as a Bicep `fail()`, reports its own category, usually `other` | None |
 
 Azure codes are admitted only from supported structured error fields, with
@@ -372,9 +375,9 @@ During execution, Ctrl+C records a stop request, prints what to expect,
 stops new work and wakes polling loops and
 backoff sleeps. A call already running in a child process is not interrupted.
 It returns on its own or reaches its existing timeout first. The current
-bounds are 60 seconds for one deployment state read, 5 minutes for a
-deployment submission, and 10 minutes for a kubectl operation. These bounds
-apply to each call, not to the whole command.
+bounds are 60 seconds for one deployment state read or one call of a read
+step, 5 minutes for a deployment submission, and 10 minutes for a kubectl
+operation. These bounds apply to each call, not to the whole command.
 
 Pressing Ctrl+C again repeats that expectation. It does not force an exit,
 because workers still hold temporary files and outcomes already observed would

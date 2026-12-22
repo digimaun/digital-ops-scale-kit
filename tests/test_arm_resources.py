@@ -1347,6 +1347,9 @@ class FakeFutureArmReader:
     def __init__(self, private_document):
         self._document = private_document
 
+    def preflight(self):
+        pass
+
     def read(self, ref, *, facts=frozenset(), references=frozenset()):
         document = self._document
         observation = ArmResourceObservation(
@@ -1690,6 +1693,9 @@ def test_selected_provider_is_explicit_and_fake_reader_is_interchangeable(monkey
         identity = CapabilityProviderIdentity(
             name="fake", version=None, version_provenance=VersionProvenance.UNKNOWN
         )
+
+        def preflight(self):
+            pass
 
         def read(self, ref, *, facts=frozenset()):
             return ArmResourceObservation(

@@ -234,6 +234,9 @@ _PROVIDERS = (
     ("check-refused", "A template's own check stopped this Site.",
      "The template refused through its own check, such as a Bicep fail(), and the Site's later steps did not "
      "run. Its message names the reason. Correct what it names, then deploy again."),
+    ("read-parent-shared", "A read step names a resource that another Site read earlier in this run.",
+     "The read did not start and changed nothing, but the Site's earlier steps may have run. Select one Site per "
+     "Arc cluster, or correct the step's `arc` or the output that it reads, then deploy again."),
 )
 _definitions.extend(_definition("provider." + code, summary, guidance) for code, summary, guidance in _PROVIDERS)
 _PROVIDER_CATEGORIES = frozenset(code for code, _, _ in _PROVIDERS)

@@ -213,6 +213,10 @@ class ArmResourceObservation:
 class ArmResourceReader(Protocol):
     identity: CapabilityProviderIdentity
 
+    def preflight(self) -> None:
+        """Raise the `ArmResourceError` that a local setting would give every read, without starting a process."""
+        ...
+
     def read(
         self, ref: ArmResourceRef, *, facts: frozenset[str] = frozenset(),
         references: frozenset[str] = frozenset(),
@@ -286,7 +290,8 @@ class ListDefinition:
     one raw child and returns its closed item, or raises `ArmResourceError`
     with `INVALID_OBSERVATION`, so nothing else of the child leaves the
     adapter. `continuation` names the query parameter that a `nextLink`
-    carries beside `api-version`.
+    carries beside `api-version`. `parent_label` and `children_label` name
+    them in messages.
     """
 
     parent_type: str
@@ -297,6 +302,8 @@ class ListDefinition:
     project: Callable[[Mapping[str, object]], Mapping[str, object]] = field(repr=False)
     budget: ListBudget
     continuation: str
+    parent_label: str = "resource"
+    children_label: str = "resources"
 
     def __post_init__(self) -> None:
         for version in (self.parent_api_version, self.child_api_version):
@@ -396,7 +403,11 @@ ARC_CLUSTER_EXTENSIONS = ListDefinition(
     project=_project_cluster_extension,
     budget=ListBudget(calls=5, children=64, output_bytes=2 * 1024 * 1024, seconds=120.0, call_seconds=60.0),
     continuation="$skiptoken",
+    parent_label="Arc cluster",
+    children_label="extensions",
 )
+# Every list a read step can name, by its `list` value.
+LIST_DEFINITIONS: Mapping[str, ListDefinition] = MappingProxyType({"arc-cluster-extensions": ARC_CLUSTER_EXTENSIONS})
 
 
 def project_list_page(

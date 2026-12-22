@@ -3,22 +3,28 @@
 
 """Unit tests for the `type: read` step: its grammar, validation and features."""
 
+import io
 import json
+import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import yaml
 
-from siteops.diagnostics import ContentError
+from siteops.arm_resources import LIST_DEFINITIONS
+from siteops.diagnostics import OTHER_FAILURE, ContentError, ProviderFailure
+from siteops.executor import DeploymentResult, ReadResult
 from siteops.models import (
     NEWER_ENGINE_HINT,
+    READ_LISTS,
     Manifest,
     ReadCluster,
     ReadStep,
     Site,
     _parse_inline_step,
 )
-from siteops.orchestrator import Orchestrator
+from siteops.orchestrator import Orchestrator, _TargetExecutionState
 from siteops.planning import (
     CapabilityKind,
     DataReference,
@@ -28,6 +34,7 @@ from siteops.planning import (
     OperationKind,
     OutputValue,
     PlanDisposition,
+    PlanExecutionMode,
     PlanIntent,
     PlanProjection,
     ReadOperation,
@@ -35,7 +42,16 @@ from siteops.planning import (
     render_plain_plan,
     serialize_plan,
 )
+from siteops.reporting import TextProgressReporter, render_plain_run, serialize_run_json
+from siteops.results import (
+    OperationStatus,
+    OutcomeReasonCode,
+    ProgressEvent,
+    ProgressEventKind,
+    RunStatus,
+)
 from siteops.workspace_compatibility import READ_STEPS_FEATURE
+from tests.test_arm_resources import ScriptedAzureCli
 
 SUBSCRIPTION = "00000000-0000-0000-0000-000000000000"
 CLUSTER_ID = (
@@ -680,6 +696,16 @@ class TestReadVerificationAdmission:
         with pytest.raises(ReadVerificationDisabledError, match=r"^Steps 'inspect' and 'again' need Azure CLI"):
             orchestrator.execute_plan(result)
 
+    def test_only_the_provider_that_the_plan_selected_decides(self, tmp_workspace, deterministic_local_tools,
+                                                             monkeypatch):
+        monkeypatch.setenv(_TLS, "1")
+        result = _plan(tmp_workspace, [_read()], _site())
+        [capability] = result.plan.capabilities
+        other = replace(capability, provider=replace(capability.provider, name="another-provider"))
+        Orchestrator(tmp_workspace).check_execution(
+            replace(result, plan=replace(result.plan, capabilities=(other,))),
+        )
+
     @pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
     def test_verification_left_on_passes(self, tmp_workspace, deterministic_local_tools, monkeypatch, value):
         if value is None:
@@ -710,3 +736,332 @@ class TestReadVerificationAdmission:
         capsys.readouterr()
         preview = Orchestrator(tmp_workspace, dry_run=True)
         preview.check_execution(preview.build_plan(path, intent=PlanIntent.EXECUTABLE))
+
+
+ORIGIN = "https://management.azure.com"
+_FROM_OUTPUT = _read(arc={"id": "{{ steps.resolve.outputs.clusterId }}"})
+
+
+def _cluster_url(cluster_id: str) -> bytes:
+    return f"{ORIGIN}{cluster_id}?api-version=2026-05-01".encode()
+
+
+def _extensions_url(cluster_id: str, token: str = "") -> bytes:
+    suffix = f"&$skiptoken={token}" if token else ""
+    return (
+        f"{ORIGIN}{cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions"
+        f"?api-version=2023-05-01{suffix}"
+    ).encode()
+
+
+def _cluster(cluster_id: str = CLUSTER_ID) -> dict:
+    return {"id": cluster_id, "type": "Microsoft.Kubernetes/connectedClusters", "name": cluster_id.rsplit("/", 1)[1]}
+
+
+def _page(*names: str, cluster_id: str = CLUSTER_ID, token: str = "") -> dict:
+    kind = "Microsoft.KubernetesConfiguration/extensions"
+    page = {"value": [{
+        "id": f"{cluster_id}/providers/{kind}/{name}", "name": name, "type": kind,
+        "properties": {"extensionType": f"contoso.{name}", "currentVersion": "1.2.3",
+                       "configurationSettings": {"secret": "private-setting"}},
+    } for name in names]}
+    if token:
+        page["nextLink"] = _extensions_url(cluster_id, token).decode()
+    return page
+
+
+def _item(name: str) -> dict:
+    return {
+        "id": f"{CLUSTER_ID}/providers/Microsoft.KubernetesConfiguration/extensions/{name}", "name": name,
+        "extensionType": f"contoso.{name}", "version": None, "currentVersion": "1.2.3", "releaseTrain": None,
+        "provisioningState": None,
+    }
+
+
+@pytest.fixture
+def azure(monkeypatch, tmp_path, deterministic_local_tools):
+    """Azure CLI's answers to the real reader, which holds the cloud lookup and answers one whole list per call."""
+    cli = ScriptedAzureCli(monkeypatch, tmp_path)
+    cli.lists = lambda cluster_id, *names: (
+        cli.answer(_cluster_url(cluster_id), _cluster(cluster_id))
+        .answer(_extensions_url(cluster_id), _page(*names, cluster_id=cluster_id))
+    )
+    return cli
+
+
+class _Run:
+    """One prepared plan and the deployments it submits. `outputs` gives each Site its `resolve` output."""
+
+    def __init__(self, tmp_workspace, monkeypatch, steps, *sites, outputs=None, parallel=1):
+        self.path = _workspace(tmp_workspace, steps, *sites)
+        self.orchestrator = Orchestrator(tmp_workspace)
+        self.plan = self.orchestrator.build_plan(self.path, intent=PlanIntent.EXECUTABLE, parallel_override=parallel)
+        assert self.plan.executable, self.plan.diagnostics
+        self.deployed = {}
+
+        def deploy(**call):
+            self.deployed[call["site_name"], call["step_name"]] = call["parameters"]
+            value = (outputs or {}).get(call["site_name"])
+            return DeploymentResult(
+                True, call["step_name"], call["site_name"], call["deployment_name"],
+                outputs={} if value is None else {"clusterId": {"type": "String", "value": value}},
+            )
+
+        for scope in ("resource_group", "subscription"):
+            monkeypatch.setattr(self.orchestrator.executor, f"deploy_{scope}", deploy)
+
+    def execute(self, **options):
+        self.result = self.orchestrator.execute_plan(self.plan, **options)
+        return {
+            (operation.identity.target, operation.identity.step): operation
+            for site in self.result.sites for operation in site.operations
+        }
+
+
+def _statuses(operations) -> dict:
+    return {identity: operation.status for identity, operation in operations.items()}
+
+
+class TestReadStepExecution:
+    def test_every_list_a_step_can_name_has_one_definition(self):
+        assert tuple(LIST_DEFINITIONS) == READ_LISTS
+
+    @pytest.mark.parametrize(("filter_values", "names"), [
+        (None, ["alpha", "zeta"]), ({"extensionType": "Contoso.ZETA"}, ["zeta"]), ({"name": "absent"}, []),
+    ], ids=["whole-list", "filtered", "none-match"])
+    def test_a_later_deployment_receives_the_whole_result(self, tmp_workspace, tmp_path, monkeypatch, azure,
+                                                          filter_values, names):
+        azure.lists(CLUSTER_ID, "zeta", "alpha")
+        run = _Run(tmp_workspace, monkeypatch, [_read(filter=filter_values), _consumer(tmp_workspace)], _site())
+        operations = run.execute()
+        assert run.result.status is RunStatus.SUCCEEDED
+        assert run.deployed["munich", "report"] == {"installed": {
+            "clusterId": CLUSTER_ID, "items": [_item(name) for name in names],
+        }}
+        json.dumps(run.deployed["munich", "report"])
+        assert operations["munich", "inspect"].kind is OperationKind.READ
+        assert azure.keys() == ["cloud", _cluster_url(CLUSTER_ID), _extensions_url(CLUSTER_ID)]
+        # Every call runs the Azure CLI that the plan bound.
+        assert {call.argv[0] for call in azure.calls} == {str((tmp_path / "tools" / "az").resolve())}
+
+    def test_no_document_carries_what_the_read_named_or_returned(self, tmp_workspace, monkeypatch, azure):
+        azure.lists(CLUSTER_ID, "metering")
+        run = _Run(tmp_workspace, monkeypatch, [_read(), _consumer(tmp_workspace)], _site())
+        run.execute()
+        assert "metering" in json.dumps(run.deployed["munich", "report"])
+        documents = [
+            serialize_run_json(run.result, projection, engine_version="test") for projection in PlanProjection
+        ] + [render_plain_run(run.result, redacted=redacted) for redacted in (True, False)]
+        for document in documents:
+            for value in ("metering", "1.2.3", "connectedClusters", "private-setting"):
+                assert value not in document
+        assert json.loads(documents[0])["sites"][0]["operations"][0]["kind"] == "read"
+
+    @pytest.mark.parametrize("parallel", [1, 2])
+    def test_a_cluster_known_only_at_run_time_belongs_to_the_first_site_that_reads_it(
+        self, tmp_workspace, monkeypatch, azure, parallel,
+    ):
+        # The Sites spell one cluster differently. In parallel, either can be first.
+        spelled = CLUSTER_ID.upper()
+        azure.lists(CLUSTER_ID, "alpha")
+        azure.lists(spelled, "alpha")
+        run = _Run(
+            tmp_workspace, monkeypatch, [_RESOLVE, _FROM_OUTPUT, _consumer(tmp_workspace)], _site(),
+            _site("berlin", "rg-munich"), outputs={"munich": CLUSTER_ID, "berlin": spelled}, parallel=parallel,
+        )
+        operations = run.execute()
+        by_status = {operations[site, "inspect"].status: site for site in ("munich", "berlin")}
+        assert set(by_status) == {OperationStatus.SUCCEEDED, OperationStatus.FAILED}
+        first, second = by_status[OperationStatus.SUCCEEDED], by_status[OperationStatus.FAILED]
+        refused = operations[second, "inspect"]
+        assert refused.failure == ProviderFailure("read-parent-shared")
+        assert refused.reason.local_message().lower() == (
+            f"site '{second}' did not read arc cluster 'arc', because site '{first}' read it earlier in this run."
+        )
+        assert operations[second, "report"].status is OperationStatus.NOT_RUN
+        assert (second, "report") not in run.deployed
+        assert len([key for key in azure.keys() if key != "cloud"]) == 2
+
+    @pytest.mark.parametrize("phases", [1, 2])
+    def test_a_failed_read_keeps_its_claim(self, tmp_workspace, monkeypatch, azure, phases):
+        azure.answer(_cluster_url(CLUSTER_ID), (1, b"", b'ERROR: Forbidden({"error": {"code": "AuthorizationFailed"}})'))
+        steps, sites = [_RESOLVE, _FROM_OUTPUT], [_site(), _site("berlin", "rg-munich")]
+        if phases == 2:
+            steps.insert(0, {**_RESOLVE, "name": "shared", "scope": "subscription"})
+            sites.append(_site("fleet", None))
+        run = _Run(tmp_workspace, monkeypatch, steps, *sites, outputs={"munich": CLUSTER_ID, "berlin": CLUSTER_ID})
+        operations = run.execute()
+        assert operations["munich", "inspect"].status is OperationStatus.FAILED
+        assert operations["berlin", "inspect"].failure == ProviderFailure("read-parent-shared")
+
+    def test_one_site_may_read_its_cluster_again_and_a_new_run_starts_without_claims(self, tmp_workspace, monkeypatch,
+                                                                                      azure):
+        steps = [_RESOLVE, _read(name="before", arc={"name": "arc"}), _FROM_OUTPUT]
+        run = _Run(tmp_workspace, monkeypatch, steps, _site(), outputs={"munich": CLUSTER_ID})
+        for _ in range(2):
+            azure.lists(CLUSTER_ID, "alpha")
+            azure.lists(CLUSTER_ID, "alpha")
+            run.execute()
+            assert run.result.status is RunStatus.SUCCEEDED
+        # Each run binds the plan's tools again, so each looks the cloud up once.
+        assert azure.keys().count("cloud") == 2
+
+    @pytest.mark.parametrize("value", [
+        CLUSTER_ID.replace("rg-munich", "rg-berlin"),
+        CLUSTER_ID.replace(SUBSCRIPTION, SUBSCRIPTION.replace("0", "1")),
+        CLUSTER_ID.replace("Microsoft.Kubernetes/connectedClusters", "Microsoft.Compute/virtualMachines"),
+        "arc",
+    ], ids=["other-group", "other-subscription", "other-type", "not-an-id"])
+    def test_an_output_that_is_not_the_sites_cluster_stops_that_site_without_a_call_or_a_claim(
+        self, tmp_workspace, monkeypatch, azure, value,
+    ):
+        owned = CLUSTER_ID.replace("rg-munich", "rg-berlin")
+        azure.lists(owned, "alpha")
+        run = _Run(tmp_workspace, monkeypatch, [_RESOLVE, _FROM_OUTPUT], _site(), _site("berlin", "rg-berlin"),
+                   outputs={"munich": value, "berlin": owned})
+        operations = run.execute()
+        refused = operations["munich", "inspect"]
+        assert refused.status is OperationStatus.FAILED
+        assert refused.reason.local_message() == (
+            f"'{value}' does not name one Arc cluster in the Site's subscription and resource group 'rg-munich'."
+        )
+        # The Site that owns the cluster still reads it.
+        assert operations["berlin", "inspect"].status is OperationStatus.SUCCEEDED
+
+    def test_a_preview_reads_and_claims_nothing(self, tmp_workspace, monkeypatch, azure):
+        run = _Run(tmp_workspace, monkeypatch, [_RESOLVE, _FROM_OUTPUT, _consumer(tmp_workspace)], _site(),
+                   _site("berlin", "rg-munich"))
+        operations = run.execute(mode=PlanExecutionMode.PREVIEW)
+        assert set(_statuses(operations).values()) == {OperationStatus.SUCCEEDED}
+        assert azure.calls == [] and run.deployed == {}
+        assert operations["munich", "inspect"].copy_outputs() == {}
+
+    def test_an_engine_fault_in_a_read_is_a_definite_failure(self, tmp_workspace, monkeypatch, azure):
+        azure.answer(_cluster_url(CLUSTER_ID), RuntimeError("engine fault"))
+        run = _Run(tmp_workspace, monkeypatch, [_read(), _consumer(tmp_workspace)], _site())
+        operations = run.execute()
+        assert _statuses(operations) == {
+            ("munich", "inspect"): OperationStatus.FAILED, ("munich", "report"): OperationStatus.NOT_RUN,
+        }
+        assert operations["munich", "inspect"].reason.code is OutcomeReasonCode.OPERATION_FAILED
+        assert operations["munich", "inspect"].failure == OTHER_FAILURE
+
+    def test_sites_share_one_reader_until_a_plan_binds_its_tools(self, tmp_workspace, tmp_path):
+        executor = Orchestrator(tmp_workspace).executor
+        executor.bind_tool_paths(azure_cli=tmp_path / "first")
+        started, readers = threading.Barrier(4), []
+
+        def site():
+            started.wait(10)
+            readers.append(executor.arm_reader)
+
+        threads = [threading.Thread(target=site) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        assert len(readers) == 4 and len({id(reader) for reader in readers}) == 1
+        executor.bind_tool_paths(azure_cli=tmp_path / "second")
+        assert executor.arm_reader is not readers[0]
+        assert executor.arm_reader._tool() == str((tmp_path / "second").resolve())
+
+    def test_a_plan_without_azure_cli_never_reads_with_another(self, tmp_workspace, monkeypatch, azure):
+        executor = Orchestrator(tmp_workspace).executor
+        executor.bind_tool_paths()
+        result = executor.read_list(
+            "arc-cluster-extensions", CLUSTER_ID, filter=None, subscription=SUBSCRIPTION, resource_group="rg-munich",
+            step_name="inspect", site_name="munich", claim=lambda parent: None,
+        )
+        assert result.failure == ProviderFailure("tool-unavailable") and azure.calls == []
+
+    def test_a_read_without_its_whole_list_cannot_carry_outputs(self):
+        with pytest.raises(ValueError, match="has no outputs"):
+            ReadResult(False, "inspect", "munich", outputs={"result": {}})
+
+
+class TestReadStepStops:
+    @pytest.mark.parametrize(("stop_at", "read", "calls"), [
+        ("before", OperationStatus.CANCELLED, 0),
+        ("cloud", OperationStatus.CANCELLED, 1),
+        ("cluster", OperationStatus.CANCELLED, 2),
+        ("first-page", OperationStatus.CANCELLED, 3),
+        ("last-page", OperationStatus.SUCCEEDED, 4),
+    ])
+    def test_a_stop_ends_a_read_before_its_next_call_and_leaves_nothing_unknown(
+        self, tmp_workspace, monkeypatch, azure, stop_at, read, calls,
+    ):
+        stop = threading.Event()
+
+        def answer(point, document):
+            def respond():
+                if point == stop_at:
+                    stop.set()
+                return 0, json.dumps(document).encode(), b""
+            return respond
+
+        cloud = {"endpoints": {"resourceManager": ORIGIN + "/"}}
+        azure.answer("cloud", answer("cloud", cloud))
+        azure.answer(_cluster_url(CLUSTER_ID), answer("cluster", _cluster()))
+        azure.answer(_extensions_url(CLUSTER_ID), answer("first-page", _page("alpha", token="next")))
+        azure.answer(_extensions_url(CLUSTER_ID, "next"), answer("last-page", _page("beta")))
+        run = _Run(tmp_workspace, monkeypatch, [_read(), _consumer(tmp_workspace)], _site())
+        if stop_at == "before":
+            original = run.orchestrator.executor.read_list
+
+            def read_list(*args, **kwargs):
+                stop.set()
+                return original(*args, **kwargs)
+
+            monkeypatch.setattr(run.orchestrator.executor, "read_list", read_list)
+        operations = run.execute(stop_requested=stop)
+        assert len(azure.calls) == calls
+        assert _statuses(operations) == {
+            ("munich", "inspect"): read, ("munich", "report"): OperationStatus.CANCELLED,
+        }
+        assert run.result.interrupted and run.result.exit_code == 130
+        assert run.result.status is RunStatus.CANCELLED and run.deployed == {}
+        if read is OperationStatus.CANCELLED:
+            assert operations["munich", "inspect"].copy_outputs() == {}
+            assert operations["munich", "inspect"].reason.local_message() == (
+                "Site Ops stopped the read before it finished. The read changed nothing." if calls
+                else "The operation was cancelled before it started."
+            )
+
+    def test_an_interrupted_worker_never_leaves_a_read_unknown(self, tmp_workspace, deterministic_local_tools):
+        result = _plan(tmp_workspace, [_read(), _consumer(tmp_workspace)], _site())
+        [target] = result.plan.targets
+        state = _TargetExecutionState(target)
+        state.begin(target.operations[0])
+        interrupted = state.snapshot_interrupted().site
+        assert [operation.status for operation in interrupted.operations] == [
+            OperationStatus.CANCELLED, OperationStatus.NOT_RUN,
+        ]
+
+
+def _waiting_line(kind, redacted=False) -> str:
+    stream = io.StringIO()
+    TextProgressReporter(stream, redacted=redacted)(ProgressEvent(
+        kind=ProgressEventKind.OPERATION_WAITING, operation=OperationIdentity("munich", "inspect"),
+        operation_kind=kind, elapsed=60,
+    ))
+    return stream.getvalue()
+
+
+class TestReadStepProgress:
+    def test_a_long_read_reports_that_it_is_reading(self):
+        assert _waiting_line(OperationKind.READ) == "[munich] inspect: reading, 60s elapsed\n"
+        assert _waiting_line(OperationKind.READ, redacted=True) == "[<site>] <step>: reading, 60s elapsed\n"
+        assert _waiting_line(OperationKind.WAIT) == "[munich] inspect: waiting, 60s elapsed\n"
+
+    def test_the_run_tells_the_reporter_which_kind_is_active(self):
+        from siteops.orchestrator import _ProgressOwner
+
+        now, events = [0.0], []
+        owner = _ProgressOwner(events.append, clock=lambda: now[0])
+        owner.emit(ProgressEvent(
+            kind=ProgressEventKind.OPERATION_STARTED, operation=OperationIdentity("munich", "inspect"),
+            operation_kind=OperationKind.READ,
+        ))
+        for now[0] in (60, 120):
+            owner.waiting()
+        assert [event.operation_kind for event in events] == [OperationKind.READ] * 3

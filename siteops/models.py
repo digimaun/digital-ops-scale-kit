@@ -1852,7 +1852,7 @@ class ReadStep:
           arc:
             name: "{{ site.parameters.clusterName }}"
           filter:
-            extensionType: microsoft.iotoperations
+            extensionType: contoso.monitoring
         ```
     """
 

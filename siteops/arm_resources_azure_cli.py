@@ -155,6 +155,11 @@ class AzureCliArmReader:
             raise ArmResourceError("TOOL_MISSING")
         return tool
 
+    def preflight(self) -> None:
+        """Raise `TLS_VERIFICATION_DISABLED` while the environment turns off TLS certificate verification."""
+        if _verification_disabled(azure_cli_environment()):
+            raise ArmResourceError("TLS_VERIFICATION_DISABLED")
+
     def read(
         self, ref: ArmResourceRef, *, facts: frozenset[str] = frozenset(),
         references: frozenset[str] = frozenset(),

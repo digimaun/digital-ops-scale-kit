@@ -16,7 +16,6 @@ import hashlib
 import json
 import logging
 import re
-import string
 import threading
 import time
 import uuid
@@ -29,6 +28,7 @@ from typing import Any, Callable, Iterable, Iterator, NamedTuple
 import yaml
 
 from siteops import yamlio
+from siteops.arm_resources import LIST_DEFINITIONS, ArmResourceError, ascii_fold, new_arm_reader
 from siteops.artifacts import ArtifactError
 from siteops.compilation import (
     CompilationFailure,
@@ -78,6 +78,7 @@ from siteops.executor import (
     DeploymentResult,
     ExecutionSettingError,
     KubectlResult,
+    ReadResult,
     WaitResult,
     probe_azure_cli_extension,
 )
@@ -209,7 +210,6 @@ from siteops.site_admission import (
     site_near_misses,
 )
 from siteops.step_reports import publish_step_warnings
-from siteops.user_agent import azure_cli_environment
 from siteops.workspace_compatibility import (
     CONTENT_INTERFACE_FEATURE,
     CONTENT_INTERFACE_PATH,
@@ -243,13 +243,6 @@ _ARC_CLUSTER_ID = re.compile(
     r"/providers/Microsoft\.Kubernetes/connectedClusters/(?P<name>[^/]+)",
     re.IGNORECASE,
 )
-_ASCII_LOWERCASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
-def _fold_ascii(text: str) -> str:
-    """Lowercase only ASCII letters, so names compare without case and other characters compare as written."""
-    return text.translate(_ASCII_LOWERCASE)
-
 
 def _read_output_references(value: Any, read_steps: frozenset[str]) -> list[re.Match[str]]:
     """Return each reference to a read step's output in a value, keys included, in order."""
@@ -354,8 +347,8 @@ def _parameter_data_problem(value: Any, *, references: bool = False) -> str | No
     return None
 
 
-# Result type that can be a deployment, kubectl, or wait result
-StepResult = DeploymentResult | KubectlResult | WaitResult
+# Result type that can be a deployment, kubectl, wait, or read result
+StepResult = DeploymentResult | KubectlResult | WaitResult | ReadResult
 
 _KUBECTL_INSTALL_URL = "https://kubernetes.io/docs/tasks/tools/"
 
@@ -615,9 +608,7 @@ def _new_run_id() -> str:
     return str(uuid.uuid4())
 
 
-# Azure CLI turns off its TLS certificate verification for any nonempty value
-# of this variable. Windows keeps environment names in uppercase, so this one
-# spelling matches there whatever case was set.
+# The variable that the refusal below names. The selected reader decides whether it applies.
 _TLS_VERIFICATION_VARIABLE = "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION"
 _AZURE_CLI_PROXY_GUIDE = (
     "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy"
@@ -626,6 +617,17 @@ _AZURE_CLI_PROXY_GUIDE = (
 
 class ReadVerificationDisabledError(ExecutionSettingError):
     """A read step would run while Azure CLI's TLS certificate verification is off."""
+
+
+def _reads_unverified(plan: DeploymentPlan) -> bool:
+    """Whether the provider that the plan selected for its reads refuses them for disabled TLS verification."""
+    for capability in plan.capabilities:
+        if capability.kind is CapabilityKind.ARM_CONTROL_PLANE and capability.provider is not None:
+            try:
+                new_arm_reader(capability.provider.name).preflight()
+            except ArmResourceError as error:
+                return error.code == "TLS_VERIFICATION_DISABLED"
+    return False
 
 
 def _check_execution(plan: DeploymentPlan, *, read_settings: bool) -> None:
@@ -662,7 +664,7 @@ def _check_execution(plan: DeploymentPlan, *, read_settings: bool) -> None:
         for operation in target.operations
         if operation.disposition is PlanDisposition.EXECUTE
     }
-    if OperationKind.READ in kinds and azure_cli_environment().get(_TLS_VERIFICATION_VARIABLE):
+    if OperationKind.READ in kinds and _reads_unverified(plan):
         reads = tuple(
             operation.identity
             for target in plan.targets
@@ -721,6 +723,25 @@ def _exception_detail(error: Exception) -> str:
     return detail if detail.strip() else type(error).__name__
 
 
+class _ReadClaims:
+    """Which Site of one run reads each parent resource.
+
+    Two Sites can name one Arc cluster through step outputs, which only the
+    run knows. The first Site to claim it keeps it for the whole run, even
+    when its read fails, and may read it again.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sites: dict[str, str] = {}
+
+    def claim(self, parent: str, site: str) -> str | None:
+        """Claim a parent, by its ID with ASCII case folded, or return the other Site that holds it."""
+        with self._lock:
+            holder = self._sites.setdefault(parent, site)
+        return None if holder == site else holder
+
+
 class _ProgressOwner:
     """Serialize all worker progress through one callback owner."""
 
@@ -729,7 +750,7 @@ class _ProgressOwner:
         self._lock = threading.Lock()
         self._failure: Exception | None = None
         self._clock = clock or time.monotonic
-        self._active: dict[OperationIdentity, tuple[float, float]] = {}
+        self._active: dict[OperationIdentity, tuple[float, float, OperationKind | None]] = {}
 
     def _notify(self, event: ProgressEvent) -> None:
         if self._callback is None:
@@ -753,7 +774,7 @@ class _ProgressOwner:
             if event.operation is not None:
                 if event.kind is ProgressEventKind.OPERATION_STARTED:
                     now = self._clock()
-                    self._active[event.operation] = (now, now + 60)
+                    self._active[event.operation] = (now, now + 60, event.operation_kind)
                 elif event.kind is ProgressEventKind.OPERATION_FINISHED:
                     self._active.pop(event.operation, None)
             self._notify(event)
@@ -764,14 +785,14 @@ class _ProgressOwner:
             if self._callback is None:
                 return
             now = self._clock()
-            for operation, (started, due) in list(self._active.items()):
+            for operation, (started, due, kind) in list(self._active.items()):
                 if now < due:
                     continue
                 self._notify(ProgressEvent(
                     kind=ProgressEventKind.OPERATION_WAITING,
-                    operation=operation, elapsed=now - started,
+                    operation=operation, operation_kind=kind, elapsed=now - started,
                 ))
-                self._active[operation] = (started, now + 60)
+                self._active[operation] = (started, now + 60, kind)
 
     def finish_target(self, target: str) -> None:
         """Discard any progress state left by an interrupted or failed worker."""
@@ -957,6 +978,9 @@ class _TargetExecutionState:
                     operation_results.append(
                         _non_executable_operation_result(operation)
                     )
+                elif operation.identity == active and operation.kind is OperationKind.READ:
+                    # A read changes nothing, so it leaves nothing to confirm.
+                    operation_results.append(_cancelled_operation_result(operation))
                 elif operation.identity == active:
                     operation_results.append(
                         OperationResult(
@@ -1050,10 +1074,15 @@ class _TargetExecutionState:
                     records.append(OperationResult(
                         identity=operation.identity,
                         kind=operation.kind,
-                        status=OperationStatus.UNKNOWN,
+                        # A read changes nothing, so it leaves nothing to confirm.
+                        status=(
+                            OperationStatus.FAILED if operation.kind is OperationKind.READ
+                            else OperationStatus.UNKNOWN
+                        ),
                         elapsed=0.0,
                         reason=OutcomeReason(
-                            OutcomeReasonCode.COMPLETION_UNKNOWN,
+                            OutcomeReasonCode.OPERATION_FAILED if operation.kind is OperationKind.READ
+                            else OutcomeReasonCode.COMPLETION_UNKNOWN,
                             private_detail=_exception_detail(error),
                         ),
                         _deployment_name=self._active_deployment_name,
@@ -4984,7 +5013,7 @@ class Orchestrator:
                 "Arc cluster's name, or its full ID as `arc.id`."
             )
         resource_group = values.get("arc.resourceGroup")
-        if resource_group is not None and _fold_ascii(resource_group) != _fold_ascii(site.resource_group or ""):
+        if resource_group is not None and ascii_fold(resource_group) != ascii_fold(site.resource_group or ""):
             return (
                 f"{prefix} `arc.resourceGroup` '{resource_group}' for Site '{site.name}', whose resource group "
                 f"is '{site.resource_group}'. A read step reads an Arc cluster in the Site's resource group, so "
@@ -4996,8 +5025,8 @@ class Orchestrator:
         parts = _ARC_CLUSTER_ID.fullmatch(resource_id)
         if (
             parts is None
-            or _fold_ascii(parts.group("subscription")) != _fold_ascii(site.subscription)
-            or _fold_ascii(parts.group("resource_group")) != _fold_ascii(site.resource_group or "")
+            or ascii_fold(parts.group("subscription")) != ascii_fold(site.subscription)
+            or ascii_fold(parts.group("resource_group")) != ascii_fold(site.resource_group or "")
         ):
             return (
                 f"{prefix} `arc.id` '{resource_id}' for Site '{site.name}', which is not an Arc cluster in the "
@@ -6407,13 +6436,23 @@ class Orchestrator:
         return content_plan_diagnostic(issue)
 
     @staticmethod
+    def _read_cluster_id(details: ReadOperation, target: PreparedTarget, value: str) -> str:
+        """The full ID of the Arc cluster a read names, built from `arc.name` in the Site's resource group."""
+        if details.cluster_field == "arc.id":
+            return value
+        return (
+            f"/subscriptions/{target.subscription}/resourceGroups/{target.resource_group}/providers/"
+            f"{LIST_DEFINITIONS[details.list_name].parent_type}/{value}"
+        )
+
+    @staticmethod
     def _shared_read_cluster_diagnostics(targets: list[PreparedTarget]) -> list[PlanDiagnostic]:
         """Refuse Sites whose read steps name the same Arc cluster, among clusters known from Site values.
 
         One Site may read its cluster more than once. A cluster that comes from
         an earlier step's output is known only when the read runs.
         """
-        readers: dict[tuple[str, str, str], list[tuple[str, str, str, str]]] = {}
+        readers: dict[str, list[tuple[str, str, str, str]]] = {}
         for target in targets:
             for operation in target.operations:
                 details = operation.details
@@ -6423,16 +6462,13 @@ class Orchestrator:
                     or not isinstance(details.cluster, LiteralValue)
                 ):
                     continue
-                value = str(details.cluster.value)
-                if details.cluster_field == "arc.name":
-                    subscription, resource_group, name = target.subscription, target.resource_group or "", value
-                else:
-                    parts = _ARC_CLUSTER_ID.fullmatch(value)
-                    if parts is None:
-                        continue
-                    subscription, resource_group, name = parts.group("subscription", "resource_group", "name")
-                key = (_fold_ascii(subscription), _fold_ascii(resource_group), _fold_ascii(name))
-                readers.setdefault(key, []).append((target.name, operation.identity.step, name, resource_group))
+                cluster_id = Orchestrator._read_cluster_id(details, target, str(details.cluster.value))
+                parts = _ARC_CLUSTER_ID.fullmatch(cluster_id)
+                if parts is None:
+                    continue
+                readers.setdefault(ascii_fold(cluster_id), []).append(
+                    (target.name, operation.identity.step, *parts.group("name", "resource_group")),
+                )
         diagnostics = []
         for entries in readers.values():
             sites = list(dict.fromkeys(site for site, *_ in entries))
@@ -6960,6 +6996,7 @@ class Orchestrator:
         outputs: dict[OperationIdentity, dict[str, Any]],
         execution_mode: PlanExecutionMode,
         stop_requested: threading.Event | None = None,
+        read_claims: _ReadClaims | None = None,
     ) -> StepResult:
         details = operation.details
         if isinstance(details, DeploymentOperation):
@@ -7123,11 +7160,30 @@ class Orchestrator:
                 ),
             )
 
-        if not isinstance(details, ArmTagWaitOperation):
-            raise TypeError(
-                f"Step '{operation.identity.step}' on Site '{operation.identity.target}' has no executor for "
-                f"{operation.kind.value} operations."
+        if isinstance(details, ReadOperation):
+            if details.input_status is not InputStatus.PREPARED:
+                raise ValueError(
+                    f"Read step '{operation.identity.step}' on Site "
+                    f"'{operation.identity.target}' has no prepared inputs."
+                )
+            cluster = self._resolved_plan_string(
+                resolve_plan_value(details.cluster, outputs, mode=execution_mode),
+                f"Read step {details.cluster_field}",
+                allow_deferred=execution_mode is PlanExecutionMode.PREVIEW,
             )
+            claims = read_claims if read_claims is not None else _ReadClaims()
+            return self._dispatcher(execution_mode).read_list(
+                details.list_name,
+                self._read_cluster_id(details, target, cluster),
+                filter=dict(details.filter) or None,
+                subscription=target.subscription,
+                resource_group=target.resource_group or "",
+                step_name=operation.identity.step,
+                site_name=target.name,
+                claim=lambda parent: claims.claim(parent, target.name),
+                stop_requested=stop_requested,
+            )
+
         if details.input_status is not InputStatus.PREPARED:
             raise ValueError(
                 f"Wait step '{operation.identity.step}' on Site "
@@ -7221,6 +7277,7 @@ class Orchestrator:
         progress: _ProgressOwner,
         state: _TargetExecutionState | None = None,
         stop_requested: threading.Event | None = None,
+        read_claims: _ReadClaims | None = None,
     ) -> _TargetExecution:
         target_start = time.monotonic()
         state = state or _TargetExecutionState(target)
@@ -7316,6 +7373,7 @@ class Orchestrator:
                     outputs,
                     execution_mode,
                     stop_requested,
+                    read_claims,
                 )
             except (
                 PlanValueResolutionError,
@@ -7343,6 +7401,13 @@ class Orchestrator:
                         site_name=target.name,
                         error=private_error,
                     )
+                elif operation.kind is OperationKind.READ:
+                    result = ReadResult(
+                        success=False,
+                        step_name=operation.identity.step,
+                        site_name=target.name,
+                        error=private_error,
+                    )
                 else:
                     result = WaitResult(
                         success=False,
@@ -7354,7 +7419,7 @@ class Orchestrator:
             if result.success:
                 step_outputs = (
                     result.outputs or {}
-                    if isinstance(result, DeploymentResult)
+                    if isinstance(result, (DeploymentResult, ReadResult))
                     else {}
                 )
                 operation_result = OperationResult(
@@ -7498,6 +7563,7 @@ class Orchestrator:
         *,
         progress: _ProgressOwner,
         stop_requested: threading.Event | None = None,
+        read_claims: _ReadClaims | None = None,
     ) -> tuple[
         list[SiteResult],
         dict[OperationIdentity, dict[str, Any]],
@@ -7548,6 +7614,7 @@ class Orchestrator:
                     progress=progress,
                     state=states[target.name],
                     stop_requested=stop_requested,
+                    read_claims=read_claims,
                 )
                 future_to_target[future] = target
             try:
@@ -7789,6 +7856,7 @@ class Orchestrator:
         plan = result.plan
         run_id = _new_run_id()
         progress_owner = _ProgressOwner(progress)
+        read_claims = _ReadClaims()
         stop_requested = stop_requested if stop_requested is not None else threading.Event()
         try:
             _check_execution(plan, read_settings=mode is PlanExecutionMode.APPLY)
@@ -7846,6 +7914,7 @@ class Orchestrator:
                     mode,
                     progress=progress_owner,
                     stop_requested=stop_requested,
+                    read_claims=read_claims,
                 )
                 for site in subscription_results:
                     results_by_target[site.target] = site
@@ -7917,6 +7986,7 @@ class Orchestrator:
                             mode,
                             progress=progress_owner,
                             stop_requested=stop_requested,
+                            read_claims=read_claims,
                         )
                         for site in resource_results:
                             results_by_target[site.target] = site
@@ -7937,6 +8007,7 @@ class Orchestrator:
                     mode,
                     progress=progress_owner,
                     stop_requested=stop_requested,
+                    read_claims=read_claims,
                 )
                 for site in all_results:
                     results_by_target[site.target] = site

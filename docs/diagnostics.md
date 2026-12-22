@@ -803,6 +803,20 @@ The local execution or observation deadline was reached.
 Confirm the provider state before another deployment. A local deadline does
 not establish whether cloud work completed.
 
+## provider.read-parent-shared
+
+A read step names an Arc cluster that another Site already read in this run.
+One Site per Arc cluster keeps two Sites from deciding on the same installed
+state and then both changing it. `plan` and `deploy` refuse such a selection
+before any operation when Site values name the cluster. This category covers a
+cluster that an earlier step's output names, which only the run knows.
+
+The read did not start and changed nothing, but the Site's earlier steps may
+have run. The first Site keeps the cluster for the whole run, even when its
+read fails. The local message names both Sites. Select one Site per Arc
+cluster, or correct the step's `arc` or the output that it reads, then deploy
+again.
+
 ## provider.check-refused
 
 Reserved for a template that stops a Site through its own check, such as a

@@ -31,12 +31,12 @@ steps:
       extensionType: contoso.never-installed
 
   - name: accept-installed
-    template: templates/check-installed.json
+    template: templates/check-installed.template.json
     parameters:
       - parameters/accept-installed.yaml
 
   - name: refuse-absent
-    template: templates/check-installed.json
+    template: templates/check-installed.template.json
     parameters:
       - parameters/refuse-absent.yaml
 

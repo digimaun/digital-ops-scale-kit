@@ -1,4 +1,4 @@
-"""Live checks of the readiness outputs that the AIO check steps add.
+"""Live checks of the AIO check steps' results and the readiness outputs that they add.
 
 The live tests and the publication tests both call these functions. A failure raises fixed text: it names a
 Site only through `site_name_for_output`, a state only by its label from the closed list that Azure documents
@@ -41,17 +41,11 @@ def _state_problem(snapshot, key: str, accepted: tuple[str, ...], states: tuple[
     return f"{subject} is {label}, not {expected}."
 
 
-def check_install_readiness_output(result) -> None:
-    """check-aio-prerequisites reads the Arc cluster before any AIO write and returns its ID only when the
-    cluster is connected and provisioned."""
+def check_install_readiness(result) -> None:
+    """check-aio-prerequisites succeeded for each Site. It fails its deployment unless the Arc cluster is
+    connected and provisioned, so its success shows that the cluster was ready before any AIO write."""
     for name in site_names(result):
-        step = assert_step_succeeded(result, name, "check-aio-prerequisites")
-        cluster_id = assert_output_exists(step, "clusterId")
-        if not isinstance(cluster_id, str) or "/providers/microsoft.kubernetes/connectedclusters/" not in cluster_id.lower():
-            raise AssertionError(
-                f"Site '{site_name_for_output(name)}': check-aio-prerequisites output clusterId is not an "
-                "Arc cluster resource ID."
-            )
+        assert_step_succeeded(result, name, "check-aio-prerequisites")
 
 
 def check_aio_extension_settled(result) -> None:

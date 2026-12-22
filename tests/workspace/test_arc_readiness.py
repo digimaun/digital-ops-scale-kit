@@ -68,11 +68,13 @@ def test_the_install_check_reads_only_the_cluster_and_refuses_with_the_site_and_
         ("Microsoft.Kubernetes/connectedClusters", True),
     ]
     assert set(template["parameters"]) == {"clusterName"}
+    # A successful check proves the cluster ready, so the check returns only a status for fail() to decide.
+    assert {name: output["type"] for name, output in template["outputs"].items()} == {"status": "string"}
     source = " ".join((workspace / CHECK).read_text(encoding="utf-8").split())
     assert ("arcReadinessProblem( clusterName, cluster.properties.?connectivityStatus ?? '', "
             "cluster.properties.?provisioningState ?? '', 'so Site Ops stopped this Site before any AIO write in "
             f"resource group \\'${{resourceGroup().name}}\\'', 'deploy again', '{INSTALL_EXPIRED}' )") in source
-    assert "output clusterId string = empty(readinessRefusal) ? cluster.id : fail(readinessRefusal)" in source
+    assert "output status string = empty(readinessRefusal) ? 'ready' : fail(readinessRefusal)" in source
 
 
 def test_the_migration_guide_quotes_the_refusals_as_the_check_words_them():

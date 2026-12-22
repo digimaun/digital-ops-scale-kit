@@ -31,5 +31,5 @@ var readinessRefusal = arcReadinessProblem(
   'Check which extensions the cluster runs, connect it to Azure Arc again, then deploy again.'
 )
 
-@description('Full resource ID of the Arc cluster, which reports connectivity status Connected and provisioning state Succeeded. A cluster that does not fails the deployment with the reason.')
-output clusterId string = empty(readinessRefusal) ? cluster.id : fail(readinessRefusal)
+@description('Returns ready when the Arc cluster reports connectivity status Connected and provisioning state Succeeded. A cluster that does not fails the deployment with the reason.')
+output status string = empty(readinessRefusal) ? 'ready' : fail(readinessRefusal)

@@ -25,7 +25,6 @@ MARKER = "plantmarkerqz"
 # Each published check with a step output that holds an unconfigured name, and the fixed text its failure
 # prints instead of that name.
 MARKED_CASES = [
-    ("check-aio-prerequisites", "check-aio-prerequisites", {"clusterId": MARKER}, "is not an Arc cluster resource ID"),
     ("settled", "resolve-aio-extension", {"aio": {"provisioningState": MARKER}}, "is not a state Azure documents"),
     ("ready", "resolve-aio-extension",
      {"identity": {"clusterConnectivityStatus": MARKER, "clusterProvisioningState": "Succeeded"}},

@@ -112,10 +112,6 @@ def test_a_redeployed_resource_id_compares_without_case_and_fails_without_printi
 def _live_checks():
     ready = {"clusterConnectivityStatus": "Connected", "clusterProvisioningState": "Succeeded"}
     return {
-        "check-aio-prerequisites": (readiness.check_install_readiness_output, "check-aio-prerequisites", {
-            "clusterId": CLUSTER.lower()}, [
-            {"clusterId": CLUSTER.replace("connectedClusters", "provisionedClusters")}, {"clusterId": ["private-arc"]},
-        ]),
         "settled": (readiness.check_aio_extension_settled, "resolve-aio-extension", {
             "aio": {"provisioningState": "Succeeded"}}, [
             {"aio": {"provisioningState": "Updating", "id": CLUSTER}}, {"aio": CLUSTER},
@@ -129,7 +125,7 @@ def _live_checks():
     }
 
 
-@pytest.mark.parametrize("check", ["check-aio-prerequisites", "settled", "ready"])
+@pytest.mark.parametrize("check", ["settled", "ready"])
 def test_live_readiness_checks_fail_without_publishing_a_site_or_resource(monkeypatch, check):
     """The live checks that this release adds name neither the Site nor any resource identity in a
     failure that reaches a public log."""
@@ -143,6 +139,25 @@ def test_live_readiness_checks_fail_without_publishing_a_site_or_resource(monkey
         message = str(error.value)
         for private in ("private-site", "private-arc", "rg-private-marker", "0b5d4c1e"):
             assert private not in message, (outputs, message)
+
+
+def test_the_install_readiness_check_reads_the_check_steps_result(monkeypatch):
+    """check-aio-prerequisites fails its deployment unless the Arc cluster is ready, so the live check needs
+    only the step's success, not an output, and a failed step stops it without publishing the Site."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "")
+    readiness.check_install_readiness(_step_run("check-aio-prerequisites", {}))
+    operation = OperationResult(
+        identity=OperationIdentity("private-site", "check-aio-prerequisites"), kind=OperationKind.DEPLOYMENT,
+        status=OperationStatus.FAILED, elapsed=0.0,
+        reason=OutcomeReason(OutcomeReasonCode.OPERATION_FAILED, private_detail="private-arc is Offline"),
+    )
+    site = SiteResult.from_operations(
+        target="private-site", kind=TargetKind.RESOURCE_GROUP, operations=(operation,), elapsed=0.0,
+    )
+    with pytest.raises(AssertionError, match="did not succeed") as error:
+        readiness.check_install_readiness(RunResult.from_sites((site,), elapsed=0.0))
+    assert "private-site" not in str(error.value) and "private-arc" not in str(error.value)
 
 
 def test_live_settle_check_accepts_the_states_that_the_upgrade_accepts():
@@ -201,7 +216,6 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
         from tests.result_publication_helpers import MARKED_CASES, _step_run
 
         CHECKS = {{
-            "check-aio-prerequisites": readiness.check_install_readiness_output,
             "settled": readiness.check_aio_extension_settled,
             "ready": readiness.check_arc_cluster_ready,
             "fields": readiness.check_aio_snapshot_fields,

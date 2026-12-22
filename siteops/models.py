@@ -1308,7 +1308,7 @@ def value_digest(value: Any) -> bytes:
         elif isinstance(node, (list, tuple, set, frozenset)):
             parts = list(node)
         else:
-            text = str(node) if isinstance(node, Path) else hex(node) if type(node) is int else repr(node)
+            text = str(node) if isinstance(node, Path) else f"{node:#x}" if type(node) is int else repr(node)
             finished.append(_digest(b"L", kind, text.encode("utf-8", "surrogatepass")))
             continue
         if id(node) in opened:

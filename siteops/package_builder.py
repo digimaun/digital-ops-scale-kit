@@ -296,9 +296,9 @@ def _discover_workspace(root: Path, workspace: str) -> tuple[tuple[str, ...], tu
             manifest_path = path.relative_to(workspace_path).as_posix()
             if manifest_path in manifests:
                 continue
+            with open_regular_file(path) as stream:
+                raw = stream.read(yamlio.MAX_BYTES + 1)
             try:
-                with open_regular_file(path) as stream:
-                    raw = stream.read(yamlio.MAX_BYTES + 1)
                 if len(raw) > yamlio.MAX_BYTES:
                     raise yamlio.YamlStructureLimitError("YAML input is too large.", "bytes")
                 document = yamlio.load(raw.decode("utf-8"))

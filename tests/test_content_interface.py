@@ -33,7 +33,7 @@ FEATURE = "example.widget-control/v1"
 VALID = yaml.safe_load((FIXTURE / "contracts" / "content-interface.yaml").read_text(encoding="utf-8"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from workspace_release import WorkspaceBuild, WorkspaceReleaseError  # noqa: E402
+from workspace_release import WorkspaceBuild, WorkspaceReleaseError  # noqa: E402  # pyright: ignore[reportMissingImports]
 
 
 def _site(name="plant-a", **fields):
@@ -503,7 +503,7 @@ def test_content_that_renames_a_label_is_refused_on_each_route(tmp_path, route):
     if route == "package build":
         with pytest.raises(ArtifactError) as caught:
             _build(_snapshot(tmp_path, workspace), tmp_path / "widget.zip")
-        assert expected in caught.value.private_message
+        assert expected in str(caught.value.private_message)
         assert not (tmp_path / "widget.zip").exists()
         return
     sites = tmp_path / "project"
@@ -542,7 +542,7 @@ def test_the_producer_refuses_an_invalid_interface_before_any_template_compiles(
     with pytest.raises(ArtifactError) as caught:
         _build(snapshot, tmp_path / "widget.zip", compilation_session_factory=no_compiler)
     assert "content interface" in str(caught.value)
-    assert "contracts/content-interface.yaml is invalid" in caught.value.private_message
+    assert "contracts/content-interface.yaml is invalid" in str(caught.value.private_message)
     assert not (tmp_path / "widget.zip").exists()
 
 

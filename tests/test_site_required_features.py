@@ -283,6 +283,7 @@ def _cli(monkeypatch, *arguments) -> int:
     monkeypatch.setattr(sys, "argv", ["siteops", *arguments])
     with pytest.raises(SystemExit) as stopped:
         cli.main()
+    assert isinstance(stopped.value.code, int)
     return stopped.value.code
 
 

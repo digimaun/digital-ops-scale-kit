@@ -986,7 +986,7 @@ def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it
     with pytest.raises(ArtifactError) as error:
         _build(snapshot, tmp_path / "package.zip")
     assert error.value.code == ("content.yaml-too-deep" if "nests" in reason else "content.yaml-too-large")
-    assert f"{relative} {reason}, so Site Ops cannot tell whether it is a Manifest" in error.value.private_message
+    assert f"{relative} {reason}, so Site Ops cannot tell whether it is a Manifest" in str(error.value.private_message)
 
 
 @pytest.mark.parametrize("content", [

@@ -33,7 +33,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import FrameType
-from typing import Any, Callable
+from typing import Any, Callable, Literal, cast, overload
 
 import yaml
 
@@ -101,6 +101,7 @@ from siteops.models import (
 )
 from siteops.orchestrator import Orchestrator
 from siteops.planning import (
+    DeploymentPlan,
     DiagnosticSeverity,
     PlanBuildResult,
     PlanDiagnostic,
@@ -211,8 +212,11 @@ class _PlanWarnings(logging.Handler):
 
     def lines(self) -> tuple[tuple[str, int], ...]:
         """Return each distinct warning once, in the order first logged, with the number of Sites it names."""
-        with self.lock:
+        self.acquire()
+        try:
             records = list(self.records)
+        finally:
+            self.release()
         self.shown = len(records)
         sites: dict[str, set[str]] = {}
         for record in records:
@@ -331,6 +335,10 @@ def _missing_manifest_path(manifest: str | Path, workspace: Path | None) -> Mani
     return error
 
 
+@overload
+def _command_manifest(args: argparse.Namespace, *, report_errors: Literal[False]) -> Path: ...
+@overload
+def _command_manifest(args: argparse.Namespace, *, report_errors: bool = True) -> Path | None: ...
 def _command_manifest(args: argparse.Namespace, *, report_errors: bool = True) -> Path | None:
     try:
         binding = getattr(args, "package_binding", None)
@@ -1957,7 +1965,7 @@ def cmd_deploy(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
         _progress(args)(ProgressEvent(
             kind=ProgressEventKind.PHASE_STARTED, phase=ProgressPhase.PREPARATION,
         ))
-        site_options = {"sites": [explicit_site]} if explicit_site is not None else {}
+        site_options: dict[str, Any] = {"sites": [explicit_site]} if explicit_site is not None else {}
         with _plan_warnings(confirming and not is_redaction_enabled()) as warnings:
             with _preparation_heartbeat(args):
                 prepared = orchestrator.build_plan(
@@ -1970,7 +1978,9 @@ def cmd_deploy(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
             if not prepared.executable:
                 raise PlanNotExecutableError(prepared)
             orchestrator.check_execution(prepared)
-            confirming = confirming and bool(prepared.plan.targets)
+            # An executable result always holds a plan.
+            targets = cast(DeploymentPlan, prepared.plan).targets
+            confirming = confirming and bool(targets)
             if confirming:
                 _require_interactive_deployment(args)
                 rendered = render_plain_plan(
@@ -1985,7 +1995,7 @@ def cmd_deploy(args: argparse.Namespace, orchestrator: Orchestrator) -> int:
                 return 130
         else:
             print(
-                _prepared_sites_line(args, len(prepared.plan.targets), explicit=explicit_site is not None),
+                _prepared_sites_line(args, len(targets), explicit=explicit_site is not None),
                 file=sys.stderr,
             )
         revalidate = getattr(args, "revalidate_content", None)

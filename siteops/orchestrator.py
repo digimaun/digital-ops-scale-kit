@@ -23,7 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, cast
 
 import yaml
 
@@ -1111,7 +1111,7 @@ class Orchestrator:
         self._content_interface: ContentInterface | None = None
         self._content_interface_lock = threading.Lock()
         # Each Site and renamed setting that warned, so each warns once.
-        self._warned_site_renames: set[tuple[str, str]] = set()
+        self._warned_site_renames: set[tuple[str | None, str]] = set()
         # Each parameter file and old parameter name that warned, so each warns once.
         self._warned_parameter_renames: set[tuple[str, str]] = set()
         self._admission_lock = threading.Lock()
@@ -2509,10 +2509,13 @@ class Orchestrator:
                 subject="parameters", source=path,
             ) from None
         except yamlio.YamlStructureLimitError as error:
-            reason = {
+            reasons: dict[str | None, str] = {
                 "bytes": f"it is larger than {yamlio.size_limit_text()}. Split its values into several files.",
                 "depth": f"it nests deeper than {yamlio.MAX_DEPTH} levels as written. Write it with fewer levels.",
-            }.get(error.limit, "it repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases.")
+            }
+            reason = reasons.get(
+                error.limit, "it repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases.",
+            )
             raise yaml_limit_error(
                 f"Parameter file '{path}' cannot be read: {reason}", error, subject="parameters", source=path,
             ) from None
@@ -3204,6 +3207,7 @@ class Orchestrator:
                     )
                     continue
                 file_parameters = self.load_parameters(full_path)
+                first: dict[Any, str] = {}
                 if renames:
                     # A file's own names, as written and once they resolve in the first pass, decide a conflict
                     # before any of its values resolve.
@@ -3739,7 +3743,7 @@ class Orchestrator:
             # Check if condition passes for any RG-level site
             for site in rg_level_sites:
                 try:
-                    if self._evaluate_condition(step.when, site):
+                    if self._evaluate_condition(cast("str | AnyCondition", step.when), site):
                         return True
                 except ContentError as error:
                     raise ContentError(f"{error} (step: {step.name})", diagnostic=error.diagnostic) from None
@@ -5620,16 +5624,14 @@ class Orchestrator:
         site_by_name = {site.name: site for site in sites}
         for target in targets:
             site = site_by_name.get(target.name)
-            units = [
+            outcomes = [
                 operation_templates.get(operation.identity)
                 for operation in target.operations
                 if operation.disposition is PlanDisposition.EXECUTE
                 and isinstance(operation.details, DeploymentOperation)
             ]
-            if (
-                site is None or target.diagnostics
-                or not all(isinstance(unit, PreparedTemplateUnit) for unit in units)
-            ):
+            units = [outcome for outcome in outcomes if isinstance(outcome, PreparedTemplateUnit)]
+            if site is None or target.diagnostics or len(units) != len(outcomes):
                 continue
             accepted = frozenset(name for unit in units for name in unit.parameter_names) if units else None
             for message in site_near_misses(site, interface, accepted):

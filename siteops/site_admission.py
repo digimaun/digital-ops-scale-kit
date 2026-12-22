@@ -21,7 +21,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PosixPath, WindowsPath
-from typing import Any
+from typing import Any, cast
 
 from siteops import name_matching
 from siteops.content_interface import ContentInterface, RenamedSitePath, site_path_segments
@@ -353,7 +353,7 @@ def _other_time_zone(moment: datetime) -> str | None:
     if type(zone) is not timezone:
         return _type_name(type(zone))
     # The arguments that build the zone again, a name only when it has one.
-    offset, *name = zone.__getinitargs__()
+    offset, *name = cast(Any, zone).__getinitargs__()
     return "named" if name else None if type(offset) is timedelta else _type_name(type(offset))
 
 
@@ -394,7 +394,7 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
         for step in path.values():
             if step is None:
                 break
-            place += f"[{step}]" if type(step) is int else f".{step}" if place else step
+            place += f"[{step}]" if isinstance(step, int) else f".{step}" if place else step
         # Only the caller knows which plain value its own class stands for, so the remedy names no conversion.
         remedy = (
             "Give the time a fixed offset without a name, or none." if kind is datetime else
@@ -639,7 +639,7 @@ def _rename_warnings(
     """Return a local warning for each renamed parameter the Site sets under its old name, with the files that do."""
     merged = site_containers(site)
     listed = interface.listed_paths
-    renamed_from = {site_path_segments(item.path)[1]: item for item in interface.renamed}
+    renamed_from = {_path_segments(item.path)[1]: item for item in interface.renamed}
     warnings = []
     for old_name, *_ in resolved:
         item = renamed_from[old_name]
@@ -685,7 +685,8 @@ def _undeclared_features(
         if old_path is None or old_value is SITE_VALUE_ABSENT:
             detail = f"Site '{site.name}' sets {path}, which needs {feature}. {remedy}"
         else:
-            writer = _merged(files, segments[old_path])[1]
+            # A value the merge keeps has a file that set it.
+            writer = cast(int, _merged(files, segments[old_path])[1])
             detail = (
                 f"Site '{site.name}' sets {path}, which overrides {old_path} from "
                 f"{layers[writer].origin} and needs {feature}. {remedy}"
@@ -706,12 +707,14 @@ def _resolved_parameter_renames(
     """
     parameters = site.parameters
     active = [
-        (site_path_segments(item.path)[1], site_path_segments(item.replacement)[1]) for item in interface.renamed
+        (_path_segments(item.path)[1], _path_segments(item.replacement)[1]) for item in interface.renamed
     ]
     active = [(old, new) for old, new in active if old in parameters]
-    if files is None and any(new in parameters for _, new in active):
-        segments = _segments(interface)
-        files = _layers(site, list(segments.values()), _named(segments))[1]
+    if files is None:
+        files = []
+        if any(new in parameters for _, new in active):
+            segments = _segments(interface)
+            files = _layers(site, list(segments.values()), _named(segments))[1]
     resolved = []
     for old, new in active:
         from_old = new not in parameters
@@ -778,16 +781,21 @@ def changed_settings(site: Site, interface: ContentInterface) -> tuple[tuple[str
     containers = site_containers(carried_site(site, interface))
     changed = []
     for path, (_feature, neutral) in interface.listed_paths.items():
-        value = read_site_value(containers, site_path_segments(path))
+        value = read_site_value(containers, _path_segments(path))
         if value is not SITE_VALUE_ABSENT and not _same(value, neutral):
             changed.append((path, copy.deepcopy(value)))
     return tuple(changed)
 
 
+def _path_segments(path: str) -> tuple[str, ...]:
+    """Return the segments of a path that a parsed interface declares, which its parser has checked."""
+    return cast("tuple[str, ...]", site_path_segments(path))
+
+
 def _segments(interface: ContentInterface) -> dict[str, tuple[str, ...]]:
     """Return the segments of every path that the interface lists or renamed."""
     return {
-        path: site_path_segments(path)
+        path: _path_segments(path)
         for path in (*interface.listed_paths, *(item.path for item in interface.renamed))
     }
 
@@ -821,20 +829,24 @@ def site_near_misses(
     """
     candidates: dict[tuple[str, ...], list[tuple[str, str]]] = {}
     for path in interface.listed_paths:
-        segments = site_path_segments(path)
+        segments = _path_segments(path)
         candidates.setdefault(segments[:-1], []).append((segments[-1], path))
     for item in interface.renamed:
-        segments = site_path_segments(item.path)
+        segments = _path_segments(item.path)
         candidates.setdefault(segments[:-1], []).append((segments[-1], item.replacement))
     containers = site_containers(site)
     messages = []
     for container, names in candidates.items():
         mapping = read_site_value(containers, container)
-        if not isinstance(mapping, dict) or (container == ("parameters",) and accepted is None):
+        if not isinstance(mapping, dict):
             continue
-        declared = {name for name, _ in names}
+        quiet = {name for name, _ in names}
+        if container == ("parameters",):
+            if accepted is None:
+                continue
+            quiet |= accepted
         for key in mapping:
-            if not isinstance(key, str) or key in declared or (container == ("parameters",) and key in accepted):
+            if not isinstance(key, str) or key in quiet:
                 continue
             closest = set(name_matching.matches(key, [name for name, _ in names]))
             # An old name and its replacement suggest the same path, which is named once.
@@ -861,7 +873,7 @@ def renamed_parameters(interface: ContentInterface) -> dict[str, str]:
     parameters, so each name is one key of the merged parameters.
     """
     return {
-        site_path_segments(item.path)[1]: site_path_segments(item.replacement)[1]
+        _path_segments(item.path)[1]: _path_segments(item.replacement)[1]
         for item in interface.renamed if item.path.startswith("parameters.")
     }
 

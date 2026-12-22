@@ -9,7 +9,7 @@ import copy
 import json
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import date
@@ -96,7 +96,8 @@ def _unknown_input(
         f"{source} contain an unknown input name.", code="content.unknown-field", subject="inputs",
     )
     if replacements is not None and name in replacements:
-        found: Sequence[str] = [replacements[name]] if replacements[name] else []
+        replacement = replacements[name]
+        found = [replacement] if replacement else []
     else:
         found = name_matching.choices(name_matching.matches(name, declared))
     if len(found) == 1:

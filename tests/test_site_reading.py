@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -76,16 +77,24 @@ def _workspace(root: Path, site: str = HEAD, *, parameters=None, sites=("plant",
     return _write(root, "manifests/widget.yaml", manifest)
 
 
+def _engine(root: Path, **options) -> Orchestrator:
+    return Orchestrator(root, executor=cast(Any, _Executor()), **options)
+
+
+def _prepared(plan):
+    """The parameters preparation gives the first step of the first target."""
+    return resolve_plan_value(plan.targets[0].operations[0].details.parameters, {})
+
+
 def _plan(root: Path, manifest: Path, **options):
     """The parameters preparation gives the first target, or the diagnostic codes when it refuses."""
-    result = Orchestrator(root, executor=_Executor(), **options.pop("engine", {})).build_plan(
+    result = _engine(root, **options.pop("engine", {})).build_plan(
         manifest, intent=PlanIntent.EXECUTABLE, **options,
     )
     if result.status is not PlanStatus.PLANNED:
         return [item.code for item in result.diagnostics]
-    if not result.plan.targets or not result.plan.targets[0].operations:
-        return {}
-    return resolve_plan_value(result.plan.targets[0].operations[0].details.parameters, {})
+    assert result.plan is not None
+    return _prepared(result.plan) if result.plan.targets and result.plan.targets[0].operations else {}
 
 
 def _cli(monkeypatch, capsys, *arguments):
@@ -185,7 +194,7 @@ def test_a_set_that_a_template_writes_into_text_is_refused(tmp_path, route, case
         _write(tmp_path, "parameters/step.yaml", {"rendered": template})
         _write(tmp_path, "manifests/widget.yaml", document)
     options = _set_site(tmp_path, route, fields)
-    result = Orchestrator(tmp_path, executor=_Executor()).build_plan(manifest, intent=PlanIntent.EXECUTABLE, **options)
+    result = _engine(tmp_path).build_plan(manifest, intent=PlanIntent.EXECUTABLE, **options)
     assert not result.executable
     refused = {(item.code, item.detail) for item in result.diagnostics if item.content_diagnostic}
     assert refused == {("content.site-set-in-text", _set_refusal(where, setting))}
@@ -222,7 +231,7 @@ def test_a_set_that_any_other_template_reads_as_text_is_refused_by_validation(tm
 def test_a_set_that_a_python_site_gives_as_a_label_is_refused_where_text_reads_it(tmp_path, template):
     """A Site file's labels must be text, so only a Site built in Python can hold one."""
     manifest = _workspace(tmp_path, parameters={"rendered": template})
-    site = Site("plant", SUB, "rg-plant", "eastus", labels={"tier": {"a", "b"}, "unread": {"c"}})
+    site = Site("plant", SUB, "rg-plant", "eastus", labels=cast(Any, {"tier": {"a", "b"}, "unread": {"c"}}))
     (refused,) = Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics
     assert (refused.code, refused.private_detail) == (
         "content.site-set-in-text", _set_refusal("labels.tier", "labels.tier"))
@@ -283,7 +292,7 @@ def test_a_huge_integer_that_nothing_deploys_stops_no_command(tmp_path, containe
     manifest = _workspace(tmp_path, HEAD + f"{container}:\n  unread: {held}\n", parameters={"tierName": "x"})
     assert Orchestrator(tmp_path).validate(manifest).diagnostics == ()
     assert _plan(tmp_path, manifest) == {"tierName": "x"}
-    (deployed,) = Orchestrator(tmp_path, executor=_Executor()).deploy(manifest).sites
+    (deployed,) = _engine(tmp_path).deploy(manifest).sites
     assert deployed.status is SiteStatus.SUCCEEDED
 
 
@@ -313,12 +322,12 @@ def test_a_huge_integer_that_a_deployment_would_send_is_refused_by_the_plan(tmp_
 
     def planned(number):
         site = Site("plant", SUB, "rg-plant", "eastus", properties={"n": held(number)})
-        return Orchestrator(tmp_path, executor=_Executor()).build_plan(
+        return _engine(tmp_path).build_plan(
             manifest, intent=PlanIntent.EXECUTABLE, sites=[site])
 
     accepted = planned(sign * (LIMIT - 1))
     assert accepted.status is PlanStatus.PLANNED, accepted.diagnostics
-    json.dumps(resolve_plan_value(accepted.plan.targets[0].operations[0].details.parameters, {}))
+    json.dumps(_prepared(accepted.plan))
     result = planned(sign * LIMIT)
     assert not result.executable
     assert {(item.code, item.detail) for item in result.diagnostics if item.content_diagnostic} == {(
@@ -390,11 +399,11 @@ def test_when_any_refuses_a_comparison_only_when_it_reaches_it(tmp_path, value, 
     site = Site("plant", SUB, "rg-plant", "eastus", properties={"on": True, "held": held})
     assert [item.code for item in Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics] == (
         [code] if refused else [])
-    result = Orchestrator(tmp_path, executor=_Executor()).build_plan(
+    result = _engine(tmp_path).build_plan(
         manifest, intent=PlanIntent.EXECUTABLE, sites=[site])
     assert result.executable is not refused
     if not refused:
-        assert result.plan.targets[0].operations[0].skip_reason is None
+        assert result.plan is not None and result.plan.targets[0].operations[0].skip_reason is None
 
 
 @pytest.mark.parametrize("value", _UNCOMPARED)
@@ -490,8 +499,8 @@ def test_cleared_labels_decide_selection_conditions_and_optional_labels_as_relea
         tmp_path, (tmp_path / "sites/plant.yaml").read_text(encoding="utf-8"),
         when="{{ site.labels.tier == 'gold' }}",
     )
-    result = Orchestrator(tmp_path, executor=_Executor()).build_plan(gated, intent=PlanIntent.EXECUTABLE)
-    assert result.status is PlanStatus.PLANNED
+    result = _engine(tmp_path).build_plan(gated, intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED and result.plan is not None
     (operation,) = result.plan.targets[0].operations
     assert (operation.skip_reason is None) is with_spec
 
@@ -858,7 +867,7 @@ def test_a_manifest_that_names_a_site_an_unreadable_file_may_declare_keeps_that_
     validated = Orchestrator(tmp_path).validate(manifest).diagnostics
     assert ("sites/west.yaml", True) in located(validated)
     assert any("western" in item.private_detail for item in validated)
-    planned = Orchestrator(tmp_path, executor=_Executor()).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    planned = _engine(tmp_path).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
     assert ("sites/west.yaml", True) in located(item.content_diagnostic for item in planned.diagnostics if item.content_diagnostic)
     code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "--output", "json")
     assert code == 1
@@ -881,7 +890,7 @@ def test_a_manifest_that_names_a_site_whose_parent_file_is_missing_keeps_that_ca
     assert validated.private_detail.startswith(
         f"Inherited file not found for `inherits: fleet.yaml` declared in {child}. Searched:")
     assert str(child.with_name("fleet.yaml")) in validated.private_detail
-    planned = Orchestrator(tmp_path, executor=_Executor()).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    planned = _engine(tmp_path).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
     assert [item.content_diagnostic for item in planned.diagnostics if item.content_diagnostic] == [validated]
     code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "--output", "json")
     item = json.loads(out)["diagnostics"][0]

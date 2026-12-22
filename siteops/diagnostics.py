@@ -772,7 +772,7 @@ class ContentError(ValueError):
 
 
 # The code for each parser limit of `yamlio.load`, by the limit that `YamlStructureLimitError.limit` names.
-YAML_LIMIT_CODES = {
+YAML_LIMIT_CODES: dict[str | None, str] = {
     "bytes": "content.yaml-too-large", "depth": "content.yaml-too-deep", "aliases": "content.yaml-too-many-aliases",
 }
 

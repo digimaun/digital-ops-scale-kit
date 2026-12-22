@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from enum import Enum, IntEnum
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -27,7 +28,6 @@ from siteops import orchestrator as orchestrator_module
 from siteops.content_interface import (
     ContentInterfaceError,
     parse_content_interface,
-    site_path_segments,
 )
 from siteops.diagnostics import (
     REGISTRY,
@@ -43,6 +43,7 @@ from siteops.executor import DeploymentResult
 from siteops.guided_inputs import load_contract, load_direct_site
 from siteops.models import (
     SITE_VALUE_ABSENT,
+    DeploymentStep,
     Manifest,
     ParameterSource,
     Site,
@@ -78,7 +79,7 @@ WHEN = "Once every pipeline that reads that file uses content with the new name"
 ENGINE = "Site Ops v1.0.0b8 or later"
 
 
-def _site(name="plant-a", **fields):
+def _site(name="plant-a", /, **fields):
     return {
         "apiVersion": "siteops/v1", "kind": "Site", "name": name,
         "subscription": "00000000-0000-0000-0000-000000000001", "resourceGroup": f"rg-{name}",
@@ -105,6 +106,21 @@ def _validate(root, selector=None, **options):
 
 def _codes(result):
     return [diagnostic.code for diagnostic in result.diagnostics]
+
+
+def _admits(admission, interface):
+    """What an admission refuses, and the parameters that templates receive from the Site it admits."""
+    return admission.diagnostics, carried_site(admission.site, interface).parameters
+
+
+def _resolve_step(orchestrator, manifest, site):
+    return orchestrator.resolve_parameters(manifest.steps[0], site, manifest)
+
+
+def _contract(root):
+    contract = load_contract(root / "manifests" / "widget.yaml")
+    assert contract is not None
+    return contract
 
 
 # The design's guarantees, each as a fixed case.
@@ -292,7 +308,7 @@ def test_an_unselected_site_neither_warns_nor_fails(root, caplog):
     assert "renamed" not in caplog.text
 
 
-def _executor():
+def _executor() -> Any:
     class Executor:
         def __init__(self):
             self.deployments = []
@@ -313,9 +329,9 @@ def _executor():
 
 def _parameters(plan, target=0):
     (operation,) = plan.targets[target].operations
-    assert isinstance(operation.details, DeploymentOperation)
+    assert isinstance(operation.details, DeploymentOperation) and operation.details.parameters is not None
     return {
-        entry.key.value: entry.value.value for entry in operation.details.parameters.entries
+        entry.key.value: resolve_plan_value(entry.value, {}) for entry in operation.details.parameters.entries
         if isinstance(entry.key, LiteralValue)
     }
 
@@ -527,8 +543,7 @@ def test_a_saved_site_carries_the_admitted_names_and_the_features_it_needs(root,
 
 
 def test_guided_answers_gain_the_feature_through_the_orchestrator(root):
-    contract = load_contract(root / "manifests" / "widget.yaml")
-    site = contract.resolve(inline=[*(value for value in ANSWERS if value != "--input"), f"{ALL}=true"])
+    site = _contract(root).resolve(inline=[*(value for value in ANSWERS if value != "--input"), f"{ALL}=true"])
     orchestrator = Orchestrator(root)
     assert _codes(orchestrator.validate(root / "manifests" / "widget.yaml", sites=[site])) == [
         "content.site-feature-undeclared",
@@ -707,7 +722,7 @@ def test_a_site_whose_value_at_or_inside_a_setting_changed_after_loading_is_read
     caller changed there is read as one layer of its own values, which sets both names."""
     interface, loaded = _bag_site(root, written)
     admission = admit_site(loaded, interface, interface.feature_names)
-    assert (admission.diagnostics, carried_site(admission.site, interface).parameters) == ((), {"newBag": False})
+    assert _admits(admission, interface) == ((), {"newBag": False})
     edit(loaded.parameters)
     assert [(item.code, item.private_detail) for item in
             admit_site(loaded, interface, interface.feature_names).diagnostics] == [(
@@ -726,9 +741,10 @@ def test_a_mapping_that_files_merge_under_an_old_name_keeps_the_files_when_admit
     ))
     _write(root / "sites.local" / "plant-a.yaml", {"parameters": {"newBag": False}})
     first = admit_site(Orchestrator(root).load_site("plant-a"), interface, interface.feature_names)
+    assert first.site is not None
     again = admit_site(first.site, interface, interface.feature_names)
     for admission in (first, again):
-        assert (admission.diagnostics, carried_site(admission.site, interface).parameters) == ((), {"newBag": False})
+        assert _admits(admission, interface) == ((), {"newBag": False})
         assert [warning.split(", renamed")[0] for warning in admission.renamed] == [
             f"sites/fleet.yaml and sites/plant-a.yaml set {BAG_OLD}",
         ]
@@ -745,7 +761,7 @@ def test_a_change_to_a_key_that_admission_does_not_read_keeps_the_files(root):
     loaded = Orchestrator(root).load_site("plant-a")
     loaded.properties["widget"]["note"] = "y"
     admission = admit_site(loaded, interface, interface.feature_names)
-    assert (admission.diagnostics, carried_site(admission.site, interface).parameters) == ((), {VAULT: False})
+    assert _admits(admission, interface) == ((), {VAULT: False})
 
 
 @pytest.mark.parametrize("written,origin", [
@@ -804,7 +820,7 @@ def test_a_deep_value_under_a_renamed_setting_is_admitted_without_recursion(root
                     _layers=layers)
         started = time.perf_counter()
         admission = admit_site(site, interface, interface.feature_names)
-        assert (admission.diagnostics, carried_site(admission.site, interface).parameters) == ((), {"newBag": False})
+        assert _admits(admission, interface) == ((), {"newBag": False})
         assert time.perf_counter() - started < 5
 
 
@@ -885,6 +901,7 @@ def test_a_site_that_breaks_every_file_rule_is_refused_file_by_file_and_rule_by_
         text for _, _, text in expected]
     # A refused file leaves the later rules unread.
     assert (admission.site, admission.renamed, admission.needed) == (None, (), ())
+    assert admission.copy is not None
     assert [layer.origin for layer in admission.copy._layers] == ["sites/fleet.yaml", "sites/plant-a.yaml"]
 
 
@@ -1394,8 +1411,8 @@ def test_a_mapping_in_two_places_admits_as_two_mappings_in_either_order(root, sh
     carried = {VAULT: {"k": "v"}, "widgetBox": {"k": "v"}}
     interface = Orchestrator(root).content_interface()
     for shared in (True, False):
-        admitted = admit_site(_plant_with_boxes(shared), interface, interface.feature_names).site
-        assert carried_site(admitted, interface).parameters == carried
+        admission = admit_site(_plant_with_boxes(shared), interface, interface.feature_names)
+        assert _admits(admission, interface) == ((), carried)
     orchestrator = Orchestrator(root)
     for shared in (shared_first, not shared_first):
         admitted = orchestrator.admitted_site(_plant_with_boxes(shared))
@@ -1535,7 +1552,8 @@ def test_a_site_value_no_site_file_can_hold_is_refused_on_every_public_route(roo
         "plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"}, **built)
     expected = (code, SITE_TYPE.format(kind="_Watched") if detail is None else f"Site 'plant-a' {detail}")
     manifest = root / "manifests" / "widget.yaml"
-    orchestrator = Orchestrator(root, executor=_executor())
+    executor = _executor()
+    orchestrator = Orchestrator(root, executor=executor)
     if route in ("_admit", "validate"):
         result = orchestrator._admit(site) if route == "_admit" else orchestrator.validate(manifest, sites=[site])
         assert [(item.code, item.private_detail) for item in result.diagnostics] == [expected]
@@ -1544,7 +1562,7 @@ def test_a_site_value_no_site_file_can_hold_is_refused_on_every_public_route(roo
         with pytest.raises(PlanNotExecutableError) as refused:
             orchestrator.deploy(manifest, sites=[site])
         assert expected in [(item.code, item.detail) for item in refused.value.result.diagnostics]
-        assert orchestrator.executor.deployments == []
+        assert executor.deployments == []
     elif route.startswith("plan"):
         intent = PlanIntent.DESCRIBE if route == "plan --describe" else PlanIntent.EXECUTABLE
         result = orchestrator.build_plan(manifest, intent=intent, sites=[site])
@@ -1558,7 +1576,7 @@ def test_a_site_value_no_site_file_can_hold_is_refused_on_every_public_route(roo
             "carried_site": lambda: orchestrator.carried_site(site),
             "site_to_save": lambda: orchestrator.site_to_save(site),
             "declare_needed_features": lambda: orchestrator.declare_needed_features(site),
-            "resolve_parameters": lambda: orchestrator.resolve_parameters(loaded.steps[0], site, loaded),
+            "resolve_parameters": lambda: _resolve_step(orchestrator, loaded, site),
         }[route]
         with pytest.raises(ContentError) as refused:
             call()
@@ -1736,7 +1754,7 @@ class _Claims:
         self._claimed = claimed
 
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return self._claimed
 
 
@@ -1795,7 +1813,7 @@ def test_only_a_plain_site_is_read(kind, build):
 @pytest.mark.parametrize("layers", [
     lambda layer: [layer],
     lambda layer: (type("_Layer", (SiteLayer,), {})(layer.origin, layer.data),),
-    lambda layer: (SiteLayer(layer.origin, layer.data, path="sites/fleet.yaml"),),
+    lambda layer: (SiteLayer(layer.origin, layer.data, path=cast(Path, "sites/fleet.yaml")),),
 ], ids=["a list", "a SiteLayer subclass", "a path that is text"])
 def test_layers_that_loading_does_not_build_are_refused(layers):
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
@@ -1820,7 +1838,7 @@ def test_required_features_that_are_not_a_sequence_of_names_are_refused(features
 
 
 @pytest.mark.parametrize("route", ["validate", "plan"])
-def test_a_refused_site_is_checked_on_the_copy_that_admission_read(root, route):
+def test_a_refused_site_is_checked_on_the_copy_that_admission_read(root, monkeypatch, route):
     """A Site that admission refuses after it took its copy stays in the later checks as that copy, so a caller that
     changes its own Site meanwhile changes nothing they read."""
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
@@ -1833,8 +1851,8 @@ def test_a_refused_site_is_checked_on_the_copy_that_admission_read(root, route):
         seen.append(checked)
         return tier(manifest, checked)
 
-    orchestrator._resolve_manifest_parameters = recorded
-    orchestrator._admit = lambda given: admissions.append(admit(given)) or admissions[-1]
+    monkeypatch.setattr(orchestrator, "_resolve_manifest_parameters", recorded)
+    monkeypatch.setattr(orchestrator, "_admit", lambda given: admissions.append(admit(given)) or admissions[-1])
     result = (orchestrator.validate if route == "validate" else orchestrator.build_plan)(manifest, sites=[site])
     assert [code for code in _codes(result) if code != "validation.failed"] == ["content.site-feature-undeclared"]
     # The plan passes validation a copy of the caller's Site, so only the admission's own copy tells the two apart.
@@ -1842,13 +1860,14 @@ def test_a_refused_site_is_checked_on_the_copy_that_admission_read(root, route):
     assert checked is admission.copy
 
 
-def test_a_plan_reads_the_site_that_validation_admitted(root):
+def test_a_plan_reads_the_site_that_validation_admitted(root, monkeypatch):
     """Validation and the plan admit each Site once, so they cannot read two different admissions of it."""
     orchestrator, manifest = Orchestrator(root), root / "manifests" / "widget.yaml"
     admissions, planned = [], []
     admit, skipped = orchestrator._admit, orchestrator._static_step_skip_reason
-    orchestrator._admit = lambda given: admissions.append(admit(given)) or admissions[-1]
-    orchestrator._static_step_skip_reason = lambda step, given: planned.append(given) or skipped(step, given)
+    monkeypatch.setattr(orchestrator, "_admit", lambda given: admissions.append(admit(given)) or admissions[-1])
+    monkeypatch.setattr(orchestrator, "_static_step_skip_reason",
+                        lambda step, given: planned.append(given) or skipped(step, given))
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"})
     assert orchestrator.build_plan(manifest, sites=[site]).status is PlanStatus.PLANNED
     (admission,) = admissions
@@ -1867,7 +1886,7 @@ def test_feature_names_are_compared_only_as_text(root):
     """RUP7-C: a name that is not text is refused as an invalid name, each one, with no comparison that reads into
     it, and a name listed twice is read once."""
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
-                required_features=([1], [1], "step-reports/v1", "step-reports/v1"))
+                required_features=cast(Any, ([1], [1], "step-reports/v1", "step-reports/v1")))
     diagnostics = admit_site(site, INTERFACE, INTERFACE.feature_names).diagnostics
     assert [(item.code, item.private_detail.split(".")[0]) for item in diagnostics] == [
         ("content.invalid-type", "Site 'plant-a' lists an invalid feature name, of another type"),
@@ -1912,7 +1931,7 @@ def test_every_input_route_reads_what_the_site_loaders_build(root, tmp_path, rou
         document = {"apiVersion": "siteops.inputs/v1", "kind": "SiteInputValues", "values": answers}
         values.write_text(json.dumps(document) if route == "JSON answer file" else yaml.safe_dump(document),
                           encoding="utf-8")
-        site = load_contract(root / "manifests" / "widget.yaml").resolve(values_file=values)
+        site = _contract(root).resolve(values_file=values)
         if route == "saved Site":
             saved = tmp_path / "saved.yaml"
             saved.write_text(yaml.safe_dump(cli._site_for_file(orchestrator.site_to_save(site)), sort_keys=False),
@@ -1948,7 +1967,7 @@ def test_a_site_file_nested_past_the_depth_limit_fails_to_load(root):
 @pytest.mark.parametrize("kind", ["itself", "repeated"])
 def test_admission_refuses_a_value_that_contains_itself_or_repeats_past_the_limit(root, kind):
     if kind == "itself":
-        value = {"k": "v"}
+        value: Any = {"k": "v"}
         value["self"] = value
         message = "Site 'plant-a' holds a mapping or list that contains itself."
     else:
@@ -2073,9 +2092,10 @@ def _shape(value):
 
 
 def _collection_types(value, found: set) -> set:
-    if _members(value) is not None:
+    members = _members(value)
+    if members is not None:
         found.add(type(value))
-        for member in _members(value):
+        for member in members:
             _collection_types(member, found)
     return found
 
@@ -2235,7 +2255,7 @@ def test_the_published_rename_guidance_names_the_engine_a_feature_needs():
 
 def test_a_file_that_a_site_merged_is_read_under_the_value_limit_too(root):
     """Admission reads each file a Site merged under the limit, even a value that a later file overrides."""
-    cyclic = {"k": "v"}
+    cyclic: dict[str, Any] = {"k": "v"}
     cyclic["self"] = cyclic
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", properties={"box": "small"},
                 _layers=(SiteLayer("sites/fleet.yaml", {"properties": {"box": cyclic}}),))
@@ -2368,14 +2388,13 @@ def test_reading_a_renamed_parameter_leaves_the_site_unchanged(root):
 def test_the_single_step_api_admits_its_site(root):
     orchestrator = Orchestrator(root)
     manifest = orchestrator.load_manifest(root / "manifests" / "widget.yaml")
-    step = manifest.steps[0]
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", parameters={OLD: True})
-    parameters = orchestrator.resolve_parameters(step, site, manifest)
+    parameters = _resolve_step(orchestrator, manifest, site)
     assert parameters[VAULT] is True and OLD not in parameters
     conflicted = Site("plant-b", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
                       parameters={OLD: True, VAULT: True})
     with pytest.raises(ContentError) as caught:
-        orchestrator.resolve_parameters(step, conflicted, manifest)
+        _resolve_step(orchestrator, manifest, conflicted)
     assert caught.value.diagnostic.code == "content.site-path-conflict"
 
 
@@ -2803,7 +2822,7 @@ def _tier_workspace(root, document, interface):
     _write(root / "contracts" / "content-interface.yaml", document)
     names = {}
     for path in (*interface.listed_paths, *(item.path for item in interface.renamed)):
-        segments = site_path_segments(path)
+        segments = path.split(".")
         if segments[0] == "parameters":
             names[segments[1]] = "bool" if len(segments) == 2 else "object"
     template = {
@@ -2864,7 +2883,7 @@ def _collides(case):
 
 def _prepared_parameters(plan):
     (operation,) = plan.targets[0].operations
-    assert isinstance(operation.details, DeploymentOperation)
+    assert isinstance(operation.details, DeploymentOperation) and operation.details.parameters is not None
     return resolve_plan_value(operation.details.parameters, {})
 
 
@@ -2883,7 +2902,7 @@ def test_each_renamed_parameter_follows_the_tier_order_whichever_name_each_sourc
     root = tmp_path / "workspace"
     _tier_workspace(root, document, interface)
     planned = []
-    old, new = site_path_segments(item.path)[1:], site_path_segments(item.replacement)[1:]
+    old, new = item.path.split(".")[1:], item.replacement.split(".")[1:]
     neutral = interface.listed_paths[item.replacement][1]
     pair = {bool: (True, False), int: (1, 2), str: ("first", "second")}[type(neutral)]
     for index, case in enumerate(_tier_cases()):
@@ -2960,7 +2979,7 @@ def test_a_parameter_file_that_sets_both_names_is_refused_once(root, values, tie
     assert orchestrator.build_plan(manifest).status is not PlanStatus.PLANNED
     loaded = orchestrator.load_manifest(manifest)
     with pytest.raises(ContentError) as raised:
-        orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-0"), loaded)
+        _resolve_step(orchestrator, loaded, orchestrator.load_site("plant-0"))
     assert raised.value.diagnostic.code == "content.site-path-conflict"
 
 
@@ -2995,7 +3014,7 @@ def test_a_parameter_file_whose_names_resolve_to_both_names_is_refused(root, nam
     assert orchestrator.build_plan(manifest).status is not PlanStatus.PLANNED
     loaded = orchestrator.load_manifest(manifest)
     with pytest.raises(ContentError) as raised:
-        orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-1"), loaded)
+        _resolve_step(orchestrator, loaded, orchestrator.load_site("plant-1"))
     assert raised.value.diagnostic.code == "content.site-path-conflict"
 
 
@@ -3294,7 +3313,7 @@ def test_a_manifest_whose_contract_governs_a_renamed_parameter_is_refused_once(r
         assert orchestrator.build_plan(manifest).status is not PlanStatus.PLANNED
         loaded = orchestrator.load_manifest(manifest)
         with pytest.raises(ContentError, match="A composed collection keeps one name"):
-            orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-a"), loaded)
+            _resolve_step(orchestrator, loaded, orchestrator.load_site("plant-a"))
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
@@ -3395,8 +3414,8 @@ def test_resolving_one_step_warns_for_an_old_name_its_file_computes(root):
                                                   requiredFeatures=[FEATURE]))
     orchestrator = Orchestrator(root)
     loaded = orchestrator.load_manifest(manifest)
-    assert _warnings(lambda: orchestrator.resolve_parameters(
-        loaded.steps[0], orchestrator.load_site("plant-a"), loaded)) == [(PARAMETER_PATH_RENAMED, "parameters", 1)]
+    assert _warnings(lambda: _resolve_step(orchestrator, loaded, orchestrator.load_site("plant-a"))) == [
+        (PARAMETER_PATH_RENAMED, "parameters", 1)]
 
 
 def test_a_static_parameter_file_warns_with_no_site_selected(root):
@@ -3475,8 +3494,9 @@ def test_a_for_each_on_a_property_names_the_file_that_set_it(root, files, origin
     composition source."""
     manifest = _for_each_sets(root, **files)
     result = Orchestrator(root).build_plan(manifest, intent=PlanIntent.DESCRIBE)
-    assert result.status is PlanStatus.PLANNED, result.diagnostics
-    assert [source.selected_by for source in result.plan.targets[0].composition.sources] == [origin]
+    assert result.status is PlanStatus.PLANNED and result.plan is not None, result.diagnostics
+    composition = result.plan.targets[0].composition
+    assert composition is not None and [source.selected_by for source in composition.sources] == [origin]
 
 
 @pytest.mark.parametrize("old,new", [
@@ -3609,11 +3629,12 @@ def test_one_step_file_whose_names_give_both_names_is_refused_beside_an_unrelate
         {VAULT: True, "unrelated": None},
     ], {"new": VAULT}, {"aList": ["x"]})
     orchestrator = Orchestrator(root)
-    warnings = _warnings(lambda: setattr(orchestrator, "result", orchestrator.validate(manifest)))
-    assert ([item.code for item in orchestrator.result.diagnostics], warnings) == (["content.site-path-conflict"], [])
+    codes = []
+    assert _warnings(lambda: codes.extend(_codes(orchestrator.validate(manifest)))) == []
+    assert codes == ["content.site-path-conflict"]
     loaded = orchestrator.load_manifest(manifest)
     with pytest.raises(ContentError) as raised:
-        orchestrator.resolve_parameters(loaded.steps[0], orchestrator.load_site("plant-a"), loaded)
+        _resolve_step(orchestrator, loaded, orchestrator.load_site("plant-a"))
     assert raised.value.diagnostic.code == "content.site-path-conflict"
 
 
@@ -3621,8 +3642,9 @@ def test_a_static_step_file_refused_for_a_computed_name_does_not_warn_first(root
     """S7: the file's literal old name warns only once no Site refuses the file."""
     manifest = _step_files(root, [{OLD: True, "{{ site.labels.new }}": False}], {"new": VAULT})
     orchestrator = Orchestrator(root)
-    warnings = _warnings(lambda: setattr(orchestrator, "result", orchestrator.validate(manifest)))
-    assert ([item.code for item in orchestrator.result.diagnostics], warnings) == (["content.site-path-conflict"], [])
+    codes = []
+    assert _warnings(lambda: codes.extend(_codes(orchestrator.validate(manifest)))) == []
+    assert codes == ["content.site-path-conflict"]
 
 
 def test_a_shared_file_that_one_site_refuses_warns_for_no_site(root):
@@ -3635,8 +3657,9 @@ def test_a_shared_file_that_one_site_refuses_warns_for_no_site(root):
     _write(root / "sites" / "plant-a.yaml", _site(labels={"environment": "dev", "name": "other"}))
     _write(root / "sites" / "plant-b.yaml", _site("plant-b", labels={"environment": "dev", "name": VAULT}))
     orchestrator = Orchestrator(root)
-    warnings = _warnings(lambda: setattr(orchestrator, "result", orchestrator.validate(manifest)))
-    assert ([item.code for item in orchestrator.result.diagnostics], warnings) == (["content.site-path-conflict"], [])
+    codes = []
+    assert _warnings(lambda: codes.extend(_codes(orchestrator.validate(manifest)))) == []
+    assert codes == ["content.site-path-conflict"]
 
 
 @pytest.mark.parametrize("both", [
@@ -3941,7 +3964,7 @@ def test_the_manifest_tier_is_copied_once_by_each_caller(root):
     tier = orchestrator._manifest_parameter_tier(manifest, site)
     assert orchestrator._manifest_parameter_tier(manifest, site) is tier
     orchestrator._resolve_manifest_parameters(manifest, site)[0]["widgetName"] = "changed"
-    orchestrator._merge_known_parameters(manifest.steps[0], site, manifest)["widgetName"] = "changed"
+    orchestrator._merge_known_parameters(cast(DeploymentStep, manifest.steps[0]), site, manifest)["widgetName"] = "changed"
     assert orchestrator._manifest_parameter_tier(manifest, site).parameters == {"widgetName": "shared"}
 
 

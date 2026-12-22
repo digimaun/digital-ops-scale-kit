@@ -262,6 +262,7 @@ def test_a_site_whose_target_preparation_failed_is_not_checked(root, caplog, mon
     with caplog.at_level(logging.WARNING, logger="siteops"):
         result = Orchestrator(root).build_plan(root / "manifests" / "widget.yaml", intent=PlanIntent.EXECUTABLE)
     assert "composition.invalid" in [diagnostic.code for diagnostic in result.diagnostics]
+    assert result.plan is not None
     assert all(operation.disposition is PlanDisposition.BLOCKED for operation in result.plan.targets[0].operations)
     assert "Did you mean" not in caplog.text
 

@@ -7,6 +7,8 @@ other than what was authored.
 """
 
 
+from typing import Any, cast
+
 import pytest
 import yaml
 
@@ -186,7 +188,7 @@ class TestParserLimits:
         with open(path, "r", encoding="utf-8") as stream:
             with pytest.raises(yamlio.YamlStructureLimitError):
                 yamlio.load(stream)
-            assert stream.buffer.tell() == 65
+            assert cast(Any, stream.buffer).tell() == 65
 
     def test_a_file_is_measured_in_the_bytes_it_holds_before_newlines_are_translated(self, monkeypatch, tmp_path):
         """A text stream reads CRLF as one character, so counting what it returns let a larger file through."""

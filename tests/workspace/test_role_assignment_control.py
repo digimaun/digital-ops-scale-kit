@@ -290,12 +290,6 @@ def _run_templates(workspace: Path) -> set[str]:
 
 
 @pytest.fixture(scope="module")
-def compiled_workspace(tmp_path_factory) -> dict[str, dict]:
-    """Every workspace .bicep file compiled to ARM in one Bicep run, and every ARM template .json file."""
-    return arm_grants.compile_tree(WORKSPACE_PATH, tmp_path_factory.mktemp("compiled-workspace"), shutil.which("az"))
-
-
-@pytest.fixture(scope="module")
 def deployed(compiled_workspace) -> dict[str, dict]:
     """Each template that a workspace Manifest deploys, compiled, so modules and loops are expanded."""
     templates = _run_templates(WORKSPACE_PATH)

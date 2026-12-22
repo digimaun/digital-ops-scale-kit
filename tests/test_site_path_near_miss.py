@@ -17,23 +17,10 @@ from siteops.composition import CompositionError
 from siteops.diagnostics import REGISTRY, SITE_PATH_NEAR_MISS, public_entry, recording_warnings
 from siteops.orchestrator import Orchestrator
 from siteops.planning import PlanDisposition, PlanIntent, PlanStatus
+from tests.site_documents import _site, _write
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "interface-workspace"
-
-
-def _site(name="plant-a", **fields):
-    return {
-        "apiVersion": "siteops/v1", "kind": "Site", "name": name,
-        "subscription": "00000000-0000-0000-0000-000000000001", "resourceGroup": f"rg-{name}",
-        "location": "eastus", "labels": {"environment": "dev"}, **fields,
-    }
-
-
-def _write(path, document):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
-    return path
 
 
 @pytest.fixture

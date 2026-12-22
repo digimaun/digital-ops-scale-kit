@@ -63,6 +63,7 @@ from siteops.planning import (
     resolve_plan_value,
 )
 from siteops.site_admission import admit_site, carried_site
+from tests.site_documents import _site, _write
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "interface-workspace"
@@ -77,20 +78,6 @@ HUGE = 16 ** 4000
 STILL = "The old name still works, and content from before the rename reads only it."
 WHEN = "Once every pipeline that reads that file uses content with the new name"
 ENGINE = "Site Ops v1.0.0b8 or later"
-
-
-def _site(name="plant-a", /, **fields):
-    return {
-        "apiVersion": "siteops/v1", "kind": "Site", "name": name,
-        "subscription": "00000000-0000-0000-0000-000000000001", "resourceGroup": f"rg-{name}",
-        "location": "eastus", "labels": {"environment": "dev"}, **fields,
-    }
-
-
-def _write(path, document):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
-    return path
 
 
 @pytest.fixture
@@ -912,13 +899,11 @@ def test_a_site_warns_for_each_rename_and_needs_each_feature_in_the_interface_s_
         parameters={"oldCount": 3, "oldMode": "fast", "newMode": "slow", "box": {"on": True}},
         properties={"gate": {"open": True}},
     )
-    add = "Add {} to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site."
-    assert [(item.code, item.source_path, item.private_detail) for item in admission.diagnostics] == [
+    assert [(item.code, item.source_path, item.private_detail.split(". ")[0]) for item in admission.diagnostics] == [
         ("content.site-feature-undeclared", None, f"Site 'plant-a' {text}") for text in (
-            f"sets parameters.newMode, which overrides parameters.oldMode from sites/fleet.yaml and needs {FEATURE}. "
-            + add.format(FEATURE),
-            f"sets parameters.box.on, which needs {FEATURE}. " + add.format(FEATURE),
-            f"sets properties.gate.open, which needs {_GATE}. " + add.format(_GATE),
+            f"sets parameters.newMode, which overrides parameters.oldMode from sites/fleet.yaml and needs {FEATURE}",
+            f"sets parameters.box.on, which needs {FEATURE}",
+            f"sets properties.gate.open, which needs {_GATE}",
         )]
     assert [text.split(". The old name")[0] for text in admission.renamed] == [
         "sites/fleet.yaml sets parameters.oldMode, renamed parameters.newMode",

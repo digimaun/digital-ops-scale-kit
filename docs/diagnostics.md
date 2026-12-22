@@ -215,17 +215,43 @@ list that contains itself. Site Ops
 reads each Site file in bounded memory and time as it loads, before it
 merges the file with its parents and overlays or lists its values, and
 checks the Site that the files merge into the same way, so the Site fails
-to load. A Site file is also refused as it is parsed, with the line where
-parsing stopped, when it is larger than 4 MiB, nests more than 100 levels
-deep as written, or repeats YAML aliases more than Site Ops reads. A command that loads every Site, such as one that selects Sites by
+to load. A command that loads every Site, such as one that selects Sites by
 label with `-l`, also reports it when the Site is not selected.
 Validation, planning and deployment refuse a Site built in Python past
 either limit the same way, including one whose mapping key or
 `requiredFeatures` nests too deep.
 Local output names the file, the files that the Site merges, or the Site
-when it has no file. Split a large file into a SiteTemplate and overlays,
-write repeated values with fewer YAML aliases, nest values in fewer levels,
-and remove any alias that refers back to the value that holds it.
+when it has no file. Write repeated values with fewer YAML aliases, nest
+values in fewer levels, and remove any alias that refers back to the value
+that holds it.
+
+## content.yaml-too-large
+
+A YAML file is larger than the 4 MiB that Site Ops reads. Site Ops reads at
+most that much of each Site, SiteTemplate, overlay, YAML parameter file,
+Manifest, include and parameter composition contract, and refuses a larger
+file before it parses it. The diagnostic names the file. Split Site values
+into a SiteTemplate and overlays, parameter values into several files, and
+Manifest steps into included files. `--site-file`, input contracts and
+answer files keep their 128 KiB limit.
+
+## content.yaml-too-deep
+
+A YAML file nests more than 100 levels deep as written. Site Ops counts
+nesting as the file writes it, before it builds any value, so a mapping
+written inline under a merge key `<<` counts although the merge removes it.
+The diagnostic names the file and the line where reading stopped. Write the
+value with fewer levels, or move an inline `<<` mapping to an anchor at a
+shallower level and merge it through an alias.
+
+## content.yaml-too-many-aliases
+
+A YAML file takes almost all of its values from aliases. Once more than 100
+values come from aliases and more than 1,000 are read, aliases may supply at
+most 99 percent of a file's values, a share that falls to 10 percent at
+4,000,000 values, as Go's yaml.v3 allows. A merge key `<<` counts as an
+alias. The diagnostic names the file and the line where reading stopped.
+Write repeated values out, or reuse fewer aliases.
 
 ## content.step-type-unsupported
 

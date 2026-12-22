@@ -62,6 +62,7 @@ from siteops.diagnostics import (
     ValidationResult,
     diagnostic_from_error,
     warn,
+    yaml_limit_error,
 )
 from siteops.executor import (
     ARC_PROXY_MAX_PORT_RETRIES,
@@ -111,7 +112,6 @@ from siteops.models import (
     require_site_mapping,
     value_digest,
     without_site_features,
-    yaml_limit_error,
 )
 from siteops.planning import (
     STEP_OUTPUT_PATTERN,
@@ -2494,11 +2494,10 @@ class Orchestrator:
         except yamlio.YamlStructureLimitError as error:
             reason = {
                 "bytes": f"it is larger than {yamlio.size_limit_text()}. Split its values into several files.",
-                "depth": f"it nests deeper than {yamlio.MAX_DEPTH} levels as written.",
+                "depth": f"it nests deeper than {yamlio.MAX_DEPTH} levels as written. Write it with fewer levels.",
             }.get(error.limit, "it repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases.")
             raise yaml_limit_error(
-                f"Parameter file '{path}' cannot be read: {reason}", error,
-                code="content.other", subject="parameters", source=path,
+                f"Parameter file '{path}' cannot be read: {reason}", error, subject="parameters", source=path,
             ) from None
         if result is None:
             result = {}

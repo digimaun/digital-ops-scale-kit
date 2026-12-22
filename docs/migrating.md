@@ -461,17 +461,17 @@ These need action only in uncommon cases.
 - `is larger than 4 MiB`: Site Ops now reads at most 4 MiB of each YAML file
   that it parses, and refuses a larger file before parsing it. This covers
   configured Sites, SiteTemplates and overlays, YAML parameter files,
-  Manifests and their includes, and parameter composition contracts. A Site
-  file fails to load with
-  [`content.site-too-large`](diagnostics.md#contentsite-too-large), and the
-  other files fail naming the file. Split Site values into a SiteTemplate and
-  overlays, parameter values into several files, and steps into included
-  Manifests. `--site-file`, input contracts and answer files keep their
-  128 KiB limit.
+  Manifests and their includes, and parameter composition contracts, with
+  [`content.yaml-too-large`](diagnostics.md#contentyaml-too-large) naming the
+  file. Split Site values into a SiteTemplate and overlays, parameter values
+  into several files, and steps into included Manifests. `--site-file`, input
+  contracts and answer files keep their 128 KiB limit.
 - `nests more than 100 levels deep as written` or
   `nests deeper than 100 levels as written`: Site Ops now counts how deep
   each YAML file nests as written, before it builds any value, and refuses
-  more than 100 levels. Manifests, includes and parameter composition
+  more than 100 levels with
+  [`content.yaml-too-deep`](diagnostics.md#contentyaml-too-deep). Manifests,
+  includes and parameter composition
   contracts, which earlier releases read at any depth until a Python
   traceback stopped them near 490 levels, now have this limit. For
   configured Sites, SiteTemplates, overlays and YAML parameter files, the
@@ -483,14 +483,18 @@ These need action only in uncommon cases.
   YAML file in which aliases supply almost all of the values, by the rule of
   Go's yaml.v3: once more than 100 values come from aliases and more than
   1,000 are read in all, aliases may supply at most 99 percent of them, a
-  share that falls to 10 percent at 4,000,000 values. A merge key `<<` counts
-  as an alias. Write repeated values out, or reuse fewer aliases.
+  share that falls to 10 percent at 4,000,000 values, and refuses the rest
+  with
+  [`content.yaml-too-many-aliases`](diagnostics.md#contentyaml-too-many-aliases).
+  A merge key `<<` counts as an alias. Write repeated values out, or reuse
+  fewer aliases.
 - `cannot tell whether it is a Manifest`: building a package now refuses a
   workspace file that one of the limits above stops, unless the file's first
   keys show it is not a Manifest, since the package would otherwise leave out
   a Manifest that a path selects. Bring the file within the limits, or, when
   it is not a Manifest, give it a top-level `kind` other than Manifest, as
-  Kubernetes manifests do.- `which no Site file can hold`: a Site that a Python caller builds now holds
+  Kubernetes manifests do.
+- `which no Site file can hold`: a Site that a Python caller builds now holds
   only what a Site file can, mappings, lists, tuples, sets, strings,
   numbers, booleans, null, dates and bytes, and validation, planning and
   deployment refuse any other key or value with

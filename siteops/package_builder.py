@@ -45,7 +45,7 @@ from siteops.compilation import (
     resolve_tool_from_path,
 )
 from siteops.content_interface import read_content_interface
-from siteops.diagnostics import ContentError
+from siteops.diagnostics import ContentError, yaml_limit_error
 from siteops.guided_inputs import GuidedInputError, contract_path, declares_string_map
 from siteops.models import (
     _MANIFEST_FLAT_KNOWN_KEYS,
@@ -54,7 +54,6 @@ from siteops.models import (
     DeploymentStep,
     Manifest,
     _parse_manifest_spec,
-    yaml_limit_error,
 )
 from siteops.runtime import RuntimePaths
 from siteops.workspace_compatibility import (
@@ -314,7 +313,7 @@ def _discover_workspace(root: Path, workspace: str) -> tuple[tuple[str, ...], tu
                     f"{manifest_path} {yamlio.limit_predicate(error)}, so Site Ops cannot tell whether it is a "
                     "Manifest, and the package would omit it. Bring it within the limit, or, when it is not a "
                     "Manifest, give it a top-level `kind` other than Manifest.",
-                    error, code="content.other", subject="manifest", source=path,
+                    error, subject="manifest", source=path,
                 ) from None
             except (ValueError, yaml.YAMLError):
                 continue

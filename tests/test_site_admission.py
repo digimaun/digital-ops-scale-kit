@@ -408,8 +408,9 @@ def test_a_site_file_past_the_value_limit_fails_to_load_and_a_built_site_is_sele
     """A Site file past the limit fails to load, as any Site file that cannot be read does, so a selector run
     reports it with the incomplete target set. Selection reads a Site built in Python by its labels as written, so
     it fails no selection, and validation refuses it once it is selected."""
-    value = {"k": "v"}
-    for _ in range(17):
+    # Written out once, the list keeps the aliases that YAML writes for the repeats within the parser's rule.
+    value: object = list(range(4000))
+    for _ in range(5):
         value = {"left": value, "right": value}
     manifest = _labelled(root, ("plant-x", {"labels": {"environment": "dev", "tier": "bronze"},
                                             "properties": {"box": value}}))
@@ -1663,11 +1664,11 @@ def test_a_site_file_nested_past_the_depth_limit_fails_to_load(root):
     with pytest.raises(ContentError) as refused:
         Orchestrator(root).load_site("plant-a")
     assert (refused.value.diagnostic.code, str(refused.value)) == (
-        "content.site-too-large",
+        "content.yaml-too-deep",
         "sites/plant-a.yaml nests more than 100 levels deep as written. Write it with fewer levels.",
     )
-    assert [item.code for item in _validate(root).diagnostics if item.code == "content.site-too-large"] == [
-        "content.site-too-large"]
+    assert [item.code for item in _validate(root).diagnostics if item.code == "content.yaml-too-deep"] == [
+        "content.yaml-too-deep"]
 
 
 @pytest.mark.parametrize("kind", ["itself", "repeated"])
@@ -1694,13 +1695,11 @@ def test_admission_refuses_a_value_that_contains_itself_or_repeats_past_the_limi
 def test_validate_writes_a_json_document_for_a_site_past_the_value_limit(root, monkeypatch, capsys):
     """A Site file whose YAML aliases repeat one mapping past the limit fails to load with a diagnostic, and the
     selector run reports the incomplete target set."""
-    levels = "".join(f"  v{n}: &v{n} {{left: *v{n - 1}, right: *v{n - 1}}}\n" for n in range(1, 18))
     site_file = root / "sites" / "plant-a.yaml"
     site_file.parent.mkdir(parents=True, exist_ok=True)
     site_file.write_text(
         "apiVersion: siteops/v1\nkind: Site\nname: plant-a\nsubscription: 00000000-0000-0000-0000-000000000001\n"
-        "resourceGroup: rg-plant-a\nlocation: eastus\nlabels: {environment: dev}\nproperties:\n"
-        "  v0: &v0 {k: v}\n" + levels,
+        "resourceGroup: rg-plant-a\nlocation: eastus\nlabels: {environment: dev}\nproperties:\n" + _doubled(5),
         encoding="utf-8",
     )
     code = _inputs(monkeypatch, "-w", str(root), "validate", "manifests/widget.yaml", "--output", "json")

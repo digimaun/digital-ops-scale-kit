@@ -157,13 +157,24 @@ _CONTENT = (
     ("site-path-templated", "A Site uses a template in a parameter name where the content declares settings that "
      "validation checks.",
      "Write that parameter name without a template, so validation sees which setting the Site sets."),
-    ("site-too-large", "A Site, or a file it merges, is larger or holds more values or levels than Site Ops reads, "
-     "counting each use of a YAML alias, or a value that contains itself.",
+    ("site-too-large", "A Site, or a file it merges, holds more values or levels than Site Ops reads, counting "
+     "each use of a YAML alias, or a value that contains itself.",
      "Site Ops checks each Site file as it loads, and the Site that its files merge into, so the Site fails to "
      "load, and a command that loads every Site, such as one that selects Sites by label with `-l`, reports it "
-     "even when it does not select that Site. Split a large file into a SiteTemplate and overlays, write "
-     "repeated values with fewer YAML aliases, nest values in fewer levels, and remove any alias that refers "
-     "back to the value that holds it."),
+     "even when it does not select that Site. Write repeated values with fewer YAML aliases, nest values in "
+     "fewer levels, and remove any alias that refers back to the value that holds it."),
+    ("yaml-too-large", "A YAML file is larger than the 4 MiB that Site Ops reads.",
+     "Site Ops refuses a larger Site, parameter, Manifest or composition file before it parses it. Split Site "
+     "values into a SiteTemplate and overlays, parameter values into several files, and Manifest steps into "
+     "included files."),
+    ("yaml-too-deep", "A YAML file nests more than 100 levels deep as written.",
+     "Site Ops counts nesting as the file writes it, including a mapping written inline under a merge key `<<`, "
+     "and refuses the file before it builds any value. Write the value with fewer levels, or move an inline "
+     "`<<` mapping to an anchor at a shallower level and merge it through an alias."),
+    ("yaml-too-many-aliases", "A YAML file takes almost all of its values from aliases.",
+     "Once more than 100 values come from aliases and more than 1,000 are read, aliases may supply at most 99 "
+     "percent of a file's values, a share that falls to 10 percent at 4,000,000 values, as Go's yaml.v3 "
+     "allows. A merge key `<<` counts as an alias. Write repeated values out, or reuse fewer aliases."),
     ("step-type-unsupported", "A step names a type that this engine does not support.",
      "Use a supported step type, or omit type for a deployment step. Content written for a newer "
      "Site Ops engine needs that engine."),
@@ -746,6 +757,24 @@ class ContentError(ValueError):
         )
 
 
+# The code for each parser limit of `yamlio.load`, by the limit that `YamlStructureLimitError.limit` names.
+YAML_LIMIT_CODES = {
+    "bytes": "content.yaml-too-large", "depth": "content.yaml-too-deep", "aliases": "content.yaml-too-many-aliases",
+}
+
+
+def yaml_limit_error(
+    message: str, error: Exception, *, subject: str, source: Path, error_type: type[ContentError] | None = None,
+) -> ContentError:
+    """A reader's refusal of a file that a parser limit stopped, with the limit's code, the file and the line."""
+    mark = getattr(error, "problem_mark", None)
+    diagnostic = ContentDiagnostic(
+        YAML_LIMIT_CODES.get(getattr(error, "limit", None), "content.other"), message, subject, source_path=source,
+        line=mark.line + 1 if mark is not None else None, column=mark.column + 1 if mark is not None else None,
+    )
+    return (error_type or ContentError)(message, diagnostic=diagnostic)
+
+
 def diagnostic_from_error(
     error: Exception, *, subject: str | None = None, source: Path | None = None,
 ) -> ContentDiagnostic:
@@ -767,7 +796,7 @@ def diagnostic_from_error(
     if isinstance(error, DuplicateKeyError):
         code = "content.duplicate-key"
     elif isinstance(error, YamlStructureLimitError):
-        code = "content.other"
+        code = YAML_LIMIT_CODES.get(error.limit, "content.other")
     elif isinstance(error, (yaml.YAMLError, UnicodeError, json.JSONDecodeError)):
         code = "content.syntax-invalid"
     elif isinstance(error, FileNotFoundError):

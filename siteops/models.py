@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Protocol, TypeVar
 
 from siteops import name_matching, yamlio
-from siteops.diagnostics import ContentDiagnostic, ContentError, diagnostic_from_error, warn
+from siteops.diagnostics import ContentError, diagnostic_from_error, warn, yaml_limit_error
 from siteops.sanitize import is_redaction_enabled
 from siteops.workspace_compatibility import (
     FEATURE_NAME_GUIDANCE,
@@ -333,16 +333,6 @@ def validate_site_keys(data: dict, source: Path | str) -> None:
 SITE_TOO_LARGE = "content.site-too-large"
 
 
-def yaml_limit_error(
-    message: str, error: yamlio.YamlStructureLimitError, *, code: str, subject: str, source: Path,
-) -> ContentError:
-    """A reader's refusal for a file that a parser limit stopped, at the line where the parser stopped."""
-    mark = error.problem_mark
-    return ContentError(message, diagnostic=ContentDiagnostic(
-        code, message, subject, source_path=source,
-        line=mark.line + 1 if mark is not None else None, column=mark.column + 1 if mark is not None else None,
-    ))
-
 
 def read_site_document(path: Path, label: str) -> Any:
     """Read one Site or SiteTemplate file within the parser limits and return what it holds.
@@ -351,9 +341,10 @@ def read_site_document(path: Path, label: str) -> Any:
         The parsed document, or `None` when the file holds nothing.
 
     Raises:
-        ContentError: `content.site-too-large`, naming the file by `label`,
-            when it is larger than 4 MiB, nests more than 100 levels as
-            written, or repeats YAML aliases past the parser's rule.
+        ContentError: `content.yaml-too-large`, `content.yaml-too-deep` or
+            `content.yaml-too-many-aliases`, naming the file by `label`, when
+            it is larger than 4 MiB, nests more than 100 levels as written, or
+            repeats YAML aliases past the parser's rule.
         yaml.YAMLError: The file is not well-formed YAML.
         OSError: The file cannot be read.
     """
@@ -362,7 +353,7 @@ def read_site_document(path: Path, label: str) -> Any:
             return yamlio.load(f)
     except yamlio.YamlStructureLimitError as error:
         message = yamlio.limit_sentence(label, error, "Split its values into a SiteTemplate and overlays.")
-        raise yaml_limit_error(message, error, code=SITE_TOO_LARGE, subject="site", source=path) from None
+        raise yaml_limit_error(message, error, subject="site", source=path) from None
 
 
 def require_site_mapping(data: Any, label: str, source: Path) -> dict[str, Any]:
@@ -2080,7 +2071,7 @@ def _read_manifest_spec(
             data = yamlio.load(f)
     except yamlio.YamlStructureLimitError as error:
         message = yamlio.limit_sentence(str(path), error, "Split its steps into included files.")
-        raise yaml_limit_error(message, error, code="content.other", subject="manifest", source=path) from None
+        raise yaml_limit_error(message, error, subject="manifest", source=path) from None
 
     if isinstance(data, dict):
         _refuse_unsupported_declared_features(data, path)

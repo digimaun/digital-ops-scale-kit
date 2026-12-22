@@ -677,8 +677,10 @@ These need action only in uncommon cases.
   [deployment history deletions](https://learn.microsoft.com/azure/azure-resource-manager/templates/deployment-history-deletions).
 - The nested deployments of each Site now keep their own names in a shared
   resource group. Those that templates create inside a step end with a
-  suffix unique to the Site, such as `aio-resources-2026-07-01-<suffix>` in
-  the `aio-instance` step. Match a nested deployment by its prefix.
+  suffix for the Site's instance, such as `aio-resources-2026-07-01-<suffix>`
+  in the `aio-instance` step. Match a nested deployment by its prefix. Sites
+  in one resource group that share a Device Registry namespace also share its
+  `adr-ns-*` deployment name, so deploy those Sites with `--parallel 1`.
 - `does not have the form` or `is not a Key Vault resource ID`: Site Ops
   now checks the form of each custom location, Arc cluster, Key Vault and
   Secret Provider Class ID before it reads or writes through one, so a

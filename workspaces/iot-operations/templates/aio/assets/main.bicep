@@ -49,8 +49,10 @@ param adrApiVersion string
 /*                        Per-generation dispatch                            */
 /*****************************************************************************/
 
+// Two instances can share a namespace, so each name also holds the instance's
+// custom location.
 module assets_2025 './modules/assets-2025-10-01.bicep' = if (adrApiVersion == '2025-10-01') {
-  name: 'assets-2025-10-01-${uniqueString(adrNamespaceName)}'
+  name: 'assets-2025-10-01-${uniqueString(adrNamespaceName, customLocationName)}'
   params: {
     adrNamespaceName: adrNamespaceName
     customLocationName: customLocationName
@@ -62,7 +64,7 @@ module assets_2025 './modules/assets-2025-10-01.bicep' = if (adrApiVersion == '2
 }
 
 module assets_2026_04 './modules/assets-2026-04-01.bicep' = if (adrApiVersion == '2026-04-01') {
-  name: 'assets-2026-04-01-${uniqueString(adrNamespaceName)}'
+  name: 'assets-2026-04-01-${uniqueString(adrNamespaceName, customLocationName)}'
   params: {
     adrNamespaceName: adrNamespaceName
     customLocationName: customLocationName

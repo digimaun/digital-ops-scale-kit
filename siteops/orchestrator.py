@@ -413,6 +413,18 @@ def _provider_completion_unknown(result: StepResult) -> bool:
     return result.unconfirmed is not None
 
 
+class SiteLookupError(FileNotFoundError):
+    """No trusted Site file has a name, while some could not be read, and one of them may declare it.
+
+    `causes` holds the diagnostic of each file that could not be read, which
+    a caller reports beside the name it could not find.
+    """
+
+    def __init__(self, message: str, causes: tuple[ContentDiagnostic, ...] = ()):
+        super().__init__(message)
+        self.causes = causes
+
+
 def _normalize_null_site_mappings(data: dict[str, Any]) -> dict[str, Any]:
     """Treat an explicitly empty site mapping as an empty mapping before merge."""
     result = copy.deepcopy(data)
@@ -1078,7 +1090,7 @@ class Orchestrator:
         # Why each trusted Site file that classification or the name index
         # could not read failed, by resolved path, so a lookup that finds no
         # file can say that an unreadable file may declare the name.
-        self._unreadable_site_files: dict[Path, str] = {}
+        self._unreadable_site_files: dict[Path, ContentDiagnostic] = {}
         # Memo of the deduped site list returned by `load_all_sites`.
         self._all_sites_cache: list[Site] | None = None
         # Sites that failed to load on the last `load_all_sites`, as
@@ -2075,24 +2087,28 @@ class Orchestrator:
 
     def _note_unreadable_site(self, path: Path, error: Exception) -> None:
         """Keep why a trusted Site file could not be read, for a lookup that finds no file."""
-        diagnostic = getattr(error, "diagnostic", None)
-        detail = getattr(diagnostic, "private_detail", None) or str(error) or type(error).__name__
+        diagnostic = diagnostic_from_error(error, subject="site", source=path)
         label = self._origin_label(path)
-        self._unreadable_site_files.setdefault(
-            path.resolve(), detail if detail.startswith(label) else f"{label}: {detail}",
-        )
+        detail = diagnostic.private_detail
+        if not detail.startswith(label):
+            diagnostic = replace(diagnostic, private_detail=f"{label}: {detail}")
+        self._unreadable_site_files.setdefault(path.resolve(), diagnostic)
 
-    def _unreadable_site_note(self) -> str:
-        """Name the trusted Site files that could not be read, which may declare a name a lookup missed."""
-        if not self._unreadable_site_files:
-            return ""
-        count = len(self._unreadable_site_files)
-        files = "1 trusted Site file" if count == 1 else f"{count} trusted Site files"
+    def _site_lookup_error(self, message: str) -> FileNotFoundError:
+        """A lookup that found no file, naming and carrying each trusted Site file that could not be read."""
+        causes = tuple(self._unreadable_site_files.values())
+        if not causes:
+            return FileNotFoundError(message)
+        files = "1 trusted Site file" if len(causes) == 1 else f"{len(causes)} trusted Site files"
         details = " ".join(
-            detail if detail.endswith(".") else f"{detail}."
-            for detail in self._unreadable_site_files.values()
+            cause.private_detail if cause.private_detail.endswith(".") else f"{cause.private_detail}."
+            for cause in causes
         )
-        return f". Site Ops could not read {files}, and the name may be declared there. {details}"
+        separator = " " if message.endswith(".") else ". "
+        return SiteLookupError(
+            f"{message}{separator}Site Ops could not read {files}, and the name may be declared there. {details}",
+            causes,
+        )
 
     def _origin_label(self, path: Path) -> str:
         """Return a stable configuration-root-relative label for a Site source.
@@ -2162,7 +2178,7 @@ class Orchestrator:
             where = "sites/"
             if self._extra_trusted_sites_dirs:
                 where += " or extra trusted sites dirs"
-            raise FileNotFoundError(f"Site file not found: {name} (searched {where}){self._unreadable_site_note()}")
+            raise self._site_lookup_error(f"Site file not found: {name} (searched {where})")
         if self._is_site_template(site_path):
             raise ValueError(
                 f"Cannot load '{name}' as a site: it is a SiteTemplate "
@@ -2288,7 +2304,7 @@ class Orchestrator:
             where = "sites/"
             if self._extra_trusted_sites_dirs:
                 where += " or extra trusted sites dirs"
-            raise FileNotFoundError(f"Site file not found: {name} (searched {where}){self._unreadable_site_note()}")
+            raise self._site_lookup_error(f"Site file not found: {name} (searched {where})")
 
         # Canonical id keys the overlay merge in `_load_site_data`.
         # Equal to the basename for flat layouts, or to the relative
@@ -3861,7 +3877,7 @@ class Orchestrator:
                 sites.append(copy.deepcopy(site))
             if missing:
                 names = ", ".join(missing)
-                raise FileNotFoundError(
+                raise self._site_lookup_error(
                     f"Site files not found for manifest '{manifest.name}': {names}. "
                     f"Create those Site YAML files under `sites/`, or fix the Site names listed in the manifest."
                 )
@@ -4146,8 +4162,9 @@ class Orchestrator:
             sites = []
             selector_parse_failed = False
         except OSError as e:
-            # A selected site could not be read.
-            errors = errors.error(e, subject="site")
+            # A selected site could not be read. A lookup that could not find a name carries each file that
+            # could not be read, which may declare it.
+            errors = errors.extend(getattr(e, "causes", ())).error(e, subject="site")
             sites = []
             selector_parse_failed = False
         if (
@@ -5987,7 +6004,7 @@ class Orchestrator:
             )
         except (ValueError, OSError, yaml.YAMLError) as error:
             return self._invalid_preparation(
-                (diagnostic_from_error(error, source=manifest_path),), intent,
+                (*getattr(error, "causes", ()), diagnostic_from_error(error, source=manifest_path)), intent,
             )
 
         incomplete = not explicit_target and bool(self.skipped_sites) and bool(

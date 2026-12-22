@@ -437,3 +437,31 @@ def test_a_lookup_by_a_name_an_unreadable_file_may_declare_names_that_file(tmp_p
         "Site Ops could not read 1 trusted Site file, and the name may be declared there. "
         f"sites/west.yaml {SYNTAX}"
     ) in str(missing.value)
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_manifest_that_names_a_site_an_unreadable_file_may_declare_keeps_that_file_refusal(
+    tmp_path, monkeypatch, capsys,
+):
+    """Targeting by `sites:` gathered the names it could not find and dropped why a file could not be read."""
+    manifest = _workspace(tmp_path, sites=("western",))
+    _write(tmp_path, "sites/west.yaml", HEAD.replace("name: plant", "name: western") + f"properties: {_nested(200)}\n")
+
+    def located(diagnostics):
+        return [
+            (item.source_path.relative_to(tmp_path).as_posix(), item.line is not None)
+            for item in diagnostics if item.source_path is not None and item.source_path.is_relative_to(tmp_path)
+        ]
+
+    validated = Orchestrator(tmp_path).validate(manifest).diagnostics
+    assert ("sites/west.yaml", True) in located(validated)
+    assert any("western" in item.private_detail for item in validated)
+    planned = Orchestrator(tmp_path, executor=_Executor()).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert ("sites/west.yaml", True) in located(item.content_diagnostic for item in planned.diagnostics if item.content_diagnostic)
+    code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "--output", "json")
+    assert code == 1
+    assert "west.yaml" in [
+        Path(item["context"]["sourcePath"]).name for item in json.loads(out)["diagnostics"] if "context" in item
+    ]
+    code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest))
+    assert code == 1
+    assert f"sites/west.yaml {SYNTAX}" in " ".join((out + err).split())

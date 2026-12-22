@@ -17,6 +17,7 @@ on:
           - opc-ua-solution
           - dataflow-sample
           - aio-resources
+          - read-steps
         default: all
       skip-cleanup:
         description: "Skip resource cleanup (for debugging)"

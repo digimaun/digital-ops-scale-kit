@@ -1,0 +1,1 @@
+installed: "{{ steps.read-absent.outputs.result }}"

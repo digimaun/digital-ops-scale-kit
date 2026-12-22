@@ -21,6 +21,7 @@ parameters:
       - opc-ua-solution
       - dataflow-sample
       - aio-resources
+      - read-steps
 
   - name: skipCleanup
     displayName: "Skip resource cleanup (for debugging)"

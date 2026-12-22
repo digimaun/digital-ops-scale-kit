@@ -84,6 +84,22 @@ def _arm_list(url: str, redact: tuple[str, ...]) -> list[dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)]
 
 
+def cluster_extensions(orchestrator: Orchestrator, site_name: str) -> list[dict[str, Any]]:
+    """Return the Arc extensions on the Site's cluster, as ARM lists them."""
+    site = orchestrator.load_site(site_name)
+    cluster_name = site.parameters.get("clusterName")
+    if not isinstance(cluster_name, str) or not cluster_name:
+        raise AssertionError(f"Site '{site_name}' does not declare parameters.clusterName.")
+    cluster_id = (
+        f"/subscriptions/{site.subscription}/resourceGroups/{site.resource_group}"
+        f"/providers/Microsoft.Kubernetes/connectedClusters/{cluster_name}"
+    )
+    return _arm_list(
+        f"{cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions?api-version={EXTENSION_API_VERSION}",
+        (cluster_id, site.subscription, site.resource_group, cluster_name),
+    )
+
+
 def installed_aio_version(
     orchestrator: Orchestrator,
     site_name: str,
@@ -115,21 +131,11 @@ def installed_extension_version(
     """
     wanted = extension_type.casefold()
     label = _EXTENSION_LABELS.get(wanted, extension_type)
-    site = orchestrator.load_site(site_name)
-    cluster_name = site.parameters.get("clusterName")
-    if not isinstance(cluster_name, str) or not cluster_name:
-        raise AssertionError(f"Site '{site_name}' does not declare parameters.clusterName.")
-    cluster_id = (
-        f"/subscriptions/{site.subscription}/resourceGroups/{site.resource_group}"
-        f"/providers/Microsoft.Kubernetes/connectedClusters/{cluster_name}"
-    )
-    url = f"{cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions?api-version={EXTENSION_API_VERSION}"
-    redact = (cluster_id, site.subscription, site.resource_group, cluster_name)
     deadline = time.monotonic() + timeout
     while True:
         extensions = [
             extension.get("properties") or {}
-            for extension in _arm_list(url, redact)
+            for extension in cluster_extensions(orchestrator, site_name)
             if str((extension.get("properties") or {}).get("extensionType", "")).casefold() == wanted
         ]
         if len(extensions) != 1:

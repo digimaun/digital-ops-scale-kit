@@ -1248,6 +1248,7 @@ LIVE_CHECK_OWNERS = {
     "test_aio_install_manifest.py": "TestAioInstallRoleAssignments",
     "test_enable_secretsync_manifest.py": "TestSecretSyncRoleAssignments",
     "test_opc_ua_solution_manifest.py": "TestOpcUaSolutionRoleAssignment",
+    "test_read_steps_manifest.py": "TestReadSteps",
 }
 
 

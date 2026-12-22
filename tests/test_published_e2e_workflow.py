@@ -3955,6 +3955,17 @@ def test_a_vault_group_is_refused_where_no_test_would_use_it(changes):
     assert _parse_inputs(**changes).returncode == 0
 
 
+def test_the_vault_is_never_created_in_the_group_of_the_site(tmp_path):
+    install_doubles(tmp_path, {"az": []})
+    result = run_script(_step_run(_VAULT_CREATION), tmp_path, {
+        **double_environment(tmp_path), "RUNNER_TEMP": tmp_path.as_posix(), "RUN_ID": "1", "RUN_ATTEMPT": "1",
+        "E2E_EXISTING_KEY_VAULT_ID": "/vaults/kve2e0000000000000000", "AZURE_SUBSCRIPTION_ID": "sub",
+        "VAULT_RG": _VAULT_GROUP.upper(), "SITE_RG": _VAULT_GROUP,
+    })
+    assert result.returncode == 1 and "must differ from the resource group of the Site" in result.stdout
+    assert _VAULT_GROUP.casefold() not in (result.stdout + result.stderr).casefold()
+
+
 @pytest.mark.parametrize("value", ["rg/../other", "rg?x", "rg#x", "rg%2fx", "..", "rg\\x"])
 def test_a_vault_group_name_cannot_leave_the_resource_path(value):
     result = _parse_inputs(INPUT_VAULT_RG=value)
@@ -4066,7 +4077,7 @@ def test_the_vault_is_created_with_rbac_and_the_tags_of_this_run(tmp_path, code)
     write_executable(tmp_path / "bin" / "az", "#!/usr/bin/env bash\n"
                      f'printf "%s\\n" "$*" >> {shlex.quote(log.as_posix())}\necho "{vault}" >&2\nexit {code}\n')
     result = run_script(_step_run(_VAULT_CREATION), tmp_path, {
-        "E2E_EXISTING_KEY_VAULT_ID": vault, "VAULT_RG": _VAULT_GROUP, "AZURE_SUBSCRIPTION_ID": "sub", "RUN_ID": "42",
+        "E2E_EXISTING_KEY_VAULT_ID": vault, "SITE_RG": "rg-site", "VAULT_RG": _VAULT_GROUP, "AZURE_SUBSCRIPTION_ID": "sub", "RUN_ID": "42",
         "RUN_ATTEMPT": "1", "RUNNER_TEMP": tmp_path.as_posix(),
     })
     name = vault.rsplit("/", 1)[1]

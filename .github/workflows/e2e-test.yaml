@@ -2060,11 +2060,16 @@ jobs:
         shell: bash scripts/run-before-teardown.sh {0}
         env:
           VAULT_RG: ${{ steps.target-inputs.outputs.vault_rg_in }}
+          SITE_RG: ${{ steps.names.outputs.rg }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           umask 077
+          if [[ "${VAULT_RG,,}" == "${SITE_RG,,}" ]]; then
+            echo "::error::vault-resource-group must differ from the resource group of the Site."
+            exit 1
+          fi
           VAULT="${E2E_EXISTING_KEY_VAULT_ID##*/}"
           # The maskers of the test output and reports read this file.
           printf '%s\n' "$VAULT_RG" "$VAULT" >> "$RUNNER_TEMP/e2e-mask-values"

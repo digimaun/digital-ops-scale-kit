@@ -813,7 +813,7 @@ group:
 gh workflow run e2e-test.yaml \
   -f aio-releases=2609 \
   -f tests=aio-install,enable-secretsync,sync-secrets \
-  -f vault-resource-group=<another-existing-rg>
+  -f vault-resource-group="<another-existing-rg>"
 ```
 
 Each cell creates one vault with RBAC authorization in that group and sets

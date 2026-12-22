@@ -395,10 +395,7 @@ which [the AIO installation checks](#arc-cluster-readiness). This holds in
 last change to the cluster, Phase 3 waits up to 10 minutes for both, so a
 bootstrap can take that much longer. The 10 minutes include the time that
 each read of the cluster takes, and a read in progress when they pass can
-finish. Phase 3's earlier wait, for the cluster to connect or for its OIDC
-issuer, now counts reads the same way. v1.0.0b7 counted only the 10 second
-pauses between them, so on a host where reads are slow, that wait can stop
-sooner. If either wait ends first, Phase 3 fails with this message in the
+finish. If the wait ends first, Phase 3 fails with this message in the
 worker's `state.json`, and `wait-for-bootstrap` stops. Inspect the cluster,
 wait for any operation on it to finish or repair its Arc connection, then
 deploy again. See

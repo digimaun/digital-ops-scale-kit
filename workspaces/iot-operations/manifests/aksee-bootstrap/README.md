@@ -213,9 +213,11 @@ failed, then run the `siteops deploy` command again.
 The 10 minutes include the time that each read of the cluster takes. When
 they pass, Phase 3 starts no new read, but a read in progress can finish. If
 that read hangs, the deployment stops when the Manifest's
-`wait-for-bootstrap` step reaches its own timeout of 60 minutes. The 10
-minute limit also applies to Phase 3's earlier wait, for the cluster to
-connect or, with workload identity, for its OIDC issuer URL.
+`wait-for-bootstrap` step reaches its own timeout of 60 minutes.
+
+Phase 3's earlier wait, for the cluster to connect or, with workload
+identity, for its OIDC issuer URL, counts time the same way and allows 20
+minutes, so its message says `within 1200s`. The steps above apply to it too.
 
 ### Scheduled Task is not firing
 

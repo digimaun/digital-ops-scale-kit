@@ -67,8 +67,62 @@ def test_bootstrap_succeeds_only_after_the_cluster_settles_after_its_last_change
     final_wait = phase.index("Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg", features)
     assert features < final_wait < phase.index("Set-State -Phase 99")
     # Each wait names the subscription in the command that its timeout gives the operator to run.
-    waits = re.findall(r"Wait-ArcClusterReady [^\n]*", phase)
+    waits = _phase_3_waits()
     assert waits and all(" -Subscription $sub" in call for call in waits), waits
+
+
+def _phase_3_waits() -> list[str]:
+    """Each call that Phase 3 makes to wait for the Arc cluster, in order."""
+    phase = _function(_read(BOOTSTRAP / "scripts" / "worker.ps1"), "Invoke-Phase3")
+    return re.findall(r"Wait-ArcClusterReady [^\n]*", phase)
+
+
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+@pytest.mark.parametrize(("ready_on", "reported"), [
+    # v1.0.0b7 allowed 60 reads and did not count their time, so its waits succeeded here after 605 seconds.
+    pytest.param(41, ["ready at 605", "ready at 605", "within 600s"], id="ready-after-ten-minutes"),
+    pytest.param(1000, ["within 1200s", "within 1200s", "within 600s"], id="never-ready"),
+])
+def test_each_phase_3_wait_has_its_own_limit_when_reads_take_five_seconds(tmp_path, shell, ready_on, reported) -> None:
+    """The waits before the last change to the cluster keep succeeding where they did in v1.0.0b7. The wait for the
+    cluster to settle after enabling features is new, and ends at 10 minutes."""
+    path = shutil.which(shell)
+    if path is None:
+        pytest.skip(f"{shell} is unavailable.")
+    issuer, connected, settled = _phase_3_waits()
+    assert "-WaitForIssuerUrl" in issuer and "-WaitForIssuerUrl" not in connected + settled
+    worker = _read(BOOTSTRAP / "scripts" / "worker.ps1")
+    ready = {
+        "connectivityStatus": "Connected", "provisioningState": "Succeeded",
+        "oidcIssuerProfile": {"issuerUrl": "https://oidc.example.test/plant/"},
+        "arcAgentProfile": {"agentState": "Succeeded"}, "securityProfile": {"workloadIdentity": {"enabled": True}},
+    }
+    script = "\n".join([
+        "Set-StrictMode -Version Latest",
+        "$ErrorActionPreference = 'Stop'",
+        "$cluster = 'plant-arc'; $rg = 'rg-plant'; $sub = 'sub'",
+        "function Write-Log { param($Message) }",
+        "function Get-MonotonicSeconds { return $script:clock }",
+        "function Start-Sleep { param($Seconds) $script:clock += $Seconds }",
+        "function az {",
+        "  $global:LASTEXITCODE = 0; $script:calls++; $script:clock += 5",
+        f"  if ($script:calls -ge {ready_on}) {{ return '{json.dumps(ready)}' }}",
+        f"  return '{json.dumps({**ready, 'provisioningState': 'Updating'})}'",
+        "}",
+        _function(worker, "Get-Prop"),
+        _function(worker, "Wait-ArcClusterReady"),
+        *(f"$script:calls = 0; $script:clock = 0\ntry {{ $null = {call}\n  Write-Output \"ready at $script:clock\" }} "
+          "catch { Write-Output $_.Exception.Message }" for call in (issuer, connected, settled)),
+    ])
+    (tmp_path / "waits.ps1").write_text(script, encoding="utf-8")
+    result = subprocess.run(
+        [path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "waits.ps1")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.strip().splitlines()
+    assert len(lines) == 3 and all(text in line for text, line in zip(reported, lines)), lines
+
 
 @pytest.mark.parametrize(
     ("observations", "limit", "outcome"),
@@ -142,7 +196,7 @@ def _wait(folder: Path, shell: str, replies: list[dict], *, cluster: str = "plan
           subscription: str = SUBSCRIPTION, limit: int | None = None, retry_seconds: int = 10,
           real_clock: bool = False) -> str:
     """Run the worker's wait for the Arc cluster in a shell, against a native Azure CLI stand-in that gives each
-    reply in turn and then repeats the last, and return what it reports. No limit takes the worker's own. The clock
+    reply in turn and then repeats the last, and return what it reports. No limit takes the default one. The clock
     counts the seconds that each pause and each reply's `takes` add, unless the test asks for the worker's clock."""
     path = shutil.which(shell)
     if path is None:
@@ -228,7 +282,7 @@ READY = {"connectivityStatus": "Connected", "provisioningState": "Succeeded"}
     ],
 )
 def test_the_bootstrap_wait_counts_slow_reads_toward_its_limit(tmp_path, shell, replies, outcome, ended) -> None:
-    """The worker's own limit is 600 seconds of elapsed time. No read or pause starts after it, and a read in
+    """The default limit, which the last wait of Phase 3 takes, is 600 seconds of elapsed time. No read or pause starts after it, and a read in
     progress when it passes finishes and counts."""
     reported = _wait(tmp_path, shell, replies)
     assert reported.split(":")[0] == outcome

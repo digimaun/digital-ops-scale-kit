@@ -571,7 +571,7 @@ if ($LASTEXITCODE -ne 0) {
 throw "az connectedk8s update --enable-oidc-issuer failed for ${cluster}: $wiUpdateOut"
 }
 Write-Log 'Waiting for Arc to provision the OIDC issuer URL'
-$issuerUrl = Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub -WaitForIssuerUrl
+$issuerUrl = Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub -TimeoutSeconds 1200 -WaitForIssuerUrl
 Write-Log "OIDC issuer URL: $issuerUrl"
 Patch-K3sApiServer -IssuerUrl $issuerUrl
 Wait-K3sApiServerReady
@@ -582,7 +582,7 @@ if ($LASTEXITCODE -ne 0) { Write-Log 'WARNING: rollout restart (azure-arc) retur
 if ($LASTEXITCODE -ne 0) { Write-Log 'WARNING: rollout status (azure-arc) did not complete in 300s.' }
 } else {
 Write-Log 'Workload identity not requested. Verifying basic Arc connection only.'
-Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub
+Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub -TimeoutSeconds 1200
 }
 Write-Log "Enabling custom-locations feature (OID $oid)"
 $featuresOut = & az connectedk8s enable-features `

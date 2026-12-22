@@ -998,9 +998,10 @@ function Invoke-Phase3 {
         # populate oidcIssuerProfile.issuerUrl. Issuer URL is the actual
         # precondition for Patch-K3sApiServer, so wait on that signal
         # (plus agentState + wiEnabled) rather than the looser
-        # connectivityStatus.
+        # connectivityStatus. This wait and the one below allow 1200 seconds,
+        # because v1.0.0b7 left the time its 60 reads took out of its limit.
         Write-Log 'Waiting for Arc to provision the OIDC issuer URL'
-        $issuerUrl = Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub -WaitForIssuerUrl
+        $issuerUrl = Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub -TimeoutSeconds 1200 -WaitForIssuerUrl
         Write-Log "OIDC issuer URL: $issuerUrl"
 
         Patch-K3sApiServer -IssuerUrl $issuerUrl
@@ -1016,7 +1017,7 @@ function Invoke-Phase3 {
         if ($LASTEXITCODE -ne 0) { Write-Log 'WARNING: rollout status (azure-arc) did not complete in 300s.' }
     } else {
         Write-Log 'Workload identity not requested. Verifying basic Arc connection only.'
-        Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub
+        Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub -TimeoutSeconds 1200
     }
 
     # Custom locations gates AIO extension-based component installs.

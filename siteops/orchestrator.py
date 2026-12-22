@@ -2192,7 +2192,7 @@ class Orchestrator:
         # Built from merged data, so validation covers a key an overlay
         # contributed as well as one the base file carries.
         try:
-            site = Site.from_data(merged_data, source=name, default_name=default_name, layers=layers)
+            site = Site._from_layers(merged_data, source=name, default_name=default_name, layers=layers)
         except ValueError as e:
             raise ContentError(
                 self._name_the_files_behind(canonical_id, str(e)),
@@ -2275,7 +2275,7 @@ class Orchestrator:
                 files in the workspace would resolve to the same name.
             FileNotFoundError: If no form matches.
         """
-        return copy.deepcopy(self._cached_site(name))
+        return private_site_copy(self._cached_site(name))
 
     def _cached_site(self, name: str) -> Site:
         """Load a site as `load_site` does, returning the cached instance itself.
@@ -2329,7 +2329,7 @@ class Orchestrator:
         # Built from merged data, so validation covers a key an overlay
         # contributed as well as one the base file carries.
         try:
-            site = Site.from_data(merged_data, source=name, default_name=default_name, layers=layers)
+            site = Site._from_layers(merged_data, source=name, default_name=default_name, layers=layers)
         except ValueError as e:
             raise ContentError(
                 self._name_the_files_behind(canonical_id, str(e)),
@@ -2425,7 +2425,7 @@ class Orchestrator:
             List of all Site instances found (with merged configuration).
         """
         if self._all_sites_cache is not None:
-            return copy.deepcopy(self._all_sites_cache)
+            return [private_site_copy(site) for site in self._all_sites_cache]
 
         sites: list[Site] = []
         skipped = []
@@ -2444,7 +2444,7 @@ class Orchestrator:
         # against a smaller fleet is reporting success for work it did not do.
         self._skipped_sites = tuple(skipped)
         self._all_sites_cache = sites
-        return copy.deepcopy(sites)
+        return [private_site_copy(site) for site in sites]
 
     @property
     def skipped_sites(self) -> tuple[SiteLoadFailure, ...]:
@@ -3873,7 +3873,7 @@ class Orchestrator:
                     duplicates.append(name)
                     continue
                 seen.add(id(site))
-                sites.append(copy.deepcopy(site))
+                sites.append(private_site_copy(site))
             if missing:
                 names = ", ".join(missing)
                 raise self._site_lookup_error(
@@ -3993,7 +3993,7 @@ class Orchestrator:
         except ContentError as error:
             return Admission(None, (error.diagnostic,))
         # The name of the copy that admission read, whether or not it admits the Site.
-        name = admission.name
+        name = admission.copy.name if admission.copy is not None else None
         for message in admission.renamed:
             with self._admission_lock:
                 if (name, message) in self._warned_site_renames:
@@ -4049,11 +4049,11 @@ class Orchestrator:
         every other problem.
         """
         interface = self.content_interface()
-        written = replace(site, _layers=())
-        needed = admit_site(written, interface, interface.feature_names).needed
+        written = private_site_copy(site)
+        needed = admit_site(replace(written, _layers=()), interface, interface.feature_names).needed
         if not needed:
             return site
-        return replace(site, required_features=(*site.required_features, *needed))
+        return replace(written, required_features=(*written.required_features, *needed))
 
     def site_to_save(self, site: Site) -> Site:
         """Return the Site that `inputs` previews and saves for typed answers.
@@ -4198,10 +4198,10 @@ class Orchestrator:
             admission = self._admit(site)
             errors = errors.extend(admission.diagnostics)
             # Like a Site that fails to load, a Site that admission could not copy, past the Site value limits or
-            # holding a type that no Site file holds, is left out of the checks that read it.
-            if admission.site is None and admission.name is None:
-                continue
-            admitted_sites.append(admission.site or site)
+            # holding a type that no Site file holds, is left out of the checks that read it. The checks read any
+            # other Site as the copy that admission read, refused or not.
+            if admission.copy is not None:
+                admitted_sites.append(admission.copy)
         sites = admitted_sites
 
         interface = self.content_interface()
@@ -6048,7 +6048,7 @@ class Orchestrator:
             return self._invalid_preparation(errors.diagnostics, intent)
         # Validation admitted each Site, so the plan reads the admitted values,
         # with each renamed setting under its new name.
-        sites = [self._admit(site).site or site for site in sites]
+        sites = [self.admitted_site(site) for site in sites]
         interface = self.content_interface()
         plan_steps = tuple(
             self._build_plan_step(step, sequence)

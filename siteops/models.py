@@ -1376,27 +1376,18 @@ class Site:
         *,
         source: Path | str,
         default_name: str,
-        layers: tuple["SiteLayer", ...] | None = None,
     ) -> "Site":
         """Build a site from already-parsed data in either shape.
 
-        The single parse for both entry points. `from_file` reads one file and
-        calls this. The orchestrator merges a file with its inherit chain and
-        any overlay, then calls this. One implementation is what stops the two
-        paths drifting, since a rule added to one of two copies holds for only
-        one of them.
-
-        Does not validate `apiVersion` and `kind`. Both callers do that before
-        calling, against the source they want named in that error.
+        The data is copied under the Site value limits first, so the Site
+        shares nothing with the caller, and is the Site's one layer. Does not
+        validate `apiVersion` and `kind`. `from_file` does that before it
+        calls this, against the source it wants named in that error.
 
         Args:
-            data: Site data, either the flat shape or the K8s envelope, after
-                any inherit and overlay merge.
+            data: Site data, either the flat shape or the K8s envelope.
             source: Path or label naming the file to report in an error.
             default_name: Name to use when neither shape supplies one.
-            layers: Each file the data merged, in merge order. Without them,
-                the data is the Site's one layer, and is copied under the Site
-                value limits first, since no loader has read it.
 
         Returns:
             Site instance.
@@ -1406,16 +1397,37 @@ class Site:
                 an open container is not a mapping, or `requiredFeatures` is
                 malformed or needs a later engine.
             ContentError: `content.site-too-large` or `content.invalid-type`,
-                when `data` without `layers` is past the Site value limits or
-                holds a type that no Site file can hold.
+                when `data` is past the Site value limits or holds a type that
+                no Site file can hold.
         """
-        if layers is None:
-            # Imported here, since admission reads this module's Site model.
-            from siteops.site_admission import bounded_site_value
+        # Imported here, since admission reads this module's Site model.
+        from siteops.site_admission import bounded_site_value
 
-            data = bounded_site_value(
-                data, site_feature_label(source), source if isinstance(source, Path) else None,
-            )
+        path = source if isinstance(source, Path) else None
+        data = bounded_site_value(data, site_feature_label(source), path)
+        site = cls._from_layers(data, source=source, default_name=default_name, layers=())
+        origin = str(source) if path is not None else f"Site '{site.name}'"
+        site._layers = (SiteLayer(origin, copy.deepcopy(data), site.required_features, path),)
+        return site
+
+    @classmethod
+    def _from_layers(
+        cls,
+        data: dict[str, Any],
+        *,
+        source: Path | str,
+        default_name: str,
+        layers: tuple["SiteLayer", ...],
+    ) -> "Site":
+        """Build a site from data that loading has read under the Site value limits and owns.
+
+        The single parse for both entry points, `from_data` and the
+        orchestrator, which merges a file with its inherit chain and any
+        overlay. One implementation is what stops the two paths drifting,
+        since a rule added to one of two copies holds for only one of them.
+        The Site keeps `data` and `layers`, each file the data merged in merge
+        order, without a copy.
+        """
         features = read_site_features(
             data, site_feature_label(source), source=source if isinstance(source, Path) else None,
         )
@@ -1436,11 +1448,6 @@ class Site:
 
         validate_site_required(spec, source)
 
-        if layers is None:
-            origin = str(source) if isinstance(source, Path) else f"Site '{name}'"
-            layers = (SiteLayer(
-                origin, copy.deepcopy(data), features, source if isinstance(source, Path) else None,
-            ),)
         # `None` reaching any of these is normalized by `__post_init__`, which
         # holds them to the types this class declares.
         return cls(
@@ -1452,7 +1459,7 @@ class Site:
             properties=spec.get("properties"),
             parameters=spec.get("parameters"),
             required_features=features,
-            _layers=tuple(layers),
+            _layers=layers,
         )
 
     @property

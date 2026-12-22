@@ -86,10 +86,12 @@ above it.
 A Site built in Python holds only the keys and values that a Site file can:
 mappings, lists, tuples, sets, strings, numbers, booleans, null, dates, and
 bytes, with a date and time in a fixed offset or none. A subclass of one,
-such as `OrderedDict` or a string enum, is read as that type. Any other key
+such as `OrderedDict` or a string enum, is read as that type, with the
+members it stores, whatever iteration the subclass defines. Any other key
 or value, such as a `frozenset`, a path or another object, is refused with
-this code, and so are two keys or set members that are equal once read that
-way.
+this code, and so are two keys or set members that are equal, and one that
+holds a mapping, list or set, once read that way. The Site itself must be a
+`siteops.models.Site`, not a subclass of it.
 
 ## content.required-value-empty
 

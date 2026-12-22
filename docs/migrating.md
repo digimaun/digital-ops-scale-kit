@@ -500,8 +500,10 @@ These need action only in uncommon cases.
   deployment refuse any other key or value with
   [`content.invalid-type`](diagnostics.md#contentinvalid-type). A subclass of
   one, such as `OrderedDict` or a string enum, is read as that type, so an
-  enum member gives its value. Convert a `frozenset`, a path, a time zone
-  other than a fixed offset, or another object before you pass the Site.
+  enum member gives its value and a collection gives the members it stores.
+  Convert a `frozenset`, a path, a time zone other than a fixed offset, or
+  another object before you pass the Site, and pass a `Site`, not an instance
+  of a subclass of it.
 - `SITEOPS_ARC_PROXY_WAIT must be a whole number of seconds from 1 to 999999999.`:
   a value that `deploy` cannot use now stops the run before any change.
   This, `SITEOPS_ARC_PROXY_MAX_PORT_RETRIES` and

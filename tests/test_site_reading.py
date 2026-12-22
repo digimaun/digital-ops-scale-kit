@@ -130,14 +130,16 @@ def test_an_overlay_without_values_changes_nothing(tmp_path, overlay):
 
 
 @pytest.mark.usefixtures("deterministic_local_tools")
-def test_a_set_renders_the_same_through_configured_and_saved_sites(tmp_path):
-    """Integer members hash the same in every run, so the order a template embeds is fixed."""
-    members = "{13: null, 5: null, 21: null, 2: null, 34: null, 8: null, 1: null, 3: null}"
+def test_a_set_renders_as_v1_0_0b7_renders_it_through_configured_and_saved_sites(tmp_path):
+    """Integer members hash the same in every run, so v1.0.0b7 embeds these in a fixed order for each route. The
+    merge of a configured Site builds the set again, so that order differs from a saved Site's."""
+    members = "{28: null, 5: null, 71: null, 17: null, 37: null, 53: null, 18: null, 69: null, 15: null, 73: null}"
     site = HEAD + f"properties:\n  values: !!set {members}\n"
     manifest = _workspace(tmp_path, site, parameters={"rendered": "values {{ site.properties.values }}"})
     configured = _plan(tmp_path, manifest)
     saved = _plan(tmp_path, manifest, sites=[load_direct_site(_write(tmp_path, "saved.yaml", site))])
-    assert configured == saved == {"rendered": "values {1, 2, 3, 34, 5, 8, 13, 21}"}
+    assert configured == {"rendered": "values {5, 69, 37, 71, 73, 15, 17, 18, 53, 28}"}
+    assert saved == {"rendered": "values {5, 37, 71, 69, 73, 15, 17, 18, 53, 28}"}
 
 
 # A nested overlay or template that writes a bare `labels:` without `spec` keeps

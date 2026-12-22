@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import tracemalloc
-from collections import OrderedDict, deque, namedtuple
+from collections import Counter, OrderedDict, defaultdict, deque, namedtuple
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from enum import Enum, IntEnum
@@ -1471,6 +1471,7 @@ class _Zone(tzinfo):
 
 _StrEnum = getattr(__import__("enum"), "StrEnum", None)
 _Point = namedtuple("_Point", "x y")
+_Fields = namedtuple("_Fields", "items get")
 _OFFSET = timezone(timedelta(hours=2))
 
 
@@ -1497,29 +1498,65 @@ def _ordered():
     pytest.param(lambda: {_Tier.GOLD: [_Count.TWO]}, {"gold": [2]}, id="enum key and member"),
     pytest.param(lambda: type("_Raw", (bytes,), {"__iter__": _unread, "__bytes__": _unread})(b"x"), b"x",
                  id="bytes subclass"),
-    pytest.param(lambda: type("_List", (list,), {"__iter__": _unread, "__len__": _unread})([1, [2]]), [1, [2]],
-                 id="list with its own iteration"),
-    pytest.param(lambda: type("_Map", (dict,), {"items": _unread, "__iter__": _unread})(a=1), {"a": 1},
-                 id="dict with its own items"),
-    pytest.param(lambda: type("_Order", (OrderedDict,), {"items": _unread, "__iter__": _unread})(_ordered()),
-                 {"b": 2, "c": 3, "a": 1}, id="OrderedDict with its own items"),
-    pytest.param(lambda: type("_Set", (set,), {"__iter__": _unread})({1, 2}), {1, 2}, id="set with its own iteration"),
-    pytest.param(lambda: {_Rows((3,)): {_Rows((4,))}}, {(3,): {(4,)}}, id="tuples with their own iteration"),
+    pytest.param(lambda: defaultdict(list, a=[1]), {"a": [1]}, id="defaultdict"),
+    pytest.param(lambda: Counter("aab"), {"a": 2, "b": 1}, id="Counter"),
+    pytest.param(lambda: _Fields(1, 2), (1, 2), id="namedtuple with fields named items and get"),
+    pytest.param(lambda: type("_Plain", (OrderedDict,), {"note": 1, "__repr__": _unread})(_ordered()),
+                 {"b": 2, "c": 3, "a": 1}, id="OrderedDict subclass"),
+    pytest.param(lambda: type("_Attributes", (dict,), {"__getattr__": dict.__getitem__})(a=1), {"a": 1},
+                 id="dict read by attribute"),
+    pytest.param(lambda: type("_Default", (dict,), {"__missing__": _unread})(a=1), {"a": 1},
+                 id="dict with a default for a missing key"),
+    pytest.param(lambda: type("_Mixed", (dict, Mapping), {})(a=1), {"a": 1}, id="dict before a mixin it overrides"),
 ])
 def test_a_subclass_of_a_type_a_site_file_holds_is_read_as_that_type(value, expected):
-    """The walk reads a subclass through its base type's own methods, so an OrderedDict keeps the order it holds,
-    an enum member gives its value, and a collection gives the members it stores, whatever its own methods do."""
+    """The walk reads a subclass through its base type's own methods, so an OrderedDict keeps the order it holds and
+    an enum member gives its value."""
     copied = site_admission.bounded_site_value(value(), "Site 'plant-a'")
     assert copied == expected and _shape(copied) == _shape(expected)
     if isinstance(expected, dict):
         assert list(copied) == list(expected)
 
 
-class _Rows(tuple):
-    """A tuple whose own iteration gives lists, which cannot be hashed, rather than the members it holds."""
+def _computed(base, **methods):
+    """An instance of a `base` subclass that stores nothing and gives its members through its own methods."""
+    return type("_Computed", (base,), methods)()
 
-    def __iter__(self):
-        return iter(([3],))
+
+_LABELS = {"tier": "production"}
+_COMPUTED = {
+    "mapping items": (lambda: _computed(dict, items=lambda self: _LABELS.items()), "items", "mapping",
+                      "dict(value.items())", _LABELS),
+    "mapping read by key": (
+        lambda: _computed(dict, __getitem__=lambda self, key: _LABELS[key], items=lambda self: _LABELS.items()),
+        "__getitem__", "mapping", "dict(value.items())", _LABELS),
+    "OrderedDict items": (lambda: _computed(OrderedDict, items=lambda self: _LABELS.items()), "items", "mapping",
+                          "dict(value.items())", _LABELS),
+    "a mixin before dict": (
+        lambda: type("_Computed", (type("_Mixin", (), {"items": lambda self: _LABELS.items()}), dict), {})(),
+        "items", "mapping", "dict(value.items())", _LABELS),
+    "list": (lambda: _computed(list, __iter__=lambda self: iter(["a", "b"])), "__iter__", "list", "list(value)",
+             ["a", "b"]),
+    "tuple": (lambda: _computed(tuple, __iter__=lambda self: iter(["a", "b"])), "__iter__", "tuple", "tuple(value)",
+              ("a", "b")),
+    "set": (lambda: _computed(set, __iter__=lambda self: iter(["a", "b"])), "__iter__", "set", "set(iter(value))",
+            {"a", "b"}),
+}
+
+
+@pytest.mark.parametrize("case", _COMPUTED)
+def test_a_collection_that_reads_its_members_its_own_way_is_refused_with_the_plain_form(case):
+    """The copy reads what the base type stores, so members that only the subclass's own methods give, such as
+    computed labels, would go missing. The form that the refusal names keeps them."""
+    build, method, plain, form, expected = _COMPUTED[case]
+    value = build()
+    with pytest.raises(ContentError) as refused:
+        site_admission.bounded_site_value({"box": value}, "Site 'plant-a'")
+    assert (refused.value.diagnostic.code, str(refused.value)) == (
+        "content.invalid-type",
+        f"Site 'plant-a' holds a _Computed, which reads its members through its own `{method}`. Pass a plain {plain} "
+        f"that holds them, such as `{form}`.")
+    assert site_admission.bounded_site_value(eval(form, {"value": value}), "Site 'plant-a'") == expected
 
 
 class _Hashed(list):
@@ -1719,10 +1756,11 @@ def test_required_features_that_are_not_a_sequence_of_names_are_refused(features
         f"Site 'plant-a' holds required features of type {kind}. Use a tuple of feature names.")
 
 
-def test_required_features_are_read_as_the_tuple_holds_them():
+def test_required_features_that_a_subclass_computes_are_refused():
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus")
-    site.required_features = type("_Features", (tuple,), {"__iter__": _unread})((FEATURE,))
-    assert site_admission.private_site_copy(site).required_features == (FEATURE,)
+    site.required_features = _computed(tuple, __iter__=lambda self: iter((FEATURE,)))
+    with pytest.raises(ContentError, match="through its own `__iter__`. Pass a plain tuple that holds them"):
+        site_admission.private_site_copy(site)
 
 
 @pytest.mark.parametrize("route", ["validate", "plan"])

@@ -312,7 +312,7 @@ _MAX_SITE_DEPTH = 100
 # subset. A mapping, a list, the tuples that !!pairs and !!omap hold and the
 # set that !!set loads are walked, so each member counts toward the limits. A
 # subclass of one of these types, such as OrderedDict or a string enum, is
-# read as that type.
+# read as that type, except a collection that `_own_reader` finds.
 _SITE_COLLECTIONS = (dict, list, tuple, set)
 _SITE_SCALARS = (type(None), bool, int, float, str, bytes, date, datetime)
 # The scalars returned as they are, by identity, since a metaclass can say that its type equals one of them. A
@@ -320,6 +320,30 @@ _SITE_SCALARS = (type(None), bool, int, float, str, bytes, date, datetime)
 _KEPT_SCALARS = frozenset(id(kind) for kind in _SITE_SCALARS if kind is not datetime)
 _SITE_FORMS = "mappings, lists, tuples, sets, strings, numbers, booleans, null, dates or bytes"
 _UNSUPPORTED = object()
+# For each collection type, the methods that read its members, and how to copy what they give to a plain one.
+# `set(value)` would copy what the base type stores rather than what `__iter__` gives.
+_READERS = {
+    dict: (("__iter__", "__getitem__", "__contains__", "get", "items", "keys", "values"),
+           "mapping", "dict(value.items())"),
+    list: (("__iter__", "__getitem__", "__contains__"), "list", "list(value)"),
+    tuple: (("__iter__", "__getitem__", "__contains__"), "tuple", "tuple(value)"),
+    set: (("__iter__", "__contains__"), "set", "set(iter(value))"),
+}
+
+
+def _own_reader(kind: type, base: type, methods: tuple[str, ...]) -> str | None:
+    """Return the first of `methods` that a collection class does not take from `base` or OrderedDict, or None.
+
+    A class with its own can give members that it does not store, which a
+    copy of the stored ones would leave out. The classes are compared by
+    identity and read through `type`, so no code of theirs runs.
+    """
+    owners = [(owner, type.__dict__["__dict__"].__get__(owner)) for owner in type.__dict__["__mro__"].__get__(kind)]
+    for method in methods:
+        owner = next(owner for owner, members in owners if method in members)
+        if owner is not base and owner is not OrderedDict:
+            return method
+    return None
 
 
 def _type_name(node: Any) -> str:
@@ -377,18 +401,19 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
     walk or listing reads it, and admission and the plan read a Site and
     its files through it again, since a Site built in Python was never
     loaded. Each key and value is one of the types the Site loaders build,
-    and a subclass of one is copied as that type, with the members its base
-    type stores, whatever iteration the subclass defines. A mapping key that
-    is a tuple is read as a value is, and any other key keeps its value.
+    and a subclass of one is copied as that type. A collection subclass that
+    reads its members its own way is refused, since the copy reads what the
+    base type stores. A mapping key that is a tuple is read as a value is, and
+    any other key keeps its value.
 
     Raises:
         ContentError: `content.site-too-large`, naming `owner`, when the value
             holds more than 100,000 values, counting each use of a YAML alias,
             nests more than 100 collections deep, or holds a mapping or list
             that contains itself. `content.invalid-type` when it holds a key
-            or value of another type, a collection whose members cannot be
-            read, or keys or set members that are equal, or cannot be
-            hashed, once copied. The walk checks the depth before it reads
+            or value of another type, a collection whose class reads its
+            members its own way or whose members cannot be read, or keys or
+            set members that are equal, or cannot be hashed, once copied. The walk checks the depth before it reads
             into a collection, so it never recurses past that depth.
     """
     count = 0
@@ -452,8 +477,16 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
         if plain is not _UNSUPPORTED:
             return plain
         kind = type(node)
-        if not issubclass(kind, _SITE_COLLECTIONS):
+        base = next((base for base in _SITE_COLLECTIONS if issubclass(kind, base)), None)
+        if base is None:
             raise unsupported(node, "value")
+        methods, plain_kind, form = _READERS[base]
+        own = None if kind is base else _own_reader(kind, base, methods)
+        if own is not None:
+            raise refused(
+                f"holds a {_type_name(node)}, which reads its members through its own `{own}`. Pass a plain "
+                f"{plain_kind} that holds them, such as `{form}`.", "content.invalid-type",
+            )
         if id(node) in path:
             raise refused(
                 "holds a mapping or list that contains itself. Remove the YAML alias that refers back to it."
@@ -462,7 +495,7 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
             raise refused(f"holds a value that nests more than {_MAX_SITE_DEPTH} levels deep. Write it with fewer levels.")
         path.add(id(node))
         try:
-            if issubclass(kind, dict):
+            if base is dict:
                 mapping: dict[Any, Any] = {}
                 read = 0
                 for key, item in members(node, OrderedDict.items if issubclass(kind, OrderedDict) else dict.items):
@@ -474,9 +507,9 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
                         raise unhashable() from None
                 distinct(read, len(mapping))
                 return mapping
-            if issubclass(kind, list):
+            if base is list:
                 return [copied(item) for item in members(node, list.__iter__)]
-            if issubclass(kind, tuple):
+            if base is tuple:
                 return tuple([copied(item) for item in members(node, tuple.__iter__)])
             # A set made from a set copies its table without hashing a member. A set built from the members can
             # iterate in another order, and a template that embeds the set writes that order.

@@ -1,5 +1,6 @@
 """Exercise guided target selection through the public command path."""
 
+import errno
 import json
 import os
 import shlex
@@ -9,11 +10,12 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import yaml
 
+from siteops import guided_inputs
 from siteops.arm_resources import ArmResourceError, ArmResourceObservation
 from siteops.cli import main
 from siteops.command_context import CommandContext
@@ -1018,11 +1020,18 @@ def test_label_requirement_rejects_a_mismatch_before_preparation(
         assert output.err == f"Error: {message}\n"
 
 
+def _hard_link(path):
+    target = path.with_name("target.yaml")
+    target.write_text("name: one\n", encoding="utf-8")
+    os.link(target, path)
+
+
 # One refusal from each place that can refuse a Site file: the path, the open, the parser, the header and the model.
 _REFUSED_SITE_FILES = {
     "missing": None,
     "directory": os.mkdir,
-    "hard link": lambda path: os.link(__file__, path),
+    "hard link": _hard_link,
+    "read error": "name: one\n",
     "syntax": "name: [PRIVATE_VALUE\n",
     "unknown alias": "name: *PRIVATE_VALUE\n",
     "not a mapping": "[PRIVATE_VALUE]\n",
@@ -1051,6 +1060,9 @@ def test_a_refused_site_file_is_named_in_private_output_only(
         path.write_text(written, encoding="utf-8")
     if case == "content cache":
         monkeypatch.setenv("SITEOPS_CACHE_DIR", str(folder))
+    if case == "read error":
+        failing = SimpleNamespace(read=Mock(side_effect=OSError(errno.EIO, "PRIVATE_DETAIL")))
+        monkeypatch.setattr(guided_inputs, "open_regular_file", lambda _: nullcontext(failing))
     monkeypatch.chdir(folder)
 
     def run(redacted, *output):
@@ -1067,6 +1079,21 @@ def test_a_refused_site_file_is_named_in_private_output_only(
     diagnostics = json.loads(run(False, "--output", "json")[0])["diagnostics"]
     assert str(path) in [item.get("context", {}).get("sourcePath") for item in diagnostics]
     assert "PRIVATE" not in "".join(run(True)) + "".join(run(True, "--output", "json"))
+
+
+@pytest.mark.parametrize("command", ["plan", "validate"])
+def test_an_invalid_cache_setting_is_not_blamed_on_the_site_file(
+    guided_workspace, tmp_path, capsys, monkeypatch, command,
+):
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "0")
+    monkeypatch.setenv("SITEOPS_CACHE_DIR", "relative")
+    explicit = _explicit_route("site-file", guided_workspace, tmp_path)
+    assert _invoke([
+        "-w", str(guided_workspace), command, _manifest(guided_workspace), *_command_args(command), *explicit,
+    ]) == 1
+    output = capsys.readouterr()
+    assert "cache" in (output.out + output.err).casefold()
+    assert "Site file" not in output.out + output.err
 
 
 @pytest.mark.parametrize("redacted", [False, True])

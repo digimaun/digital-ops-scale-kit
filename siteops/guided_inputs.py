@@ -152,11 +152,6 @@ def naming_site_file(path: Path) -> Iterator[None]:
     """Attach the absolute `path` to any refusal of a Site file, whichever reader raised it, in private detail only."""
     try:
         yield
-    except ArtifactError as error:
-        raise _file_error(
-            "Site file could not be read. Supply a regular file, not a link or a directory.", path,
-            "content.file-unreadable",
-        ) from error
     except ContentError as error:
         detail = getattr(error, "private_message", None) or str(error)
         error.private_message = detail if str(path) in detail else f"{detail} See {path}."
@@ -1446,7 +1441,13 @@ def load_contract(
 
 def load_direct_site(path: Path) -> Site:
     """Read a bounded standalone Site, without access to configured inheritance."""
-    data = _read_yaml(path, label="Site file")
+    try:
+        data = _read_yaml(path, label="Site file")
+    except (ArtifactError, OSError) as error:
+        raise _file_error(
+            "Site file could not be read. Supply a regular file, not a link or a directory.", path,
+            "content.file-unreadable",
+        ) from error
     if not isinstance(data, dict):
         raise _file_error("Site file must be a mapping.", path, "content.invalid-type")
     _mapping(data, "Site file")

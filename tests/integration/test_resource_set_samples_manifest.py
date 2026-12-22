@@ -38,10 +38,9 @@ from tests.integration.helpers.kube import (
     wait_for_job_complete,
     wait_for_pod_phase,
     wait_for_service_endpoints,
-    workload_restarts,
 )
 from tests.integration.helpers.mqtt import mqtt_roundtrip_pod_manifest
-from tests.integration.helpers.opcua import compose_diagnosis, simulator_sections
+from tests.integration.helpers.opcua import compose_diagnosis, record_restarts, simulator_sections
 from tests.integration.helpers.releases import load_aio_release
 
 pytestmark = [
@@ -89,16 +88,10 @@ _SIMULATOR_SELECTOR = "app.kubernetes.io/component=resource-set-opc-plc"
 
 @pytest.fixture(scope="module", autouse=True)
 def record_simulator_restarts(aio_namespace, record_testsuite_property):
-    """Record the simulator's restarts once this module's checks have run.
-
-    The JUnit property `simulator_restarts` holds the simulator's pod count, its restart count, the
-    allowlisted reason and exit code of each container's last termination and the count of
-    unobserved pods, closed values only.
-    """
+    """Record the simulator's restarts once this module's checks have run."""
     yield
-    record_testsuite_property(
-        "simulator_restarts",
-        workload_restarts(_SIMULATOR_DEPLOYMENT, aio_namespace, _SIMULATOR_SELECTOR),
+    record_restarts(
+        record_testsuite_property, _SIMULATOR_DEPLOYMENT, aio_namespace, _SIMULATOR_SELECTOR
     )
 
 

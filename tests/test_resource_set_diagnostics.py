@@ -8,7 +8,6 @@ stand-ins for the MQTT clients, the package manager, `stdbuf`, `timeout` and the
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from types import SimpleNamespace
@@ -330,41 +329,6 @@ def test_a_failed_client_delete_neither_replaces_the_failure_nor_skips_the_rest(
         sample.TestResourceSetBasicSample().test_unique_message_reaches_the_destination(None, "ns", None)
 
     assert deleted == ["pod", "serviceaccount", "pod", "serviceaccount"]
-
-
-@pytest.mark.parametrize("read", ["pods", "refused"])
-def test_the_phase_records_its_simulator_restarts_at_its_end(monkeypatch, read):
-    container = {
-        "restartCount": 3,
-        "lastState": {"terminated": {"reason": "Error", "exitCode": 139, "message": PRIVATE}},
-    }
-    pod = {"metadata": {"name": PRIVATE}, "status": {"containerStatuses": [container]}}
-    pods = {"items": [pod]}
-    selectors, recorded = [], []
-
-    def read_pods(args, **_kwargs):
-        selectors.append(args[args.index("-l") + 1])
-        if read == "refused":
-            raise FORBIDDEN
-        return pods
-
-    monkeypatch.setattr(kube, "kubectl_json", read_pods)
-    fixture = sample.record_simulator_restarts.__wrapped__(
-        "ns", lambda name, value: recorded.append((name, value))
-    )
-    next(fixture)
-    assert selectors == [] and recorded == []
-    with pytest.raises(StopIteration):
-        next(fixture)
-
-    [(name, value)] = recorded
-    expected = (
-        {"pods": 1, "restarts": 3, "terminatedReasons": "Error(139):1", "unobserved": 0}
-        if read == "pods" else {"unavailable": "forbidden"}
-    )
-    assert name == "simulator_restarts" and selectors == [sample._SIMULATOR_SELECTOR]
-    assert json.loads(value) == {"deployment": "resource-set-opc-plc", **expected}
-    assert PRIVATE not in value
 
 
 def _shell(tmp_path, check, head, rest, *, until=1000, wait="true", apk_exit=0, refused="none"):

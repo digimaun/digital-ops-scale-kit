@@ -18,8 +18,10 @@ when the truth is "the query was refused, and the fallback looked in one
 namespace".
 """
 
+import json
 import subprocess
-from typing import Any
+import warnings
+from typing import Any, Callable
 
 from tests.integration.helpers.kube import (
     KubectlError,
@@ -28,6 +30,7 @@ from tests.integration.helpers.kube import (
     kubectl_text,
     node_pressure,
     text_for_output,
+    workload_restarts,
 )
 
 _READ_ERRORS = (KubectlError, subprocess.TimeoutExpired, OSError)
@@ -179,6 +182,30 @@ def simulator_sections(
         text_for_output("\n".join(closed), site_name),
         text_for_output("\n".join(["[Simulator logs]", *logs]), site_name) if logs else "",
     )
+
+
+def record_restarts(
+    record_testsuite_property: Callable[[str, object], None],
+    deployment: str,
+    namespace: str,
+    label_selector: str,
+) -> None:
+    """Record a simulator's restarts in the JUnit property `simulator_restarts`, closed values only.
+
+    A restart, or a pod without a restart counter, is also a warning, so the job log of a run that
+    passes shows it.
+    """
+    evidence = workload_restarts(namespace, label_selector)
+    record_testsuite_property(
+        "simulator_restarts", json.dumps({"deployment": deployment, **evidence}, sort_keys=True)
+    )
+    if evidence.get("restarts") or evidence.get("unobserved"):
+        warnings.warn(
+            f"The simulator `{deployment}` restarted or has a pod without a restart counter: "
+            f"restarts={evidence['restarts']}, unobserved={evidence['unobserved']}, "
+            f"terminatedReasons={evidence['terminatedReasons']}.",
+            stacklevel=2,
+        )
 
 
 def connector_queries(

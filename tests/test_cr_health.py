@@ -674,9 +674,7 @@ def test_a_list_read_of_another_shape_is_unreadable(monkeypatch, read, document)
 def test_a_summary_of_another_shape_reads_as_unavailable(monkeypatch, document):
     _answer(monkeypatch, document)
 
-    restarts = json.loads(kube.workload_restarts("simulator", "ns", "app=simulator"))
-
-    assert restarts == {"deployment": "simulator", "unavailable": "unreadable output"}
+    assert kube.workload_restarts("ns", "app=simulator") == {"unavailable": "unreadable output"}
     assert kube.dataflow_runtime_summary("profile", "ns") == "Runtime summary unavailable."
 
 

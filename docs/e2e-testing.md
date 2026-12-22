@@ -700,20 +700,9 @@ within one attempt. Reconcile an earlier attempt whose cleanup did not complete.
 When an `aio` run selects both `dataflow-sample` and `resource-set-samples`, the
 test harness removes the first sample's dataflows, profiles, and endpoints
 after its module completes. It waits for their projected custom resources to
-disappear before the advanced resource set sample starts.
-
-When the session collects the `resource-set-samples` module after the
-`opc-ua-solution` module, as in the full suite, the test harness asks
-Kubernetes to scale the OPC UA solution sample's simulator to zero replicas
-once that phase's checks finish. The harness does not wait for the simulator's
-pod to exit, so the resource set phase can start while that pod is still
-stopping. The request follows the collected module, so a filter that selects
-only the basic resource set class, which runs no simulator, also makes it. A
-simulator that is already gone needs nothing, and a request that fails is
-reported as a warning that names the error's category.
-
-A focused run that selects only one of these phases preserves that phase's
-resources for an optional inspection hold before teardown.
+disappear before the advanced resource set sample starts. A focused run that
+selects only one phase preserves that phase's resources for an optional
+inspection hold before teardown.
 
 ### Check that OPC UA telemetry reaches the Event Hub
 
@@ -725,12 +714,12 @@ condition limits the roles that identity can assign, as in [Assign Azure
 roles](ci-cd-setup.md#assign-azure-roles), add the role's ID
 `a638d3c7-ab3a-418d-83e6-5f17a39d4fde` to both of its role lists. Owner
 without a condition needs no change, and the identities that deploy your Sites
-never need this role. The receipt check, the last of the phase's telemetry
-checks, reads through the consumer group from the time the run started
-deploying the sample. It passes on the first event whose connector properties
-name the UUID that Azure Device Registry gave the Site's oven asset, so an
-event from an earlier run or from another Site does not count. The harness
-removes the role assignment and the consumer group when the phase finishes.
+never need this role. The last check of the phase reads through the consumer
+group from the time the run started deploying the sample. It passes on the
+first event whose connector properties name the UUID that Azure Device
+Registry gave the Site's oven asset, so an event from an earlier run or from
+another Site does not count. The harness removes the role assignment and the
+consumer group when the phase finishes.
 
 The JUnit property `event_hub_receipt` records counts, timestamps, the names
 of the properties the reader saw and the name that matched, never event
@@ -779,18 +768,20 @@ it. The job log's masker then reads the message like the rest of the test
 output.
 
 Each simulator's phase records the JUnit property `simulator_restarts` when it
-ends, before any scale down. It holds the Deployment's name, its pod count, its
-containers' restart count, the reason and exit code of each container's last
-termination, and the count of unobserved pods, whose status gives no restart
-counter for one of their containers, such as a Pending pod. An example is
+ends. It holds the Deployment's name, its pod count, its containers' restart
+count, the reason and exit code of each container's last termination, and the
+count of unobserved pods, whose status gives no restart counter for one of
+their containers, such as a Pending pod. An example is
 `{"deployment": "opc-plc-000000", "pods": 1, "restarts": 0, "terminatedReasons": "none", "unobserved": 0}`.
-A read that fails gives `unavailable` with a category instead. When both
-properties read `"pods": 1`, `"unobserved": 0` and `"restarts": 0`, both final
-pod snapshots report zero restarts and no missing counter. The property
-describes the pods that exist when it is read, so a pod replaced earlier in the
-phase is not in it, and Kubernetes can reset a restart count when the kubelet
-loses its state, for example after a node restart. The E2E workflow runs these
-phases without pytest-xdist, which drops testsuite properties.
+A read that fails gives `unavailable` with a category instead. A restart or an
+unobserved pod does not fail the run. It is a pytest warning, which the job log
+lists in the warnings summary at the end of the tests. When both properties
+read `"pods": 1`, `"unobserved": 0` and `"restarts": 0`, both final pod
+snapshots report zero restarts and no missing counter. The property describes
+the pods that exist when it is read, so a pod replaced earlier in the phase is
+not in it, and Kubernetes can reset a restart count when the kubelet loses its
+state, for example after a node restart. The E2E workflow runs these phases
+without pytest-xdist, which drops testsuite properties.
 
 The resource set sample's probes and its dataflow health check end a failure
 with a runtime summary of allowlisted counts. `terminatedReasons` counts each

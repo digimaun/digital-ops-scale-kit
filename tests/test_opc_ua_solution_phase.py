@@ -1,10 +1,10 @@
 """Fast contracts for the OPC UA solution phase of the live suite.
 
 The phase needs a live cluster, so these run its tests, its simulator fixture and its diagnostics
-with kubectl replaced. Published output is on, as in CI, unless a test says otherwise.
+with kubectl replaced. The restart fixture of the resource set phase runs here too. Published output
+is on, as in CI, unless a test says otherwise.
 """
 
-import inspect
 import json
 import subprocess
 import sys
@@ -16,14 +16,13 @@ import pytest
 
 from siteops.results import RunStatus
 from tests.integration import test_opc_ua_solution_manifest as phase
+from tests.integration import test_resource_set_samples_manifest as resource_set
 from tests.integration.helpers import kube, opcua
 
 PRIVATE = "private-cluster-value"
 SITE = "e2e-12345678-1-2609-sync-on"
 KUBECONFIG = "/private/kube/config"
 GUID = "0b5d4c1e-2f3a-4b6c-8d9e-0f1a2b3c4d5e"
-HERE = Path(phase.__file__)
-LATER = HERE.with_name("test_resource_set_samples_manifest.py")
 MASKER = Path(__file__).resolve().parents[1] / "scripts" / "mask-test-output.py"
 
 
@@ -85,100 +84,80 @@ def _cluster(monkeypatch, *, pods=None, logs="", selectors=None):
     monkeypatch.setattr(opcua, "kubectl_text", read_text)
 
 
-def test_redeploys_run_after_the_runtime_and_telemetry_checks():
-    """A redeploy runs Azure CLI, Bicep and the Arc proxy on the runner, so the checks run first."""
-    order = [
-        name for name, value in vars(phase).items()
-        if inspect.isclass(value) and name.startswith("Test")
-    ]
+@pytest.fixture(params=["opc-ua-solution", "resource-set-samples"])
+def finish_phase(request, monkeypatch):
+    """Run one simulator phase's restart fixture around an empty phase, with `pods` as kubectl's
+    answer. Return the Deployment's name and each recorded property."""
+    fixture, deployment, selector = {
+        "opc-ua-solution": (
+            phase.record_simulator_restarts, phase.SIMULATOR_DEPLOYMENT_NAME, phase.SIMULATOR_SELECTOR
+        ),
+        "resource-set-samples": (
+            resource_set.record_simulator_restarts, resource_set._SIMULATOR_DEPLOYMENT,
+            resource_set._SIMULATOR_SELECTOR,
+        ),
+    }[request.param]
 
-    redeploys = order.index("TestOpcUaSolutionIdempotency")
-    assert redeploys > order.index("TestOpcUaSolutionSimulatorRuntime")
-    assert redeploys > order.index("TestOpcUaSolutionDataFlowing")
+    def finish(pods):
+        calls, recorded = [], []
 
+        def read(args, **_kwargs):
+            calls.append(args)
+            if isinstance(pods, BaseException):
+                raise pods
+            return {"items": pods}
 
-def _finish_phase(monkeypatch, *, later=True, scale=(0, ""), pods=None):
-    """Run the phase's simulator fixture around an empty phase. Return kubectl's calls before and
-    after the phase, and each recorded property with the number of calls made before it."""
-    calls, recorded = [], []
+        monkeypatch.setattr(kube, "kubectl_list", read)
+        running = fixture.__wrapped__("namespace", lambda name, value: recorded.append((name, value)))
+        next(running)
+        assert calls == recorded == []
+        with pytest.raises(StopIteration):
+            next(running)
+        assert calls == [["get", "pods", "-n", "namespace", "-l", selector]]
+        return deployment, recorded
 
-    def run(args, **_kwargs):
-        calls.append(args)
-        if "scale" not in args:
-            stdout = json.dumps(pods or {"items": []}).encode()
-            return SimpleNamespace(returncode=0, stdout=stdout, stderr=b"")
-        if isinstance(scale, BaseException):
-            raise scale
-        return SimpleNamespace(returncode=scale[0], stdout=b"", stderr=scale[1].encode())
-
-    monkeypatch.setattr(
-        kube, "subprocess", SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
-    )
-    items = [SimpleNamespace(path=HERE)] + [SimpleNamespace(path=LATER)] * later
-    request = SimpleNamespace(session=SimpleNamespace(items=items), node=SimpleNamespace(path=HERE))
-    fixture = phase.finish_simulator_phase.__wrapped__(
-        request, "namespace", lambda name, value: recorded.append((name, value, len(calls)))
-    )
-    next(fixture)
-    before = list(calls)
-    with pytest.raises(StopIteration):
-        next(fixture)
-    return before, calls, recorded
+    return finish
 
 
-SCALE = [
-    "kubectl", "--kubeconfig", KUBECONFIG, "scale", "deployment/opc-plc-000000", "--replicas=0",
-    "-n", "namespace", "--request-timeout=10s",
-]
+def test_a_phase_whose_simulator_restarted_records_it_and_warns(finish_phase):
+    pods = [_pod(name=PRIVATE, restarts=2), _pod(restarts=True)]
 
+    with pytest.warns(UserWarning) as caught:
+        deployment, [(name, value)] = finish_phase(pods)
 
-def test_the_phase_records_simulator_restarts_before_it_stops_the_simulator(monkeypatch):
-    pods = {"items": [_pod(name=PRIVATE, restarts=2), _pod(restarts=True)]}
-
-    before, calls, recorded = _finish_phase(monkeypatch, pods=pods)
-
-    [(name, value, made)] = recorded
-    assert before == [] and name == "simulator_restarts" and made == 1 and calls[-1] == SCALE
-    assert calls[0][3:9] == ["get", "pods", "-n", "namespace", "-l", phase.SIMULATOR_SELECTOR]
     # The pod whose counter is not a number is not an observation of zero restarts.
-    assert json.loads(value) == {
-        "deployment": "opc-plc-000000", "pods": 2, "restarts": 2,
+    assert name == "simulator_restarts" and json.loads(value) == {
+        "deployment": deployment, "pods": 2, "restarts": 2,
         "terminatedReasons": "OOMKilled(137):2", "unobserved": 1,
     }
-    assert PRIVATE not in value
-
-
-@pytest.mark.parametrize("later", [True, False], ids=["later-simulator", "last-simulator"])
-def test_the_simulator_stops_only_when_a_later_phase_runs_another(monkeypatch, later):
-    _, calls, recorded = _finish_phase(monkeypatch, later=later)
-
-    assert (SCALE in calls) is later and len(recorded) == 1
-
-
-@pytest.mark.parametrize("scale, category", [
-    ((1, f"Error from server (Forbidden): {PRIVATE} {KUBECONFIG}"), "forbidden"),
-    (subprocess.TimeoutExpired(["kubectl", "--kubeconfig", KUBECONFIG, "scale"], 30), "timeout"),
-    ((1, "Error from server (InternalError): admission webhook failed: "
-         'Error from server (NotFound): leases "opc-plc-000000" not found'), "failed"),
-], ids=["refused", "timeout", "not-found-inside-another-error"])
-def test_a_simulator_that_does_not_stop_is_a_warning_without_cluster_text(
-    monkeypatch, scale, category
-):
-    with pytest.warns(UserWarning) as caught:
-        _finish_phase(monkeypatch, scale=scale)
-
     [warning] = [str(item.message) for item in caught]
-    assert warning == f"The simulator `opc-plc-000000` was not scaled to zero ({category})."
+    assert f"`{deployment}`" in warning and warning.endswith(
+        ": restarts=2, unobserved=1, terminatedReasons=OOMKilled(137):2."
+    )
+    assert PRIVATE not in value + warning
 
 
-def test_a_simulator_that_is_already_gone_needs_no_warning(monkeypatch):
+@pytest.mark.parametrize(("restarts", "phase_name"), [(1, "Running"), (0, "Pending")],
+                         ids=["restarted", "unobserved"])
+def test_a_restart_or_an_unobserved_pod_alone_is_a_warning(finish_phase, restarts, phase_name):
+    with pytest.warns(UserWarning, match="restarts="):
+        finish_phase([_pod(restarts=restarts, phase_name=phase_name)])
+
+
+def test_a_simulator_without_a_restart_records_it_and_does_not_warn(finish_phase):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        _, calls, _ = _finish_phase(
-            monkeypatch, scale=(1, 'Error from server (NotFound): deployments "opc-plc-000000"')
-        )
+        _, [(_, value)] = finish_phase([_pod(restarts=0)])
 
-    assert calls[-1] == SCALE
+    assert json.loads(value)["restarts"] == json.loads(value)["unobserved"] == 0
+
+
+def test_restarts_that_cannot_be_read_are_recorded_by_category(finish_phase):
+    refused = kube.KubectlError(PRIVATE, 1, f"Error from server (Forbidden): {PRIVATE}")
+
+    deployment, [(_, value)] = finish_phase(refused)
+
+    assert json.loads(value) == {"deployment": deployment, "unavailable": "forbidden"}
 
 
 def test_a_simulator_that_never_becomes_ready_reports_its_state(monkeypatch):

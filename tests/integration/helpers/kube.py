@@ -730,18 +730,17 @@ def restart_evidence(pod_list: Any) -> dict[str, Any]:
     }
 
 
-def workload_restarts(name: str, namespace: str, label_selector: str) -> str:
-    """JSON restart evidence for the pods of workload `name`, closed values only.
+def workload_restarts(namespace: str, label_selector: str) -> dict[str, Any]:
+    """Restart evidence for the pods that match `label_selector`, closed values only.
 
     A read that fails gives `unavailable` with the error's category instead.
     """
     try:
-        evidence = restart_evidence(
+        return restart_evidence(
             kubectl_list(["get", "pods", "-n", namespace, "-l", label_selector])
         )
     except (KubectlError, subprocess.TimeoutExpired, OSError) as error:
-        evidence = {"unavailable": error_category(error)}
-    return json.dumps({"deployment": name, **evidence}, sort_keys=True)
+        return {"unavailable": error_category(error)}
 
 
 def node_pressure(node_list: Any) -> str:
@@ -1132,18 +1131,6 @@ def _is_not_found_text(text: str) -> bool:
     ignore-not-found delete flows.
     """
     return _primary_reason(text) == "NotFound" or "NotFound" == text.strip()
-
-
-def scale_deployment(name: str, namespace: str, replicas: int, *, timeout: int = 30) -> None:
-    """Set a Deployment's replica count.
-
-    Raises:
-        KubectlError: if kubectl returns non-zero.
-    """
-    kubectl_text(
-        ["scale", f"deployment/{name}", f"--replicas={replicas}", "-n", namespace],
-        timeout=timeout,
-    )
 
 
 def wait_for_deployment_ready(

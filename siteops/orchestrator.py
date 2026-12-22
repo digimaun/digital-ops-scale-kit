@@ -3594,6 +3594,11 @@ class Orchestrator:
 
         Returns:
             True if condition passes (or is None/empty), False otherwise
+
+        Raises:
+            ContentError: The condition compares a property that has no text,
+                as `refuse_without_text` refuses it. `any` stops at the first
+                expression that passes, so one after it compares nothing.
         """
         if not condition:
             return True
@@ -3614,25 +3619,11 @@ class Orchestrator:
         # Group 3 is quoted string value, group 4 is unquoted boolean
         expected_value = match.group(3) if match.group(3) is not None else match.group(4)
 
-        # Resolve the actual value based on field path
+        # Resolve the raw value based on field path
         if field_path.startswith("labels."):
-            label_key = field_path[7:]  # Remove "labels." prefix
-            actual_value = site.labels.get(label_key, "")
-            raw_value = actual_value  # For truthy check
+            raw_value = site.labels.get(field_path[7:], "")  # Remove "labels." prefix
         elif field_path.startswith("properties."):
-            prop_path = field_path[11:]  # Remove "properties." prefix
-            raw_value = self._resolve_property_path(site.properties, prop_path)
-            # Convert to string for comparison (booleans become "true"/"false")
-            if raw_value is None:
-                actual_value = ""
-            elif isinstance(raw_value, bool):
-                actual_value = "true" if raw_value else "false"
-            else:
-                try:
-                    actual_value = str(raw_value)
-                except ValueError:
-                    # An integer past Python's digit limit, for which validation refuses the comparison.
-                    actual_value = ""
+            raw_value = self._resolve_property_path(site.properties, field_path[11:])  # Remove "properties." prefix
         else:
             logger.warning(f"Unknown condition field type: {field_path}")
             return True
@@ -3651,32 +3642,17 @@ class Orchestrator:
             # For lists/dicts, truthy if non-empty
             return bool(raw_value)
 
-        # Handle comparison operators
-        if operator == "==":
-            return actual_value == expected_value
-        elif operator == "!=":
-            return actual_value != expected_value
-
-        return True
-
-    def _refuse_comparison_without_text(self, condition: str | AnyCondition | None, site: Site) -> None:
-        """Refuse a condition that compares a Site property as text when `refuse_without_text` refuses the property.
-
-        Raises:
-            ContentError: As `refuse_without_text` raises it.
-        """
-        if isinstance(condition, AnyCondition):
-            for expression in condition.expressions:
-                self._refuse_comparison_without_text(expression, site)
-            return
-        match = CONDITION_PATTERN.fullmatch(condition.strip()) if condition else None
-        if match is None or match.group(2) is None or not match.group(1).startswith("properties."):
-            return
-        setting = match.group(1)
-        refuse_without_text(
-            site.name, setting, self._resolve_property_path(site.properties, setting.removeprefix("properties.")),
-            use="a condition compares as text",
-        )
+        # A label compares as it is, and a property as text (booleans become "true"/"false")
+        actual_value = raw_value
+        if field_path.startswith("properties."):
+            if raw_value is None:
+                actual_value = ""
+            elif isinstance(raw_value, bool):
+                actual_value = "true" if raw_value else "false"
+            else:
+                refuse_without_text(site.name, field_path, raw_value, use="a condition compares as text")
+                actual_value = str(raw_value)
+        return (actual_value == expected_value) is (operator == "==")
 
     @staticmethod
     def _check_step_site_compatibility(step: ManifestStep, site: Site) -> str | None:
@@ -3713,7 +3689,12 @@ class Orchestrator:
         step: ManifestStep,
         site: Site,
     ) -> PlanSkipReason | None:
-        """Return the shared static reason an operation does not apply."""
+        """Return the shared static reason an operation does not apply.
+
+        Raises:
+            ContentError: As `_evaluate_condition` raises it. Validation
+                reports it, so a validated step and Site raise none.
+        """
         compatibility = self._check_step_site_compatibility(step, site)
         if compatibility is not None:
             return PlanSkipReason(
@@ -3747,6 +3728,9 @@ class Orchestrator:
 
         Returns:
             True if at least one step would execute (needs subscription-level site)
+
+        Raises:
+            ContentError: As `_evaluate_condition` raises it, naming the step.
         """
         for step in subscription_steps:
             # No condition = always runs
@@ -3755,8 +3739,11 @@ class Orchestrator:
 
             # Check if condition passes for any RG-level site
             for site in rg_level_sites:
-                if self._evaluate_condition(step.when, site):
-                    return True
+                try:
+                    if self._evaluate_condition(step.when, site):
+                        return True
+                except ContentError as error:
+                    raise ContentError(f"{error} (step: {step.name})", diagnostic=error.diagnostic) from None
 
         return False
 
@@ -4460,10 +4447,10 @@ class Orchestrator:
                         continue
 
                     for site in sites:
-                        if (
-                            self._static_step_skip_reason(step, site)
-                            is not None
-                        ):
+                        try:
+                            if self._static_step_skip_reason(step, site) is not None:
+                                continue
+                        except ContentError:  # the condition check below reports it
                             continue
                         try:
                             resolved_path = self._resolve_template_strings(
@@ -4639,17 +4626,17 @@ class Orchestrator:
             )
 
         for step in manifest.steps:
-            if step.when and isinstance(step.when, str):
-                if not CONDITION_PATTERN.fullmatch(step.when.strip()):
-                    errors = errors.add(
-                        f"Invalid 'when' condition in step '{step.name}': "
-                        f"{step.when}", code="content.condition-invalid", subject="manifest",
-                    )
-
-        for step in manifest.steps:
+            if not step.when:
+                continue
+            if isinstance(step.when, str) and not CONDITION_PATTERN.fullmatch(step.when.strip()):
+                errors = errors.add(
+                    f"Invalid 'when' condition in step '{step.name}': "
+                    f"{step.when}", code="content.condition-invalid", subject="manifest",
+                )
+                continue
             for site in sites:
                 try:
-                    self._refuse_comparison_without_text(step.when, site)
+                    self._static_step_skip_reason(step, site)
                 except ContentError as e:
                     errors = errors.error(e, detail=f"{e} (step: {step.name})")
 
@@ -4680,9 +4667,13 @@ class Orchestrator:
                     # RG-level sites exist but no subscription-level site.
                     # Check if any subscription-scoped step would actually execute
                     # based on its `when` condition evaluated against RG-level sites.
-                    needs_subscription_site = self._any_subscription_step_would_execute(
-                        subscription_steps, rg_level_sites
-                    )
+                    try:
+                        needs_subscription_site = self._any_subscription_step_would_execute(
+                            subscription_steps, rg_level_sites
+                        )
+                    except ContentError as e:
+                        errors = errors.error(e)
+                        continue
 
                     if needs_subscription_site:
                         site_names = ", ".join(s.name for s in rg_level_sites[:3])

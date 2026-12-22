@@ -361,6 +361,69 @@ def test_a_condition_can_ask_whether_a_huge_integer_is_set(tmp_path):
     assert Orchestrator(tmp_path)._evaluate_condition("{{ site.properties.n }}", site) is True
 
 
+def _conditioned(root: Path, when, *, scope="resourceGroup", kind=None) -> Path:
+    """A workspace whose one step carries `when`."""
+    manifest = _workspace(root, parameters={"tierName": "x"}, when=when)
+    document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    document["steps"][0]["scope"] = scope
+    if kind == "kubectl":
+        document["steps"] = [{"name": "widget", "type": "kubectl", "operation": "apply", "when": when,
+                              "arc": {"name": "c", "resourceGroup": "rg"},
+                              "files": ["files/{{ site.name }}-a.yaml", "files/{{ site.name }}-b.yaml"]}]
+        for name in ("a", "b"):
+            _write(root, f"files/plant-{name}.yaml", "kind: ConfigMap\n")
+    return _write(root, "manifests/widget.yaml", document)
+
+
+_UNCOMPARED = {"a set": ({"b", "a"}, "content.site-set-in-text"), "a huge integer": (LIMIT, "content.invalid-type")}
+_COMPARED = "{{ site.properties.held == 'x' }}"
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("value", _UNCOMPARED)
+@pytest.mark.parametrize("first,refused", [("true", False), ("false", True)])
+def test_when_any_refuses_a_comparison_only_when_it_reaches_it(tmp_path, value, first, refused):
+    """v1.0.0b7 stops at the first expression that passes, so one after it compares nothing."""
+    held, code = _UNCOMPARED[value]
+    manifest = _conditioned(tmp_path, {"any": [f"{{{{ site.properties.on == {first} }}}}", _COMPARED]})
+    site = Site("plant", SUB, "rg-plant", "eastus", properties={"on": True, "held": held})
+    assert [item.code for item in Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics] == (
+        [code] if refused else [])
+    result = Orchestrator(tmp_path, executor=_Executor()).build_plan(
+        manifest, intent=PlanIntent.EXECUTABLE, sites=[site])
+    assert result.executable is not refused
+    if not refused:
+        assert result.plan.targets[0].operations[0].skip_reason is None
+
+
+@pytest.mark.parametrize("value", _UNCOMPARED)
+@pytest.mark.parametrize("scope,others,refused", [
+    # A step in a resource group does not apply to a Site at subscription level.
+    ("resourceGroup", None, False),
+    # A step at subscription scope runs for the Site at subscription level, and reads this one's condition only
+    # when there is no such Site, to decide whether the step needs one.
+    ("subscription", ["shared"], False),
+    ("subscription", [], True),
+])
+def test_a_step_that_does_not_apply_to_a_site_compares_nothing(tmp_path, value, scope, others, refused):
+    held, code = _UNCOMPARED[value]
+    manifest = _conditioned(tmp_path, _COMPARED, scope=scope)
+    sites = [Site("plant", SUB, "" if others is None else "rg-plant", "eastus", properties={"held": held})]
+    sites += [Site(name, SUB, "", "eastus", properties={"held": "x"}) for name in others or []]
+    diagnostics = Orchestrator(tmp_path).validate(manifest, sites=sites).diagnostics
+    assert [(item.code, item.subject, item.private_detail.endswith("(step: widget)")) for item in diagnostics] == (
+        [(code, "site", True)] if refused else [])
+
+
+@pytest.mark.parametrize("value", _UNCOMPARED)
+def test_a_refused_condition_of_a_kubectl_step_is_reported_once(tmp_path, value):
+    """Validation also reads the condition to choose which of the step's files to check."""
+    held, code = _UNCOMPARED[value]
+    manifest = _conditioned(tmp_path, _COMPARED, kind="kubectl")
+    site = Site("plant", SUB, "rg-plant", "eastus", properties={"held": held})
+    assert [item.code for item in Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics] == [code]
+
+
 @pytest.mark.parametrize("limit,digits,refused", [(700, 700, None), (700, 701, "700"), (0, 5000, None)])
 def test_the_digit_limit_is_the_one_python_runs_with(tmp_path, digit_limit, limit, digits, refused):
     digit_limit(limit)

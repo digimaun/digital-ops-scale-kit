@@ -691,7 +691,8 @@ To confirm it, look for denied signals in the host's kernel log:
 sudo journalctl -k | grep 'apparmor="DENIED" operation="signal"'
 ```
 
-The `peer` in a matching line ends in `//&unconfined`.
+The `peer` in a matching line ends in `//&unconfined`. No match does not rule this cause out. Where
+auditd runs, search `/var/log/audit/audit.log` too.
 
 **Solution**: Use a K3s release with the fix, v1.36.8, v1.37.4 or later in either line, or run the
 cluster on Ubuntu 24.04. Before you change the Kubernetes version, check the versions that

@@ -376,15 +376,15 @@ and string values in the overrides, and the Site selector, whole and as each
 `name=` value it selects) are masked in their plain form under full Unicode
 case folding, and GUIDs in any case. A `name=` value that names a Site file is
 also masked without its folder and YAML suffix, since pytest can print a
-selected Site's name bare, such as in an assertion or a fixture's value. A
-Site selected by other keys alone is not known to the masker. Configured
-values and GUIDs are also masked in the single layer URL encoding, form
-encoding, JSON escaping and Python escaping forms that the script lists, and
-in the Python `repr` of a JSON string, as pytest prints it. In an encoded
-form, ASCII letters match in any case, and a value written entirely in upper
-case, lower case or case folded form also matches. Each line is matched on its
-own, after terminal escape codes are removed. Any other form of a value is not
-masked.
+selected Site's name bare, such as in an assertion or a fixture's value. The
+masker does not know the name of a Site selected by other keys alone, or by a
+file name that differs from the `name:` field in that file. Configured values
+and GUIDs are also masked in the single layer URL encoding, form encoding,
+JSON escaping and Python escaping forms that the script lists, and in the
+Python `repr` of a JSON string, as pytest prints it. In an encoded form, ASCII
+letters match in any case, and a value written entirely in upper case, lower
+case or case folded form also matches. Each line is matched on its own, after
+terminal escape codes are removed. Any other form of a value is not masked.
 
 Common credential formats (Authorization headers, bearer tokens, SharedKey
 signatures, JWTs, SAS signatures and account keys) are masked as a best

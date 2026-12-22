@@ -99,3 +99,20 @@ class TestOrdinaryDocuments:
             "base: &base\n  a: 1\n  b: 2\nchild:\n  <<: *base\n  a: 99\n"
         )
         assert loaded["child"] == {"a": 99, "b": 2}
+
+    def test_competing_merge_sources_resolve_as_the_installed_pyyaml_does(self):
+        """Which of two merged sources wins a shared key differs across PyYAML 6.0 releases.
+
+        6.0.4 keeps the second source for some keys where 6.0.3 keeps the first,
+        so the engine's loader is held to the installed version's own result,
+        and an explicit key still wins over both.
+        """
+        document = (
+            "first: &first\n  shared: one\n  label: alpha\n"
+            "second: &second\n  shared: two\n  region: beta\n"
+            "child:\n  <<: [*first, *second]\n  label: own\n"
+        )
+        loaded = yamlio.load(document)
+        assert loaded == yaml.load(document, Loader=yaml.SafeLoader)
+        assert loaded["child"]["label"] == "own"
+        assert loaded["child"]["region"] == "beta"

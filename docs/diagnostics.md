@@ -92,8 +92,8 @@ of it, and holds only the plain types that reading a Site file gives: `dict`,
 `list`, `tuple`, `set`, `str`, `int`, `float`, `bool`, `None`, `bytes`, `date`
 and `datetime`, in a fixed offset without a name or in none. This code refuses
 any other type, a subclass such as `OrderedDict`, `defaultdict` or a string
-enum included. Local output names the setting, the type and the plain form to
-pass, such as `dict(value.items())`, or an enum member's `value`.
+enum included. Local output names the setting and the type. Pass the plain
+value that your class stands for.
 
 ## content.required-value-empty
 

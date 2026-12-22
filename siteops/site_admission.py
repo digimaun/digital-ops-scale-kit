@@ -20,7 +20,6 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
-from enum import Enum
 from pathlib import Path, PosixPath, WindowsPath
 from typing import Any
 
@@ -339,14 +338,6 @@ _SITE_SCALARS = (type(None), bool, int, float, str, bytes, date, datetime)
 # Types are compared by identity, since a metaclass can say that its type equals one of these.
 _SITE_COLLECTION_IDS = frozenset(map(id, _SITE_COLLECTIONS))
 _SITE_SCALAR_IDS = frozenset(map(id, _SITE_SCALARS))
-# How to write a value of another class in a type above, by the first of these classes it derives from. Each
-# reads the value as its own class gives it, so no computed member goes missing.
-_PLAIN_FORMS = (
-    (Enum, "value.value"), (dict, "dict(value.items())"), (list, "list(value)"), (tuple, "tuple(value)"),
-    ((set, frozenset), "set(iter(value))"), (str, "str(value)"), (int, "int(value)"), (float, "float(value)"),
-    (bytes, "bytes(value)"), (datetime, "datetime.fromisoformat(value.isoformat())"),
-    (date, "date.fromisoformat(value.isoformat())"),
-)
 
 
 def _type_name(kind: type) -> str:
@@ -404,10 +395,11 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
             if step is None:
                 break
             place += f"[{step}]" if type(step) is int else f".{step}" if place else step
-        form = next((form for base, form in _PLAIN_FORMS if issubclass(kind, base)), None)
+        # Only the caller knows which plain value its own class stands for, so the remedy names no conversion.
         remedy = (
-            "Use mappings, lists, tuples, sets, strings, numbers, booleans, null, dates or bytes."
-            if form is None else f"Pass the plain form, such as `{form}`."
+            "Give the time a fixed offset without a name, or none." if kind is datetime else
+            "Use plain mappings, lists, tuples, sets, strings, numbers, booleans, null, dates or bytes, not a "
+            "subclass of one."
         )
         return refused(
             f"holds a {role} of type {name}{f' at {place}' if place else ''}, which no Site file can hold. {remedy}",

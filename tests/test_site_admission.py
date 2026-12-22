@@ -1470,7 +1470,8 @@ def test_a_value_nested_past_the_depth_limit_is_refused_on_every_admission_route
     assert [(item.code, item.private_detail) for item in result.diagnostics] == expected
 
 
-FORMS = "mappings, lists, tuples, sets, strings, numbers, booleans, null, dates or bytes"
+PLAIN = ("Use plain mappings, lists, tuples, sets, strings, numbers, booleans, null, dates or bytes, not a subclass of "
+         "one.")
 UNSUPPORTED = "holds a {role} of type {kind} at {place}, which no Site file can hold. {remedy}"
 
 
@@ -1481,8 +1482,8 @@ class _Opaque:
         self.payload = _nested_value("list")
 
 
-def _unsupported(kind, place, form=None, role="value"):
-    remedy = f"Use {FORMS}." if form is None else f"Pass the plain form, such as `{form}`."
+def _unsupported(kind, place, role="value"):
+    remedy = "Give the time a fixed offset without a name, or none." if kind.startswith("datetime with") else PLAIN
     return UNSUPPORTED.format(role=role, kind=kind, place=place, remedy=remedy)
 
 
@@ -1511,7 +1512,7 @@ _TOO_DEEP = {
         "content.site-too-large", DEEP),
     "a subclass of a type a Site file holds": (
         lambda: {"properties": {"box": OrderedDict(k=1)}}, "content.invalid-type",
-        _unsupported("OrderedDict", "properties.box", "dict(value.items())")),
+        _unsupported("OrderedDict", "properties.box")),
     "a subclass of Site": (lambda: _watched_site(), "content.invalid-type", None),
 }
 SITE_TYPE = ("A Site passed from Python is of type {kind}. Pass a plain `siteops.models.Site` that holds the same "
@@ -1675,53 +1676,35 @@ def _watched_site():
     return site
 
 
-_ITEMS, _DATETIME = "dict(value.items())", "datetime.fromisoformat(value.isoformat())"
-# A value of a type that no Site loader builds, its type, the plain form that the refusal names, and what that
-# form gives.
+# A value of a type that no Site loader builds, and its type.
 _OTHER_TYPES = {
-    "OrderedDict": (lambda: OrderedDict(b=1, a=2), "OrderedDict", _ITEMS, {"b": 1, "a": 2}),
-    "defaultdict": (lambda: defaultdict(list, a=[1]), "defaultdict", _ITEMS, {"a": [1]}),
-    "Counter": (lambda: Counter("aab"), "Counter", _ITEMS, {"a": 2, "b": 1}),
-    "a mapping that computes its items": (
-        lambda: type("_Labels", (dict,), {"items": lambda self: {"tier": "live"}.items()})(tier="staged"),
-        "_Labels", _ITEMS, {"tier": "live"}),
-    "a list subclass": (lambda: type("_Tags", (list,), {})(["a"]), "_Tags", "list(value)", ["a"]),
-    "a namedtuple": (lambda: _Point(1, [2]), "_Point", "tuple(value)", (1, [2])),
-    "a set that computes its members": (
-        lambda: type("_Tags", (set,), {"__iter__": lambda self: iter(["live"])})(["staged"]),
-        "_Tags", "set(iter(value))", {"live"}),
-    "frozenset": (lambda: frozenset({"a"}), "frozenset", "set(iter(value))", {"a"}),
-    "a string subclass": (lambda: type("_Text", (str,), {})("a"), "_Text", "str(value)", "a"),
-    "a string enum": (lambda: _Tier.GOLD, "_Tier", "value.value", "gold"),
-    "an integer enum": (lambda: _Count.TWO, "_Count", "value.value", 2),
-    "an integer subclass": (lambda: type("_Size", (int,), {})(3), "_Size", "int(value)", 3),
-    "a float subclass": (lambda: type("_Ratio", (float,), {})(0.5), "_Ratio", "float(value)", 0.5),
-    "a bytes subclass": (lambda: type("_Raw", (bytes,), {})(b"x"), "_Raw", "bytes(value)", b"x"),
-    "a date subclass": (lambda: type("_Day", (date,), {})(2026, 1, 2), "_Day",
-                        "date.fromisoformat(value.isoformat())", date(2026, 1, 2)),
-    "a datetime subclass": (lambda: type("_Moment", (datetime,), {})(2026, 1, 2, 3, tzinfo=_OFFSET), "_Moment",
-                            _DATETIME, datetime(2026, 1, 2, 3, tzinfo=_OFFSET)),
-    "another time zone": (lambda: datetime(2026, 1, 2, 3, tzinfo=_Zone()), "datetime with a _Zone time zone",
-                          _DATETIME, datetime(2026, 1, 2, 3, tzinfo=_OFFSET)),
+    "OrderedDict": (lambda: OrderedDict(b=1, a=2), "OrderedDict"),
+    "defaultdict": (lambda: defaultdict(list, a=[1]), "defaultdict"),
+    "Counter": (lambda: Counter("aab"), "Counter"),
+    "a list subclass": (lambda: type("_Tags", (list,), {})(["a"]), "_Tags"),
+    "a namedtuple": (lambda: _Point(1, [2]), "_Point"),
+    "frozenset": (lambda: frozenset({"a"}), "frozenset"),
+    "a string subclass": (lambda: type("_Text", (str,), {})("a"), "_Text"),
+    "a string enum": (lambda: _Tier.GOLD, "_Tier"),
+    "an integer enum": (lambda: _Count.TWO, "_Count"),
+    "a float subclass": (lambda: type("_Ratio", (float,), {})(0.5), "_Ratio"),
+    "a bytes subclass": (lambda: type("_Raw", (bytes,), {})(b"x"), "_Raw"),
+    "a date subclass": (lambda: type("_Day", (date,), {})(2026, 1, 2), "_Day"),
+    "a datetime subclass": (lambda: type("_Moment", (datetime,), {})(2026, 1, 2, 3, tzinfo=_OFFSET), "_Moment"),
+    "another time zone": (lambda: datetime(2026, 1, 2, 3, tzinfo=_Zone()), "datetime with a _Zone time zone"),
     "a named fixed offset": (lambda: datetime(2026, 1, 2, 3, tzinfo=timezone(timedelta(hours=2), "CET")),
-                             "datetime with a named time zone", _DATETIME, datetime(2026, 1, 2, 3, tzinfo=_OFFSET)),
+                             "datetime with a named time zone"),
 }
 
 
 @pytest.mark.parametrize("case", _OTHER_TYPES)
-def test_a_type_that_no_site_loader_builds_is_refused_with_the_plain_form_that_the_site_takes(case):
-    """A Site holds only what its loaders build, so nothing has to guess whether a class stores what it shows. The
-    plain form keeps what the caller's own code read."""
-    build, kind, form, expected = _OTHER_TYPES[case]
-    value = build()
+def test_a_type_that_no_site_loader_builds_is_refused_by_its_place_and_type(case):
+    """A Site holds only what its loaders build, so nothing has to guess whether a class stores what it shows."""
+    build, kind = _OTHER_TYPES[case]
     with pytest.raises(ContentError) as refused:
-        site_admission.bounded_site_value({"properties": {"box": [1, value]}}, "Site 'plant-a'")
+        site_admission.bounded_site_value({"properties": {"box": [1, build()]}}, "Site 'plant-a'")
     assert (refused.value.diagnostic.code, str(refused.value)) == (
-        "content.invalid-type", f"Site 'plant-a' {_unsupported(kind, 'properties.box[1]', form)}")
-    plain = eval(form, {"value": value, "datetime": datetime, "date": date})
-    copied = site_admission.bounded_site_value(plain, "Site 'plant-a'")
-    assert _shape(copied) == _shape(expected) and repr(getattr(copied, "tzinfo", None)) == repr(
-        getattr(expected, "tzinfo", None))
+        "content.invalid-type", f"Site 'plant-a' {_unsupported(kind, 'properties.box[1]')}")
 
 
 @pytest.mark.parametrize("role", ["value", "mapping key"])

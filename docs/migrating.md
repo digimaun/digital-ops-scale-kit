@@ -501,10 +501,10 @@ These need action only in uncommon cases.
   Validation, planning and deployment now take a `siteops.models.Site` that
   holds the plain types that reading a Site file gives, and refuse any other
   type, a subclass such as `OrderedDict` or a string enum included, with
-  [`content.invalid-type`](diagnostics.md#contentinvalid-type). Pass the plain
-  form that the message names, such as `dict(value.items())`, or an enum
-  member's `value`. In place of a subclass of `Site`, pass a `Site` that holds
-  the same values.
+  [`content.invalid-type`](diagnostics.md#contentinvalid-type). Pass plain
+  values, and check that each gives the text you deployed before. For example,
+  an enum member's `str()` and its `value` can differ. In place of a subclass
+  of `Site`, pass a `Site` that holds the same values.
 - `which a template writes into text` or `which a condition compares as text`:
   so that text built from a Site, such as a resource name, stays the same from
   one run to the next, Site Ops now refuses a YAML set (`!!set`), or a value

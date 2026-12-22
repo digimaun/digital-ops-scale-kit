@@ -368,7 +368,12 @@ def read_site_document(path: Path, label: str) -> Any:
 
 
 def require_site_mapping(data: Any, label: str, source: Path) -> dict[str, Any]:
-    """Return a Site file's document, refusing one that holds a list or a value rather than a mapping."""
+    """Return a Site file's document, refusing one that holds a list or a value rather than a mapping.
+
+    An empty file, `null` and `[]` set nothing, as in v1.0.0b7, and read as an empty mapping.
+    """
+    if data is None or data == []:
+        return {}
     if not isinstance(data, dict):
         raise ContentError(
             f"Site file {label} must contain a mapping.", code="content.invalid-type", subject="site", source=source,
@@ -1446,12 +1451,12 @@ class Site:
         # Imported here, since admission reads this module's Site model.
         from siteops.site_admission import bounded_site_value
 
-        data = read_site_document(path, str(path))
+        data = require_site_mapping(read_site_document(path, str(path)), str(path), path)
 
         if not data:
             raise ValueError(f"Empty or invalid YAML file: {path}")
 
-        data = bounded_site_value(require_site_mapping(data, str(path), path), str(path), path)
+        data = bounded_site_value(data, str(path), path)
         _validate_resource(data, "Site", path)
         return cls.from_data(data, source=path, default_name=path.stem)
 

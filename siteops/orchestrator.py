@@ -431,9 +431,12 @@ class InheritedFileMissingError(FileNotFoundError):
         self.diagnostic = ContentDiagnostic("content.file-missing", message, "site", source_path=source)
 
 
-def _normalize_null_site_mappings(data: dict[str, Any]) -> dict[str, Any]:
-    """Treat an explicitly empty site mapping as an empty mapping before merge."""
-    result = copy.deepcopy(data)
+def _normalize_null_site_mappings(result: dict[str, Any]) -> dict[str, Any]:
+    """Treat an explicitly empty site mapping as an empty mapping before merge.
+
+    Fills the document just read in place, so an alias of a mapping reads what
+    the mapping does, and nothing walks a value before its depth is checked.
+    """
     if "spec" in result and isinstance(result.get("spec"), dict):
         spec = result["spec"]
         for key in ("properties", "parameters"):
@@ -1856,17 +1859,19 @@ class Orchestrator:
 
         data = _normalize_null_site_mappings(self._read_site_document(path))
 
+        kind = data.get("kind")
+        # The value limits come first, since the refusal of a `kind` writes it.
+        data, layer = self._site_file_layer(data, path)
+
         # Inherits parents must be SiteTemplates. A `kind: Site` parent
         # would chain deployable sites together, where editing one would
         # silently change the other. That is almost always an authoring
         # mistake. Use SiteTemplate for any reusable base.
-        kind = data.get("kind")
         if kind is not None and kind != "SiteTemplate":
             raise ValueError(
                 f"Cannot inherit from kind '{kind}' in {path}. "
                 f"Inherits parents must be SiteTemplate."
             )
-        data, layer = self._site_file_layer(data, path)
 
         # Handle chained inheritance
         if "inherits" in data:
@@ -2079,8 +2084,8 @@ class Orchestrator:
     def _read_site_document(self, path: Path) -> dict[str, Any]:
         """Read one trusted Site or SiteTemplate file within the parser limits, as a mapping.
 
-        A file that holds nothing reads as an empty mapping, so an overlay
-        that sets nothing changes nothing.
+        A file that holds nothing, `null` or `[]` reads as an empty mapping,
+        so an overlay that sets nothing changes nothing.
 
         Raises:
             ContentError: As `read_site_document` raises it, or
@@ -2089,7 +2094,7 @@ class Orchestrator:
             OSError: The file cannot be read.
         """
         label = self._origin_label(path)
-        return require_site_mapping(read_site_document(path, label) or {}, label, path)
+        return require_site_mapping(read_site_document(path, label), label, path)
 
     def _note_unreadable_site(self, path: Path, error: Exception) -> None:
         """Keep why a trusted Site file could not be read, for a lookup that finds no file."""

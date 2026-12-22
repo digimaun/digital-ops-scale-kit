@@ -38,6 +38,7 @@ _ALIAS_RATIO_LOW = 400_000
 _ALIAS_RATIO_HIGH = 4_000_000
 _ALIAS_MIN_ALIASED = 100
 _ALIAS_MIN_DECODED = 1_000
+_UNREADABLE_VALUE = "found a value that its type cannot hold. Correct it, or quote it to keep it as text."
 _UNKNOWN_TAG = "found a tag that Site Ops does not read. Quote a value that begins with !."
 
 
@@ -189,6 +190,18 @@ class _StrictLoader(yaml.SafeLoader):
             if not str(error.problem).startswith("found undefined tag handle"):
                 raise
             raise ParserError(None, None, _UNKNOWN_TAG, error.problem_mark) from None
+
+    def construct_object(self, node, deep=False):
+        """Report a value that its type cannot hold, such as the date 2026-02-30, at its line and without the value."""
+        try:
+            return super().construct_object(node, deep)
+        except (ValueError, OverflowError, LookupError, AttributeError):
+            pass
+        except yaml.constructor.ConstructorError as error:
+            # The `!!binary` constructor's own error, which can hold part of the value.
+            if "base64" not in str(error.problem):
+                raise
+        raise yaml.constructor.ConstructorError(None, None, _UNREADABLE_VALUE, node.start_mark)
 
     def construct_undefined(self, node):
         raise yaml.constructor.ConstructorError(None, None, _UNKNOWN_TAG, node.start_mark)

@@ -133,13 +133,29 @@ def test_an_anchored_metadata_mapping_delivers_its_normalized_labels_through_an_
     assert _plan(tmp_path, manifest) == {"copied": {"name": "plant", "labels": {}}}
 
 
-@pytest.mark.parametrize("overlay", ["# only a comment\n", "", "[]\n"], ids=["comment", "empty", "empty-list"])
+@pytest.mark.parametrize("overlay", ["# only a comment\n", "", "null\n", "[]\n"], ids=["comment", "empty", "null", "empty-list"])
 def test_an_overlay_without_values_changes_nothing(tmp_path, overlay):
     _workspace(tmp_path, HEAD + "labels:\n  tier: gold\nproperties:\n  kept: 1\n")
     before = Orchestrator(tmp_path).load_site("plant")
     _write(tmp_path, "sites.local/plant.yaml", overlay)
     after = Orchestrator(tmp_path).load_site("plant")
     assert (after.labels, after.properties, after.parameters) == (before.labels, before.properties, before.parameters)
+
+
+@pytest.mark.parametrize("content", ["false\n", "0\n", "''\n"], ids=["false", "zero", "empty text"])
+@pytest.mark.parametrize("relative", ["sites/plant.yaml", "sites.local/plant.yaml", "sites/fleet.yaml", "saved.yaml"])
+def test_a_site_file_that_holds_an_empty_value_other_than_null_is_refused(
+    tmp_path, monkeypatch, capsys, relative, content,
+):
+    """`or {}` read each as an empty file, so an overlay changed nothing and a plan went on without it."""
+    manifest = _workspace(tmp_path, HEAD + ("inherits: fleet.yaml\n" if relative == "sites/fleet.yaml" else ""))
+    path = _write(tmp_path, relative, content)
+    options = ["--site-file", str(path)] if relative == "saved.yaml" else []
+    if options:
+        _workspace(tmp_path, sites=None)
+    code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), *options)
+    text = " ".join((out + err).split())
+    assert code == 1 and "a mapping" in text and relative.rsplit("/")[-1] in text
 
 
 # A set has no fixed order, so no template may write one into text.
@@ -683,9 +699,10 @@ def test_the_content_interface_keeps_its_depth(tmp_path, depth, refused):
 SYNTAX = "nests more than 100 levels deep as written. Write it with fewer levels."
 
 
-def _deep_site(root: Path, position: str, depth: int = 1000) -> dict:
-    """Write a Site file nested `depth` lists deep as written in `position`, returning the CLI options it needs."""
-    body = f"properties:\n  deep: {_nested(depth)}\n"
+def _deep_site(root: Path, position: str, depth: int = 1000, body: str | None = None) -> dict:
+    """Write a Site file nested `depth` lists deep as written in `position`, or with `body`, returning the CLI options
+    it needs."""
+    body = body or f"properties:\n  deep: {_nested(depth)}\n"
     _workspace(root)
     if position == "base":
         _write(root, "sites/plant.yaml", HEAD + body)
@@ -733,6 +750,29 @@ def test_a_site_file_nested_past_the_limit_as_written_is_refused_on_every_route(
     assert found == [("content.yaml-too-deep", expected)], document["diagnostics"]
 
 
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("position", ["base", "template", "template kind", "overlay", "extra directory", "unselected"])
+def test_aliases_that_nest_past_the_decoded_limit_are_refused_by_every_site_reader(
+    tmp_path, monkeypatch, capsys, position,
+):
+    """Filling a bare mapping copied the file first, so 1,200 levels through aliases raised `RecursionError`. The key
+    that overrides the merge drops the shallower levels, so the copy met the deepest one first."""
+    chain = [f"a0: &a0 {_nested(40)}"] + [f"a{i}: &a{i} " + "[" * 40 + f"*a{i - 1}" + "]" * 40 for i in range(1, 30)]
+    body = "properties:\n  <<: {deep: {" + ", ".join(chain) + "}}\n  deep: *a29\n"
+    if position == "template kind":
+        body += "kind: *a29\n"
+    setup = _deep_site(tmp_path, position.removesuffix(" kind"), body=body)
+    if position == "template kind":
+        _write(tmp_path, "sites/fleet.yaml", "apiVersion: siteops/v1\n" + body)
+    for command in ("validate", "plan"):
+        code, out, err = _cli(
+            monkeypatch, capsys, "-w", str(tmp_path), *setup.get("options", ()), command,
+            str(tmp_path / "manifests/widget.yaml"), *setup.get("selector", ()), "--output", "json",
+        )
+        assert code == 1, err
+        assert "content.site-too-large" in [item["code"] for item in json.loads(out)["diagnostics"]]
+
+
 @pytest.mark.parametrize("position", ["base", "unselected"])
 def test_sites_reports_a_site_file_nested_past_the_limit_on_stderr(tmp_path, monkeypatch, capsys, position):
     _deep_site(tmp_path, position, depth=490)
@@ -750,14 +790,14 @@ def test_the_syntax_and_decoded_depth_limits_are_separate(tmp_path):
     with pytest.raises(ContentError) as refused:
         Orchestrator(tmp_path).load_site("plant")
     assert (refused.value.diagnostic.code, str(refused.value)) == (
-        "content.yaml-too-deep", f"sites/plant.yaml {SYNTAX}",
+        "content.yaml-too-deep", f"sites/plant.yaml {SYNTAX} Reading stopped at line 8.",
     )
-    assert refused.value.diagnostic.line is not None
+    assert refused.value.diagnostic.line == 8
 
 
 def test_a_parameter_file_nested_past_the_limit_as_written_is_refused(tmp_path):
     path = _write(tmp_path, "parameters/deep.yaml", f"values: {_nested(100)}\n")
-    with pytest.raises(ContentError, match=r"cannot be read: it nests deeper than 100 levels as written\. Write it with fewer levels\.$"):
+    with pytest.raises(ContentError, match=r"cannot be read: it nests deeper than 100 levels as written\. Write it with fewer levels\. Reading stopped at line 1\.$"):
         Orchestrator(tmp_path).load_parameters(path)
 
 
@@ -768,7 +808,7 @@ def test_a_manifest_nested_past_the_limit_as_written_is_refused(tmp_path, depth)
         manifest.read_text(encoding="utf-8") + f"description: {_nested(depth)}\n", encoding="utf-8",
     )
     result = Orchestrator(tmp_path).validate(manifest)
-    assert [(item.code, item.private_detail.endswith(SYNTAX)) for item in result.diagnostics] == [
+    assert [(item.code, f"{manifest} {SYNTAX}" in item.private_detail) for item in result.diagnostics] == [
         ("content.yaml-too-deep", True)]
 
 
@@ -814,7 +854,8 @@ def test_a_site_file_that_repeats_aliases_past_the_rule_is_refused(tmp_path):
         Orchestrator(tmp_path).load_site("plant")
     assert (refused.value.diagnostic.code, str(refused.value)) == (
         "content.yaml-too-many-aliases",
-        "sites/plant.yaml repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases.",
+        "sites/plant.yaml repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases. "
+        "Reading stopped at line 17.",
     )
 
 
@@ -906,6 +947,7 @@ def test_only_the_names_that_match_no_site_file_join_the_not_found_list(tmp_path
 _FAULTS = {
     "syntax": ("content.syntax-invalid", "properties:\n  box: [1\n"),
     "a repeated key": ("content.duplicate-key", "properties: {}\nproperties: {}\n"),
+    "an impossible date": ("content.syntax-invalid", "properties:\n  day: 2026-02-30\n"),
 }
 _NAMED = ["Manifest sites", "Manifest selector", "-l name", "-l label", "--site-file", "template", "overlay"]
 
@@ -973,6 +1015,46 @@ def test_a_site_file_with_a_byte_that_yaml_does_not_read_is_reported_with_the_fi
     assert found.private_detail.startswith("sites/plant.yaml cannot be read: ") and "position" in found.private_detail
 
 
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("reader", ["parameter", "manifest"])
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_value_its_type_cannot_hold_is_reported_with_its_line(tmp_path, monkeypatch, capsys, reader, command):
+    manifest = _workspace(tmp_path)
+    path = manifest if reader == "manifest" else tmp_path / "parameters/shared.yaml"
+    text = path.read_text(encoding="utf-8") + "description: !!int s3cret\n"
+    path.write_text(text, encoding="utf-8")
+    arguments = ["-w", str(tmp_path), *COMMANDS[command], str(manifest)]
+    status, out, err = _cli(monkeypatch, capsys, *arguments, "--output", "json")
+    placed = {(item["code"], item["context"].get("sourcePath"), item["context"].get("line"))
+              for item in json.loads(out)["diagnostics"] if "context" in item}
+    assert status == 1 and ("content.syntax-invalid", str(path), len(text.splitlines())) in placed
+    status, plain, err = _cli(monkeypatch, capsys, *arguments)
+    assert status == 1 and f'{path.name}", line {len(text.splitlines())}' in " ".join((plain + err).split())
+    assert "s3cret" not in out + plain + err
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("command", ["validate", "plan"])
+@pytest.mark.parametrize("fault", ["missing", "size"])
+def test_a_site_file_that_cannot_be_opened_or_is_too_large_names_its_path_only_in_local_output(
+    tmp_path, monkeypatch, capsys, fault, command,
+):
+    manifest, path = _workspace(tmp_path, sites=None), tmp_path / "saved.yaml"
+    if fault == "size":
+        path.write_text(HEAD + "# " + "x" * 131_072 + "\n", encoding="utf-8")
+    message = "Site file was not found." if fault == "missing" else "Site file exceeds the 128 KiB YAML limit."
+    for redacted in (False, True):
+        monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1" if redacted else "0")
+        for output in ("plain", "json"):
+            code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), command, str(manifest),
+                                  "--site-file", str(path), "--output", output)
+            text = "".join((out + err).split())
+            named = path.name in text
+            assert (code, named) == (1, not redacted), text
+            if output == "plain" and not redacted:
+                assert "".join(f"{message} See {path}.".split()) in text
+
+
 _LIMITS = {
     "depth": (f"deep: {_nested(150)}\n", "content.yaml-too-deep", "100 levels"),
     "bytes": ("# " + "x" * 3000 + "\n", "content.yaml-too-large", "4 MiB"),
@@ -1025,5 +1107,10 @@ def test_json_names_the_limit_its_remedy_and_the_file(tmp_path, monkeypatch, cap
             assert Path(found[0]["context"]["sourcePath"]) == path
         assert named in found[0]["summary"]
         assert "Inspect the detailed error locally" not in found[0]["guidance"]
+        _, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest))
+        stopped = re.search(r"Reading stopped at line (\d+)\.", " ".join((out + err).split()))
+        assert (stopped is not None) == (limit != "bytes" and not redacted), out + err
+        if stopped:
+            assert int(stopped[1]) == found[0]["context"]["line"]
         if limit == "bytes":
             assert [reader_ for reader_, split in _SPLITS.items() if split in found[0]["guidance"]] == [reader]

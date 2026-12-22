@@ -782,6 +782,8 @@ def yaml_limit_error(
 ) -> ContentError:
     """A reader's refusal of a file that a parser limit stopped, with the limit's code, the file and the line."""
     mark = getattr(error, "problem_mark", None)
+    if mark is not None:
+        message += f" Reading stopped at line {mark.line + 1}."
     diagnostic = ContentDiagnostic(
         YAML_LIMIT_CODES.get(getattr(error, "limit", None), "content.other"), message, subject, source_path=source,
         line=mark.line + 1 if mark is not None else None, column=mark.column + 1 if mark is not None else None,

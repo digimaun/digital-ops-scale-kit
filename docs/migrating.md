@@ -487,8 +487,9 @@ These need action only in uncommon cases.
   share that falls to 10 percent at 4,000,000 values, and refuses the rest
   with
   [`content.yaml-too-many-aliases`](diagnostics.md#contentyaml-too-many-aliases).
-  A merge key `<<` counts as an alias. Write repeated values out, or reuse
-  fewer aliases.
+  A merge key `<<` counts when it merges an alias. `--site-file`, input
+  contracts and answer files keep their smaller limits instead of this rule.
+  Write repeated values out, or reuse fewer aliases.
 - `cannot tell whether it is a Manifest`: building a package now refuses a
   workspace file that one of the limits above stops, unless it is a binary
   file, such as an image or archive, or its first keys show it is not a
@@ -518,6 +519,9 @@ These need action only in uncommon cases.
   it or text includes it, with
   [`content.invalid-type`](diagnostics.md#contentinvalid-type). Write it as a
   string.
+- `Site file <file> must contain a mapping`: a Site file or overlay that holds
+  only `false`, `0` or an empty string, which earlier releases read as empty,
+  is now refused. Empty the file, or write the settings it should hold.
 - `SITEOPS_ARC_PROXY_WAIT must be a whole number of seconds from 1 to 999999999.`:
   a value that `deploy` cannot use now stops the run before any change.
   This, `SITEOPS_ARC_PROXY_MAX_PORT_RETRIES` and
@@ -1314,7 +1318,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `is larger than 4 MiB`, `as written`, `repeats YAML aliases more than Site Ops reads`, `cannot tell whether it is a Manifest`, `which no Site file can hold`, `which a template writes into text`, `which a condition compares as text`, `holds an integer with more than`, `A Site passed from Python is of type`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `is larger than 4 MiB`, `as written`, `repeats YAML aliases more than Site Ops reads`, `cannot tell whether it is a Manifest`, `which no Site file can hold`, `which a template writes into text`, `which a condition compares as text`, `holds an integer with more than`, `Site file <file> must contain a mapping`, `A Site passed from Python is of type`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

@@ -252,6 +252,20 @@ class TestParserLimits:
         with pytest.raises(yamlio.DuplicateKeyError):
             yamlio.load(_laughs(1) + "a0: again\n")
 
+    @pytest.mark.parametrize("read", [yamlio.load, yamlio.load_bounded])
+    @pytest.mark.parametrize("written", [
+        "2026-02-30", "2026-01-01T25:00:00Z", "2026-01-01T00:00:00+99:00", "!!int s3cret", "!!int ''", "!!float s3cret",
+        "!!bool s3cret", "!!timestamp s3cret", "!!binary s3cr\u00e9t", "!!binary s3cret", "9" * 4301,
+        "1" + ":1" * 180 + ".0",
+    ])
+    def test_a_value_its_type_cannot_hold_is_a_syntax_error_at_its_line_without_the_value(self, read, written):
+        """The scalar constructors raised their own `ValueError`, `KeyError` or `AttributeError`, some with the value."""
+        with pytest.raises(yaml.constructor.ConstructorError) as refused:
+            read(f"kept: 1\nbox: [{written}]\n")
+        assert refused.value.problem_mark is not None and refused.value.problem_mark.line == 1
+        assert refused.value.problem == "found a value that its type cannot hold. Correct it, or quote it to keep it as text."
+        assert refused.value.context is None
+
     def test_a_limit_is_reported_before_a_duplicate_key(self):
         with pytest.raises(yamlio.YamlStructureLimitError):
             yamlio.load("k: 1\nk: " + "[" * 200 + "1" + "]" * 200 + "\n")

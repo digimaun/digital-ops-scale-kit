@@ -137,6 +137,10 @@ See [preparation checks](migrating.md#preparation-checks).
 Correct the document syntax and encoding. Local validation reports the parser
 detail. Public output never includes a source excerpt.
 
+The same code reports a value that its YAML type cannot hold, such as the date
+`2026-02-30` or `!!int abc`, with its line and without the value. Correct the
+value, or quote it to keep it as text.
+
 ## content.file-unreadable
 
 Check local file access and encoding, then validate again.
@@ -253,7 +257,9 @@ into a SiteTemplate and overlays, parameter values into several files, and
 Manifest steps into included files. Shorten a composition contract, or split
 it into several that the Manifest lists in `parameterCompositions`, keeping
 each reference rule with the collections it names. `--site-file`, input
-contracts and answer files keep their 128 KiB limit.
+contracts and answer files keep their 128 KiB limit. When a package build
+reports this code for a file that is not a Manifest, see
+[Produce from a reviewed commit](workspace-packages.md#produce-from-a-reviewed-commit).
 
 ## content.yaml-too-deep
 
@@ -269,9 +275,14 @@ shallower level and merge it through an alias.
 A YAML file takes almost all of its values from aliases. Once more than 100
 values come from aliases and more than 1,000 are read, aliases may supply at
 most 99 percent of a file's values, a share that falls to 10 percent at
-4,000,000 values, as Go's yaml.v3 allows. A merge key `<<` counts as an
-alias. The diagnostic names the file and the line where reading stopped.
-Write repeated values out, or reuse fewer aliases.
+4,000,000 values, as Go's yaml.v3 allows. A merge key `<<` counts when it
+merges an alias. The diagnostic names the file and the line where reading
+stopped. Write repeated values out, or reuse fewer aliases.
+
+This rule covers the files that the 4 MiB limit covers. `--site-file`, input
+contracts, answer files, content interfaces and the files that `browse` reads
+have smaller limits on size and nesting instead, which count each use of an
+alias.
 
 ## content.step-type-unsupported
 

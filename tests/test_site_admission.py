@@ -1942,7 +1942,8 @@ def test_a_site_file_nested_past_the_depth_limit_fails_to_load(root):
         Orchestrator(root).load_site("plant-a")
     assert (refused.value.diagnostic.code, str(refused.value)) == (
         "content.yaml-too-deep",
-        "sites/plant-a.yaml nests more than 100 levels deep as written. Write it with fewer levels.",
+        "sites/plant-a.yaml nests more than 100 levels deep as written. Write it with fewer levels. "
+        "Reading stopped at line 9.",
     )
     assert [item.code for item in _validate(root).diagnostics if item.code == "content.yaml-too-deep"] == [
         "content.yaml-too-deep"]

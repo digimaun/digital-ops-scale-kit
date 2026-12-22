@@ -139,15 +139,20 @@ def contract_path(manifest_path: Path) -> Path:
     return manifest_path.with_name(f"{manifest_path.stem}.inputs.yaml")
 
 
+def _file_error(message: str, path: Path, code: str | None = None) -> GuidedInputError:
+    """Refuse a file, naming its path only in private detail."""
+    error = GuidedInputError(message, code=code, subject="inputs", source=path)
+    error.private_message = f"{message} See {path}."
+    return error
+
+
 def _read_yaml(path: Path, *, label: str) -> Any:
     if not path.exists() and not path.is_symlink():
-        raise GuidedInputError(
-            f"{label} was not found.", code="content.file-missing", subject="inputs", source=path,
-        ) from None
+        raise _file_error(f"{label} was not found.", path, "content.file-missing")
     with open_regular_file(path) as stream:
         raw = stream.read(_MAX_YAML_BYTES + 1)
     if len(raw) > _MAX_YAML_BYTES:
-        raise GuidedInputError(f"{label} exceeds the 128 KiB YAML limit.")
+        raise _file_error(f"{label} exceeds the 128 KiB YAML limit.", path)
     try:
         return yamlio.load_bounded(raw.decode("utf-8"))
     except (UnicodeError, yaml.YAMLError, RecursionError) as error:
@@ -1423,7 +1428,10 @@ def load_contract(
 
 def load_direct_site(path: Path) -> Site:
     """Read a bounded standalone Site, without access to configured inheritance."""
-    data = _mapping(_read_yaml(path, label="Site file"), "Site file")
+    data = _read_yaml(path, label="Site file")
+    if not isinstance(data, dict):
+        raise _file_error("Site file must be a mapping.", path, "content.invalid-type")
+    _mapping(data, "Site file")
     if "inherits" in data or (
         isinstance(data.get("spec"), dict) and "inherits" in data["spec"]
     ):

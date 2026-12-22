@@ -1,7 +1,7 @@
 """Load the YAML the engine reads, rejecting a mapping key written twice.
 
 Sites, manifests, and parameter files are all operator-authored YAML, and YAML
-keeps the last of a repeated key. A parameter file that declares `dataflows:`
+keeps the last of a repeated key. A parameter file that declares `devices:`
 in two places therefore deploys only the second block, and a site that sets
 `properties:` twice loses the first. Nothing downstream can detect that, since
 the discarded content is gone by the time the engine sees the document.

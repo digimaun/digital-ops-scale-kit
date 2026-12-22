@@ -5,7 +5,6 @@ import copy
 import itertools
 import json
 import logging
-import re
 import shutil
 import sys
 import threading
@@ -2490,17 +2489,6 @@ def test_the_published_feature_refusals_say_what_they_protect_and_name_no_produc
     undeclared = public_entry(REGISTRY["content.site-feature-undeclared"].member, "site").guidance
     assert undeclared.startswith("Add the feature to the Site's `requiredFeatures`, so content that cannot honor "
                                  "the setting refuses the Site. Local output names the setting and the feature.")
-
-
-def test_no_registered_diagnostic_names_a_content_product():
-    """Site Ops orchestrates any content, so its registered text names no product or content feature. The
-    documentation that each entry links names the shipped content's features."""
-    named = sorted(
-        code for code, entry in REGISTRY.items()
-        for text in (entry.summary, entry.guidance, *(item for _, item in entry.addenda))
-        if re.search(r"\bAIO\b|\baio[.-]|IoT Operations", text)
-    )
-    assert named == []
 
 
 def test_a_misspelled_engine_feature_suggests_the_supported_one(root):

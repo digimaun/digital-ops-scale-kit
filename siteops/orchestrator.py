@@ -2696,7 +2696,7 @@ class Orchestrator:
 
         Supports nested paths like:
         - {{ site.parameters.clusterName }}
-        - {{ site.parameters.brokerConfig.memoryProfile }}
+        - {{ site.parameters.storage.tier }}
 
         Args:
             value: String potentially containing parameter templates
@@ -2732,7 +2732,7 @@ class Orchestrator:
         """Resolve {{ site.properties.<path> }} templates in a string.
 
         Supports nested paths like:
-        - {{ site.properties.mqtt.broker }}
+        - {{ site.properties.network.gateway }}
         - {{ site.properties.deviceEndpoints[0].host }}
         - {{ site.properties.deviceEndpoints }} (returns entire list/object)
 
@@ -2772,7 +2772,7 @@ class Orchestrator:
         """Resolve a dotted path with optional array indices.
 
         Examples:
-            - "mqtt.broker" -> obj["mqtt"]["broker"]
+            - "network.gateway" -> obj["network"]["gateway"]
             - "endpoints[0].host" -> obj["endpoints"][0]["host"]
             - "devices[0]" -> obj["devices"][0]
 
@@ -3617,7 +3617,7 @@ class Orchestrator:
             logger.warning(f"Invalid condition syntax: {condition}")
             return True
 
-        field_path = match.group(1)  # e.g., "labels.environment" or "properties.deployOptions.enableSecretSync"
+        field_path = match.group(1)  # e.g., "labels.environment" or "properties.deployOptions.enableMonitoring"
         operator = match.group(2)  # "==" or "!=" or None (for truthy check)
         # Group 3 is quoted string value, group 4 is unquoted boolean
         expected_value = match.group(3) if match.group(3) is not None else match.group(4)

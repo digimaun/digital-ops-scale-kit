@@ -2219,7 +2219,7 @@ def _redact_sensitive(value: Any, key: Any = None) -> Any:
     Display-only redaction for all `siteops sites` output formats.
     A value is redacted when its own key matches `_is_sensitive_key`, except
     booleans: a sensitive-looking key with a bool value is a toggle, not a
-    secret (e.g. `enableSecretSync: false`), so it is left as-is. The whole
+    secret (e.g. `rotateSecrets: false`), so it is left as-is. The whole
     subtree under a sensitive key is replaced so a nested credential object is
     fully masked. The real value is never mutated.
 
@@ -2713,16 +2713,17 @@ _ROOT_EPILOG = """
 Global options such as -w, --project and --approved-source go before the command.
 
 Examples:
-  # Enroll the official content source once, then deploy AIO to one Arc cluster.
+  # Enroll the official content source once, then browse the manifests in a release.
   siteops source enroll official
-  siteops deploy aio-install --source "official@<release>" --input "cluster=<Arc-cluster-resource-ID>"
-  # Inspect the typed inputs a manifest accepts.
-  siteops inputs aio-install --source "official@<release>"
+  siteops browse --source "official@<release>"
+  # Inspect the typed inputs a manifest accepts, then deploy it to one Site.
+  siteops inputs <manifest> --source "official@<release>"
+  siteops deploy <manifest> --source "official@<release>" --input "<name>=<value>"
   # Pin a release in an operator project, then plan for selected Sites.
   siteops --approved-source official project pin ./factory --release <release>
-  siteops --approved-source official --project ./factory plan aio-install -l name=plant-two,name=plant-three
+  siteops --approved-source official --project ./factory plan <manifest> -l name=plant-two,name=plant-three
   # Author content in a local checkout.
-  siteops -w workspaces/iot-operations plan aio-install --input "cluster=<Arc-cluster-resource-ID>"
+  siteops -w ./workspace plan <manifest> --input "<name>=<value>"
 
 Environment:
   SITEOPS_REDACT_OUTPUT     1 withholds private details from output, 0 shows them.

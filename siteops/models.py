@@ -1767,7 +1767,7 @@ class WaitStep:
           type: wait
           condition:
             type: arm-tag
-            resourceId: "/subscriptions/{{ site.subscription }}/resourceGroups/{{ site.resourceGroup }}/providers/Microsoft.HybridCompute/machines/{{ site.parameters.aksee.machineName }}"
+            resourceId: "/subscriptions/{{ site.subscription }}/resourceGroups/{{ site.resourceGroup }}/providers/Microsoft.HybridCompute/machines/{{ site.parameters.host.machineName }}"
             tagKey: "siteops.bootstrap.state"
             expectedValue: "succeeded"
             failurePattern: "failed-*"
@@ -1899,15 +1899,15 @@ class Manifest:
             ```yaml
             apiVersion: siteops/v1
             kind: Manifest
-            name: iot-operations
-            description: Deploy Azure IoT Operations
+            name: platform
+            description: Deploy the platform services
             parallel: 2  # Max 2 sites concurrently
 
             sites:
               - dev-eastus
 
             steps:
-              - name: aio-enablement
+              - name: enablement
                 template: templates/enablement.bicep
                 scope: subscription
                 parameters:

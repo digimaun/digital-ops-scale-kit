@@ -769,9 +769,10 @@ class TestOpcUaSolutionDataFlowing:
                     (line for line in logs.splitlines() if line.strip()), ""
                 )
                 try:
-                    # A log read puts U+FFFD in place of a byte that is not UTF-8, which JSON would accept.
+                    # A log read puts U+FFFD in place of a byte that is not UTF-8, which JSON would accept. The oven's
+                    # payload holds numbers, so it never holds that character itself.
                     if "\ufffd" in first_line:
-                        raise ValueError("a byte is not UTF-8")
+                        raise ValueError("it holds U+FFFD, which stands for a byte that is not UTF-8")
                     payload = json.loads(first_line)
                 except ValueError as e:
                     fail_unchained(

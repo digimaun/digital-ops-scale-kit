@@ -116,12 +116,13 @@ def compose_diagnosis(*sections: str) -> str:
 
 
 def fail_unchained(*sections: str) -> NoReturn:
-    """Fail the test with `compose_diagnosis(*sections)` alone.
+    """Fail the test and print `compose_diagnosis(*sections)` alone.
 
-    pytest prints the error that a failure was raised from whole in a long traceback, unmasked and unbounded. So a
-    failure in an `except` block goes through here, with what the reader needs from the error among `sections`.
+    A long traceback prints the error that a failure was raised from, and each frame's arguments, unmasked or past the
+    bound. So a failure in an `except` block goes through here, without a traceback and with what the reader needs from
+    the error among `sections`.
     """
-    raise pytest.fail.Exception(compose_diagnosis(*sections)) from None
+    raise pytest.fail.Exception(compose_diagnosis(*sections), pytrace=False) from None
 
 
 def _bounded_log(text: str, site_name: str | None) -> str:

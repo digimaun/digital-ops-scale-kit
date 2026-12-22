@@ -184,7 +184,7 @@ def test_a_simulator_that_never_becomes_ready_reports_its_state(monkeypatch):
         )
 
     message = str(failure.value)
-    assert SITE not in str(failure.getrepr(style="long")), "The wait's own error is printed too."
+    assert failure.value.__suppress_context__ and not failure.value.pytrace, "More than the message is printed."
     assert message.startswith("Site '<site>': simulator deployment `opc-plc-000000`")
     assert "lastState: terminated reason=OOMKilled exitCode=137" in message
     assert selectors == [phase.SIMULATOR_SELECTOR]
@@ -349,7 +349,7 @@ def test_a_payload_that_is_not_json_is_reported_bounded_after_masking(monkeypatc
 def test_a_payload_with_a_byte_that_is_not_utf_8_is_not_telemetry(monkeypatch):
     message = _subscriber(monkeypatch, poll=None, logs='{"Temperature": {"Value": "\ufffd"}}\n')
 
-    assert "MQTT payload is not valid JSON: a byte is not UTF-8." in message
+    assert "MQTT payload is not valid JSON: it holds U+FFFD, which stands for a byte that is not UTF-8." in message
 
 
 def test_a_payload_without_an_expected_key_counts_the_others_without_naming_them(monkeypatch):

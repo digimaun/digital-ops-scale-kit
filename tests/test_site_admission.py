@@ -832,6 +832,83 @@ def test_the_value_form_tells_types_order_and_members_apart():
         value_digest(cyclic)
 
 
+# Two features and two renamed parameters, so one Site can meet every rule at once.
+_GATE = "example.gate/v1"
+_EVERY_RULE = parse_content_interface({
+    "apiVersion": "siteops/v1", "kind": "ContentInterface",
+    "features": [
+        {"name": FEATURE, "sitePaths": {"parameters.newMode": "standard", "parameters.box.on": False,
+                                        "labels.tier": "base"}},
+        {"name": _GATE, "sitePaths": {"parameters.newCount": 0, "properties.gate.open": False}},
+    ],
+    "deprecatedSitePaths": [{"path": "parameters.oldMode", "replacement": "parameters.newMode"},
+                            {"path": "parameters.oldCount", "replacement": "parameters.newCount"}],
+})
+
+
+def _two_files(fleet, plant, features=(), **fields):
+    """Admit a Site that merges two files, so each refusal can name the one it is about."""
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", required_features=features,
+                _layers=tuple(SiteLayer(f"sites/{name}.yaml", data, path=Path(f"sites/{name}.yaml"))
+                              for name, data in (("fleet", fleet), ("plant-a", plant))), **fields)
+    return admit_site(site, _EVERY_RULE, _EVERY_RULE.feature_names)
+
+
+def test_a_site_that_breaks_every_file_rule_is_refused_file_by_file_and_rule_by_rule():
+    """The features come first, then each file in merge order, each with its rules in the documented order."""
+    templated = "{{ site.name }}"
+    admission = _two_files(
+        {"parameters": {templated: 1, "oldMode": "x", "newMode": "y", "box": 3}, "properties": {"gate": [1]}},
+        {"parameters": {"newCount": None, "box": {"on": "yes", templated: 2}}, "labels": {"tier": 7}},
+        ("Bad", "step-reports/v9", "example.other/v1"),
+        parameters={templated: 1, "oldMode": "x", "newMode": "y", "box": {"on": "yes", templated: 2}, "newCount": None},
+        properties={"gate": [1]}, labels={"tier": 7},
+    )
+    fleet, plant = Path("sites/fleet.yaml"), Path("sites/plant-a.yaml")
+    expected = [
+        ("content.invalid-type", None, "Site 'plant-a' lists an invalid feature name, 'Bad'"),
+        ("content.site-feature-unsupported", None, "Site 'plant-a' needs step-reports/v9, which this Site Ops engine"),
+        ("content.site-feature-unsupported", None, "Site 'plant-a' needs example.other/v1, which the selected content"),
+        ("content.site-path-templated", fleet, f"sites/fleet.yaml names the parameter '{templated}' with a template, under "
+                                               "parameters, where"),
+        ("content.site-path-conflict", fleet, "sites/fleet.yaml sets parameters.oldMode and parameters.newMode."),
+        ("content.invalid-type", fleet, "sites/fleet.yaml sets parameters.box to a number. It contains"),
+        ("content.invalid-type", fleet, "sites/fleet.yaml sets properties.gate to a list. It contains"),
+        ("content.site-path-templated", plant, f"sites/plant-a.yaml names the parameter '{templated}' with a template, "
+                                               "under parameters.box, where"),
+        ("content.invalid-type", plant, "sites/plant-a.yaml sets parameters.box.on to a string. It takes a boolean."),
+        ("content.invalid-type", plant, "sites/plant-a.yaml sets labels.tier to a number. It takes a string."),
+        ("content.invalid-type", plant, "sites/plant-a.yaml sets parameters.newCount to null."),
+    ]
+    assert [(item.code, item.source_path) for item in admission.diagnostics] == [item[:2] for item in expected]
+    assert [item.private_detail[:len(text)] for item, (_, _, text) in zip(admission.diagnostics, expected)] == [
+        text for _, _, text in expected]
+    # A refused file leaves the later rules unread.
+    assert (admission.site, admission.renamed, admission.needed) == (None, (), ())
+    assert [layer.origin for layer in admission.copy._layers] == ["sites/fleet.yaml", "sites/plant-a.yaml"]
+
+
+def test_a_site_warns_for_each_rename_and_needs_each_feature_in_the_interface_s_order():
+    admission = _two_files(
+        {"parameters": {"oldCount": 3, "oldMode": "fast"}},
+        {"parameters": {"newMode": "slow", "box": {"on": True}}, "properties": {"gate": {"open": True}}},
+        parameters={"oldCount": 3, "oldMode": "fast", "newMode": "slow", "box": {"on": True}},
+        properties={"gate": {"open": True}},
+    )
+    add = "Add {} to the Site's requiredFeatures, so content that cannot honor the setting refuses the Site."
+    assert [(item.code, item.source_path, item.private_detail) for item in admission.diagnostics] == [
+        ("content.site-feature-undeclared", None, f"Site 'plant-a' {text}") for text in (
+            f"sets parameters.newMode, which overrides parameters.oldMode from sites/fleet.yaml and needs {FEATURE}. "
+            + add.format(FEATURE),
+            f"sets parameters.box.on, which needs {FEATURE}. " + add.format(FEATURE),
+            f"sets properties.gate.open, which needs {_GATE}. " + add.format(_GATE),
+        )]
+    assert [text.split(". The old name")[0] for text in admission.renamed] == [
+        "sites/fleet.yaml sets parameters.oldMode, renamed parameters.newMode",
+        "sites/fleet.yaml sets parameters.oldCount, renamed parameters.newCount"]
+    assert admission.needed == (FEATURE, _GATE)
+
+
 # One file of a Site in each shape a reader can meet, before anything validates it: the features it lists, the file
 # without them, and the containers that it sets.
 _ENGINE_FEATURE = "step-reports/v1"

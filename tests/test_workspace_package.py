@@ -948,6 +948,13 @@ _EXTRA_STEP = "name: extra\nsteps:\n  - name: extra\n    template: templates/sto
     ("custom/kindless.yaml", _EXTRA_STEP + "# " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
     ("custom/deep", "kind: Manifest\n" + _EXTRA_STEP + "description: " + "[" * 101 + "x" + "]" * 101 + "\n",
      "nests more than 100 levels deep as written"),
+    # A null `kind` passes the Manifest header check, so it proves nothing.
+    ("custom/null-kind", "kind: null\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
+    ("custom/empty-kind", "kind:\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
+    # The limit cuts `kind: Manifest` after `Manif`, which a cut scalar must not be read as.
+    ("custom/cut-kind", "# " + "x" * 4082 + "\nkind: Manifest\n" + _EXTRA_STEP, "is larger than 4,096 bytes"),
+    # Nothing but a comment comes before the limit, so no document has started.
+    ("custom/late-document", "# " + "x" * 5000 + "\nkind: Manifest\n" + _EXTRA_STEP, "is larger than 4,096 bytes"),
 ])
 def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it_out(
     snapshot, tmp_path, monkeypatch, relative, content, reason,

@@ -192,11 +192,13 @@ _MANIFEST_TOP_KEYS = frozenset(_MANIFEST_FLAT_KNOWN_KEYS | _MANIFEST_NESTED_TOP_
 def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
     """Whether a document's first events prove it is no Manifest, without building it.
 
-    A Manifest is a mapping whose top-level keys are Manifest fields, whose
-    `kind`, when set, is Manifest, and whose `apiVersion`, when set, is one this
-    engine reads. Text that is not UTF-8 or YAML before the end of `prefix` is
-    no Manifest either. A prefix of a `truncated` file that ends before any of
-    these shows proves nothing.
+    The proof is a contradiction of the Manifest header that the rest of the
+    file cannot undo: a document that is not a mapping, a top-level key that no
+    Manifest has, a `kind` that is set and is not Manifest, or an `apiVersion`
+    this engine does not read, as `_validate_resource` and `_parse_manifest_spec`
+    check them. Text that is not UTF-8, or not YAML, is no Manifest either. In a
+    `truncated` prefix, an event that reaches the cut, or a prefix with no
+    document before it, proves nothing, so the caller refuses the file.
     """
     try:
         text = prefix.decode("utf-8")
@@ -205,42 +207,54 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
         if not truncated or error.start < len(prefix) - 3:
             return True
         text = prefix[: error.start].decode("utf-8")
+    resolver = yaml.resolver.Resolver()
     depth = 0
     expecting_key = False
     field = None
     try:
         for event in yaml.parse(text):
+            if truncated and event.end_mark.index >= len(text):
+                return False
             if isinstance(event, (yaml.StreamStartEvent, yaml.DocumentStartEvent)):
                 continue
             if depth == 0:
-                if not isinstance(event, yaml.MappingStartEvent):
-                    return True
-                depth, expecting_key = 1, True
-            elif depth == 1 and expecting_key:
-                if isinstance(event, yaml.MappingEndEvent) or not isinstance(event, yaml.ScalarEvent):
+                if isinstance(event, yaml.MappingStartEvent):
+                    depth, expecting_key = 1, True
+                    continue
+                return True
+            if depth == 1 and expecting_key:
+                if not isinstance(event, yaml.ScalarEvent) or event.value == "<<":
                     return False
                 if event.value not in _MANIFEST_TOP_KEYS:
-                    return event.value != "<<"
+                    return True
                 field, expecting_key = event.value, False
-            elif depth == 1:
-                if isinstance(event, yaml.CollectionStartEvent) and field in ("kind", "apiVersion"):
-                    return True
-                if isinstance(event, yaml.ScalarEvent) and (
-                    (field == "kind" and event.value != "Manifest")
-                    or (field == "apiVersion" and event.value not in SUPPORTED_API_VERSIONS)
-                ):
-                    return True
-                if isinstance(event, yaml.CollectionStartEvent):
-                    depth += 1
+                continue
+            if depth == 1:
                 expecting_key = True
-            elif isinstance(event, yaml.CollectionStartEvent):
+                if isinstance(event, yaml.CollectionStartEvent):
+                    if field == "kind":
+                        return True
+                    depth += 1
+                elif isinstance(event, yaml.ScalarEvent) and field in ("kind", "apiVersion"):
+                    tag = event.tag
+                    if tag is None or tag == "!":
+                        tag = resolver.resolve(yaml.ScalarNode, event.value, event.implicit)
+                    if field == "kind" and tag != "tag:yaml.org,2002:null" and (
+                        tag != "tag:yaml.org,2002:str" or event.value != "Manifest"
+                    ):
+                        return True
+                    if field == "apiVersion" and (
+                        tag != "tag:yaml.org,2002:str" or event.value not in SUPPORTED_API_VERSIONS
+                    ):
+                        return True
+                continue
+            if isinstance(event, yaml.CollectionStartEvent):
                 depth += 1
             elif isinstance(event, yaml.CollectionEndEvent):
                 depth -= 1
     except yaml.YAMLError:
         return not truncated
     return False
-
 
 def _discover_template_sources(root: Path, workspace: str) -> tuple[str, ...]:
     return _discover_workspace(root, workspace)[1]

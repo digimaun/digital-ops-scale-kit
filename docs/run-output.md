@@ -134,6 +134,24 @@ Every prepared operation is accounted for, including work that never started.
 A Site carries the same set of values, aggregated from its operations. A run
 adds `invalid`, which means preparation failed and nothing was executed.
 
+An operation that did not succeed also has a reason, which `local-private` JSON
+gives as `reason.code`:
+
+| Reason | Status | Meaning |
+|---|---|---|
+| `condition-false` | `skipped` | The step's `when` condition was not met |
+| `scope-mismatch` | `skipped` | The step does not apply to this kind of Site |
+| `operation-failed` | `failed` | The operation failed |
+| `earlier-operation-failed` | `not-run` | An earlier operation failed |
+| `earlier-operation-unknown` | `not-run` | An earlier operation's final state is unknown |
+| `dependency-unavailable` | `not-run` | An output that the operation needs is not available |
+| `plan-blocked` | `not-run` | The plan prepared the operation as blocked |
+| `preparation-invalid` | `not-run` | Preparation failed, so nothing ran |
+| `run-interrupted` | `not-run` | The run was interrupted before the operation started |
+| `cancelled-before-start` | `cancelled` | A stop request came before the operation started |
+| `cancelled-in-progress` | `cancelled` | A stop ended the operation before it finished. Only a read step reports it |
+| `completion-unknown` | `unknown` | The operation may have completed, but its final state was not confirmed |
+
 `unknown` means an operation's final effect or observation could not be
 confirmed. This includes ambiguous submission, lost observation, and a
 kubectl apply that may have applied only some resources. A read step changes
@@ -225,9 +243,10 @@ explains the outcome but does not change its status, retries or exit code.
 | `tool-unavailable` | A required local tool is unavailable | None |
 | `timeout` | Local execution or observation reached its deadline | None |
 | `other` | The cause is unrecognized or completion cannot be established | None |
-| `read-parent-shared` | A read step names an Arc cluster that another Site read earlier in the run | None |
+| `read-parent-shared` | A read step names an Arc cluster that another Site claimed for the run | None |
 | `read-parent-invalid` | A read step does not name one Arc cluster in the Site's subscription and resource group | None |
-| `read-not-found` | The Arc cluster that a read step names was not found | None |
+| `read-not-found` | The Arc cluster that a read step names, or its list of extensions, was not found | None |
+| `read-authorization-failed` | The identity cannot read the Arc cluster or its extensions | None |
 | `read-throttled` | Azure throttled a read step | None |
 | `read-server-error` | Azure reported a server error for a read step | None |
 | `read-timeout` | A read step reached its time limit | None |
@@ -236,10 +255,11 @@ explains the outcome but does not change its status, retries or exit code.
 | `read-failed` | A read step failed for another reason | None |
 | `not-logged-in` | Azure CLI is not signed in | None |
 | `tls-verification-disabled` | Azure CLI's TLS certificate verification is turned off | None |
+| `invalid-endpoint` | The active Azure CLI cloud's Resource Manager endpoint is not a supported HTTPS address | None |
 | `check-refused` | Reserved and not reported in this release. A template that stops a Site through its own check, such as a Bicep `fail()`, reports its own category, usually `other` | None |
 
-Only a read step reports the `read-` categories, `not-logged-in` and
-`tls-verification-disabled`. A failed read changed nothing, so each `read-`
+Only a read step reports the `read-` categories, `not-logged-in`,
+`tls-verification-disabled` and `invalid-endpoint`. A failed read changed nothing, so each `read-`
 category gives the next action without asking you to confirm work in Azure.
 
 Azure codes are admitted only from supported structured error fields, with

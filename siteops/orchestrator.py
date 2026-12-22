@@ -28,7 +28,14 @@ from typing import Any, Callable, Iterable, Iterator, NamedTuple
 import yaml
 
 from siteops import yamlio
-from siteops.arm_resources import LIST_DEFINITIONS, ArmResourceError, ascii_fold, new_arm_reader
+from siteops.arm_resources import (
+    LIST_DEFINITIONS,
+    ArmResourceError,
+    ArmResourceRef,
+    ascii_fold,
+    new_arm_reader,
+    parse_arm_resource_id,
+)
 from siteops.artifacts import ArtifactError
 from siteops.compilation import (
     CompilationFailure,
@@ -237,13 +244,54 @@ UNRESOLVED_SITE_TEMPLATE_PATTERN = re.compile(r"\{\{\s*site\.")
 OPTIONAL_LABEL_VALUE_PATTERN = re.compile(
     r"\{\{\s*site\.labels\.([A-Za-z_][A-Za-z0-9_-]*)\?\s*\}\}"
 )
-# The shape of an Arc cluster ID that a read step names. The read itself
-# checks each segment when it runs.
-_ARC_CLUSTER_ID = re.compile(
-    r"/subscriptions/(?P<subscription>[^/]+)/resourceGroups/(?P<resource_group>[^/]+)"
-    r"/providers/Microsoft\.Kubernetes/connectedClusters/(?P<name>[^/]+)",
-    re.IGNORECASE,
+_READABLE_CLUSTER = (
+    "A read step needs the subscription's GUID, and a resource group and cluster name that start with a letter A "
+    "to Z or a digit and hold only those and `._()-`."
 )
+
+
+def _read_cluster_id(list_name: str, field_name: str, value: str, subscription: str, resource_group: str | None) -> str:
+    """The full ID of the Arc cluster a read names, built from `arc.name` in the Site's resource group."""
+    if field_name == "arc.id":
+        return value
+    return (
+        f"/subscriptions/{subscription}/resourceGroups/{resource_group}/providers/"
+        f"{LIST_DEFINITIONS[list_name].parent_type}/{value}"
+    )
+
+
+def _parse_read_cluster(list_name: str, cluster_id: str) -> ArmResourceRef | None:
+    """A cluster ID as the reader parses it, or None for one that the read would refuse."""
+    definition = LIST_DEFINITIONS[list_name]
+    try:
+        return parse_arm_resource_id(
+            cluster_id, expected_type=definition.parent_type, api_version=definition.parent_api_version,
+        )
+    except ArmResourceError:
+        return None
+
+
+def _partial_read_id(step_name: str) -> str:
+    return (
+        f"Step '{step_name}' (type: read) builds `arc.id` from part of a step output. Give `arc.id` as one whole "
+        "`{{ steps.<step>.outputs.<name> }}` reference, or build it from Site values."
+    )
+
+
+def _foreign_read_id(step_name: str, producer: str) -> str:
+    return (
+        f"Step '{step_name}' (type: read) takes `arc.id` from step '{producer}', which runs at subscription scope "
+        "for another Site. Take `arc.id` from an output of an earlier deployment step that runs in the Site's "
+        "resource group, or from Site values."
+    )
+
+
+def _deferred_read_field(step_name: str, field_name: str, site_name: str) -> str:
+    return (
+        f"Step '{step_name}' (type: read) gets `{field_name}` for Site '{site_name}' from a step output. Give "
+        "`arc.name` and `arc.resourceGroup` in Site values or as text, or give the cluster's full ID from a step "
+        "output as `arc.id`."
+    )
 
 def _read_output_references(value: Any, read_steps: frozenset[str]) -> list[re.Match[str]]:
     """Return each reference to a read step's output in a value, keys included, in order."""
@@ -255,6 +303,10 @@ def _read_output_references(value: Any, read_steps: frozenset[str]) -> list[re.M
             for key, item in value.items()
             for reference in (*_read_output_references(key, read_steps), *_read_output_references(item, read_steps))
         ]
+    if isinstance(value, (set, frozenset)):
+        # Strings in sorted order, so each run reports the same one first. Other members are never formatted.
+        value = [*sorted(item for item in value if isinstance(item, str)),
+                 *(item for item in value if not isinstance(item, str))]
     if isinstance(value, (list, tuple)):
         return [reference for item in value for reference in _read_output_references(item, read_steps)]
     return []
@@ -719,6 +771,10 @@ class _TargetExecution:
     interrupted: bool = False
 
 
+# A read that an engine fault ends. It changed nothing, so its guidance asks for no confirmation in Azure.
+_READ_FAULT = ProviderFailure("read-failed")
+
+
 def _exception_detail(error: Exception) -> str:
     detail = str(error)
     return detail if detail.strip() else type(error).__name__
@@ -844,6 +900,7 @@ def _unreached_operation_result(
 
 def _cancelled_operation_result(
     operation: PreparedOperation,
+    code: OutcomeReasonCode = OutcomeReasonCode.CANCELLED_BEFORE_START,
 ) -> OperationResult:
     if operation.disposition is not PlanDisposition.EXECUTE:
         return _non_executable_operation_result(operation)
@@ -852,7 +909,7 @@ def _cancelled_operation_result(
         kind=operation.kind,
         status=OperationStatus.CANCELLED,
         elapsed=0.0,
-        reason=OutcomeReason(OutcomeReasonCode.CANCELLED_BEFORE_START),
+        reason=OutcomeReason(code),
     )
 
 
@@ -981,7 +1038,9 @@ class _TargetExecutionState:
                     )
                 elif operation.identity == active and operation.kind is OperationKind.READ:
                     # A read changes nothing, so it leaves nothing to confirm.
-                    operation_results.append(_cancelled_operation_result(operation))
+                    operation_results.append(
+                        _cancelled_operation_result(operation, OutcomeReasonCode.CANCELLED_IN_PROGRESS)
+                    )
                 elif operation.identity == active:
                     operation_results.append(
                         OperationResult(
@@ -1086,6 +1145,7 @@ class _TargetExecutionState:
                             else OutcomeReasonCode.COMPLETION_UNKNOWN,
                             private_detail=_exception_detail(error),
                         ),
+                        failure=_READ_FAULT if operation.kind is OperationKind.READ else None,
                         _deployment_name=self._active_deployment_name,
                     ))
                 else:
@@ -4690,6 +4750,9 @@ class Orchestrator:
                                     params, resolved, self._content_file(resolved, label="Step parameter file"), site,
                                 )
                                 errors = errors.extend(
+                                    self._parameter_read_output_issues(params, step.name, read_step_names, resolved)
+                                )
+                                errors = errors.extend(
                                     self._validate_output_references(
                                         params,
                                         step.name,
@@ -4697,7 +4760,6 @@ class Orchestrator:
                                         all_step_names,
                                         resolved,
                                         None,
-                                        read_steps=read_step_names,
                                     )
                                 )
                             except (ValueError, OSError, yaml.YAMLError) as e:
@@ -4738,6 +4800,9 @@ class Orchestrator:
 
                             # Validate step output references with auto-filter awareness
                             errors = errors.extend(
+                                self._parameter_read_output_issues(params, step.name, read_step_names, param_path)
+                            )
+                            errors = errors.extend(
                                 self._validate_output_references(
                                     params,
                                     step.name,
@@ -4745,7 +4810,6 @@ class Orchestrator:
                                     all_step_names,
                                     param_path,
                                     None,
-                                    read_steps=read_step_names,
                                 )
                             )
                         except (ValueError, OSError, yaml.YAMLError) as e:
@@ -4910,6 +4974,26 @@ class Orchestrator:
         return errors.diagnostics
 
     @staticmethod
+    def _parameter_read_output_issues(
+        params: dict[Any, Any], step_name: str, read_steps: frozenset[str], path: str,
+    ) -> tuple[ContentDiagnostic, ...]:
+        """Refuse a read step's output in a deployment step's parameter file, except one whole `result` as a value."""
+        errors = DiagnosticCollector()
+        for key, value in params.items():
+            found = [("A parameter name", match) for match in _read_output_references(key, read_steps)]
+            found += [
+                (f"Parameter '{key}'", match) for match in _read_output_references(value, read_steps)
+                if not (isinstance(value, str) and match.group(0) == value.strip() and match.group(2) == "result")
+            ]
+            for subject, match in found:
+                errors = errors.add(
+                    f"{subject} in {path} (step: {step_name}) reads `{match.group(0)}`. Pass "
+                    f"`{_read_result_reference(match.group(1))}` as the whole value of one object parameter.",
+                    code="content.read-output-invalid", subject="parameters",
+                )
+        return errors.diagnostics
+
+    @staticmethod
     def _step_read_output_issues(
         step: ManifestStep, kind: str, fields: Iterable[tuple[str, str]], read_steps: frozenset[str],
     ) -> tuple[ContentDiagnostic, ...]:
@@ -4934,30 +5018,43 @@ class Orchestrator:
     ) -> tuple[ContentDiagnostic, ...]:
         """Check the Arc cluster a read step names, against earlier steps and each Site it applies to.
 
-        `arc.id` may take one output of an earlier deployment step, which the
-        read resolves when it runs. A value from Site variables must name an
-        Arc cluster in that Site's subscription and resource group.
+        `arc.id` may take one whole output of an earlier deployment step on
+        the same Site, which the read resolves when it runs, written in the
+        step or in Site values. A value from Site variables must name an Arc
+        cluster in that Site's subscription and resource group.
         """
-        errors = DiagnosticCollector()
-        arc = step.arc
-        reference = STEP_OUTPUT_PATTERN.fullmatch(arc.resource_id.strip()) if arc.resource_id else None
-        if reference is not None:
+        def deferred_id_issues(text: str) -> tuple[ContentDiagnostic, ...]:
+            issues = DiagnosticCollector()
+            reference = STEP_OUTPUT_PATTERN.fullmatch(text.strip())
+            if reference is None:
+                return issues.add(
+                    _partial_read_id(step.name), code="content.read-step-invalid", subject="manifest",
+                ).diagnostics
             producer_name = reference.group(1)
             producer = next((prior for prior in prior_steps if prior.name == producer_name), None)
             if producer_name not in all_step_names:
-                errors = errors.add(f"Step '{step.name}' `arc.id` references unknown step '{producer_name}'")
+                issues = issues.add(f"Step '{step.name}' `arc.id` references unknown step '{producer_name}'")
             elif producer is None:
-                errors = errors.add(
+                issues = issues.add(
                     f"Step '{step.name}' `arc.id` references step '{producer_name}' which does not execute before it"
                 )
             elif not isinstance(producer, DeploymentStep):
                 kind = {KubectlStep: "kubectl", WaitStep: "wait", ReadStep: "read"}[type(producer)]
-                errors = errors.add(
+                issues = issues.add(
                     f"Step '{step.name}' (type: read) takes `arc.id` from step '{producer_name}', which is a "
                     f"{kind} step. Take `arc.id` from an output of an earlier deployment step, or from Site values.",
                     code="content.read-step-invalid", subject="manifest",
                 )
-            return errors.diagnostics
+            elif producer.scope == "subscription":
+                issues = issues.add(
+                    _foreign_read_id(step.name, producer_name), code="content.read-step-invalid", subject="manifest",
+                )
+            return issues.diagnostics
+
+        errors = DiagnosticCollector()
+        arc = step.arc
+        if arc.resource_id is not None and STEP_OUTPUT_PATTERN.search(arc.resource_id):
+            return deferred_id_issues(arc.resource_id)
         for site in sites:
             try:
                 if self._static_step_skip_reason(step, site) is not None:
@@ -4991,6 +5088,9 @@ class Orchestrator:
                     break
                 values[field_name] = resolved
             else:
+                if "{{" in values.get("arc.id", ""):
+                    errors = errors.extend(deferred_id_issues(values["arc.id"]))
+                    continue
                 problem = self._read_cluster_problem(step, values, site)
                 if problem is not None:
                     errors = errors.add(problem, code="content.read-step-invalid", subject="manifest")
@@ -5000,12 +5100,14 @@ class Orchestrator:
     def _read_cluster_problem(step: ReadStep, values: dict[str, str], site: Site) -> str | None:
         """Say why the Arc cluster a read step names for a Site is not one it can read, or return None.
 
-        `values` holds the step's `arc` fields with Site variables resolved. A
-        value that still holds a step output is checked when the plan prepares
-        the step, not here.
+        `values` holds the step's `arc` fields with Site variables resolved.
+        The caller checks an `arc.id` that still holds a step output. The
+        reader's own parser reads the resulting ID, so a plan refuses what the
+        read would refuse.
         """
-        if any("{{" in value for value in values.values()):
-            return None
+        for field_name in ("arc.name", "arc.resourceGroup"):
+            if "{{" in values.get(field_name, ""):
+                return _deferred_read_field(step.name, field_name, site.name)
         prefix = f"Step '{step.name}' (type: read) gives"
         name = values.get("arc.name")
         if name is not None and "/" in name:
@@ -5020,19 +5122,26 @@ class Orchestrator:
                 f"is '{site.resource_group}'. A read step reads an Arc cluster in the Site's resource group, so "
                 f"leave out `arc.resourceGroup` or give '{site.resource_group}'."
             )
-        resource_id = values.get("arc.id")
-        if resource_id is None:
-            return None
-        parts = _ARC_CLUSTER_ID.fullmatch(resource_id)
+        field_name = "arc.id" if "arc.id" in values else "arc.name"
+        cluster_id = _read_cluster_id(
+            step.list_name, field_name, values[field_name], site.subscription, site.resource_group,
+        )
+        cluster = _parse_read_cluster(step.list_name, cluster_id)
+        if field_name == "arc.name":
+            return None if cluster is not None else (
+                f"{prefix} `arc.name` '{name}' for Site '{site.name}', which makes the ID '{cluster_id}'. "
+                f"{_READABLE_CLUSTER}"
+            )
         if (
-            parts is None
-            or ascii_fold(parts.group("subscription")) != ascii_fold(site.subscription)
-            or ascii_fold(parts.group("resource_group")) != ascii_fold(site.resource_group or "")
+            cluster is None
+            or ascii_fold(cluster.subscription) != ascii_fold(site.subscription)
+            or ascii_fold(cluster.resource_group) != ascii_fold(site.resource_group or "")
         ):
             return (
-                f"{prefix} `arc.id` '{resource_id}' for Site '{site.name}', which is not an Arc cluster in the "
+                f"{prefix} `arc.id` '{cluster_id}' for Site '{site.name}', which is not an Arc cluster in the "
                 f"Site's subscription and resource group '{site.resource_group}'. Give the ID of a "
                 "`Microsoft.Kubernetes/connectedClusters` resource there, or the cluster's name as `arc.name`."
+                + (f" {_READABLE_CLUSTER}" if cluster is None else "")
             )
         return None
 
@@ -5045,9 +5154,6 @@ class Orchestrator:
         source_file: Path,
         template_params: frozenset | None = None,
         _current_key: str | None = None,
-        *,
-        read_steps: frozenset[str] = frozenset(),
-        _whole: bool = False,
     ) -> tuple[ContentDiagnostic, ...]:
         """Validate step output references in parameter values.
 
@@ -5066,9 +5172,6 @@ class Orchestrator:
             template_params: Set of parameter names the template accepts.
                             If None, self-references are always flagged (conservative).
             _current_key: Internal - tracks the top-level parameter key during recursion
-            read_steps: Names of the Manifest's read steps. A reference to one
-                must be the whole value of a top-level parameter and name its `result`.
-            _whole: Internal - the value is the whole value of a top-level parameter
 
         Returns:
             List of validation error messages
@@ -5088,8 +5191,6 @@ class Orchestrator:
                         source_file,
                         template_params,
                         top_level_key,
-                        read_steps=read_steps,
-                        _whole=_current_key is None,
                     )
                 )
         elif isinstance(value, list):
@@ -5103,21 +5204,11 @@ class Orchestrator:
                         source_file,
                         template_params,
                         _current_key,
-                        read_steps=read_steps,
                     )
                 )
         elif isinstance(value, str):
             for match in STEP_OUTPUT_PATTERN.finditer(value):
                 ref_step = match.group(1)
-                if ref_step in read_steps and not (
-                    _whole and match.group(0) == value.strip() and match.group(2) == "result"
-                ):
-                    errors = errors.add(
-                        f"Parameter '{_current_key}' in {source_file} (step: {current_step}) reads "
-                        f"`{match.group(0)}`. Pass `{_read_result_reference(ref_step)}` as the whole value "
-                        "of one object parameter.",
-                        code="content.read-output-invalid", subject="parameters",
-                    )
 
                 if ref_step not in all_steps:
                     errors = errors.add(f"Step '{current_step}' references unknown step '{ref_step}' in {source_file}")
@@ -5429,6 +5520,7 @@ class Orchestrator:
                 self._deployment_template_paths(step.template)
             )
             accepted_parameters = template_unit.parameter_names
+            read_steps = frozenset(prior.name for prior in manifest.steps if isinstance(prior, ReadStep))
             filtered: dict[Any, Any] = {}
             unused: list[Any] = []
             for key, value in params.items():
@@ -5437,8 +5529,16 @@ class Orchestrator:
                     and _carries_template(key)
                 ) or key in accepted_parameters:
                     filtered[key] = value
-                else:
-                    unused.append(key)
+                    continue
+                # Leaving out a read result would let the template run on its default instead of what the read found.
+                for match in _read_output_references([key, value], read_steps):
+                    raise ContentError(
+                        f"Parameter '{key}' of step '{step.name}' reads `{match.group(0)}` for Site '{site.name}', but "
+                        f"template '{step.template}' does not declare it. Pass the result to an object parameter that "
+                        "the template declares, in the parameter file of the step that uses it.",
+                        code="content.read-output-invalid", subject="parameters",
+                    )
+                unused.append(key)
             if unused:
                 logger.debug(
                     scrub_for_output(
@@ -5457,7 +5557,7 @@ class Orchestrator:
                 raise TypeError(
                     "Prepared deployment parameters must be a mapping."
                 )
-            self._check_read_results(step, site, manifest, classified, template_unit)
+            self._check_read_results(step, site, read_steps, classified, template_unit)
             known_parameter_names = {
                 entry.key.value
                 for entry in classified.entries
@@ -5662,7 +5762,7 @@ class Orchestrator:
     def _check_read_results(
         step: DeploymentStep,
         site: Site,
-        manifest: Manifest,
+        read_steps: frozenset[str],
         parameters: MappingValue,
         template_unit: PreparedTemplateUnit,
     ) -> None:
@@ -5672,7 +5772,6 @@ class Orchestrator:
         covers values that Site parameters contribute, and it checks the
         compiled type of the parameter.
         """
-        read_steps = {prior.name for prior in manifest.steps if isinstance(prior, ReadStep)}
         if not read_steps:
             return
         schema = {parameter.name: parameter for parameter in template_unit.parameters}
@@ -5694,7 +5793,13 @@ class Orchestrator:
                     "the whole value of one object parameter.",
                     code="content.read-output-invalid", subject="parameters",
                 )
-            parameter_type = schema[name].type if name in schema else None
+            if name is None:
+                raise ContentError(
+                    f"Step '{step.name}' passes `{whole}` for Site '{site.name}' to a parameter whose name comes from "
+                    f"a step output. Write the name of an object parameter that template '{step.template}' declares.",
+                    code="content.read-output-invalid", subject="parameters",
+                )
+            parameter_type = schema[name].type
             if (parameter_type or "").casefold() not in {"object", "secureobject"}:
                 raise ContentError(
                     f"Parameter '{name}' of template '{step.template}' has type {parameter_type}. Pass `{whole}` "
@@ -5712,9 +5817,13 @@ class Orchestrator:
     ) -> tuple[ReadOperation, tuple[DataReference, ...]]:
         """Prepare the Arc cluster a read names for one Site.
 
-        `arc.id` may stay deferred until an earlier deployment step's output
-        resolves. `arc.name` and `arc.resourceGroup` must be known now.
+        `arc.id` may stay deferred as one whole output of an earlier
+        deployment step on the same Site. Any other value must be known now,
+        and name a cluster that the read can parse.
         """
+        def refusal(problem: str) -> ContentError:
+            return ContentError(problem, code="content.read-step-invalid", subject="manifest")
+
         arc = step.arc
         fields = (
             (("arc.id", arc.resource_id),)
@@ -5722,6 +5831,7 @@ class Orchestrator:
             else (("arc.name", arc.name), ("arc.resourceGroup", arc.resource_group))
         )
         values: list[PlanValue | None] = []
+        known_values: dict[str, str] = {}
         for field_name, authored in fields:
             if authored is None:
                 values.append(None)
@@ -5734,14 +5844,19 @@ class Orchestrator:
                 current_source=current_source,
             )
             known = self._known_plan_string(value, f"Read step '{step.name}' {field_name}")
-            if known is None and field_name != "arc.id":
-                raise ContentError(
-                    f"Step '{step.name}' (type: read) gets `{field_name}` for Site '{site.name}' from a step "
-                    "output. Give `arc.name` and `arc.resourceGroup` in Site values or as text, or give the "
-                    "cluster's full ID from a step output as `arc.id`.",
-                    code="content.read-step-invalid", subject="manifest",
-                )
+            if known is not None:
+                known_values[field_name] = known
+            elif field_name != "arc.id":
+                raise refusal(_deferred_read_field(step.name, field_name, site.name))
+            elif not isinstance(value, OutputValue):
+                raise refusal(_partial_read_id(step.name))
+            elif value.reference.source.target != site.name:
+                raise refusal(_foreign_read_id(step.name, value.reference.source.step))
             values.append(value)
+        if known_values:
+            problem = self._read_cluster_problem(step, known_values, site)
+            if problem is not None:
+                raise refusal(problem)
         cluster = values[0]
         assert cluster is not None
         details = self._read_operation(
@@ -6437,16 +6552,6 @@ class Orchestrator:
         return content_plan_diagnostic(issue)
 
     @staticmethod
-    def _read_cluster_id(details: ReadOperation, target: PreparedTarget, value: str) -> str:
-        """The full ID of the Arc cluster a read names, built from `arc.name` in the Site's resource group."""
-        if details.cluster_field == "arc.id":
-            return value
-        return (
-            f"/subscriptions/{target.subscription}/resourceGroups/{target.resource_group}/providers/"
-            f"{LIST_DEFINITIONS[details.list_name].parent_type}/{value}"
-        )
-
-    @staticmethod
     def _shared_read_cluster_diagnostics(targets: list[PreparedTarget]) -> list[PlanDiagnostic]:
         """Refuse Sites whose read steps name the same Arc cluster, among clusters known from Site values.
 
@@ -6463,12 +6568,14 @@ class Orchestrator:
                     or not isinstance(details.cluster, LiteralValue)
                 ):
                     continue
-                cluster_id = Orchestrator._read_cluster_id(details, target, str(details.cluster.value))
-                parts = _ARC_CLUSTER_ID.fullmatch(cluster_id)
-                if parts is None:
+                cluster = _parse_read_cluster(details.list_name, _read_cluster_id(
+                    details.list_name, details.cluster_field, str(details.cluster.value),
+                    target.subscription, target.resource_group,
+                ))
+                if cluster is None:  # preparation has refused it
                     continue
-                readers.setdefault(ascii_fold(cluster_id), []).append(
-                    (target.name, operation.identity.step, *parts.group("name", "resource_group")),
+                readers.setdefault(ascii_fold(cluster.resource_id), []).append(
+                    (target.name, operation.identity.step, cluster.name, cluster.resource_group),
                 )
         diagnostics = []
         for entries in readers.values():
@@ -6996,8 +7103,8 @@ class Orchestrator:
         timestamp: str,
         outputs: dict[OperationIdentity, dict[str, Any]],
         execution_mode: PlanExecutionMode,
+        read_claims: _ReadClaims,
         stop_requested: threading.Event | None = None,
-        read_claims: _ReadClaims | None = None,
     ) -> StepResult:
         details = operation.details
         if isinstance(details, DeploymentOperation):
@@ -7178,16 +7285,17 @@ class Orchestrator:
                     False, operation.identity.step, target.name, error=str(error),
                     failure=ProviderFailure("read-parent-invalid"),
                 )
-            claims = read_claims if read_claims is not None else _ReadClaims()
             return self._dispatcher(execution_mode).read_list(
                 details.list_name,
-                self._read_cluster_id(details, target, cluster),
+                _read_cluster_id(
+                    details.list_name, details.cluster_field, cluster, target.subscription, target.resource_group,
+                ),
                 filter=dict(details.filter) or None,
                 subscription=target.subscription,
                 resource_group=target.resource_group or "",
                 step_name=operation.identity.step,
                 site_name=target.name,
-                claim=lambda parent: claims.claim(parent, target.name),
+                claim=lambda parent: read_claims.claim(parent, target.name),
                 stop_requested=stop_requested,
             )
 
@@ -7282,9 +7390,9 @@ class Orchestrator:
         *,
         execution_mode: PlanExecutionMode,
         progress: _ProgressOwner,
+        read_claims: _ReadClaims,
         state: _TargetExecutionState | None = None,
         stop_requested: threading.Event | None = None,
-        read_claims: _ReadClaims | None = None,
     ) -> _TargetExecution:
         target_start = time.monotonic()
         state = state or _TargetExecutionState(target)
@@ -7379,8 +7487,8 @@ class Orchestrator:
                     timestamp,
                     outputs,
                     execution_mode,
-                    stop_requested,
                     read_claims,
+                    stop_requested,
                 )
             except (
                 PlanValueResolutionError,
@@ -7414,6 +7522,7 @@ class Orchestrator:
                         step_name=operation.identity.step,
                         site_name=target.name,
                         error=private_error,
+                        failure=_READ_FAULT,
                     )
                 else:
                     result = WaitResult(
@@ -7471,10 +7580,14 @@ class Orchestrator:
 
             private_error = result.error
             completion_unknown = _provider_completion_unknown(result)
+            in_progress = isinstance(result, ReadResult) and result.stopped_in_progress
+            stopped = in_progress or result.stopped_before_start
             reason = OutcomeReason(
                 (
-                    OutcomeReasonCode.CANCELLED_BEFORE_START
-                    if result.stopped_before_start
+                    OutcomeReasonCode.CANCELLED_IN_PROGRESS
+                    if in_progress
+                    else OutcomeReasonCode.CANCELLED_BEFORE_START
+                    if stopped
                     else OutcomeReasonCode.COMPLETION_UNKNOWN
                     if completion_unknown
                     else OutcomeReasonCode.OPERATION_FAILED
@@ -7488,7 +7601,7 @@ class Orchestrator:
                 kind=operation.kind,
                 status=(
                     OperationStatus.CANCELLED
-                    if result.stopped_before_start
+                    if stopped
                     else OperationStatus.UNKNOWN
                     if completion_unknown
                     else OperationStatus.FAILED
@@ -7518,7 +7631,7 @@ class Orchestrator:
             for remaining in target.operations[index + 1 :]:
                 not_run = (
                     _cancelled_operation_result(remaining)
-                    if result.stopped_before_start
+                    if stopped
                     else _unreached_operation_result(
                         remaining,
                         (
@@ -7569,8 +7682,8 @@ class Orchestrator:
         execution_mode: PlanExecutionMode,
         *,
         progress: _ProgressOwner,
+        read_claims: _ReadClaims,
         stop_requested: threading.Event | None = None,
-        read_claims: _ReadClaims | None = None,
     ) -> tuple[
         list[SiteResult],
         dict[OperationIdentity, dict[str, Any]],

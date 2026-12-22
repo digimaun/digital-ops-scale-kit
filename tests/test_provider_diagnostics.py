@@ -513,6 +513,18 @@ def test_real_executor_failure_reaches_run_and_both_renderers(tmp_workspace, mon
     assert all(value not in caplog.text for value in SENTINELS)
 
 
+def test_a_deployment_that_an_engine_fault_ends_stays_unknown(tmp_workspace):
+    from siteops.orchestrator import _TargetExecutionState
+    from tests.test_orchestrator_results import _plan_result
+
+    [target] = _plan_result(step_count=1).plan.targets
+    state = _TargetExecutionState(target)
+    state.begin(target.operations[0], "deployment")
+    [operation] = state.snapshot_failed(RuntimeError("engine fault")).site.operations
+    assert operation.status is OperationStatus.UNKNOWN
+    assert operation.failure == diagnostics.OTHER_FAILURE
+
+
 def test_interrupted_snapshot_retains_completed_evidence_and_normalizes_active_operation(tmp_workspace):
     from siteops.orchestrator import _TargetExecutionState
     from tests.test_orchestrator_results import _plan_result

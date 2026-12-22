@@ -36,7 +36,7 @@ from siteops.diagnostics import (
     resolve_member,
 )
 from siteops.models import ParameterSource, Site, _validate_resource, parse_when_condition
-from siteops.orchestrator import Orchestrator
+from siteops.orchestrator import Orchestrator, _ReadClaims
 from siteops.planning import (
     DiagnosticSeverity,
     PlanBuildResult,
@@ -865,6 +865,7 @@ def test_wait_wrapper_neighbors(tmp_path, stage, bad):
                 )
             return orchestrator._execute_prepared_operation(
                 result.plan, target, replace(operation, details=details), "test", {}, PlanExecutionMode.APPLY,
+                _ReadClaims(),
             )
 
         expected = ContentError if stage == "prepare" else PlanValueResolutionError

@@ -93,6 +93,13 @@ def test_the_diagnostic_guide_quotes_the_sigchld_refusal_as_a_deployment_step_re
     assert f"`{process_supervision._sigchld_refusal('Azure CLI')}`" in guide
 
 
+def test_the_run_guide_lists_every_reason_and_every_failure_category():
+    guide = (DOCS / "run-output.md").read_text(encoding="utf-8")
+    categories = {code.removeprefix("provider.") for code in REGISTRY if code.startswith("provider.")}
+    for value in (*(reason.value for reason in OutcomeReasonCode), *categories):
+        assert guide.count(f"\n| `{value}` | ") == 1, value
+
+
 def test_the_diagnostic_guide_states_the_limits_of_a_read_step():
     guide = " ".join((DOCS / "diagnostics.md").read_text(encoding="utf-8").split())
     budget = ARC_CLUSTER_EXTENSIONS.budget

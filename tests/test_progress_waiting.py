@@ -4,7 +4,7 @@ import threading
 from concurrent.futures import wait as real_wait
 from types import SimpleNamespace
 
-from siteops.orchestrator import Orchestrator, _ProgressOwner, _TargetExecution
+from siteops.orchestrator import Orchestrator, _ProgressOwner, _ReadClaims, _TargetExecution
 from siteops.planning import (
     OperationIdentity,
     OperationKind,
@@ -132,7 +132,7 @@ def test_sequential_execution_uses_the_bounded_waiting_call_site(tmp_path, monke
     monkeypatch.setattr("siteops.orchestrator.wait", controlled_wait)
     results, _, interrupted = orchestrator._run_prepared_targets(
         SimpleNamespace(max_parallel_sites=1), [target], "test", {},
-        PlanExecutionMode.APPLY, progress=owner,
+        PlanExecutionMode.APPLY, read_claims=_ReadClaims(), progress=owner,
     )
     assert not interrupted and len(results) == 1
     assert len([event for event in events if event.kind is ProgressEventKind.OPERATION_WAITING]) == 1

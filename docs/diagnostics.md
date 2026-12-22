@@ -287,7 +287,10 @@ newer Site Ops engine added needs that engine. `arc` gives `name`, with an
 optional `resourceGroup` equal to the Site's resource group, or `id` alone,
 the full ID of an Arc cluster in the Site's subscription and resource group.
 Only `arc.id` takes a step output, as one whole reference to an output of an
-earlier deployment step. `filter` gives `extensionType`, `name` or both, each
+earlier deployment step that runs in the same Site's resource group. The rule
+also holds for a reference that Site values contribute. The subscription is a
+GUID, and the resource group and cluster name start with a letter A to Z or a
+digit and hold only those and `._()-`. `filter` gives `extensionType`, `name` or both, each
 as literal text. Checks of values from Site variables run for each Site the
 step applies to.
 
@@ -297,10 +300,12 @@ Pass a read step's result as `{{ steps.<step>.outputs.result }}`, the whole
 value of one parameter of a later deployment step, in that step's own
 parameter file. Its template declares the parameter as an `object`, or as an
 object marked `@secure()`, and selects items itself. Site Ops refuses the
-result anywhere else, such as inside a longer value, in a Manifest parameter
-file, or in a kubectl, wait or read step. Executable planning checks the
-parameter's type, and the values that Site parameters contribute, for each
-Site.
+result anywhere else, such as inside a longer value, as a key, in a Manifest
+parameter file, or in a kubectl, wait or read step. Executable planning checks
+the parameter's type, and the values that Site parameters contribute, for each
+Site. It also refuses a result for a parameter that the template does not
+declare, which it leaves out for any other value, so a misspelled name cannot
+make a check run without what the read found.
 
 ## content.other
 
@@ -774,11 +779,9 @@ when it comes from a supported structured Azure error.
 The current identity is not authorized for the requested operation.
 Check the identity and its access at the required Azure scope. For unknown
 work, confirm the provider state before another deployment.
-The admitted structured Azure code is `AuthorizationFailed`.
-
-A read step reports this category, without an Azure code, when the account
-cannot read the Arc cluster or its extensions. The read changed nothing. Give
-the account a role with read access to them, such as Reader.
+The admitted structured Azure code is `AuthorizationFailed`. A read step
+reports [`provider.read-authorization-failed`](#providerread-authorization-failed)
+instead.
 
 When the denied action is `Microsoft.Authorization/roleAssignments/write`,
 the content writes role assignments that the identity may not write.
@@ -809,7 +812,8 @@ not establish whether cloud work completed.
 
 ## provider.read-parent-shared
 
-A read step names an Arc cluster that another Site already read in this run.
+A read step names an Arc cluster that another Site claimed for this run. A Site
+claims its cluster right before it reads it.
 One Site per Arc cluster keeps two Sites from deciding on the same installed
 state and then both changing it. `plan` and `deploy` refuse such a selection
 before any operation when Site values name the cluster. This category covers a
@@ -831,9 +835,22 @@ the step gave, or says why the output gave none.
 
 ## provider.read-not-found
 
-The Arc cluster that a read step names was not found. The read changed nothing.
-Check the cluster's name, the subscription and the resource group, then deploy
-again.
+Azure reported that the Arc cluster, or the list of its extensions, was not
+found. The read changed nothing. The local message says which one:
+
+- If the cluster was not found, check its name, the subscription and the
+  resource group.
+- If Azure returned the cluster but not its list, the name is right. Check in
+  Azure that the cluster still exists and shows its extensions.
+
+Then deploy again.
+
+## provider.read-authorization-failed
+
+The current identity cannot read the Arc cluster that a read step names, or its
+extensions. The read changed nothing. Check which identity is signed in, or
+which one the pipeline uses. Give it read access to the cluster and its
+extensions, such as with the Reader role, then deploy again.
 
 ## provider.read-throttled
 ## provider.read-server-error
@@ -876,10 +893,6 @@ the proxy's certificate.
 
 The local message can name the cause:
 
-- `This read did not start. It needs the active Azure CLI cloud's Resource
-  Manager endpoint to be an HTTPS address` starts a message that tells you how
-  to check and correct the endpoint, as
-  [`inputs.resource.invalid-endpoint`](#inputsresourceinvalid-endpoint) does.
 - `Site Ops could not confirm that Azure CLI and every process it started
   stopped.` On Linux and macOS the message ends `every process in its process
   group stopped.` End any Azure CLI process from the read that is still
@@ -907,6 +920,13 @@ start. `deploy` checks this before it submits anything and reports
 [`run.tls-verification-disabled`](#runtls-verification-disabled), which gives
 the remedy. This category covers a variable that a program running Site Ops
 sets after that check.
+
+## provider.invalid-endpoint
+
+The active Azure CLI cloud's Resource Manager endpoint is not a supported HTTPS
+address, so a read step did not start.
+[`inputs.resource.invalid-endpoint`](#inputsresourceinvalid-endpoint) gives the
+remedy, which is the same here.
 
 ## provider.check-refused
 

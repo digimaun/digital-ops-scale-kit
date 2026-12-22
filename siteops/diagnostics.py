@@ -49,6 +49,13 @@ _TLS_REMEDY = (
     "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
     "describes."
 )
+# The one remedy for a cloud endpoint that a read cannot use, wherever a read reports it.
+_ENDPOINT_REMEDY = (
+    "Run `az cloud show` and check `endpoints.resourceManager`. It must be an HTTPS address that names only a host "
+    "and optionally a port, such as https://management.azure.com/. Run `az cloud set --name <cloud>` to select a "
+    "cloud that has such an endpoint, or `az cloud update --endpoint-resource-manager <address>` to correct it. "
+    "Then run the command again."
+)
 BICEP_COMPILER_SUMMARY = (
     "Azure CLI (`az`) with Bicep is required for Bicep template steps. Install "
     "Azure CLI from https://aka.ms/installazurecli, run `az bicep install`, "
@@ -242,15 +249,19 @@ _PROVIDERS = (
     ("check-refused", "A template's own check stopped this Site.",
      "The template refused through its own check, such as a Bicep fail(), and the Site's later steps did not "
      "run. Its message names the reason. Correct what it names, then deploy again."),
-    ("read-parent-shared", "A read step names a resource that another Site read earlier in this run.",
+    ("read-parent-shared", "A read step names a resource that another Site claimed for this run.",
      "The read did not start and changed nothing, but the Site's earlier steps may have run. Select one Site per "
      "Arc cluster, or correct the step's `arc` or the output that it reads, then deploy again."),
     ("read-parent-invalid", "A read step does not name an Arc cluster that its Site can read.",
      "The read did not start and changed nothing. Check the step's `arc`, or the output that it reads. It must "
      "name one Arc cluster in the Site's subscription and resource group."),
-    ("read-not-found", "The resource that a read step names was not found.",
-     "The read changed nothing. Check the cluster's name, the subscription and the resource group, then deploy "
-     "again."),
+    ("read-not-found", "The resource that a read step names, or the list that it reads, was not found.",
+     "The read changed nothing. If the cluster was not found, check its name, the subscription and the resource "
+     "group. If the list was not found, check in Azure that the cluster still exists and shows its extensions. The "
+     "local error says which one. Then deploy again."),
+    ("read-authorization-failed", "The current identity cannot read what a read step names.",
+     "The read changed nothing. Check which identity is signed in, or which one the pipeline uses, and give it read "
+     "access to the resource that the step names and to the list, such as with the Reader role. Then deploy again."),
     ("read-throttled", "Azure throttled a read step.",
      "The read changed nothing. Wait a few minutes, or deploy fewer Sites at once with `--parallel`, then deploy "
      "again."),
@@ -273,6 +284,8 @@ _PROVIDERS = (
      "Run `az login`, or check the pipeline's Azure identity, then run the command again."),
     ("tls-verification-disabled", "Azure CLI TLS certificate verification is turned off.",
      _TLS_REMEDY + " Then run the command again."),
+    ("invalid-endpoint", "The active Azure CLI cloud's Resource Manager endpoint is not a supported HTTPS address.",
+     _ENDPOINT_REMEDY),
 )
 _definitions.extend(_definition("provider." + code, summary, guidance) for code, summary, guidance in _PROVIDERS)
 _PROVIDER_CATEGORIES = frozenset(code for code, _, _ in _PROVIDERS)
@@ -422,12 +435,7 @@ _RESOURCE_GUIDANCE = {
     "throttled": "The read changed nothing. Wait a few minutes, then run the command again.",
     "server-error": "The read changed nothing. Run the command again later.",
     "tls-verification-disabled": f"The read did not start. {_TLS_REMEDY} Then run the command again.",
-    "invalid-endpoint": (
-        "The read did not start. Run `az cloud show` and check `endpoints.resourceManager`. It must be an HTTPS "
-        "address that names only a host and optionally a port, such as https://management.azure.com/. Run "
-        "`az cloud set --name <cloud>` to select a cloud that has such an endpoint, or "
-        "`az cloud update --endpoint-resource-manager <address>` to correct it. Then run the command again."
-    ),
+    "invalid-endpoint": f"The read did not start. {_ENDPOINT_REMEDY}",
     "nothing-to-read": (
         "Supply a declared resource ID with `--input` or `--input-file`, or omit `--read-resources`."
     ),

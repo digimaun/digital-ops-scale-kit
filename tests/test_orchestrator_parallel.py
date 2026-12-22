@@ -31,6 +31,7 @@ from siteops.models import DeploymentStep, Manifest, Site
 from siteops.orchestrator import (
     Orchestrator,
     _ProgressOwner,
+    _ReadClaims,
     _TargetExecution,
 )
 from siteops.planning import (
@@ -312,6 +313,7 @@ class TestPreparedTargetFanOut:
                 TIMESTAMP,
                 {},
                 PlanExecutionMode.APPLY,
+                read_claims=_ReadClaims(),
                 progress=_ProgressOwner(None),
             )
 
@@ -343,6 +345,7 @@ class TestPreparedTargetFanOut:
         ):
             orchestrator._run_prepared_targets(
                 plan, list(plan.targets), TIMESTAMP, {}, PlanExecutionMode.APPLY,
+                read_claims=_ReadClaims(),
                 progress=_ProgressOwner(None),
             )
 
@@ -396,6 +399,7 @@ class TestPreparedTargetFanOut:
                 TIMESTAMP,
                 {},
                 PlanExecutionMode.APPLY,
+                read_claims=_ReadClaims(),
                 progress=_ProgressOwner(None),
             )
 
@@ -437,6 +441,7 @@ class TestPreparedTargetFanOut:
                 TIMESTAMP,
                 {},
                 PlanExecutionMode.APPLY,
+                read_claims=_ReadClaims(),
                 progress=_ProgressOwner(None),
             )
 
@@ -478,6 +483,7 @@ class TestPreparedTargetFanOut:
                 TIMESTAMP,
                 {},
                 PlanExecutionMode.APPLY,
+                read_claims=_ReadClaims(),
                 progress=_ProgressOwner(None),
             )
 
@@ -519,6 +525,7 @@ class TestPreparedTargetFanOut:
                 TIMESTAMP,
                 {},
                 PlanExecutionMode.APPLY,
+                read_claims=_ReadClaims(),
                 progress=_ProgressOwner(None),
             )
 
@@ -889,6 +896,7 @@ class TestAnInterruptedFleetStops:
                 TIMESTAMP,
                 {},
                 PlanExecutionMode.APPLY,
+                read_claims=_ReadClaims(),
                 progress=_ProgressOwner(None),
                 stop_requested=stop_requested,
             )
@@ -936,6 +944,7 @@ class TestAnInterruptedFleetStops:
                 TIMESTAMP,
                 {},
                 PlanExecutionMode.APPLY,
+                read_claims=_ReadClaims(),
                 progress=_ProgressOwner(None),
             )
 

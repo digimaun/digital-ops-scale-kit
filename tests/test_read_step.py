@@ -3,6 +3,7 @@
 
 """Unit tests for the `type: read` step: its grammar, validation and features."""
 
+import inspect
 import io
 import json
 import threading
@@ -13,7 +14,7 @@ import pytest
 import yaml
 
 from siteops.arm_resources import _ERROR_TEXT, LIST_DEFINITIONS, ArmResourceError
-from siteops.diagnostics import OTHER_FAILURE, ContentError, ProviderFailure, provider_document
+from siteops.diagnostics import REGISTRY, ContentError, ProviderFailure, provider_document
 from siteops.executor import DeploymentResult, ReadResult
 from siteops.models import (
     NEWER_ENGINE_HINT,
@@ -51,7 +52,7 @@ from siteops.results import (
     RunStatus,
 )
 from siteops.workspace_compatibility import READ_STEPS_FEATURE
-from tests.test_arm_resources import ScriptedAzureCli
+from tests.scripted_azure_cli import ORIGIN, ScriptedAzureCli, cloud
 from tests.test_content_diagnostics import _adapter
 
 SUBSCRIPTION = "00000000-0000-0000-0000-000000000000"
@@ -183,6 +184,9 @@ class TestReadStepFeature:
         )
 
 
+_RESOLVE = {"name": "resolve", "template": "templates/resolve.json"}
+
+
 def _site(name="munich", resource_group="rg-munich", **extra):
     return {
         "apiVersion": "siteops/v1", "kind": "Site", "name": name, "subscription": SUBSCRIPTION,
@@ -289,6 +293,66 @@ class TestReadStepValidation:
         issues = _validation(tmp_workspace, steps, _site())
         assert len(issues) == 1 and message in issues[0][1]
 
+    @pytest.mark.parametrize("arc", [
+        {"id": "{{ steps.resolve.outputs.clusterId }}"}, {"id": "{{ site.parameters.clusterId }}"},
+    ], ids=["authored", "from-site-values"])
+    def test_arc_id_from_another_sites_deployment_is_refused(self, tmp_workspace, arc):
+        steps = [{**_RESOLVE, "scope": "subscription"}, _read(arc=arc)]
+        site = _site(parameters={"clusterId": "{{ steps.resolve.outputs.clusterId }}"})
+        assert _validation(tmp_workspace, steps, site, _site("fleet", None)) == [(
+            "content.read-step-invalid",
+            "Step 'inspect' (type: read) takes `arc.id` from step 'resolve', which runs at subscription scope for "
+            "another Site. Take `arc.id` from an output of an earlier deployment step that runs in the Site's "
+            "resource group, or from Site values.",
+        )]
+
+    @pytest.mark.parametrize(("arc", "value", "message"), [
+        ({"id": "{{ site.parameters.cluster }}"}, CLUSTER_ID[:-3] + "{{ steps.resolve.outputs.name }}",
+         "Step 'inspect' (type: read) builds `arc.id` from part of a step output. Give `arc.id` as one whole "
+         "`{{ steps.<step>.outputs.<name> }}` reference, or build it from Site values."),
+        ({"name": "{{ site.parameters.cluster }}"}, "{{ steps.resolve.outputs.name }}",
+         "Step 'inspect' (type: read) gets `arc.name` for Site 'munich' from a step output."),
+    ], ids=["part-of-an-id", "name"])
+    def test_a_site_value_that_holds_a_step_output_follows_the_same_rules(self, tmp_workspace, arc, value, message):
+        issues = _validation(tmp_workspace, [_RESOLVE, _read(arc=arc)], _site(parameters={"cluster": value}))
+        assert [code for code, _ in issues] == ["content.read-step-invalid"]
+        assert issues[0][1].startswith(message)
+
+    def test_a_site_value_may_be_one_whole_output(self, tmp_workspace, deterministic_local_tools):
+        steps = [_RESOLVE, _read(arc={"id": "{{ site.parameters.cluster }}"})]
+        site = _site(parameters={"cluster": "{{ steps.resolve.outputs.clusterId }}"})
+        assert _plan(tmp_workspace, steps, site).executable
+
+    @pytest.mark.parametrize(("site", "arc"), [
+        (_site(), {"name": "my cluster"}),
+        (_site(), {"name": "-arc"}),
+        (_site("zurich", "rg-z\u00fcrich"), {"name": "arc"}),
+        (_site("zurich", "rg-z\u00fcrich"), {"id": CLUSTER_ID.replace("rg-munich", "rg-z\u00fcrich")}),
+    ], ids=["space", "leading-hyphen", "site-group", "id"])
+    def test_plan_refuses_a_name_that_the_read_would_refuse(self, tmp_workspace, deterministic_local_tools, site, arc):
+        result = _plan(tmp_workspace, [_RESOLVE, _read(arc=arc)], site)
+        assert not result.executable
+        [detail] = [item.detail for item in result.diagnostics if item.code == "content.read-step-invalid"]
+        assert detail.endswith(
+            "A read step needs the subscription's GUID, and a resource group and cluster name that start with a "
+            "letter A to Z or a digit and hold only those and `._()-`."
+        )
+
+    @pytest.mark.parametrize(("steps", "parameters"), [
+        ([{"name": "resolve", "template": "templates/resolve.json", "scope": "subscription"},
+          _read(arc={"id": "{{ steps.resolve.outputs.clusterId }}"})], {}),
+        ([{"name": "resolve", "template": "templates/resolve.json"},
+          _read(arc={"id": "{{ site.parameters.cluster }}"})],
+         {"cluster": CLUSTER_ID[:-3] + "{{ steps.resolve.outputs.name }}"}),
+        ([_read(arc={"name": "my cluster"})], {}),
+    ], ids=["another-site", "part-of-an-id", "unreadable-name"])
+    def test_preparation_refuses_on_its_own(self, tmp_workspace, deterministic_local_tools, monkeypatch, steps,
+                                            parameters):
+        monkeypatch.setattr(Orchestrator, "_validate_read_step", lambda *args: ())
+        result = _plan(tmp_workspace, steps, _site(parameters=parameters), _site("fleet", None))
+        assert not result.executable
+        assert "content.read-step-invalid" in [diagnostic.code for diagnostic in result.diagnostics]
+
     def test_arc_id_from_an_earlier_deployment_output_passes(self, tmp_workspace):
         steps = [
             {"name": "resolve", "template": "templates/resolve.json"},
@@ -390,9 +454,8 @@ class TestReadStepPlanning:
         ]
         result = _plan(tmp_workspace, steps, _site(parameters={"clusterName": "{{ steps.resolve.outputs.name }}"}))
         assert not result.executable
-        codes = [diagnostic.code for diagnostic in result.diagnostics]
-        assert codes == ["operation-preparation.invalid", "content.read-step-invalid"]
-        assert result.diagnostics[1].detail == (
+        [diagnostic] = [item for item in result.diagnostics if item.code == "content.read-step-invalid"]
+        assert diagnostic.detail == (
             "Step 'inspect' (type: read) gets `arc.name` for Site 'munich' from a step output. Give `arc.name` and "
             "`arc.resourceGroup` in Site values or as text, or give the cluster's full ID from a step output as "
             "`arc.id`."
@@ -463,12 +526,65 @@ class TestReadResultBinding:
         "extensions: {{ steps.inspect.outputs.result }}",
         [_RESULT],
         {"extensions": _RESULT},
-    ], ids=["subpath", "other-output", "interpolated", "in-a-list", "in-a-mapping"])
+        {_RESULT: "extensions"},
+        [{"extensions": {_RESULT: "all"}}],
+        {_RESULT},
+    ], ids=["subpath", "other-output", "interpolated", "in-a-list", "in-a-mapping", "as-a-key", "as-a-deep-key",
+            "in-a-set"])
     def test_anything_but_the_whole_result_is_refused(self, tmp_workspace, value):
         issues = _validation(tmp_workspace, [_read(), _consumer(tmp_workspace, value=value)], _site())
         assert [code for code, _ in issues] == ["content.read-output-invalid"]
         assert issues[0][1].startswith("Parameter 'installed' in parameters/report.yaml (step: report) reads `")
         assert issues[0][1].endswith(f"Pass `{_RESULT}` as the whole value of one object parameter.")
+
+    def test_a_parameter_name_cannot_be_a_result(self, tmp_workspace):
+        consumer = _consumer(tmp_workspace)
+        (tmp_workspace / "parameters" / "report.yaml").write_text(yaml.safe_dump({_RESULT: "x"}), encoding="utf-8")
+        assert _validation(tmp_workspace, [_read(), consumer], _site()) == [(
+            "content.read-output-invalid",
+            f"A parameter name in parameters/report.yaml (step: report) reads `{_RESULT}`. Pass `{_RESULT}` as the "
+            "whole value of one object parameter.",
+        )]
+
+    @pytest.mark.parametrize("route", ["step-file", "site"])
+    def test_a_result_for_a_parameter_that_the_template_lacks_is_refused(
+        self, tmp_workspace, deterministic_local_tools, route,
+    ):
+        consumer = _consumer(tmp_workspace, value="{{ site.name }}")
+        template = tmp_workspace / "templates" / "report.json"
+        document = json.loads(template.read_text(encoding="utf-8"))
+        document["parameters"]["installed"]["defaultValue"] = {}
+        template.write_text(json.dumps(document), encoding="utf-8")
+        values = {"instaled": _RESULT, "unused": "kept out by the filter"}
+        (tmp_workspace / "parameters" / "report.yaml").write_text(
+            yaml.safe_dump(values if route == "step-file" else {"unused": "x"}), encoding="utf-8")
+        site = _site(parameters=values if route == "site" else {})
+        result = _plan(tmp_workspace, [_read(), consumer], site)
+        assert not result.executable
+        assert [item.detail for item in result.diagnostics if item.code == "content.read-output-invalid"] == [
+            f"Parameter 'instaled' of step 'report' reads `{_RESULT}` for Site 'munich', but template "
+            "'templates/report.json' does not declare it. Pass the result to an object parameter that the template "
+            "declares, in the parameter file of the step that uses it."
+        ]
+
+    def test_other_undeclared_parameters_stay_out_of_the_deployment(self, tmp_workspace, deterministic_local_tools):
+        consumer = _consumer(tmp_workspace)
+        (tmp_workspace / "parameters" / "report.yaml").write_text(
+            yaml.safe_dump({"installed": _RESULT, "unused": "x"}), encoding="utf-8")
+        result = _plan(tmp_workspace, [_read(), consumer], _site(parameters={"alsoUnused": "y"}))
+        assert result.executable
+        entries = result.plan.targets[0].operations[1].details.parameters.entries
+        assert [entry.key.value for entry in entries] == ["installed"]
+
+    def test_a_name_from_a_step_output_cannot_take_a_result(self, tmp_workspace, deterministic_local_tools):
+        consumer = _consumer(tmp_workspace)
+        (tmp_workspace / "parameters" / "report.yaml").write_text(
+            yaml.safe_dump({"{{ steps.resolve.outputs.name }}": _RESULT}), encoding="utf-8")
+        result = _plan(tmp_workspace, [_RESOLVE, _read(), consumer], _site())
+        assert [item.detail for item in result.diagnostics if item.code == "content.read-output-invalid"] == [
+            f"Step 'report' passes `{_RESULT}` for Site 'munich' to a parameter whose name comes from a step output. "
+            "Write the name of an object parameter that template 'templates/report.json' declares."
+        ]
 
     def test_a_read_that_runs_later_is_refused(self, tmp_workspace):
         issues = _validation(tmp_workspace, [_consumer(tmp_workspace), _read()], _site())
@@ -644,7 +760,6 @@ class TestOneSitePerArcCluster:
 
 
 _TLS = "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION"
-_RESOLVE = {"name": "resolve", "template": "templates/resolve.json"}
 
 
 def _command_args(tmp_workspace: Path, path: Path):
@@ -739,7 +854,6 @@ class TestReadVerificationAdmission:
         preview.check_execution(preview.build_plan(path, intent=PlanIntent.EXECUTABLE))
 
 
-ORIGIN = "https://management.azure.com"
 _FROM_OUTPUT = _read(arc={"id": "{{ steps.resolve.outputs.clusterId }}"})
 
 
@@ -877,7 +991,7 @@ class TestReadStepExecution:
         refused = operations[second, "inspect"]
         assert refused.failure == ProviderFailure("read-parent-shared")
         assert refused.reason.local_message().lower() == (
-            f"site '{second}' did not read arc cluster 'arc', because site '{first}' read it earlier in this run."
+            f"site '{second}' did not read arc cluster 'arc', because site '{first}' claimed it for this run."
         )
         assert operations[second, "report"].status is OperationStatus.NOT_RUN
         assert (second, "report") not in run.deployed
@@ -894,6 +1008,12 @@ class TestReadStepExecution:
         operations = run.execute()
         assert operations["munich", "inspect"].status is OperationStatus.FAILED
         assert operations["berlin", "inspect"].failure == ProviderFailure("read-parent-shared")
+
+    @pytest.mark.parametrize("method", [
+        "_run_prepared_targets", "_execute_prepared_target", "_execute_prepared_operation",
+    ])
+    def test_every_caller_must_pass_the_claims_of_its_run(self, method):
+        assert inspect.signature(getattr(Orchestrator, method)).parameters["read_claims"].default is inspect.Parameter.empty
 
     def test_one_site_may_read_its_cluster_again_and_a_new_run_starts_without_claims(self, tmp_workspace, monkeypatch,
                                                                                       azure):
@@ -938,15 +1058,17 @@ class TestReadStepExecution:
         assert azure.calls == [] and run.deployed == {}
         assert operations["munich", "inspect"].copy_outputs() == {}
 
-    def test_an_engine_fault_in_a_read_is_a_definite_failure(self, tmp_workspace, monkeypatch, azure):
-        azure.answer(_cluster_url(CLUSTER_ID), RuntimeError("engine fault"))
+    @pytest.mark.parametrize("fault", [RuntimeError, ValueError], ids=["escapes-the-worker", "caught-by-the-step"])
+    def test_an_engine_fault_in_a_read_is_a_definite_failure(self, tmp_workspace, monkeypatch, azure, fault):
+        azure.answer(_cluster_url(CLUSTER_ID), fault("engine fault"))
         run = _Run(tmp_workspace, monkeypatch, [_read(), _consumer(tmp_workspace)], _site())
         operations = run.execute()
         assert _statuses(operations) == {
             ("munich", "inspect"): OperationStatus.FAILED, ("munich", "report"): OperationStatus.NOT_RUN,
         }
         assert operations["munich", "inspect"].reason.code is OutcomeReasonCode.OPERATION_FAILED
-        assert operations["munich", "inspect"].failure == OTHER_FAILURE
+        assert "engine fault" in operations["munich", "inspect"].reason.local_message()
+        assert operations["munich", "inspect"].failure == ProviderFailure("read-failed")
 
     def test_sites_share_one_reader_until_a_plan_binds_its_tools(self, tmp_workspace, tmp_path):
         executor = Orchestrator(tmp_workspace).executor
@@ -1001,8 +1123,7 @@ class TestReadStepStops:
                 return 0, json.dumps(document).encode(), b""
             return respond
 
-        cloud = {"endpoints": {"resourceManager": ORIGIN + "/"}}
-        azure.answer("cloud", answer("cloud", cloud))
+        azure.answer("cloud", answer("cloud", cloud()))
         azure.answer(_cluster_url(CLUSTER_ID), answer("cluster", _cluster()))
         azure.answer(_extensions_url(CLUSTER_ID), answer("first-page", _page("alpha", token="next")))
         azure.answer(_extensions_url(CLUSTER_ID, "next"), answer("last-page", _page("beta")))
@@ -1022,11 +1143,16 @@ class TestReadStepStops:
         }
         assert run.result.interrupted and run.result.exit_code == 130
         assert run.result.status is RunStatus.CANCELLED and run.deployed == {}
+        reasons = {identity: operation.reason and operation.reason.code for identity, operation in operations.items()}
+        assert reasons["munich", "report"] is OutcomeReasonCode.CANCELLED_BEFORE_START
         if read is OperationStatus.CANCELLED:
-            assert operations["munich", "inspect"].copy_outputs() == {}
-            assert operations["munich", "inspect"].reason.local_message() == (
-                "Site Ops stopped the read before it finished. The read changed nothing." if calls
-                else "The operation was cancelled before it started."
+            stopped = operations["munich", "inspect"]
+            assert stopped.copy_outputs() == {}
+            assert (stopped.reason.code.value, stopped.reason.summary, stopped.reason.local_message()) == (
+                ("cancelled-in-progress", "The operation was stopped before it finished.",
+                 "Site Ops stopped the read before it finished. The read changed nothing.") if calls else
+                ("cancelled-before-start", "The operation was cancelled before it started.",
+                 "The operation was cancelled before it started.")
             )
 
     def test_an_interrupted_worker_never_leaves_a_read_unknown(self, tmp_workspace, deterministic_local_tools):
@@ -1038,6 +1164,46 @@ class TestReadStepStops:
         assert [operation.status for operation in interrupted.operations] == [
             OperationStatus.CANCELLED, OperationStatus.NOT_RUN,
         ]
+        assert interrupted.operations[0].reason.code is OutcomeReasonCode.CANCELLED_IN_PROGRESS
+
+    @pytest.mark.parametrize("workers", [1, 2])
+    def test_an_interrupt_that_the_reader_catches_interrupts_the_run(self, tmp_workspace, monkeypatch, azure, workers):
+        clusters = {name: CLUSTER_ID.replace("rg-munich", f"rg-{name}") for name in ("hamburg", "munich", "berlin")}
+        stop, reported = threading.Event(), threading.Event()
+
+        def interrupt():
+            assert reported.wait(10), "hamburg must finish first"
+            raise KeyboardInterrupt
+
+        def berlin():
+            # With two workers this Site can start before the interrupt. Nothing after its call may run.
+            assert stop.wait(10), "the interrupt must stop the run"
+            return 0, json.dumps(_cluster(clusters["berlin"])).encode(), b""
+
+        azure.lists(clusters["hamburg"], "alpha")
+        azure.answer(_cluster_url(clusters["munich"]), interrupt)
+        azure.answer(_cluster_url(clusters["berlin"]), berlin)
+        run = _Run(tmp_workspace, monkeypatch, [_read(), _consumer(tmp_workspace)],
+                   *(_site(name, f"rg-{name}") for name in clusters), parallel=workers)
+        deploy = run.orchestrator.executor.deploy_resource_group
+
+        def report(**call):
+            result = deploy(**call)
+            reported.set()
+            return result
+
+        monkeypatch.setattr(run.orchestrator.executor, "deploy_resource_group", report)
+        operations = run.execute(stop_requested=stop)
+        assert run.result.interrupted and run.result.exit_code == 130
+        assert run.result.status is RunStatus.CANCELLED
+        assert {site for site, _ in run.deployed} == {"hamburg"}
+        assert _statuses(operations) == {
+            (site, step): OperationStatus.SUCCEEDED if site == "hamburg" else OperationStatus.CANCELLED
+            for site in clusters for step in ("inspect", "report")
+        }
+        assert operations["munich", "inspect"].reason.code is OutcomeReasonCode.CANCELLED_IN_PROGRESS
+        if workers == 1:
+            assert _cluster_url(clusters["berlin"]) not in azure.keys()
 
 
 def _waiting_line(kind, redacted=False) -> str:
@@ -1095,9 +1261,11 @@ _READ_FAILURES = {
         f"The read of {_NAMED} did not start, because Azure CLI's TLS certificate verification is turned off.",
     ),
     "FORBIDDEN": (
-        "authorization-failed",
-        f"The account signed in to Azure CLI cannot read {_NAMED} or its extensions. The read changed nothing. Ask "
-        "for a role that grants read access, such as Reader.",
+        "read-authorization-failed", f"The account signed in to Azure CLI cannot read {_NAMED} or its extensions."),
+    "INVALID_ENDPOINT": (
+        "invalid-endpoint",
+        f"The read of {_NAMED} did not start, because the active Azure CLI cloud's Resource Manager endpoint is not "
+        "an HTTPS address that names only a host and optionally a port.",
     ),
     "SUBSCRIPTION_MISSING": (
         "subscription-not-visible",
@@ -1111,7 +1279,7 @@ _READ_FAILURES = {
         "an error.",
     ),
     **dict.fromkeys((
-        "INVALID_ENDPOINT", "INVALID_TYPE", "INVALID_API_VERSION", "RESPONSE_LIMIT", "UNSUPPORTED_FACT",
+        "INVALID_TYPE", "INVALID_API_VERSION", "RESPONSE_LIMIT", "UNSUPPORTED_FACT",
         "UNSUPPORTED_REFERENCE", "UNSUPPORTED_PROVIDER",
     ), ("read-failed", None)),
 }
@@ -1146,6 +1314,39 @@ class TestReadStepFailures:
         for platform in ("ado", "github"):
             logs, _, valid = _adapter().render(document, "DeploymentRun", 1, platform)
             assert valid and f"failed: {category}, 1 operation" in "\n".join(logs)
+
+    @pytest.mark.parametrize("missing", ["list", "page"])
+    def test_a_list_that_is_not_found_does_not_blame_the_cluster(self, tmp_workspace, monkeypatch, azure, missing):
+        not_found = (3, b"", b'ERROR: Not Found({"error": {"code": "ResourceNotFound"}})')
+        azure.answer(_extensions_url(CLUSTER_ID), _page("alpha", token="next") if missing == "page" else not_found)
+        azure.answer(_extensions_url(CLUSTER_ID, "next"), not_found)
+        run, operation = self._fail(tmp_workspace, monkeypatch, azure, _cluster())
+        assert operation.failure == ProviderFailure("read-not-found")
+        assert operation.reason.local_message() == (
+            f"Azure returned {_NAMED}, but then reported that its list of extensions was not found."
+        )
+
+    def test_the_guidance_for_not_found_covers_the_cluster_and_the_list(self):
+        document = provider_document(ProviderFailure("read-not-found"))
+        assert document["summary"] == "The resource that a read step names, or the list that it reads, was not found."
+        assert document["guidance"] == (
+            "The read changed nothing. If the cluster was not found, check its name, the subscription and the resource "
+            "group. If the list was not found, check in Azure that the cluster still exists and shows its extensions. "
+            "The local error says which one. Then deploy again."
+        )
+
+    def test_the_guided_and_the_run_code_give_one_endpoint_remedy(self):
+        run, guided = (REGISTRY[code].guidance for code in ("provider.invalid-endpoint", "inputs.resource.invalid-endpoint"))
+        assert guided == f"The read did not start. {run}"
+        assert "`az cloud show`" in run and run.endswith("Then run the command again.")
+
+    def test_a_denied_read_names_the_identity_and_the_access_it_needs(self):
+        assert provider_document(ProviderFailure("read-authorization-failed"))["guidance"] == (
+            "The read changed nothing. Check which identity is signed in, or which one the pipeline uses, and give it "
+            "read access to the resource that the step names and to the list, such as with the Reader role. Then "
+            "deploy again."
+        )
+        assert "For unknown work" in provider_document(ProviderFailure("authorization-failed"))["guidance"]
 
     def test_a_call_that_may_still_run_says_what_to_do_about_it(self, tmp_workspace, monkeypatch, azure):
         _, operation = self._fail(tmp_workspace, monkeypatch, azure, ArmResourceError("FAILED", detail=_UNCONFIRMED))

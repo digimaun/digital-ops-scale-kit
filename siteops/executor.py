@@ -1202,7 +1202,8 @@ _READ_CATEGORIES: Mapping[str, str] = MappingProxyType({
     "READ_INCOMPLETE": "read-incomplete",
     "NOT_LOGGED_IN": "not-logged-in",
     "TLS_VERIFICATION_DISABLED": "tls-verification-disabled",
-    "FORBIDDEN": "authorization-failed",
+    "INVALID_ENDPOINT": "invalid-endpoint",
+    "FORBIDDEN": "read-authorization-failed",
     "SUBSCRIPTION_MISSING": "subscription-not-visible",
     "TOOL_MISSING": "tool-unavailable",
 })
@@ -1220,7 +1221,11 @@ def _read_failure(
     named = f"{definition.parent_label} '{parent.name}'"
     budget = definition.budget
     causes = {
-        "NOT_FOUND": f"{named} was not found in resource group '{parent.resource_group}'.",
+        # The first call reads the parent, so a later one is a request for the list or its next page.
+        "NOT_FOUND": (
+            f"{named} was not found in resource group '{parent.resource_group}'." if error.attempts <= 1 else
+            f"Azure returned {named}, but then reported that its list of {definition.children_label} was not found."
+        ),
         "THROTTLED": f"Azure throttled the read of {named}.",
         "SERVER_ERROR": f"Azure reported a server error for the read of {named}.",
         "TIMEOUT": (
@@ -1237,9 +1242,12 @@ def _read_failure(
         "TLS_VERIFICATION_DISABLED": (
             f"The read of {named} did not start, because Azure CLI's TLS certificate verification is turned off."
         ),
+        "INVALID_ENDPOINT": (
+            f"The read of {named} did not start, because the active Azure CLI cloud's Resource Manager endpoint is "
+            "not an HTTPS address that names only a host and optionally a port."
+        ),
         "FORBIDDEN": (
-            f"The account signed in to Azure CLI cannot read {named} or its {definition.children_label}. The read "
-            "changed nothing. Ask for a role that grants read access, such as Reader."
+            f"The account signed in to Azure CLI cannot read {named} or its {definition.children_label}."
         ),
         "SUBSCRIPTION_MISSING": (
             "The Site's subscription is not visible to the account signed in to Azure CLI. The read changed "
@@ -1263,9 +1271,7 @@ class ReadResult:
     """Result of a read step.
 
     A read changes nothing, so its outcome is never unconfirmed: it has the
-    whole list, or it has none and leaves nothing to check in Azure. A read
-    that a stop request ends between two calls counts as stopped before it
-    started, for the same reason.
+    whole list, or it has none and leaves nothing to check in Azure.
 
     Attributes:
         success: Whether the whole list was read.
@@ -1273,6 +1279,8 @@ class ReadResult:
         site_name: Name of the site.
         outputs: `{"result": {"clusterId": ..., "items": [...]}}`, only on success.
         error: Why the read has no result.
+        stopped_in_progress: Whether a stop ended the read after it started
+            and before it had its whole list.
     """
 
     unconfirmed: ClassVar[None] = None
@@ -1283,10 +1291,13 @@ class ReadResult:
     outputs: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
     stopped_before_start: bool = False
+    stopped_in_progress: bool = False
     failure: ProviderFailure | None = None
 
     def __post_init__(self) -> None:
         _validate_completion(self.success, None, self.stopped_before_start)
+        if self.stopped_in_progress and (self.success or self.stopped_before_start):
+            raise ValueError("A read that a stop ended in progress had started and has no result.")
         if self.outputs and not self.success:
             raise ValueError("A read without its whole list has no outputs.")
 
@@ -2985,7 +2996,8 @@ class AzCliExecutor:
         The parent must be in the Site's subscription and resource group.
         The list has its own bounds on calls, children, output and time. A
         stop request ends it before its next call, and a call already running
-        ends by its own bound. Nothing is retried.
+        ends by its own bound. An interrupt during a call sets
+        `stop_requested`. Nothing is retried.
 
         Args:
             list_name: The list to read, a key of `LIST_DEFINITIONS`.
@@ -3037,7 +3049,7 @@ class AzCliExecutor:
         if earlier is not None:
             return failed(
                 f"Site '{site_name}' did not read {definition.parent_label} '{parent.name}', because Site "
-                f"'{earlier}' read it earlier in this run.",
+                f"'{earlier}' claimed it for this run.",
                 ProviderFailure("read-parent-shared"),
             )
         try:
@@ -3046,8 +3058,11 @@ class AzCliExecutor:
             )
         except ArmResourceError as error:
             if error.code == "CANCELLED":
+                # The reader also ends this way when it catches an interrupt, which must stop the whole run.
+                if stop_requested is not None:
+                    stop_requested.set()
                 return ReadResult(
-                    False, step_name, site_name, stopped_before_start=True,
+                    False, step_name, site_name, stopped_in_progress=True,
                     error="Site Ops stopped the read before it finished. The read changed nothing.",
                 )
             return failed(*_read_failure(error, definition, parent))

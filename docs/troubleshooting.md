@@ -34,8 +34,9 @@ Error: Manifest not found. Did you mean 'aio-install' (manifests/aio-install/man
 ```
 
 **Cause**: No manifest in the selected workspace or release has that name or
-path. When a manifest name is close, Site Ops suggests it. Redacted output
-omits the suggestion.
+path. When the name misspells one manifest's name, Site Ops suggests it. A
+name with another word, such as `aio-uninstall`, gets no suggestion.
+Redacted output omits the suggestion.
 
 **Solution**: Use the suggested name, list the manifests with
 `siteops browse`, or pass an explicit path such as
@@ -103,9 +104,9 @@ Error: GitHub CLI 2.95 or newer is required for detached verification.
 GitHub CLI, and no `gh` executable is on `PATH`. Related errors report an
 unsupported version or a `gh` executable that other users can change.
 
-**Solution**: Install GitHub CLI 2.95 or newer from https://cli.github.com or
-your approved channel, in a location that only you or administrators can
-change. No GitHub login is needed.
+**Solution**: Install GitHub CLI 2.95 or a later 2.x release from
+https://cli.github.com or your approved channel, in a location that only you
+or administrators can change. No GitHub login is needed.
 
 ### "GitHub API rate limit was reached"
 
@@ -154,7 +155,9 @@ that source, and redacted output shows `NAME` instead. The error code is
 
 **Solution**: Run `siteops source enroll NAME` again to renew it with the same
 publisher. For a custom policy, follow
-[renew a custom policy](projects.md#use-a-custom-policy).
+[renew a custom policy](projects.md#use-a-custom-policy). When renewal
+reports `The GitHub trusted-root snapshot could not be obtained.`, follow
+[renew on a restricted network](projects.md#renew-on-a-restricted-network).
 
 ### "Approved source '...' is not enrolled"
 
@@ -289,9 +292,10 @@ Error: Azure CLI (`az`) was not found on PATH. Install Azure CLI and retry. Step
 
 **Cause**: `siteops plan` or `siteops deploy` selected deployment, wait, read
 or `kubectl` steps, and no `az` executable is on `PATH`. For a `kubectl` step
-the message says the step needs Azure CLI and its connectedk8s extension. JSON
-plans report `capability.arm-control-plane.missing` or
-`capability.arc-proxy.missing` with the same fix.
+the message says the step needs Azure CLI and its connectedk8s extension. Local
+JSON plans report `capability.arm-control-plane.missing` or
+`capability.arc-proxy.missing`, and publishable JSON plans report
+`plan.capability-unavailable`, with the same fix.
 
 **Solution**: Nothing ran. Install Azure CLI from
 https://aka.ms/installazurecli and open a new shell. For `kubectl` steps, also
@@ -392,7 +396,11 @@ after `inputs.resource.` names the reason, and the message ends with its fix.
 | `subscription-missing` | Run `az account list`, or sign in with an account that can access the subscription. |
 | `forbidden` | Ask for a role that grants read access to the resource, such as Reader. |
 | `not-found` | Check the resource ID. |
-| `timeout` | Azure CLI did not answer within one minute. Check network access to Azure. |
+| `timeout` | Azure CLI did not answer within one minute. Check network access to Azure, then retry. If Azure is throttling reads, wait a few minutes before you retry. |
+| `throttled` | Azure throttled the read. Wait a few minutes, then run the command again. |
+| `server-error` | Azure reported a server error. Run the command again later. |
+| `tls-verification-disabled` | Unset `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION`, which turns off TLS certificate verification for any nonempty value, including `0` and `false`. Behind a proxy that inspects TLS, set `REQUESTS_CA_BUNDLE` to a CA bundle that also holds the proxy's certificate, as [Work behind a proxy](https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy) describes. |
+| `invalid-endpoint` | Azure CLI refused to send the read to the active cloud's Resource Manager endpoint, because it does not use HTTPS. Run `az cloud show` and check `endpoints.resourceManager`, which should be an HTTPS address that names only a host and optionally a port, such as `https://management.azure.com/`. Then run `az cloud set --name <cloud>` to select a cloud that has such an endpoint, or `az cloud update --endpoint-resource-manager <address>` to correct it. |
 
 **Solution**: Nothing was planned or deployed. Apply the fix, then rerun the
 same command.
@@ -407,10 +415,16 @@ Error: Inline inputs contain an unknown input 'clster'. Did you mean 'cluster'?
 
 **Cause**: An `--input NAME=VALUE` name, or a name under `values:` in an
 `--input-file` (reported as `Input values contain ...`), is not declared by
-the manifest. Redacted output omits the name and the suggestion.
+the manifest. Site Ops suggests a declared name only when the typed name
+misspells it and keeps each of its words, and names two to four when they
+are equally close. A shortened or reworded name, such as
+`skipVaultRoleAssignments`, gets no suggestion, since the words it leaves
+out can name a broader input. Redacted output omits the name and the
+suggestion.
 
-**Solution**: Use the suggested name, or run `siteops inputs MANIFEST` to list
-the declared inputs.
+**Solution**: Use the suggested name, or run the `siteops inputs` command
+that the message names, with the options that chose the content, to list the
+declared inputs and what each one does.
 
 ### "Missing required input" or "so Site Ops can read the cluster's"
 
@@ -477,7 +491,7 @@ Error: CLI selector `-l environment=prdo` matched no Sites. `environment=prdo` r
 
 **Cause**: A typo in `-l/--selector`, or the requested label value does not exist on any Site.
 
-**Solution**: The diagnostic lists the workspace's actual values for each requested key. Fix the typo or update the Site labels. See [targeting.md](targeting.md) for the no-match diagnostic and selector grammar.
+**Solution**: The diagnostic lists the workspace's actual values for each requested key. Fix the typo or update the Site labels. See [targeting.md](targeting.md) for the selector grammar and the diagnostic when nothing matches.
 
 ### "does not match -l"
 
@@ -537,7 +551,7 @@ newer release, install the engine that the release names.
 
 ### Site looks wrong after inheritance / overlay
 
-When a Site's resolved values disagree with what you expect (wrong location, missing label, an overlay in `sites.local/` or an extras dir not taking effect), preview the fully-resolved shape:
+When a Site's resolved values disagree with what you expect (wrong location, missing label, an overlay in `sites.local/` or an extras dir not taking effect), preview the fully resolved shape:
 
 ```
 siteops -w <workspace> sites <name> --output yaml
@@ -554,25 +568,100 @@ with the default plain output.
 
 **Cause**: Resource group doesn't exist yet.
 
-**Solution**: Either create the resource group first, or use a subscription-scoped step to create it.
+**Solution**: Either create the resource group first, or use a step at subscription scope to create it.
 
 ### "AuthorizationFailed"
 
-**Cause**: Service principal lacks permissions.
+**Cause**: The identity signed in to Azure CLI may not perform the action
+that the error names at the scope it names. Local output and the Azure
+activity log show the caller, the action and the scope.
 
-**Solution**: Verify role assignments on the subscription/resource group.
+**Solution**: Before you grant anything, check which identity made the call,
+the denied action, the scope, and whether a condition on its role
+assignment denied it. Then grant the narrowest role that allows that action
+at that scope:
+
+- `Microsoft.Authorization/roleAssignments/write` or
+  `Microsoft.Authorization/roleAssignments/delete`: the operation assigns or
+  removes roles, as `aio-install`, Secret Sync enablement and the OPC UA
+  solution sample do unless the Site's skip settings leave those grants to
+  you. Delegate Role
+  Based Access Control Administrator with a condition that allows only the
+  roles that operation writes. The condition limits this delegation to those
+  roles, so a role that it omits is denied the same way. When
+  [Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists an omitted
+  role for that operation, add it to the condition. Where the role table there
+  names a setting for that role, you can instead set that setting and have an
+  administrator grant every role that the setting leaves to you. When the
+  identity cannot get role assignment rights at all, set
+  `skipAllRoleAssignments: true` with `aio.role-assignment-control/v1` in the
+  Site's `requiredFeatures`, as
+  [deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+  shows. Role assignments are additive, so
+  Owner or User Access Administrator on the deployment identity would defeat
+  the condition. Do not grant either as a workaround.
+- A resource write in a deployment at the Site's resource group: Contributor
+  there is the usual fit, and all that `aio-upgrade` needs.
+- A read: Reader, or a narrower role that allows that read, can be enough.
+
+With v1.0.0b7, `aio-install` assigns Contributor to the AIO extension on the
+schema registry instead of Azure Device Registry Administrator, so the
+condition allows Contributor's ID in its place.
+
+### "RoleAssignmentExists"
+
+**Cause**: Each role assignment that the content writes has a fixed name, so
+a later deployment updates its own assignment rather than adding another.
+Azure refuses it when the principal already holds that role at that scope
+under another assignment, such as one an administrator granted, or one left
+after a Site dropped a skip.
+
+**Solution**: Keep the existing assignment, and leave that grant to it: set
+the failing step's setting on the Site, then review a new plan and deploy
+again. A skip set to `true` also needs `aio.role-assignment-control/v1` in
+the Site's `requiredFeatures`, which the typed `--input` adds. Check that the
+new plan lists the setting under the Site's
+`Settings changed from their defaults:`. A Site key that differs from it by a
+word, such as `skipSchemaRegistryRoleAssignments`, is not that setting and
+is ignored without a warning.
+
+| Failing step | Role it writes | Setting |
+|---|---|---|
+| `schema-registry` | Storage Blob Data Contributor, to the schema registry on its storage container | `skipSchemaRegistryStorageRoleAssignments: true` |
+| `schema-registry-role` | Azure Device Registry Administrator, to the AIO extension on the schema registry | `skipAioSchemaRegistryRoleAssignments: true` |
+| `secretsync` | Key Vault Secrets User and Key Vault Reader, to the Secret Sync managed identity on the Key Vault | `skipSecretSyncKeyVaultRoleAssignments: true` |
+| `opc-ua-solution` | Azure Event Hubs Data Sender, to the AIO extension on the sample's Event Hubs namespace | `createRoleAssignment: false` |
+
+`skipAllRoleAssignments: true` skips all of them, and any grant that later
+content adds. Each other setting skips only the grants in its own row, never
+another grant on the same kind of resource, as
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) states with the role
+IDs. Each `skip` setting names the identity that receives the grant and then
+the resource the grant is on, in the order the "Role it writes" column reads:
+the `schema-registry` step's grant, to the schema registry on its storage
+container, is `skipSchemaRegistryStorageRoleAssignments`, and the
+`schema-registry-role` step's grant, to the AIO extension on the schema
+registry, is `skipAioSchemaRegistryRoleAssignments`.
+
+`skipSecretSyncKeyVaultRoleAssignments` skips both Key Vault grants, and a
+refused assignment proves only that one of them exists. Before you rely on
+it, check that the Secret Sync managed identity holds both Key Vault Secrets
+User and Key Vault Reader on the vault, and have an administrator grant
+whichever is missing.
+[Deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows how to find the principal and scope and confirm the grants.
 
 ### A `kubectl` step fails with "is forbidden"
 
 **Cause**: The identity has Azure permissions on the cluster resource but no Kubernetes RBAC inside
-the cluster. Arc cluster-connect authorizes the connection rather than the operations that travel
+the cluster. Arc cluster connect authorizes the connection rather than the operations that travel
 over it, so ARM steps succeed while a `kubectl` step is refused by the API server.
 
 **Solution**: Grant the identity named in the error the Kubernetes permissions its step needs, in
 the namespace the step writes to. Run the grant from a context that already holds cluster admin,
 since the Arc proxy is the connection being refused.
 
-For a development cluster, binding the built-in `admin` role to the target namespace is the quickest
+For a development cluster, binding the standard `admin` role to the target namespace is the quickest
 way to continue:
 
 ```bash
@@ -601,7 +690,7 @@ The final summary reports every prepared operation, so the steps that never
 started after the failure are listed as `not-run`. A new run executes a
 fresh plan rather than resuming only unfinished operations.
 
-### Ctrl-C does not return the prompt right away
+### Ctrl+C does not return the prompt right away
 
 **Cause**: During execution, a stop request reaches waiting code immediately,
 but a call already running in a child process is not interrupted. Site Ops
@@ -609,12 +698,12 @@ waits for it rather than abandoning scratch files and observed outcomes.
 
 **Solution**: Wait for the call in flight. The bounds are 60 seconds for one
 deployment state read, 5 minutes for a deployment submission, and 10 minutes
-for a kubectl operation. Pressing Ctrl-C again repeats the same expectation.
+for a kubectl operation. Pressing Ctrl+C again repeats the same expectation.
 An interrupted execution prints its final result and exits `130`. Stopping
 locally does not cancel accepted Azure work, so inspect unconfirmed effects
 before deciding to deploy again.
 
-During preparation or the confirmation prompt, Ctrl-C cancels the command
+During preparation or the confirmation prompt, Ctrl+C cancels the command
 before any operation is submitted and exits `130`. `deploy` reports
 `Deployment cancelled. No operations were submitted.` Local tool cleanup,
 such as stopping a template compilation, can delay the return.
@@ -660,13 +749,13 @@ resource that holds the templates, or copy the complete matching set. See
 
 ### "Failed to establish Arc proxy"
 
-**Cause**: Arc cluster unreachable or Cluster Connect not enabled.
+**Cause**: Arc cluster unreachable or cluster connect not enabled.
 An earlier log line names the cause, as described in the entries below.
 
 **Solution**:
 
 1. Verify cluster is connected: `az connectedk8s show -n <cluster> -g <rg>`
-2. Enable Cluster Connect: `az connectedk8s enable-features -n <cluster> -g <rg> --features cluster-connect`
+2. Enable cluster connect: `az connectedk8s enable-features -n <cluster> -g <rg> --features cluster-connect`
 
 ### "Arc proxy needs the Azure CLI connectedk8s extension"
 
@@ -715,9 +804,9 @@ cluster connect on the cluster, then retry.
 an external process occupied the slot.
 
 **Solution**: Site Ops allocates separate slots for concurrent proxies and
-retries explicit port-in-use failures. If the error persists, stop stale
-manual proxy sessions or wait for the process using the port to finish, then
-retry.
+retries explicit failures when a port is in use. If the error persists, stop
+stale manual proxy sessions or wait for the process using the port to finish,
+then retry.
 
 ## Debug commands
 

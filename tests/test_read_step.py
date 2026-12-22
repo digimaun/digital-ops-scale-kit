@@ -244,6 +244,11 @@ class TestReadStepValidation:
         )
         assert _validation(tmp_workspace, [step], *sites) == []
 
+    def test_a_condition_that_cannot_be_compared_is_reported_once(self, tmp_workspace):
+        site = _site(properties={"tiers": {"a", "b"}})
+        issues = _validation(tmp_workspace, [_read(when="{{ site.properties.tiers == 'a' }}")], site)
+        assert [code for code, _ in issues] == ["content.site-set-in-text"]
+
     def test_a_subscription_site_skips_the_read(self, tmp_workspace):
         step = ReadStep(name="inspect", list_name="arc-cluster-extensions", arc=ReadCluster(name="arc"))
         site = Site(name="fleet", subscription=SUBSCRIPTION, resource_group="", location="westus")

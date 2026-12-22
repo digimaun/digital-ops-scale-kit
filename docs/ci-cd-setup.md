@@ -27,6 +27,108 @@ ADO deployment pipelines.
 2. GitHub repository with Actions enabled **or** Azure DevOps project with Pipelines enabled
 3. Microsoft Entra application for OIDC or Workload Identity Federation
 
+## Azure roles
+
+The identity that deploys needs the same Azure roles on every route: your
+own sign-in for a local deployment, the GitHub Actions application, or the
+Azure DevOps service connection. The examples assign them to `$APP_ID`,
+the application that [Create a Microsoft Entra application](#1-create-a-microsoft-entra-application)
+creates. For another identity, pass its client ID or object ID.
+
+### Assign Azure roles
+
+Give the deployment identity Contributor at the narrowest scope that covers what it deploys, usually the Site resource groups. A step at subscription scope, such as a global Edge Site, needs Contributor on the subscription. Contributor alone is enough when the manifests you deploy create no role assignments:
+
+```bash
+az role assignment create \
+  --assignee $APP_ID \
+  --role "Contributor" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group>
+```
+
+**When an operation writes role assignments:** the content assigns roles to the managed identities it uses, so the deployment identity also needs Role Based Access Control Administrator, with a condition that lets it assign and remove only the roles that operation writes, and only for service principals. An operation that writes none, such as `aio-upgrade`, needs no role assignment rights.
+
+| Role | ID | Written by, and on | Setting that leaves the grant to you |
+| ---- | -- | ------------------ | ------------------------------------ |
+| Storage Blob Data Contributor | `ba92f5b4-2d11-453d-a403-e96b0029c9fe` | `aio-install`, to the schema registry on its storage container | `skipSchemaRegistryStorageRoleAssignments: true` |
+| Azure Device Registry Administrator | `12675fd7-7f59-493f-9201-f7944860a2f1` | `aio-install`, to the AIO extension on the schema registry | `skipAioSchemaRegistryRoleAssignments: true` |
+| Key Vault Secrets User | `4633458b-17de-408a-b874-0445c86b69e6` | Secret Sync, to its managed identity on the Key Vault | `skipSecretSyncKeyVaultRoleAssignments: true` |
+| Key Vault Reader | `21090545-7ca7-4776-b22c-e363652d74d2` | Secret Sync, to its managed identity on the Key Vault | `skipSecretSyncKeyVaultRoleAssignments: true` |
+| Azure Event Hubs Data Sender | `2b629674-e913-4c01-ae53-ef4638d8f975` | The OPC UA solution sample, to the AIO extension on its Event Hubs namespace | `createRoleAssignment: false` |
+
+`skipAllRoleAssignments: true` leaves every role in the table to you, and any grant that later content adds. Each other setting leaves only the rows that name it, and a later grant always gets its own setting, so that coverage never changes. A Site that sets one of these to `true` lists the content feature `aio.role-assignment-control/v1`, as [Deploy without role assignment rights](#deploy-without-role-assignment-rights) shows, and you grant the roles it leaves to you, before the operation when the principal and scope exist or after the deployment creates them.
+
+The example allows the four roles that `aio-install` with Secret Sync writes, at the Site's resource group, which holds the schema registry and, unless you name an existing vault, the Key Vault. Keep only the IDs of the roles your operations write, in both lists, and delegate at the narrowest scope that holds the resources they write on:
+
+```bash
+az role assignment create \
+  --assignee $APP_ID \
+  --role "Role Based Access Control Administrator" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group> \
+  --condition $'((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/write\'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe, 12675fd7-7f59-493f-9201-f7944860a2f1, 4633458b-17de-408a-b874-0445c86b69e6, 21090545-7ca7-4776-b22c-e363652d74d2} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'})) AND ((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/delete\'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe, 12675fd7-7f59-493f-9201-f7944860a2f1, 4633458b-17de-408a-b874-0445c86b69e6, 21090545-7ca7-4776-b22c-e363652d74d2} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'}))' \
+  --condition-version "2.0"
+```
+
+The condition follows Microsoft's [example that constrains roles and principal types](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-principal-types).
+
+Secret Sync writes its two assignments on the Key Vault. For an existing vault, delegate only those two roles, at the vault. When that vault is in another resource group, a nested deployment there writes the assignments, so the identity also needs permission to deploy in that resource group. With both Key Vault roles already granted and `skipSecretSyncKeyVaultRoleAssignments: true`, the `secretsync` Manifest writes no role assignments and needs no role assignment rights. The standalone OPC UA solution sample writes only Azure Event Hubs Data Sender, on the Event Hubs namespace that it creates in the Site's resource group. That namespace does not exist before the first deployment, so delegate that one role at the Site's resource group. With `createRoleAssignment: false` or `skipAllRoleAssignments: true`, the sample needs no role assignment rights, and you grant Sender on the namespace after it exists. The composed `aio-with-opc-ua` sample also writes the `aio-install` roles.
+
+With v1.0.0b7, `aio-install` assigns Contributor (`b24988ac-6180-42a0-ab88-20f7382dd24c`) to the AIO extension on the schema registry instead of Azure Device Registry Administrator, so allow that ID in the condition in its place. The v1.0.0b7 version of this guide granted Owner on the subscription with a condition that blocks only privileged roles. That recipe is historical, and these operations do not need it.
+
+### Deploy without role assignment rights
+
+A deployment identity with Contributor alone can install AIO and enable Secret Sync when the Site skips every role assignment. Set `skipAllRoleAssignments: true` in the Site's parameters, and list the content feature that the skip needs:
+
+```yaml
+requiredFeatures: [aio.role-assignment-control/v1]
+parameters:
+  skipAllRoleAssignments: true
+```
+
+With typed answers, pass `--input skipAllRoleAssignments=true`. `siteops inputs --save-site` then writes the Site with the feature. Content without the new skips, such as v1.0.0b7, which has only the earlier Key Vault skip, refuses a Site that lists the feature instead of creating the grants. A v1.0.0b7 run that selects Sites by label with `-l` reads every Site in its Site directories, so it stops when any of them lists the feature: move every pipeline that reads the directory to v1.0.0b8 before a Site there, or one that `--save-site` writes there, lists it. Validation refuses a Site that sets a skip to `true` without the feature, with [`content.site-feature-undeclared`](diagnostics.md#contentsite-feature-undeclared).
+
+The plan confirms the skip under the Site's `Settings changed from their defaults:`, such as `parameters.skipAllRoleAssignments: true`. Check that the line lists each skip you set. A Site key that differs from a skip by a word, such as `skipSchemaRegistryRoleAssignments`, is not that skip and is ignored without a warning. It still marks the `schema-registry-role` step with `+`, since that step runs, but with `skipAllRoleAssignments` or `skipAioSchemaRegistryRoleAssignments` its deployment writes no role assignment.
+
+To skip one grant, such as one that already exists under another name, set its own skip instead: `skipSchemaRegistryStorageRoleAssignments`, `skipAioSchemaRegistryRoleAssignments` or `skipSecretSyncKeyVaultRoleAssignments`. Each needs the same content feature. `skipRoleAssignments`, the earlier name of `skipSecretSyncKeyVaultRoleAssignments`, still works without the feature, with a [`deprecation.site-path-renamed`](diagnostics.md#deprecationsite-path-renamed) warning.
+
+Installation does not wait for the grants. They are used only when AIO writes schemas and Secret Sync reads secrets, so an administrator grants each role after the deployment and before you add a workload:
+
+| Role | Principal | Scope |
+| ---- | --------- | ----- |
+| Storage Blob Data Contributor | The schema registry's identity | The schema registry's storage container |
+| Azure Device Registry Administrator | The AIO extension's identity | The schema registry |
+| Key Vault Secrets User and Key Vault Reader | The Secret Sync managed identity | The Key Vault, only with Secret Sync |
+| Azure Event Hubs Data Sender | The AIO extension's identity | The OPC UA solution sample's Event Hubs namespace, only with that sample |
+
+Look up each principal and scope:
+
+```bash
+# The schema registry's identity and the container that it uses. The registry is named <site>-sr unless the Site sets schemaRegistryName
+az resource show --resource-type Microsoft.DeviceRegistry/schemaRegistries --resource-group "<resource-group>" --name "<schema-registry>" --query "{principalId: identity.principalId, registry: id, container: properties.storageAccountContainerUrl}"
+# The storage account named in that container URL
+az storage account show --resource-group "<resource-group>" --name "<storage-account>" --query id -o tsv
+# The AIO extension's identity, with the k8s-extension Azure CLI extension (az extension add --name k8s-extension)
+az k8s-extension list --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --query "[?extensionType=='microsoft.iotoperations'].identity.principalId" -o tsv
+# The Secret Sync managed identity, named mi-aio-... unless the Site sets managedIdentityName
+az identity list --resource-group "<resource-group>" --query "[?starts_with(name, 'mi-aio-')].{name: name, principalId: principalId}"
+# The Key Vault that Secret Sync created, named kvaio... unless the Site sets keyVaultName.
+# With existingKeyVaultResourceId, that ID is the scope.
+az keyvault list --resource-group "<resource-group>" --query "[?starts_with(name, 'kvaio')].id" -o tsv
+# The OPC UA solution sample's Event Hubs namespace, named aio-eh-... unless the Site sets eventHubName
+az eventhubs namespace list --resource-group "<resource-group>" --query "[?starts_with(name, 'aio-eh-')].id" -o tsv
+```
+
+Grant each role with its ID from the table in [Assign Azure roles](#assign-azure-roles). The container's scope is `<storage-account-ID>/blobServices/default/containers/<container>`. Then confirm the grants:
+
+```bash
+az role assignment create --assignee-object-id "<principal-ID>" --assignee-principal-type ServicePrincipal --role "<role-ID>" --scope "<scope>"
+az role assignment list --assignee "<principal-ID>" --scope "<scope>" --query "[].roleDefinitionName" -o tsv
+```
+
+A new grant can take several minutes to take effect. Then observe AIO readiness, as the [`aio-install` guide](../workspaces/iot-operations/manifests/aio-install/README.md) describes, before you add a workload.
+
+A skip leaves grants made earlier in place, because Site Ops deletes nothing. If you later deploy without the skip, the content's own assignment for a role you granted under another name fails with `RoleAssignmentExists`. Keep the skip, or remove your assignment first.
+
 ## GitHub Actions
 
 ### Workflows
@@ -36,8 +138,10 @@ ADO deployment pipelines.
 | `ci.yaml` | Push, pull request, manual | Lint Python, run unit tests, run the Linux (Ubuntu 26.04) bootstrap tests and the Windows bootstrap and engine tests, check that every unit test skipped on Linux runs on Windows, install Site Ops from the commit's Git URL with pip to validate and describe consumer content, run the [restricted networks](install-siteops.md#restricted-networks) commands with selected GitHub hosts blocked, and validate Bicep templates and manifests. Manual run modes add the [release checks](releasing.md#choose-the-right-workflow). |
 | `deploy.yaml` | Manual (`workflow_dispatch`) | Deploy infrastructure to Azure |
 | `_siteops-deploy.yaml` | Called by deploy.yaml | Reusable deployment logic |
-| `integration-test.yaml` | Manual (`workflow_dispatch`) | Run the integration pytest suite against an environment that was previously deployed via `deploy.yaml` |
+| `integration-test.yaml` | Manual (`workflow_dispatch`) | Run the integration pytest suite against an environment already deployed by `deploy.yaml` |
 | `e2e-test.yaml` | Manual (`workflow_dispatch`) | E2E for the full stack: k3s + Arc + AIO deploy + integration tests (see [E2E testing](e2e-testing.md)) |
+| `release.yaml` | Push to `main` that changes a release declaration or its notes, manual (`workflow_dispatch`) | Prepare, accept and publish a reviewed release after approval (see [Release guide](releasing.md)) |
+| `codeql.yaml` | Push and pull request to `main`, weekly schedule | CodeQL security analysis of the workflows and Python source |
 
 ### Azure OIDC Configuration
 
@@ -86,40 +190,12 @@ Alternatively, configure the subject to match a branch (`ref:refs/heads/main`), 
 
 #### 3. Assign Azure roles
 
-Give the deployment identity Contributor at the narrowest scope that covers what it deploys, usually the Site resource groups. A step at subscription scope, such as a global Edge Site, needs Contributor on the subscription. Contributor alone is enough when the manifests you deploy create no role assignments:
-
-```bash
-az role assignment create \
-  --assignee $APP_ID \
-  --role "Contributor" \
-  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group>
-```
-
-**For AIO deployments:** the content assigns roles to the managed identities it uses, so the deployment identity also needs Role Based Access Control Administrator at the same scope. Add a condition that lets it assign and remove only these roles, and only for service principals:
-
-| Role | ID | Assigned by |
-| ---- | -- | ----------- |
-| Storage Blob Data Contributor | `ba92f5b4-2d11-453d-a403-e96b0029c9fe` | `aio-install`, to the schema registry on its storage container |
-| Azure Device Registry Administrator | `12675fd7-7f59-493f-9201-f7944860a2f1` | `aio-install`, to the AIO extension on the schema registry |
-| Key Vault Secrets User | `4633458b-17de-408a-b874-0445c86b69e6` | Secret Sync, to its managed identity on the Key Vault |
-| Key Vault Reader | `21090545-7ca7-4776-b22c-e363652d74d2` | Secret Sync, to its managed identity on the Key Vault |
-
-The OPC UA solution sample also assigns Azure Event Hubs Data Sender (`2b629674-e913-4c01-ae53-ef4638d8f975`) to the AIO extension, unless you set `createRoleAssignment: false`. Add that ID to both role lists in the condition when you deploy the sample.
-
-```bash
-az role assignment create \
-  --assignee $APP_ID \
-  --role "Role Based Access Control Administrator" \
-  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group> \
-  --condition $'((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/write\'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe, 12675fd7-7f59-493f-9201-f7944860a2f1, 4633458b-17de-408a-b874-0445c86b69e6, 21090545-7ca7-4776-b22c-e363652d74d2} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'})) AND ((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/delete\'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe, 12675fd7-7f59-493f-9201-f7944860a2f1, 4633458b-17de-408a-b874-0445c86b69e6, 21090545-7ca7-4776-b22c-e363652d74d2} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'}))' \
-  --condition-version "2.0"
-```
-
-The condition follows Microsoft's [example that constrains roles and principal types](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-principal-types). When Secret Sync uses an existing Key Vault in another resource group, the deployment creates its role assignments through a deployment in that resource group. Grant Contributor and the same constrained role on that resource group too, or assign the two Key Vault roles yourself and set `skipRoleAssignments: true`. Likewise, to assign Azure Device Registry Administrator on the schema registry yourself, set `skipSchemaRegistryRoleAssignment: true`.
+Give the deployment identity the roles that [Azure roles](#azure-roles)
+describes.
 
 #### Kubernetes RBAC for Arc proxy operations
 
-If your manifests include `kubectl` steps that execute via Arc proxy (Cluster Connect), the CI/CD service principal needs authorization to perform operations inside the Kubernetes cluster. The Azure roles above control access to Azure resources. They do not grant permissions within Kubernetes itself.
+If your manifests include `kubectl` steps that execute via Arc proxy (Cluster Connect), the CI/CD service principal needs authorization to perform operations inside the Kubernetes cluster. The [Azure roles](#azure-roles) control access to Azure resources. They do not grant permissions within Kubernetes itself.
 
 There are two approaches to grant this access:
 
@@ -202,14 +278,28 @@ Each key names a Site file directly under `sites/` or an extra trusted Site
 directory, without its `.yaml` or `.yml` extension. For `sites/selected.yaml`,
 use `selected`, even when the Site's `name:` is `inventory-site`. Keys contain
 only letters, digits, `_` and `-`, so they cannot name a nested Site such as
-`sites/regions/selected.yaml`. A key such as `regions/selected` stops the
-pipeline with `Invalid site name`. To override a nested Site, write its overlay
+`sites/regions/selected.yaml`. The shipped pipelines redact output, so a key
+such as `regions/selected` stops them with
+`Site overrides are invalid. Run the generator locally with private output for details.`
+A local run with private output names the cause, `Invalid site name`. To
+override a nested Site, write its overlay
 to `sites.local/regions/selected.yaml` in a pipeline step before Site Ops runs.
 The pipeline warns about any key that matches no Site file in `sites/` or
 `SITEOPS_EXTRA_SITES_DIRS`, and reports only the number of such keys when
 output redaction is enabled.
 
-Override subscription, resource group, and parameters for each Site. Supports nested paths using dot notation (e.g., `parameters.clusterName`):
+Override subscription, resource group, and parameters for each Site. Supports nested paths using dot notation (e.g., `parameters.clusterName`). A key can also set a top-level list such as `requiredFeatures`, whose features add to those the Site's other files list. A role skip and its feature are not secret, so prefer them in the committed Site file. When a pipeline sets a skip through `SITE_OVERRIDES`, list the feature there too. Like every override string, the feature name is then masked in the pipeline's log:
+
+```json
+{
+  "munich-dev": {
+    "requiredFeatures": ["aio.role-assignment-control/v1"],
+    "parameters.skipAllRoleAssignments": true
+  }
+}
+```
+
+A fuller example:
 
 ```json
 {
@@ -248,17 +338,18 @@ Override subscription, resource group, and parameters for each Site. Supports ne
 
 ### CI (automatic, both platforms)
 
-CI runs automatically on pushes to main and PRs that modify:
+On GitHub Actions, CI runs on every pull request to main. It also runs on
+pushes to main that change:
 
-- `siteops/**`
-- `workspaces/**`
-- `tests/**`
-- `scripts/**`
-- `pyproject.toml`
-- `.pipelines/**`
-- On GitHub Actions only: `.github/workflows/**`, `.github/actions/**`,
-  `.github/release-examples/**`, `releases/**/release.json` and
-  `releases/**/notes.md`
+- `siteops/**`, `workspaces/**`, `tests/**`, `scripts/**` or `pyproject.toml`
+- `.pipelines/**`, `.github/workflows/**`, `.github/actions/**`,
+  `.github/release-examples/**` or `.github/plugin/**`
+- `releases/**/release.json` or `releases/**/notes.md`
+- `plugins/**`, `docs/**` or `README.md`
+
+On Azure DevOps, CI runs on pushes and pull requests to main that change
+`siteops/**`, `workspaces/**`, `tests/**`, `scripts/**`, `pyproject.toml` or
+`.pipelines/**`.
 
 Can also be triggered manually from **Actions → CI → Run workflow** (GHA) or **Pipelines → CI → Run pipeline** (ADO).
 
@@ -400,7 +491,7 @@ does not submit Azure deployments or contact Kubernetes clusters. The workflow
 sets private file permissions, renders only a supported executable
 `publishable` JSON plan, and removes stdout and stderr files on the runner when
 the step finishes. The workflow's **Dry run** input stops here and publishes
-no deployment result. It does not call the removed CLI `deploy --dry-run`.
+no deployment result.
 
 The deploy step explicitly requests `--yes`, `--output json` and
 `--projection publishable`: noninteractive or JSON deployment without
@@ -815,10 +906,10 @@ under the agent's temporary directory, separate from any preinstalled
 Site Ops tool.
 
 Use a Linux x64 agent based on glibc, such as `ubuntu-24.04`. The bootstrap
-requires `curl` and GitHub CLI 2.95 or newer on PATH, and runs GitHub CLI
-with telemetry disabled. It does not use sudo or install operating system
-packages. Some distribution packages of GitHub CLI are older than 2.95, so
-check the version on self-hosted agents.
+requires `curl` and GitHub CLI 2.95 or a later 2.x release on PATH, and runs
+GitHub CLI with telemetry disabled. It does not use sudo or install operating
+system packages. Some distribution packages of GitHub CLI are older than 2.95,
+so check the version on self-hosted agents.
 
 The deployment identity can remain scoped to the existing resource groups
 of your Sites. Installation does not log in to Azure, grant permissions,
@@ -961,7 +1052,7 @@ In ADO → **Pipelines → New pipeline** → **Azure Repos Git** (or GitHub, if
 
 #### 5. Assign Azure roles
 
-Same as GitHub Actions, see [Assign Azure roles](#3-assign-azure-roles). The service connection's managed identity needs the same Contributor assignment and, for AIO deployments, the same constrained Role Based Access Control Administrator assignment.
+See [Azure roles](#azure-roles). The service connection's managed identity needs the same Contributor assignment and, for AIO deployments, the same constrained Role Based Access Control Administrator assignment.
 
 ### Running ADO deployments
 

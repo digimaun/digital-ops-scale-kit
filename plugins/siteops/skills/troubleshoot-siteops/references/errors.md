@@ -19,7 +19,8 @@ Fix: Move those options before the command, for example
 ### "Manifest not found"
 
 Cause: No manifest in the selected release or workspace has that name or
-path. Site Ops suggests a close name when there is one.
+path. Site Ops suggests a name only when the one given misspells it. A name
+with another word, such as `aio-uninstall`, gets no suggestion.
 
 Fix: Use the suggested name, or list the manifests with
 `siteops browse --source "<source>@<release>"`.
@@ -31,10 +32,11 @@ Cause: `--source` named a source without `@` and a release tag.
 Fix: Add the release, for example
 `siteops inputs aio-install --source "<source>@<release>"`.
 
-### "This package requires a different Site Ops version"
+### "This package requires a different Site Ops version" or "This package requires unsupported Site Ops features"
 
 Cause: The installed Site Ops engine is outside the range the release's
-content supports.
+content supports, or lacks a feature the content requires, such as an engine
+from an earlier release reading newer content.
 
 Fix: Install the release's own engine with the install-siteops skill, or
 choose a release that matches the installed engine.
@@ -70,7 +72,7 @@ Cause: `plan`, `deploy` or `validate` used `--source` without `--input`,
 are not deployment targets.
 
 Fix: For one cluster, add `--input "cluster=<cluster-resource-ID>"` or a
-complete `--site-file`. For the user's saved Sites, run the command from
+complete `--site-file`. For the user's configured Sites, run the command from
 their pinned project instead, with `--approved-source <source> --project "<project>"`
 before the command and without `--source`.
 
@@ -79,18 +81,18 @@ before the command and without `--source`.
 Cause: The selected project has no `siteops.pin`, and the command named
 neither `--source` nor `-w`.
 
-Fix: For saved Sites, pin a release in the project after the user agrees,
+Fix: For configured Sites, pin a release in the project after the user agrees,
 with `siteops --approved-source <source> project pin "<project>" --release <release>`,
 then rerun the command with `--approved-source <source>` before it. For a
-one-off run, add `--source "<source>@<release>"` instead.
+single Site or a one-off run, add `--source "<source>@<release>"` instead.
 
 ### "GitHub CLI 2.95 or newer is required"
 
 Cause: Site Ops verifies published content with GitHub CLI, which is missing,
 too old or in a location other users can change.
 
-Fix: Install GitHub CLI 2.95 or newer from https://cli.github.com. No GitHub
-login is needed.
+Fix: Install GitHub CLI 2.95 or a later 2.x release from
+https://cli.github.com. No GitHub login is needed.
 
 ### "GitHub API rate limit was reached"
 
@@ -185,14 +187,19 @@ Fix, by code:
 | `not-found` | Check the resource ID with the user. |
 | `subscription-missing` | Run `az account list`, or sign in with an account that can use the subscription. |
 | `tool-missing` | Install Azure CLI. |
-| `timeout` | Check network access to Azure, then retry. |
+| `timeout` | Check network access to Azure, then retry. If Azure is throttling reads, wait a few minutes before you retry. |
+| `throttled` | Azure throttled the read, which changed nothing. Wait a few minutes, then run the command again. |
+| `server-error` | Azure reported a server error, and the read changed nothing. Run the command again later. |
+| `tls-verification-disabled` | The user unsets `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION`, which turns off TLS certificate verification for any nonempty value, including `0` and `false`. Behind a proxy that inspects TLS, the user sets `REQUESTS_CA_BUNDLE` to a CA bundle that also holds the proxy's certificate, as [Work behind a proxy](https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy) describes. |
+| `invalid-endpoint` | Azure CLI refused to send the read to the active cloud's Resource Manager endpoint, because it does not use HTTPS. The user runs `az cloud show` and checks `endpoints.resourceManager`, which should be an HTTPS address that names only a host and optionally a port, such as `https://management.azure.com/`, then runs `az cloud set --name <cloud>` to select a cloud that has such an endpoint, or `az cloud update --endpoint-resource-manager <address>` to correct it. |
 
 ## Typed inputs
 
 ### "contain an unknown input"
 
 Cause: An `--input` name is not declared by the manifest. Site Ops suggests
-the closest name.
+a declared name only for a misspelling of it, and names two to four when
+they are equally close. A shortened or reworded name gets no suggestion.
 
 Fix: Use the suggested name, or list the inputs with
 `siteops inputs aio-install --source "<source>@<release>"`, using the
@@ -254,6 +261,38 @@ not satisfy a `-l` term.
 
 Fix: Remove the conflicting `-l` term, or use a Site that matches it.
 
+### "which needs", "which overrides" or content.site-feature-undeclared
+
+Cause: A Site sets a setting, such as a role skip set to `true`, and its
+`requiredFeatures` does not list the feature that the setting needs. The
+feature makes content that cannot honor the setting refuse the Site instead
+of ignoring it. Local output says `which needs`, or, when the setting
+overrides an earlier name that another file sets, `which overrides ... and
+needs`, and names the feature. With redacted output, as in CI, only the code
+`content.site-feature-undeclared` shows. With the shipped AIO content, a
+role skip set to `true` needs `aio.role-assignment-control/v1`.
+
+Fix: Add the feature to the Site's `requiredFeatures`, in any file of the
+Site, such as the one that sets the setting. A Site saved with
+`siteops inputs <manifest> --save-site FILE`, or deployed with the typed
+`--input`, lists it already.
+
+### "which the selected content does not provide", "which this Site Ops engine does not provide" or content.site-feature-unsupported
+
+Cause: The Site lists a feature in `requiredFeatures` that the selected
+content release or the installed Site Ops engine lacks, such as a Site
+saved for v1.0.0b8 on v1.0.0b7 content. The refusal is the protection: that
+content would ignore the settings that need the feature, such as creating
+the role assignments that a skip leaves to an administrator. With redacted
+output, only the code `content.site-feature-unsupported` shows.
+
+Fix: Select a content release that provides the feature, update the local
+workspace for a `-w` checkout, or install the engine that the content
+release names. A name without a dot is read as an engine feature, so a
+content feature needs its namespace, such as `aio.`. Do not remove the
+feature to get past the refusal. Remove it only together with the settings
+that need it, and only when the user agrees.
+
 ## Deployment
 
 ### "AuthorizationFailed"
@@ -262,7 +301,44 @@ Cause: The signed in identity lacks a role on the subscription or resource
 group.
 
 Fix: The user checks role assignments with their administrator. Do not
-change roles yourself.
+change roles yourself. When the failure is a role assignment write and the
+user cannot get the rights, with v1.0.0b8 and later they can deploy again
+with `skipAllRoleAssignments: true` and
+`requiredFeatures: [aio.role-assignment-control/v1]` in the Site, or the
+typed `--input skipAllRoleAssignments=true`, which adds the feature. An
+administrator then grants the roles, as
+[deploy without role assignment rights](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows.
+
+### "RoleAssignmentExists"
+
+Cause: The principal already holds the role at that scope under another
+assignment, such as one an administrator granted, so Azure refused the
+assignment that the content writes.
+
+Fix: Find the failing step, and with the user's agreement set its setting
+on the Site. A skip set to `true` also needs
+`aio.role-assignment-control/v1` in the Site's `requiredFeatures`, which the
+typed `--input` adds. Keep the existing assignment, and show a new plan
+before deploying again. Check that the plan lists the skip under
+`Settings changed from their defaults:`, since a Site key that differs from
+it by a word is ignored without a warning.
+
+| Failing step | Skip |
+|---|---|
+| `schema-registry` | `skipSchemaRegistryStorageRoleAssignments: true` |
+| `schema-registry-role` | `skipAioSchemaRegistryRoleAssignments: true` |
+| `secretsync` | `skipSecretSyncKeyVaultRoleAssignments: true` |
+| `opc-ua-solution` | `createRoleAssignment: false` |
+
+The Key Vault skip leaves out both Key Vault grants, and a refused
+assignment proves only that one of them exists. Before the user relies on
+it, an administrator checks that the Secret Sync managed identity holds both
+Key Vault Secrets User and Key Vault Reader on the vault, and grants
+whichever is missing, as
+[deploy without role assignment rights](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows. Do not assign the roles yourself. See
+[RoleAssignmentExists](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/troubleshooting.md#roleassignmentexists).
 
 ### A kubectl step fails with "is forbidden"
 

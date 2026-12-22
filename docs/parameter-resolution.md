@@ -12,6 +12,8 @@ Parameters flow from multiple sources and are automatically filtered for each te
 
 Later values override earlier values. Nested objects merge recursively. Lists are replaced rather than merged. This order follows the principle of specificity: manifest provides shared defaults, Sites override with specific values.
 
+When the selected content renames a parameter, each parameter file carries the old name to the new one before the tiers merge, as a Site's files do, so this order holds whichever name each file uses, as [renamed settings](content-interface.md#renamed-settings) describes.
+
 ## Choosing an attachment tier
 
 A parameter file's tier follows from what the file holds, not from which step consumes it.
@@ -58,7 +60,8 @@ preparation with `contains an unresolved or unsupported template`.
 When a whole value is a single `{{ site.properties.X }}` or
 `{{ site.parameters.X }}` reference, it keeps the referenced type, so a list or
 mapping reaches the template as a list or mapping. Embedded in a longer string,
-the reference is converted to text.
+the reference is converted to text. A YAML set (`!!set`) has no fixed order, so
+one [cannot be embedded](diagnostics.md#contentsite-set-in-text).
 
 An optional label can be the complete value of a parameter mapping member:
 
@@ -127,7 +130,7 @@ declarations live in the separate library of resource sets:
 
 A step that both consumes upstream outputs and feeds downstream consumers gets two files: one under `inputs/`, one under `outputs/`, named after the step (e.g. `inputs/aio-instance.yaml` and `outputs/aio-instance.yaml`).
 
-A file may instead be named for a class of steps when they all read the same upstream values. `inputs/catalog.yaml` is the input file every resource catalog family step reads, so one file serves each family a workspace adds. See [resource-catalog.md](resource-catalog.md).
+A file may instead be named for a class of steps when they all read the same upstream values. `inputs/catalog.yaml` is the wiring file every resource catalog family step reads, so one file serves each family a workspace adds. See [resource-catalog.md](resource-catalog.md).
 
 When one chaining file would be shared by multiple consumer steps **within the same manifest**, prefer one file per consumer step named `<manifest>-<step>.yaml` (e.g. `inputs/aio-upgrade-resolve-extensions.yaml`, `inputs/aio-upgrade-update-extensions.yaml`, and `inputs/aio-upgrade-deploy-release-resources.yaml`). A single shared file ends up with `{{ steps.X.outputs.Y }}` references that look forward from the perspective of the earliest consumer, which structural validation correctly rejects.
 
@@ -172,7 +175,7 @@ aioInstanceName: "{{ site.name }}-aio"
 schemaRegistryName: "{{ site.name }}-sr"
 adrNamespaceName: "{{ site.name }}-ns"
 tags:
-  environment: "{{ site.labels.environment }}"
+  environment: "{{ site.labels.environment? }}"
 ```
 
 When deploying:

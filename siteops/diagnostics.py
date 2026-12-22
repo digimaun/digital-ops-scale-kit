@@ -69,7 +69,8 @@ _SUBJECTS = frozenset({
 _MODEL_FIELDS = {
     "site": frozenset({
         "apiVersion", "kind", "name", "description", "inherits", "subscription",
-        "resourceGroup", "location", "labels", "properties", "parameters", "metadata", "spec",
+        "resourceGroup", "location", "labels", "properties", "parameters", "requiredFeatures",
+        "metadata", "spec",
     }),
     "manifest": frozenset({
         "apiVersion", "kind", "name", "description", "metadata", "spec", "sites",
@@ -142,6 +143,39 @@ _CONTENT = (
      "Use the supported document apiVersion and kind."),
     ("feature-unsupported", "A Manifest requires a Site Ops feature that this engine does not support.",
      "Install the Site Ops engine that the content release names."),
+    ("site-feature-unsupported", "A Site needs a feature that the selected content or engine does not provide.",
+     "The refusal keeps content or an engine that cannot honor the Site's settings from ignoring them. For a "
+     "content feature, whose name has a dot, select a content release that provides it with `siteops project pin` "
+     "or `--source`, or update a local workspace. For an engine feature, install the Site Ops engine that the "
+     "content release names. Remove a feature only together with the settings that need it."),
+    ("site-feature-undeclared", "A Site uses a setting whose feature it does not declare.",
+     "Add the feature to the Site's `requiredFeatures`, so content that cannot honor the setting refuses the "
+     "Site. Local output names the setting and the feature. "
+     "`siteops inputs <manifest> --save-site FILE` writes it into a new Site file."),
+    ("site-path-conflict", "A Site file or parameter file sets one setting under both its old and new names.",
+     "Keep the new name and remove the old one in that file."),
+    ("site-path-templated", "A Site uses a template in a parameter name where the content declares settings that "
+     "validation checks.",
+     "Write that parameter name without a template, so validation sees which setting the Site sets."),
+    ("site-set-in-text", "A template or condition reads a set from a Site as text.",
+     "A set has no fixed order, so the text, such as a resource name, could change from one run to the next. "
+     "Write the setting as a list, or as the exact text. Local output names the Site and the setting."),
+    ("site-too-large", "A Site, or a file it merges, holds more values or levels than Site Ops reads, counting "
+     "each use of a YAML alias, or a value that contains itself.",
+     "Site Ops checks each Site file as it loads, and the Site that its files merge into, so the Site fails to "
+     "load, and a command that loads every Site, such as one that selects Sites by label with `-l`, reports it "
+     "even when it does not select that Site. Write repeated values with fewer YAML aliases, nest values in "
+     "fewer levels, and remove any alias that refers back to the value that holds it."),
+    ("yaml-too-large", "A YAML file is larger than the 4 MiB that Site Ops reads.",
+     "Site Ops refuses a larger Site, parameter, Manifest or composition file before it parses it."),
+    ("yaml-too-deep", "A YAML file nests more than 100 levels deep as written.",
+     "Site Ops counts nesting as the file writes it, including a mapping written inline under a merge key `<<`, "
+     "and refuses the file before it builds any value. Write the value with fewer levels, or move an inline "
+     "`<<` mapping to an anchor at a shallower level and merge it through an alias."),
+    ("yaml-too-many-aliases", "A YAML file takes almost all of its values from aliases.",
+     "Once more than 100 values come from aliases and more than 1,000 are read, aliases may supply at most 99 "
+     "percent of a file's values, a share that falls to 10 percent at 4,000,000 values, as Go's yaml.v3 "
+     "allows. A merge key `<<` counts as an alias. Write repeated values out, or reuse fewer aliases."),
     ("step-type-unsupported", "A step names a type that this engine does not support.",
      "Use a supported step type, or omit type for a deployment step. Content written for a newer "
      "Site Ops engine needs that engine."),
@@ -156,7 +190,8 @@ _CONTENT = (
 )
 _ADDENDA = {
     "unknown-field": (
-        ("site", "Put operator metadata in labels or properties."),
+        ("site", "A field that a newer Site Ops engine added needs that engine. Otherwise, put operator metadata "
+                 "in labels or properties."),
         ("manifest", "A field that a newer Site Ops engine added needs that engine."),
     ),
     "site-selector-misplaced": (
@@ -169,6 +204,13 @@ _ADDENDA = {
         ("composition", "Composition metadata and governed resource definitions belong in Manifest parameter sources."),
     ),
     "schema-unsupported": (("site", "Use SiteTemplate only as an inheritance parent."),),
+    "yaml-too-large": (
+        ("site", "Split its values into a SiteTemplate and overlays."),
+        ("parameters", "Split its values into several files."),
+        ("manifest", "Split its steps into included files."),
+        ("composition", "Shorten the contract, or split it into several that the Manifest lists in "
+                        "`parameterCompositions`, keeping each reference rule with the collections it names."),
+    ),
 }
 _definitions = [
     _definition(
@@ -313,6 +355,10 @@ _RESOURCE_SUMMARIES = {
     "not-logged-in": "The current Azure CLI session is not signed in.",
     "subscription-missing": "The subscription is not visible to the current Azure account.",
     "cancelled": "The resource read was cancelled.",
+    "throttled": "Azure throttled the resource read.",
+    "server-error": "Azure reported a server error for the resource read.",
+    "tls-verification-disabled": "Azure CLI TLS certificate verification is turned off.",
+    "invalid-endpoint": "The active Azure CLI cloud's Resource Manager endpoint is not a supported HTTPS address.",
     "failed": "The resource read failed.",
     "subscription-mismatch": "The resource conflicts with the Site subscription.",
     "resource-group-mismatch": "The resource conflicts with the required resource group.",
@@ -329,6 +375,25 @@ _RESOURCE_GUIDANCE = {
     "subscription-missing": (
         "The subscription is not visible to the account signed in to Azure CLI. "
         "Use an identity with read access to the required subscription."
+    ),
+    "timeout": (
+        "The read changed nothing. Check network access to Azure, then retry. If Azure is throttling reads, "
+        "wait a few minutes before you retry."
+    ),
+    "throttled": "The read changed nothing. Wait a few minutes, then run the command again.",
+    "server-error": "The read changed nothing. Run the command again later.",
+    "tls-verification-disabled": (
+        "The read did not start. Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS "
+        "certificate verification for any nonempty value, including 0 and false. Behind a proxy that "
+        "inspects TLS, set REQUESTS_CA_BUNDLE to a CA bundle that also holds the proxy's certificate, as "
+        "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
+        "describes. Then run the command again."
+    ),
+    "invalid-endpoint": (
+        "The read did not start. Run `az cloud show` and check `endpoints.resourceManager`. It must be an HTTPS "
+        "address that names only a host and optionally a port, such as https://management.azure.com/. Run "
+        "`az cloud set --name <cloud>` to select a cloud that has such an endpoint, or "
+        "`az cloud update --endpoint-resource-manager <address>` to correct it. Then run the command again."
     ),
     "nothing-to-read": (
         "Supply a declared resource ID with `--input` or `--input-file`, or omit `--read-resources`."
@@ -417,13 +482,40 @@ ARC_PROXY_STOP_FORCED = "warning.arc-proxy-stop-forced"
 ARC_PROXY_EXIT_UNCONFIRMED = "warning.arc-proxy-exit-unconfirmed"
 STEP_REPORTED = "warning.step-reported"
 STEP_REPORT_INVALID = "warning.step-report-invalid"
+SITE_PATH_RENAMED = "deprecation.site-path-renamed"
+PARAMETER_PATH_RENAMED = "deprecation.parameter-path-renamed"
+SITE_PATH_NEAR_MISS = "warning.site-path-near-miss"
+SITE_LABELS_CLEARED = "warning.site-labels-cleared"
 _WARNINGS = (
     ("deprecation.manifest-site-selector", "manifest", "A Manifest uses the deprecated siteSelector field.",
      "Rename siteSelector to selector on the Manifest. Both spellings select the same Sites.\n"
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest file on stderr."),
+    (SITE_PATH_RENAMED, "site", "A Site uses a setting name that the selected content has renamed.",
+     "The old name still works, and content from before the rename reads only it. Once every pipeline that reads "
+     "the file that the local output names uses content with the new name, and Site Ops v1.0.0b8 or later when "
+     "that output names a feature, use the new name in that file, and add any feature that output names to its "
+     "requiredFeatures.\n"
+     "Run `siteops validate <manifest>` locally to see the Site file on stderr. " + _SAME_SELECTION
+     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
+    (PARAMETER_PATH_RENAMED, "parameters",
+     "A parameter file uses a parameter name that the selected content has renamed.",
+     "The old name still works, and content from before the rename reads only it. Once every pipeline that reads "
+     "the file that the local output names uses content with the new name, use the new name in that file.\n"
+     "Run `siteops validate <manifest>` locally to see the parameter file on stderr. " + _SAME_SELECTION
+     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
     ("warning.manifest-site-repeated", "manifest", "A Manifest lists the same Site more than once.",
      "Remove the repeated Site name from sites. Site Ops deploys each Site once.\n"
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest and Site names on stderr."),
+    (SITE_PATH_NEAR_MISS, "site",
+     "A Site setting that no template accepts is close to a setting the selected content declares.",
+     "Correct the name. A misspelled setting is ignored.\n"
+     "Run `siteops plan <manifest>` locally to see the Site and the setting in the plan. " + _SAME_SELECTION
+     + " Leave out `--yes`, which only `deploy` accepts."),
+    (SITE_LABELS_CLEARED, "site", "A Site file clears the labels that earlier files of the Site set.",
+     "The file writes `labels:` with no value under `metadata` and has no `spec` mapping, so a selector on those "
+     "labels no longer matches the Site. Add `spec: {}` to the file to keep the labels, or remove `labels:` from it.\n"
+     "Run `siteops validate <manifest>` locally to see the Site files on stderr. " + _SAME_SELECTION
+     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
     (CLEANUP_INCOMPLETE, None, "Site Ops could not remove some of its temporary or staging files.",
      "When no Site Ops command is running, remove the leftovers. They are usually in the Site Ops temporary "
      "directory, which is `SITEOPS_TEMP_DIR` or the system default, or in the cache's `staging` folder. A local "
@@ -703,6 +795,24 @@ class ContentError(ValueError):
         )
 
 
+# The code for each parser limit of `yamlio.load`, by the limit that `YamlStructureLimitError.limit` names.
+YAML_LIMIT_CODES = {
+    "bytes": "content.yaml-too-large", "depth": "content.yaml-too-deep", "aliases": "content.yaml-too-many-aliases",
+}
+
+
+def yaml_limit_error(
+    message: str, error: Exception, *, subject: str, source: Path, error_type: type[ContentError] | None = None,
+) -> ContentError:
+    """A reader's refusal of a file that a parser limit stopped, with the limit's code, the file and the line."""
+    mark = getattr(error, "problem_mark", None)
+    diagnostic = ContentDiagnostic(
+        YAML_LIMIT_CODES.get(getattr(error, "limit", None), "content.other"), message, subject, source_path=source,
+        line=mark.line + 1 if mark is not None else None, column=mark.column + 1 if mark is not None else None,
+    )
+    return (error_type or ContentError)(message, diagnostic=diagnostic)
+
+
 def diagnostic_from_error(
     error: Exception, *, subject: str | None = None, source: Path | None = None,
 ) -> ContentDiagnostic:
@@ -724,7 +834,7 @@ def diagnostic_from_error(
     if isinstance(error, DuplicateKeyError):
         code = "content.duplicate-key"
     elif isinstance(error, YamlStructureLimitError):
-        code = "content.other"
+        code = YAML_LIMIT_CODES.get(error.limit, "content.other")
     elif isinstance(error, (yaml.YAMLError, UnicodeError, json.JSONDecodeError)):
         code = "content.syntax-invalid"
     elif isinstance(error, FileNotFoundError):
@@ -836,15 +946,32 @@ def render_diagnostics(documents: Iterable[dict[str, Any]], *, indent: str = "  
 
 
 _WARNING_ATTRIBUTE = "siteops_diagnostic"
+_WARNING_SITE = "siteops_site"
 
 
-def warn(logger: logging.Logger, code: str, message: str, *args: Any) -> None:
+def warn(logger: logging.Logger, code: str, message: str, *args: Any, site: str | None = None) -> None:
     """Log a private warning and tag it with its registered public code.
 
     The message keeps its local detail on stderr. A result document publishes
-    only the registry text for `code`.
+    only the registry text for `code`. `site` names the Site the warning is
+    for, so identical warnings for several Sites can be shown once.
     """
-    logger.warning(message, *args, extra={_WARNING_ATTRIBUTE: code}, stacklevel=2)
+    extra: dict[str, Any] = {_WARNING_ATTRIBUTE: code}
+    if site is not None:
+        extra[_WARNING_SITE] = site
+    logger.warning(message, *args, extra=extra, stacklevel=2)
+
+
+def warning_code(record: logging.LogRecord) -> str | None:
+    """Return the registered code that `warn` tagged a log record with, or None."""
+    code = getattr(record, _WARNING_ATTRIBUTE, None)
+    return code if type(code) is str and code in WARNING_CODES else None
+
+
+def warning_site(record: logging.LogRecord) -> str | None:
+    """Return the Site that `warn` named for a log record, or None."""
+    site = getattr(record, _WARNING_SITE, None)
+    return site if type(site) is str else None
 
 
 class WarningRecorder(logging.Handler):
@@ -855,8 +982,8 @@ class WarningRecorder(logging.Handler):
         self._counts: Counter[str] = Counter()
 
     def emit(self, record: logging.LogRecord) -> None:
-        code = getattr(record, _WARNING_ATTRIBUTE, None)
-        if type(code) is str and code in WARNING_CODES:
+        code = warning_code(record)
+        if code is not None:
             self._counts[code] += 1
 
     def documents(self) -> list[dict[str, Any]]:

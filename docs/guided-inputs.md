@@ -2,13 +2,14 @@
 
 Deploy Azure IoT Operations to one existing cluster connected to Azure Arc
 with a single command. Site Ops builds one explicit Site in memory from typed
-answers, without a project pin, saved Site, generated answer file or
+answers, without a project pin, configured Site, generated answer file or
 separate plan command.
 
 | Your goal | Start here |
 |---|---|
 | Install AIO on an existing Arc cluster | [AIO installation](#install-aio-from-an-existing-cluster) |
 | Install AIO and enable Secret Sync together | [Combined installation](#install-aio-with-secret-sync) |
+| Install AIO without role assignment rights | [Skip role assignments](#skip-role-assignments) |
 | Set Arc extension configuration | [Arc extension settings](#set-arc-extension-settings) |
 | Enable Secret Sync without reinstalling AIO | [Enablement on an existing instance](#enable-secret-sync-on-an-existing-instance) |
 | Upgrade an existing instance | [Upgrade with typed inputs](#upgrade-an-existing-instance) |
@@ -22,14 +23,29 @@ Independent `--trust-policy` and `--trusted-root` files can select a
 source repository directly instead. Enrolling a source does not sign in to
 Azure or confirm deployment.
 
+The deployment identity needs Contributor at the deployment scope, usually
+the Site's resource group. `aio-upgrade` needs only that, because it creates
+no role assignments. Installing AIO with `aio-install` writes role
+assignments (`Microsoft.Authorization/roleAssignments/write`) on the schema
+registry and its storage container, and enabling Secret Sync writes them on
+the Key Vault, so for those the identity also needs Role Based Access Control
+Administrator with a condition that allows only the roles that operation
+writes, or the Site skips those role assignments, as
+[skip role assignments](#skip-role-assignments) describes.
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists the roles,
+where each is written, the condition and the settings that leave a grant to
+you. With v1.0.0b7, `aio-install` assigns Contributor to the AIO extension
+on the schema registry instead of Azure Device Registry Administrator, so the
+condition allows Contributor's ID in its place.
+
 Existing local `-w` workspaces and configured Sites remain supported. There
 is no required migration to a project pin or typed answers. Use
 `siteops inputs` when a manifest declares a typed contract and you want one
 explicit Site without first configuring it. With `--input-file`, `--input`
 or `--site-file`, `-l` selects no configured Sites. It names labels the
 explicit Site must carry, as described in
-[targeting](targeting.md#label-requirements-for-an-explicit-site). Saved Sites
-can later be selected with the same explicit fleet selectors as before.
+[targeting](targeting.md#label-requirements-for-an-explicit-site). Sites you
+save can later be selected with the same explicit fleet selectors as before.
 
 ## Install AIO from an existing cluster
 
@@ -77,7 +93,7 @@ When the cluster's name is not a valid Site name, for example because it
 contains an underscore, the command stops before deploying and asks for
 `siteName`.
 Typed Site names use lowercase letters, digits and interior hyphens, with a
-maximum of 59 characters. Existing saved Sites retain their names.
+maximum of 59 characters. Existing configured Sites retain their names.
 
 Environment and country labels are optional. Add `--input environment=dev`
 or `--input country=US` when you want those labels and resource tags.
@@ -117,7 +133,7 @@ siteops deploy aio-install --source "official@<release>" --input-file ./aio-inpu
 ```
 
 For an optional preview that only inspects, run
-`inputs aio-install --source "official@<release>" --input-file ./aio-inputs.yaml --read-resources`.
+`siteops inputs aio-install --source "official@<release>" --input-file ./aio-inputs.yaml --read-resources`.
 Only `inputs` requires that flag to authorize an Azure read while previewing
 or saving.
 It reads the selected cluster and structurally validates one Site without
@@ -152,6 +168,27 @@ previous plan's observation as current.
 not Azure resource reads or deployment. Direct `--source` instead requires
 online release resolution, even if its verified content is already cached.
 
+The read needs Azure CLI's TLS certificate verification, so it does not start
+while `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION` has a nonempty value,
+including `0` and `false`. Unset the variable. Behind a proxy that inspects
+TLS, set `REQUESTS_CA_BUNDLE` to a CA bundle that also holds the proxy's
+certificate, as
+[Work behind a proxy](https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy)
+describes. The code is
+[`inputs.resource.tls-verification-disabled`](diagnostics.md#inputsresourcetls-verification-disabled).
+When the active Azure CLI cloud's `endpoints.resourceManager` in
+`az cloud show` does not use HTTPS, Azure CLI refuses to send the read's token
+there, and the read stops with
+[`inputs.resource.invalid-endpoint`](diagnostics.md#inputsresourceinvalid-endpoint),
+which says how to select or correct the cloud.
+For other read failures,
+["Input '...' read failed"](troubleshooting.md#input--read-failed) gives the
+fix for each code. Azure CLI retries a read that Azure throttles or fails with
+a server error, so when that persists the read can end as
+[`inputs.resource.timeout`](diagnostics.md#inputsresourcetimeout) rather than
+[`inputs.resource.throttled`](diagnostics.md#inputsresourcethrottled) or
+[`inputs.resource.server-error`](diagnostics.md#inputsresourceserver-error).
+
 ## Install AIO with Secret Sync
 
 To enable Secret Sync during the guided AIO deployment, set
@@ -172,11 +209,41 @@ a different resource group. Omit it to create a new vault. A successful
 resource read establishes those reported settings at that moment, not
 cluster readiness, federation success or secret materialization.
 
-Enablement grants vault roles only to the Secret Sync managed identity. To
-add or view the vault's secrets yourself, for example in the operations
-experience, give your account a Key Vault data role as
+Unless you skip them, enablement grants vault roles only to the Secret Sync
+managed identity. To add or view the vault's secrets yourself, for example
+in the operations experience, give your account a Key Vault data role as
 [vault access](secret-sync.md#give-your-account-access-to-the-vault)
 describes.
+
+## Skip role assignments
+
+An identity with Contributor alone can install AIO, with or without Secret
+Sync, when the Site leaves every role assignment to an administrator. Add
+`--input skipAllRoleAssignments=true`:
+
+```text
+siteops deploy aio-install --source "official@<release>" --input "cluster=<Arc-cluster-resource-ID>" --input skipAllRoleAssignments=true
+```
+
+Site Ops then adds `aio.role-assignment-control/v1` to the Site's
+`requiredFeatures`, so content without the new skips, such as v1.0.0b7,
+refuses the Site instead of creating the grants. The plan lists the skip
+under the Site's `Settings changed from their defaults:`.
+`skipAllRoleAssignments` skips every grant, the samples' and any that later
+content adds. To skip one grant that already exists under another name, use
+its own skip instead, which skips exactly the grants that
+[Assign Azure roles](ci-cd-setup.md#assign-azure-roles) lists for it and no
+other: `skipSchemaRegistryStorageRoleAssignments` for the schema registry's
+grant on its storage, `skipAioSchemaRegistryRoleAssignments` for the AIO
+extension's grant on the schema registry or, with Secret Sync,
+`skipSecretSyncKeyVaultRoleAssignments` for Secret Sync's two grants on the
+Key Vault. A skip you leave out writes nothing, so a saved Site that later
+inherits a fleet template keeps the template's skip.
+
+AIO health, schema writes and Secret Sync need the skipped roles, so an
+administrator grants them after the deployment, as
+[deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows.
 
 ## Set Arc extension settings
 
@@ -220,7 +287,7 @@ value. The settings appear in answer files, shell history, the Site preview
 and Azure, so never put secrets in them. The private Site preview shows `***`
 for values whose names look sensitive, such as the whole
 `secretStoreConfigurationOverrides` map and keys that contain `token`. A
-saved Site keeps the real values.
+Site you save keeps the real values.
 
 An omitted map or `{}` adds no settings. With `aio-upgrade`, the settings
 already on the cluster stay in place and no answer removes a key.
@@ -228,7 +295,7 @@ Installation writes each extension's settings without reading the
 cluster's, so change the settings of an existing installation with
 [aio-upgrade](../workspaces/iot-operations/manifests/aio-upgrade/README.md#change-extension-settings)
 rather than by installing again. Typed answers build a new Site each time,
-so they never change a saved Site. `certManagerExtensionSettings`
+so they never change a configured Site. `certManagerExtensionSettings`
 applies only while `enableCertManager` is true. Supplying it otherwise, even
 as `{}`, fails like any inactive input. The secret store settings apply
 whether or not Secret Sync is enabled. See
@@ -289,7 +356,9 @@ name. Optional `environment` and `country` values label enablement resources.
 Add `existingVault` to use your existing Key Vault, including one in another
 resource group of the same subscription. Otherwise enablement uses its
 default vault. Review that choice before updating an existing Secret Sync
-configuration.
+configuration. Add `skipAllRoleAssignments` or `skipSecretSyncKeyVaultRoleAssignments`
+when your identity cannot assign roles, or when the Secret Sync identity
+already has the vault roles.
 
 The existing content forwards instance settings and preserves the bound
 Secret Provider Class object list when no secrets are declared. Enablement
@@ -299,7 +368,7 @@ for preservation, vault permissions and functional checks.
 
 ## Upgrade an existing instance
 
-To upgrade one existing instance without a saved Site, supply its resource
+To upgrade one existing instance without a configured Site, supply its resource
 ID, the target AIO release and whether this upgrade includes the existing
 cert-manager Arc extension:
 
@@ -316,12 +385,12 @@ location and that location's Arc cluster, as for Secret Sync enablement,
 but checks no OIDC or workload identity prerequisite. The extension
 settings inputs apply here too. Choose a supported transition from the
 version the instance runs, never an older release, as the
-[upgrade guide](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path)
+[AIO upgrade guide](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path)
 describes.
 
 If you saved the installation's Site, change `properties.aioRelease` in that
 file and upgrade with `--site-file` or `-l name=<site>` instead. Typed
-answers never change a saved Site.
+answers never change a configured Site.
 
 ## Check the result
 
@@ -387,13 +456,19 @@ siteops --approved-source official --project ./factory plan aio-install -l name=
 ```
 
 The answer file in this example must resolve `siteName: plant-one` and
-its first cluster. The saved document is an ordinary Site. Site Ops does
+its first cluster. The saved document is an ordinary Site. When an answer
+sets a setting that needs a content feature, the saved Site lists that
+feature in `requiredFeatures`, so content that cannot honor the setting
+refuses the Site. A setting that the content renamed is saved under its new
+name, and an answer that the new name cannot take, such as text for a
+boolean, is refused before anything is written. Site Ops does
 not overwrite an existing file. When saving into the selected project
 Site inventory, it checks the new name and path against configured Sites
 before writing. Files saved inside a configured Site directory need a
 lowercase `.yaml` or `.yml` suffix so the inventory can discover them.
 A Site saved outside that inventory remains available by explicit path.
-An inline Site remains in memory unless you explicitly choose `--save-site`.
+A Site built from typed answers remains in memory unless you choose
+`--save-site`.
 Saving a Site built from resource observations does not store the
 observations or recheck their prerequisites on later `--site-file` use.
 If you keep the cluster's name as the Site name, use it as the Site filename
@@ -404,13 +479,13 @@ Use an explicit name selection or supply intentional fleet labels.
 Keep Site and answer files outside the content cache and verified package.
 To reuse a complete standalone Site without saving it into a project, pass
 `--site-file ./plant-one.yaml` to `plan`, `validate`, or `deploy`. A standalone
-Site must be complete and cannot inherit from packaged example Sites.
+Site must be complete and cannot use `inherits:`.
 Configured Sites can continue to use the existing inheritance and overlay
 rules.
 
-Settings outside the typed inputs belong in the saved Site, such as a
+Settings outside the typed inputs belong in the Site file you save, such as a
 [trust bundle you manage](../workspaces/iot-operations/manifests/aio-install/README.md#settings-scale-kit-derives).
-Typed answers never change a saved Site, so edit the file itself.
+Typed answers never change a configured Site, so edit the file itself.
 
 Use one resource group per AIO instance. A Site built from a cluster ID
 takes that cluster's resource group, so connect each Arc cluster in its own
@@ -452,7 +527,7 @@ three concurrent Sites by default. For four concurrent Sites, pass
 `--parallel 4` to both plan and deploy. Use a label such as
 `environment=dev` only after confirming that it selects precisely the
 new Sites and excludes plant-one. `parallel` limits concurrent work,
-not the number of Sites selected. Saved Sites do not repeat guided
+not the number of Sites selected. Configured Sites do not repeat guided
 OIDC and workload identity checks when Secret Sync is enabled.
 
 For an established dev fleet, each configured Site keeps its own

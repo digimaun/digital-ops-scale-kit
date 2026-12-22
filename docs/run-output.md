@@ -115,7 +115,7 @@ each phase starts with its own line. This example is shortened:
 A manifest without steps at subscription scope starts with
 `[Execution] Prepared Sites: N Sites` instead. The `[Parallel]` line
 appears when more than one Site deploys at once. Redacted output shows
-`<site>` in place of each Site name.
+`<site>` in place of each Site name and `<step>` in place of each step name.
 
 ## Read the outcome
 
@@ -281,7 +281,10 @@ Each private context remains attached to its own record.
 
 A warning reports something to correct that does not stop the command, such
 as a Manifest that still uses `siteSelector`. Warnings print on stderr while
-the command runs, with local detail such as the file path.
+the command runs, with local detail such as the file path. An unredacted
+plain `plan`, and the plan that `deploy` asks you to confirm, list the
+warnings logged while the plan is prepared under `Diagnostics:` instead, as
+[read a plain plan](plan-output.md#read-a-plain-plan) describes.
 
 With `--output json`, `validate`, `plan` and `deploy` also add each registered
 warning to the result's `diagnostics` array, after the result's own
@@ -311,7 +314,8 @@ diagnostics:
 - A result with warnings keeps its `status`, `exitCode` and process exit code.
   A valid validation, a planned result and a successful run stay successful.
 
-Plain output keeps warnings on stderr only. The GitHub Actions and Azure
+Plain output adds no warning records. It keeps warnings on stderr, apart
+from those that a plain plan lists under `Diagnostics:`. The GitHub Actions and Azure
 Pipelines templates show warning records as warning annotations and summary
 lines with their occurrence count, and the task still succeeds.
 
@@ -412,7 +416,8 @@ An expected validation, targeting, capability, compilation, or composition
 failure ends the run before execution. In JSON mode this produces a
 `DeploymentRun` document with `status: invalid`, any operation that was
 already prepared recorded as `not-run`, and a nonzero exit code. Plain mode
-prints the same failure as the equivalent `plan` command.
+lists the blocking problems. When it shows only some of them, run
+`siteops plan` to list every diagnostic.
 
 An unexpected error outside execution produces no synthetic result document.
 If a Site fails unexpectedly during execution, the result retains earlier

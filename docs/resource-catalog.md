@@ -188,7 +188,9 @@ parameters:
 
 The object form names which composed collections the source may contribute.
 Attach governed resource definitions at manifest level. Site and step parameter
-tiers cannot replace composed collections.
+tiers cannot replace composed collections. A composed collection keeps one name,
+so a Manifest whose contract governs a parameter that the content interface
+renames, under either name, is refused with `composition.invalid`.
 
 Secret Sync predates this mechanism and remains a directly attached
 declaration. See [secret-sync.md](secret-sync.md).
@@ -218,7 +220,7 @@ The API version is not something a declaration names. That is the point: the Sit
 
 During an upgrade a Site names the new API version before the cluster runs it, so reapply a family once the upgrade finishes. See [aio-releases.md](aio-releases.md).
 
-Declarations are compiled against **every** supported API version by the workspace tests, so a property missing from any of them fails in CI with the property and the API version named, rather than at deploy. A declaration is shared across the fleet and any Site may select it, so validating only the newest would pass in CI and fail live on a Site that has not upgraded.
+The workspace tests compile declarations against **every** supported API version that Bicep publishes types for, so a property missing from any of them fails in CI with the property and the API version named, rather than at deploy. A supported API version without published types is covered through the typed version whose module bodies it matches. A declaration is shared across the fleet and any Site may select it, so validating only the newest would pass in CI and fail live on a Site that has not upgraded.
 
 ## Adding a resource area
 

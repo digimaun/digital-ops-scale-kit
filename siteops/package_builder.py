@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import logging
 import os
@@ -44,11 +45,23 @@ from siteops.compilation import (
     VersionProvenance,
     resolve_tool_from_path,
 )
-from siteops.diagnostics import ContentError
+from siteops.content_interface import read_content_interface
+from siteops.diagnostics import ContentError, yaml_limit_error
 from siteops.guided_inputs import GuidedInputError, contract_path, declares_string_map
-from siteops.models import DeploymentStep, Manifest, _parse_manifest_spec
+from siteops.models import (
+    _MANIFEST_FLAT_KNOWN_KEYS,
+    _MANIFEST_NESTED_TOP_KEYS,
+    SUPPORTED_API_VERSIONS,
+    DeploymentStep,
+    Manifest,
+    _parse_manifest_spec,
+)
 from siteops.runtime import RuntimePaths
-from siteops.workspace_compatibility import require_engine_version
+from siteops.workspace_compatibility import (
+    CONTENT_INTERFACE_FEATURE,
+    CONTENT_INTERFACE_PATH,
+    require_engine_version,
+)
 
 logger = logging.getLogger(__name__)
 CompilationSessionFactory = Callable[[], TemplateCompilationSession]
@@ -173,6 +186,78 @@ def _content_failure(error: ContentError, workspace_path: Path) -> ArtifactError
     return failure
 
 
+_MANIFEST_TOP_KEYS = frozenset(_MANIFEST_FLAT_KNOWN_KEYS | _MANIFEST_NESTED_TOP_KEYS)
+
+
+def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
+    """Whether a document's first events prove it is no Manifest, without building it.
+
+    The proof is a contradiction of the Manifest header that the rest of the
+    file cannot undo: a document that is not a mapping, a top-level key that no
+    Manifest has, a `kind` that is set and is not Manifest, or an `apiVersion`
+    this engine does not read, as `_validate_resource` and `_parse_manifest_spec`
+    check them. A collection there proves nothing, since a tag can make it a
+    scalar, as in `kind: !!str {=: Manifest}`. A fault proves nothing either,
+    since a Manifest can hold one, so reading ends at the first byte that is
+    not UTF-8, character that YAML does not read, or syntax error. An event
+    that reaches that end, or the cut of a `truncated` prefix, may be longer
+    than it reads. When nothing before the end starts a mapping, a NUL byte
+    proves a binary file, unless the file starts as UTF-16 text does. The
+    caller refuses a file that nothing proves.
+    """
+    # A byte that is not UTF-8 decodes to a surrogate, which YAML does not read.
+    text = prefix.decode("utf-8", "surrogateescape")
+    unread = yaml.reader.Reader.NON_PRINTABLE.search(text)
+    if unread is not None:
+        text, truncated = text[: unread.start()], True
+    resolver = yaml.resolver.Resolver()
+    depth = 0
+    expecting_key = False
+    field = None
+    try:
+        for event in yaml.parse(text):
+            if truncated and event.end_mark.index >= len(text):
+                break
+            if isinstance(event, (yaml.StreamStartEvent, yaml.DocumentStartEvent)):
+                continue
+            if depth == 0:
+                if isinstance(event, yaml.MappingStartEvent):
+                    depth, expecting_key = 1, True
+                    continue
+                return True
+            if depth == 1 and expecting_key:
+                if not isinstance(event, yaml.ScalarEvent) or event.value == "<<":
+                    return False
+                if event.value not in _MANIFEST_TOP_KEYS:
+                    return True
+                field, expecting_key = event.value, False
+                continue
+            if depth == 1:
+                expecting_key = True
+                if isinstance(event, yaml.CollectionStartEvent):
+                    depth += 1
+                elif isinstance(event, yaml.ScalarEvent) and field in ("kind", "apiVersion"):
+                    tag = event.tag
+                    if tag is None or tag == "!":
+                        tag = resolver.resolve(yaml.ScalarNode, event.value, event.implicit)
+                    if field == "kind" and tag != "tag:yaml.org,2002:null" and (
+                        tag != "tag:yaml.org,2002:str" or event.value != "Manifest"
+                    ):
+                        return True
+                    if field == "apiVersion" and (
+                        tag != "tag:yaml.org,2002:str" or event.value not in SUPPORTED_API_VERSIONS
+                    ):
+                        return True
+                continue
+            if isinstance(event, yaml.CollectionStartEvent):
+                depth += 1
+            elif isinstance(event, yaml.CollectionEndEvent):
+                depth -= 1
+    except yaml.YAMLError:
+        pass
+    return depth == 0 and b"\0" in prefix and not prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+
+
 def _discover_template_sources(root: Path, workspace: str) -> tuple[str, ...]:
     return _discover_workspace(root, workspace)[1]
 
@@ -213,15 +298,26 @@ def _discover_workspace(root: Path, workspace: str) -> tuple[tuple[str, ...], tu
                 continue
             try:
                 with open_regular_file(path) as stream:
-                    raw = stream.read(package.MAX_FILE_BYTES + 1)
-                if len(raw) > package.MAX_FILE_BYTES:
-                    raise ArtifactError("A package source file exceeds its byte limit.")
+                    raw = stream.read(yamlio.MAX_BYTES + 1)
+                if len(raw) > yamlio.MAX_BYTES:
+                    raise yamlio.YamlStructureLimitError("YAML input is too large.", "bytes")
                 document = yamlio.load(raw.decode("utf-8"))
                 if not isinstance(document, dict):
                     continue
                 _parse_manifest_spec(document, path)
             except ArtifactError:
                 raise
+            except yamlio.YamlStructureLimitError as error:
+                # A file the parser limits stop may still be a Manifest, which the
+                # package must not omit. Its first events can prove it is not one.
+                if _not_a_manifest(raw[: yamlio.MAX_BYTES], truncated=len(raw) > yamlio.MAX_BYTES):
+                    continue
+                raise yaml_limit_error(
+                    f"{manifest_path} {yamlio.limit_predicate(error)}, so Site Ops cannot tell whether it is a "
+                    "Manifest, and the package would omit it. Bring it within the limit, or, when it is not a "
+                    "Manifest, begin it with a top-level `kind` other than Manifest.",
+                    error, subject="manifest", source=path,
+                ) from None
             except (ValueError, yaml.YAMLError):
                 continue
             try:
@@ -304,6 +400,30 @@ def _manifest_features(workspace_path: Path, manifests: tuple[str, ...]) -> set[
     return features
 
 
+def _content_interface_features(root: Path, workspace: str, paths: tuple[str, ...]) -> set[str]:
+    """Return the package feature that a content interface needs, after checking the document.
+
+    An invalid interface stops the build before any template compiles.
+    """
+    prefix = "" if workspace == "." else workspace + "/"
+    found = False
+    for path in paths:
+        if path.startswith(prefix) and package.is_content_interface_path(path[len(prefix):]):
+            found = True
+    if not found:
+        return set()
+    try:
+        read_content_interface(checked_path(root, prefix + CONTENT_INTERFACE_PATH))
+    except ContentError as error:
+        failure = ArtifactError(
+            "The workspace's content interface is invalid. Output without redaction names the problem.",
+            code=error.diagnostic.code,
+        )
+        failure.private_message = str(error)
+        raise failure from None
+    return {CONTENT_INTERFACE_FEATURE}
+
+
 def _package_features(
     snapshot: Path,
     workspace: str,
@@ -316,6 +436,7 @@ def _package_features(
     found = (
         _manifest_features(workspace_path, manifests)
         | _input_contract_features(snapshot, workspace, manifests, paths)
+        | _content_interface_features(snapshot, workspace, paths)
         | {package.COMPILED_TEMPLATE_FEATURE}
     )
     return (*dict.fromkeys(requested), *sorted(found - set(requested)))
@@ -595,9 +716,9 @@ def build_package(
     establishes it separately. This function creates no provenance assertion
     and never overwrites an existing output. The package records the
     requested features with those its Manifests declare or need by their
-    syntax, its input contracts need, and its format needs.
-    `require_features` receives those features before any template compiles,
-    and can refuse them by raising.
+    syntax, its input contracts and content interface need, and its format
+    needs. `require_features` receives those features before any template
+    compiles, and can refuse them by raising.
     """
     require_engine_version(siteops_range, engine_version)
     require_node(snapshot, directory=True)

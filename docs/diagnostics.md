@@ -16,9 +16,10 @@ The command a guidance names reaches the same content and Sites only with the
 options that chose them. Keep `-w`, `--project`, `--extra-sites-dir`,
 `--approved-source`, `--trust-policy` and `--trusted-root` before the command,
 and `--source`, `--offline-content`, `-l`, `--site-file`, `--input` and
-`--input-file` after it. Leave out the options the named command does not
-accept: `--yes`, which only `deploy` accepts, and for `validate` also `-p` and
-`--describe`. For example, after
+`--input-file` after it. Leave out options the named command does not
+accept. Only `deploy` accepts `--yes`. `validate` also takes no `-p` or
+`--describe`, and `inputs` takes neither those nor `-l` or `--site-file`.
+For example, after
 `siteops --approved-source official --project ops deploy aio-install -l site=munich --yes`
 reports a preparation diagnostic, run
 `siteops --approved-source official --project ops plan aio-install -l site=munich`.
@@ -45,10 +46,11 @@ does not name the key. See [duplicate keys](migrating.md#duplicate-keys).
 
 ## content.unknown-field
 
-Use a supported field in its correct container. A Site's operator metadata belongs
-in `labels` or `properties`. That advice does not apply to Manifest fields.
-Manifest fields, including step fields, are closed, so a field that a newer Site
-Ops engine added is refused rather than ignored. Unknown authored names are not published.
+Use a supported field in its correct container. Site and Manifest fields,
+including step fields, are closed, so a field that a newer Site Ops engine
+added is refused rather than ignored, and it needs that engine. Otherwise, a
+Site's operator metadata belongs in `labels` or `properties`. Unknown authored
+names are not published.
 See [Site fields](site-configuration.md#what-a-site-file-is-checked-against).
 
 ## content.site-selector-misplaced
@@ -62,6 +64,36 @@ deprecated Manifest alias. Renaming a Site field alone does not repair it.
 
 Use the type required by the configuration schema. Quote labels and other fields
 that must be text. See [Site fields](site-configuration.md#what-a-site-file-is-checked-against).
+
+A Site's `requiredFeatures` takes a list of feature names, at most 64 unique
+names across the Site's files. A name is lowercase, starts with a letter and
+ends in a version, such as `step-reports/v1`, with a dotted namespace for a
+content feature, such as `aio.role-assignment-control/v1`. Local output names
+the file. See [required features](site-configuration.md#required-features).
+
+The same code refuses content whose
+[content interface](content-interface.md),
+`contracts/content-interface.yaml`, is invalid. Correct the document. Content
+with an invalid interface is refused, never read as having none.
+
+It also refuses a Site file that sets a setting the content interface lists to
+`null` or to another type than the setting takes, or that sets a key above
+such a setting to a value other than a mapping or `null`. Local output names
+the file. Remove a `null` to inherit the value, or set the type the setting
+takes, such as `true` or `false` without quotes for a boolean, or a mapping
+above it.
+
+Planning refuses with this code an integer that Python cannot write in
+decimal, one with more than 4,300 digits by default, where a deployment
+receives it or a template or condition reads it as text. Write it as a string.
+
+A Site that a Python caller passes is a `siteops.models.Site`, not a subclass
+of it, and holds only the plain types that reading a Site file gives: `dict`,
+`list`, `tuple`, `set`, `str`, `int`, `float`, `bool`, `None`, `bytes`, `date`
+and `datetime`, in a fixed offset without a name or in none. This code refuses
+any other type, a subclass such as `OrderedDict`, `defaultdict` or a string
+enum included. Local output names the setting and the type. Pass the plain
+value that your class stands for.
 
 ## content.required-value-empty
 
@@ -121,6 +153,126 @@ this Site Ops engine does not support. Install the Site Ops engine that the
 content release names. The engine refuses each file before reading its steps,
 so nothing is deployed.
 
+## content.site-feature-unsupported
+
+A Site's `requiredFeatures` lists a feature that the selected content or the
+installed Site Ops engine does not provide. The refusal is the protection:
+content or an engine without the feature would ignore the settings that need
+it, such as creating the role assignments that a skip leaves to an
+administrator. Nothing is deployed. Local output names the Site and the
+feature.
+
+- A content feature has a dot in its name, such as
+  `aio.role-assignment-control/v1`. Select a content release that provides it
+  with `siteops project pin` or `--source`, or update a local `-w` workspace.
+- An engine feature has no dot. Install the Site Ops engine that the content
+  release names. A Site that needs a newer engine fails to load, so a command
+  that loads every Site, such as one that selects Sites by label with `-l`, also
+  reports it when the Site is not selected. A content feature written
+  without its namespace reads as an engine feature, so local output then
+  reminds you of the dot.
+
+Remove a feature only together with the settings that need it. See
+[required features](site-configuration.md#required-features).
+
+## content.site-feature-undeclared
+
+A Site sets a setting that needs a content feature, and its `requiredFeatures`
+does not list that feature. Content without the feature ignores the setting,
+so a Site that relies on it lists the feature, and older content then refuses
+the Site rather than deploying without the setting. Local output names the
+Site, the setting and the feature. With the shipped AIO content, a role skip
+set to `true` needs `aio.role-assignment-control/v1`. Add the feature to the
+Site's `requiredFeatures`. A Site saved with
+`siteops inputs <manifest> --save-site FILE` lists the features its answers
+need. A Site that sets a setting to the value it has when left out, such as
+`false` for a skip, needs no feature. See
+[required features](site-configuration.md#required-features).
+
+## content.site-path-conflict
+
+One Site file, or one manifest or step parameter file, sets a setting under
+both its old and its new name, which is refused even when the values are
+equal. A parameter file is also refused when its names, once they resolve for
+a Site, give it both names. Local output names the file, and the Site in that
+case. Keep the new name and remove the old one in that file. See
+[renamed settings](content-interface.md#renamed-settings).
+
+## content.site-path-templated
+
+A Site file names a parameter with a template, such as
+`"{{ site.labels.roleSkip }}": true`, in a mapping that holds, or leads to, a
+setting the selected content declares or renamed. For the shipped AIO content,
+that is the top level of `parameters`. Deployment resolves the name later, so
+validation could not tell whether the Site sets a setting that needs a
+feature, or a renamed one. Local output names the file and the parameter.
+Write that parameter name without a template. A template in a name nested
+outside those mappings still works, such as one under `siteRoles` with the
+shipped AIO content. See
+[templates in a parameter name](site-configuration.md#templates-in-a-parameter-name).
+
+## content.site-set-in-text
+
+A template writes a YAML set (`!!set`) from a Site, or a value that holds one,
+into other text, or a `when` condition compares one with text. A set has no
+fixed order, so the text, such as a resource name, could change from one run to
+the next. Local output names the Site and the setting. Write the setting as a
+list, or as the exact text. A value that is one whole reference, such as
+`{{ site.properties.tags }}`, writes no text and is not refused with this code.
+
+`siteops validate` reports one that a Manifest parameter file, a file path or a
+condition reads. `siteops plan` also reports one in the Site's `parameters` and
+in a step's own parameter files and fields, which it resolves for the
+deployment.
+
+## content.site-too-large
+
+A Site, or a file it merges, holds more than 100,000 values, counting each
+use of a YAML alias, nests more than 100 levels deep, or holds a mapping or
+list that contains itself. Site Ops
+reads each Site file in bounded memory and time as it loads, before it
+merges the file with its parents and overlays or lists its values, and
+checks the Site that the files merge into the same way, so the Site fails
+to load. A command that loads every Site, such as one that selects Sites by
+label with `-l`, also reports it when the Site is not selected.
+Validation, planning and deployment refuse a Site built in Python past
+either limit the same way, including one whose mapping key or
+`requiredFeatures` nests too deep.
+Local output names the file, the files that the Site merges, or the Site
+when it has no file. Write repeated values with fewer YAML aliases, nest
+values in fewer levels, and remove any alias that refers back to the value
+that holds it.
+
+## content.yaml-too-large
+
+A YAML file is larger than the 4 MiB that Site Ops reads. Site Ops reads at
+most that much of each Site, SiteTemplate, overlay, YAML parameter file,
+Manifest, include and parameter composition contract, and refuses a larger
+file before it parses it. The diagnostic names the file. Split Site values
+into a SiteTemplate and overlays, parameter values into several files, and
+Manifest steps into included files. Shorten a composition contract, or split
+it into several that the Manifest lists in `parameterCompositions`, keeping
+each reference rule with the collections it names. `--site-file`, input
+contracts and answer files keep their 128 KiB limit.
+
+## content.yaml-too-deep
+
+A YAML file nests more than 100 levels deep as written. Site Ops counts
+nesting as the file writes it, before it builds any value, so a mapping
+written inline under a merge key `<<` counts although the merge removes it.
+The diagnostic names the file and the line where reading stopped. Write the
+value with fewer levels, or move an inline `<<` mapping to an anchor at a
+shallower level and merge it through an alias.
+
+## content.yaml-too-many-aliases
+
+A YAML file takes almost all of its values from aliases. Once more than 100
+values come from aliases and more than 1,000 are read, aliases may supply at
+most 99 percent of a file's values, a share that falls to 10 percent at
+4,000,000 values, as Go's yaml.v3 allows. A merge key `<<` counts as an
+alias. The diagnostic names the file and the line where reading stopped.
+Write repeated values out, or reuse fewer aliases.
+
 ## content.step-type-unsupported
 
 A step's `type` is not one the installed Site Ops engine supports. Correct the
@@ -170,11 +322,87 @@ Rename `siteSelector` to `selector` on the Manifest. Both spellings select the
 same Sites. A Manifest that declares both is rejected. Run `validate` locally
 to see the Manifest file in the command log on stderr.
 
+## deprecation.site-path-renamed
+
+A Site sets a setting under a name that the selected content has renamed. The
+old name still works and keeps its meaning: Site Ops passes the value to
+templates under the new name, and a `{{ site.parameters.* }}` reference to the
+old name still reads it.
+Each selected Site warns once for each renamed setting it uses, on
+`validate`, `plan` and `deploy`, and a JSON result counts each Site. Sites
+that share the warning's text, such as Sites that inherit the setting from
+one template, print it once, and a plain plan labels it with the number of
+Sites. Content from before the rename reads only the old name, so once every
+pipeline that reads the file that the local output names uses content with
+the new name, use the new name in that file. When the local output also names
+a feature, wait as well for Site Ops v1.0.0b8 or later in each of those
+pipelines, since an earlier engine refuses a Site that lists one. A run that selects Sites by label with
+`-l` reads every Site file in its Site directories, so that includes
+pipelines that do not deploy the Site. When the local output also names a
+feature, add it to that file's `requiredFeatures`, since the new name with
+that value needs it. Run
+`validate` locally, with the options that chose the content and Sites, to see
+the Site file in the command log on stderr. A file
+that sets both names is refused with
+[`content.site-path-conflict`](#contentsite-path-conflict).
+
+## deprecation.parameter-path-renamed
+
+A manifest or step parameter file sets a parameter under a name that the
+selected content has renamed. The old name still works and keeps its meaning:
+Site Ops carries the value under the new name before the parameter tiers
+merge, so the documented precedence holds whichever name each file uses. Each
+parameter file warns once for each renamed parameter it sets, as written or
+once its names resolve for a Site, on `validate`, `plan` and `deploy`.
+Content from before the rename reads only the old name, so once every
+pipeline that reads the file that the local output names uses content with
+the new name, use the new name in that file. A parameter file carries no
+`requiredFeatures`, so the advice names none. Run `validate` locally, with
+the options that chose the content and Sites, to see the parameter file in
+the command log on stderr. A file that sets both names is refused with
+[`content.site-path-conflict`](#contentsite-path-conflict), and then does not
+also warn.
+
 ## warning.manifest-site-repeated
 
 Remove the repeated name from the Manifest's `sites` list. Site Ops deploys each
 Site once. Run `validate` locally to see the Manifest and Site names in the
 command log on stderr.
+
+## warning.site-labels-cleared
+
+A Site overlay or template writes `labels:` with no value under `metadata` and
+has no `spec` mapping, so it clears the labels that earlier files of the Site
+set, and a selector on those labels no longer matches the Site. Local output
+names the files. Add `spec: {}` to the file to keep the labels, or remove
+`labels:` from it. Site Ops warns once for each Site and file, for every Site
+that it loads, selected or not. In any other Site file, `labels:` with no value
+keeps the labels.
+
+## warning.site-path-near-miss
+
+A Site sets a key that misspells a setting that the selected content declares
+in its [content interface](content-interface.md): a different case, a trailing
+`s` after two letters on a setting of 3 characters or more, or typing errors in
+letters that keep every word of the name, at most one in a word of 4 to 7
+letters, two in a longer word, and only a swap of two letters in a 3 letter
+word. The edits keep every number and punctuation mark and never edit a
+version that the setting's name holds, such as `v2`. A letter that the key
+attaches to a number is edited like any other, so `registerV7` can warn for
+`registerx7`. A key that leaves out, adds or rewords a word, or makes two
+edits together at the start or end of a word other than a swap, such as `un`
+in `uninstall` or `pr` for `d` in `deactivate`, does not warn, since it can
+mean another setting, so check that the plan lists each setting you set under
+`Settings changed from their defaults:`.
+When two to four settings are equally close, the warning names them all. A misspelled setting
+is ignored, so correct the name. `plan` and `deploy` check once templates
+compile, and warn once for each Site and key. A top level parameter warns
+only when a deployment step runs for the Site and none of its templates
+accepts the key.
+A Site whose preparation or template compilation failed is not checked.
+`validate` and `plan --describe` compile no templates and do not check. Run
+`plan` locally, with the options that chose the content and Sites, to see the
+Site, the key and the suggested name under the plan's `Diagnostics:`.
 
 ## warning.cleanup-incomplete
 
@@ -329,7 +557,7 @@ or `--project`. For typed answers, run `siteops inputs <manifest>` with the same
 `--input` and `--input-file` answers to see the problem and the declared input
 contract. Add `--read-resources` when an answer is an Azure resource ID, because
 `inputs` reads declared resources only then. `inputs` does not accept `-l`,
-`--site-file` or `--yes`.
+`--site-file`, `-p`, `--describe` or `--yes`.
 
 ## lookup.missing
 ## lookup.incomplete
@@ -383,7 +611,6 @@ local codes retain their spelling and fixed recovery guidance.
 ## inputs.resource.unsupported-reference
 ## inputs.resource.unsupported-provider
 ## inputs.resource.tool-missing
-## inputs.resource.timeout
 ## inputs.resource.response-limit
 ## inputs.resource.not-found
 ## inputs.resource.forbidden
@@ -406,6 +633,43 @@ the options that chose the content and Sites and without `--yes`, to repeat the
 read. Validation does not read Azure resources, so
 `inputs.resource.read-required` names that command, or
 `siteops inputs <manifest> --read-resources` to preview the Site.
+
+## inputs.resource.timeout
+
+Azure CLI did not finish the resource read within its time limit. The read
+changed nothing. Check network access to Azure, then retry. If Azure is
+throttling reads, wait a few minutes before you retry, since Azure CLI retries
+a throttled read itself until the time limit.
+
+## inputs.resource.throttled
+## inputs.resource.server-error
+
+Azure throttled the resource read, or reported a server error for it. The read
+changed nothing. For `throttled`, wait a few minutes, then run the command
+again. For `server-error`, run the command again later. Azure CLI retries such
+a read itself, so when the condition persists the read can end as
+`inputs.resource.timeout` instead.
+
+## inputs.resource.tls-verification-disabled
+
+A resource read needs Azure CLI's TLS certificate verification, which
+`AZURE_CLI_DISABLE_CONNECTION_VERIFICATION` turns off for any nonempty value,
+including `0` and `false`, so the read did not start. Unset the variable.
+Behind a proxy that inspects TLS, set `REQUESTS_CA_BUNDLE` to a CA bundle that
+also holds the proxy's certificate, as
+[Work behind a proxy](https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy)
+describes.
+
+## inputs.resource.invalid-endpoint
+
+The active Azure CLI cloud's Resource Manager endpoint stopped the read before
+any request. For a resource read, Azure CLI refuses to send the read's token to
+an endpoint that does not use HTTPS. A resource list checks the endpoint itself
+before its first request, and needs an HTTPS address that names only a host and
+optionally a port, such as `https://management.azure.com/`. Run `az cloud show`
+and check `endpoints.resourceManager`. Then run `az cloud set --name <cloud>` to
+select a cloud that has such an endpoint, or
+`az cloud update --endpoint-resource-manager <address>` to correct it.
 
 ## Content source diagnostics
 
@@ -458,7 +722,8 @@ enrolled names, or enroll one with `siteops source enroll NAME`.
 
 The approved source's enrollment has expired. Renew it with
 `siteops source enroll NAME`. For a custom policy, remove the name and enroll it
-again with reviewed trust files.
+again with reviewed trust files. On a machine that cannot renew online, follow
+[Renew on a restricted network](projects.md#renew-on-a-restricted-network).
 
 ## cache.missing
 ## cache.proof-missing
@@ -510,6 +775,15 @@ The current identity is not authorized for the requested operation.
 Check the identity and its access at the required Azure scope. For unknown
 work, confirm the provider state before another deployment.
 The admitted structured Azure code is `AuthorizationFailed`.
+
+When the denied action is `Microsoft.Authorization/roleAssignments/write`,
+the content writes role assignments that the identity may not write.
+[AuthorizationFailed](troubleshooting.md#authorizationfailed) shows the
+condition that delegates only those roles. With the shipped AIO content, to
+have an administrator grant them instead, set `skipAllRoleAssignments: true`
+with `aio.role-assignment-control/v1` in the Site's `requiredFeatures`, as
+[deploy without role assignment rights](ci-cd-setup.md#deploy-without-role-assignment-rights)
+shows.
 
 ## provider.template-invalid
 
@@ -579,6 +853,10 @@ Site Ops cannot supervise its Azure CLI call to the end:
   restores a SIGCHLD it starts with ignored, so this message comes from a
   program that runs Site Ops in its own process. Restore the default action
   there before it calls Site Ops.
+
+A wait step treats a poll that fails in one of these ways, or by exceeding
+the output limit above, as a failed poll and keeps polling. When it stops
+after too many consecutive failed polls, it reports this category.
 
 Provider groups count logical Site Ops operations, not provider attempts,
 Sites or nested ARM operations. Failed and unknown groups stay distinct.

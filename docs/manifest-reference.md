@@ -49,7 +49,7 @@ steps:
 | `requiredFeatures` | no | Site Ops features the Manifest needs, such as `step-reports/v1`. Site Ops infers features from the syntax a Manifest uses, so declaring them is optional for this engine. An older engine does not infer them, so declare every feature the Manifest uses when an older engine must refuse the file by name rather than misread it. Official content declares them all. A list of at most 64 unique printable names of up to 128 characters. Included Manifests add theirs. An engine that lacks a declared feature refuses the file before reading its steps, with [`content.feature-unsupported`](diagnostics.md#contentfeature-unsupported). |
 | `steps` | yes | Ordered steps. Validation reports `Manifest has no steps defined` when the list is empty or missing. |
 
-Any other key at the top level is rejected with a `did you mean` hint. A
+Any other key at the top level is rejected, with a `did you mean` hint when it misspells a known key. A
 manifest may instead use the envelope shape: `apiVersion` and `kind` at the
 top, `name`, `description` and `labels` under `metadata`, and every other
 field under `spec`.
@@ -334,8 +334,8 @@ external assertions, and provenance.
 ## Step types
 
 A step's `type` is `deployment` (the default), `kubectl` or `wait`, and each
-type accepts only the fields listed below. An unknown field or type is rejected
-with a `did you mean` hint, since content written for a newer Site Ops engine
+type accepts only the fields listed below. An unknown field or type is rejected,
+with a `did you mean` hint when it misspells a known one, since content written for a newer Site Ops engine
 may use one: [`content.unknown-field`](diagnostics.md#contentunknown-field) or
 [`content.step-type-unsupported`](diagnostics.md#contentstep-type-unsupported).
 
@@ -383,7 +383,7 @@ output warnings array = [
 ```
 
 - `reports` is a mapping whose only key is `warnings`. Its value is the
-  literal name of a top-level template output, 1 to 256 printable
+  literal name of a template output at the top level, 1 to 256 printable
   characters. Kubectl, wait and include steps reject `reports`.
 - `validate` checks the declaration. `plan` and
   `deploy` also require the template to declare that output as an `array`.
@@ -419,6 +419,7 @@ output warnings array = [
 
 | Field | Required | Behavior |
 |-------|----------|----------|
+| `name` | yes | Step name, unique in the Manifest after includes are expanded. |
 | `type` | yes | `kubectl`. |
 | `operation` | yes | `apply`, the only supported operation. |
 | `arc.name` | yes | Name of the Arc cluster. Supports Site variables. |
@@ -467,6 +468,8 @@ until it reaches an expected value.
 
 | Field | Required | Behavior |
 |-------|----------|----------|
+| `name` | yes | Step name, unique in the Manifest after includes are expanded. |
+| `type` | yes | `wait`. |
 | `condition.type` | yes | Condition kind. Currently `arm-tag`. |
 | `condition.resourceId` | yes | Full ARM resource ID to poll. Supports template variables and `{{ steps.X.outputs.Y }}` references to prior steps. |
 | `condition.tagKey` | yes | Tag name to read. |
@@ -474,6 +477,7 @@ until it reaches an expected value.
 | `condition.failurePattern` | no | An `fnmatch` glob. A tag value matching it aborts the wait immediately instead of waiting for the timeout. Omit it to wait only for the expected value. |
 | `timeoutMinutes` | no (default 30) | Maximum minutes to wait before failing. |
 | `pollIntervalSeconds` | no (default 30) | Seconds between checks. |
+| `when` | no | Condition. See [Conditional steps](#conditional-steps). |
 
 Behavior notes:
 

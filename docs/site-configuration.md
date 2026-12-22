@@ -194,7 +194,7 @@ Simple strings for **filtering** and **conditionals**:
 
 ```yaml
 labels:
-  environment: prod        # Filter: siteops deploy -l "environment=prod"
+  environment: prod        # Filter: siteops deploy <manifest> -l "environment=prod"
   city: Seattle            # Template variable: {{ site.labels.city }}
 ```
 
@@ -314,7 +314,7 @@ when forking the workspace:
 
 | Layer | Owned by | What it cares about |
 |---|---|---|
-| YAML and preparation mechanics | Site Ops engine | Fields at the top level (`name`, `subscription`, `resourceGroup`, `location`, `labels`, `inherits`, `parameters`, `properties`), selector parsing on `labels`, supported substitutions of Site values, and executable filtering against an acquired template schema. |
+| YAML and preparation mechanics | Site Ops engine | Fields at the top level (`name`, `subscription`, `resourceGroup`, `location`, `labels`, `inherits`, `parameters`, `properties`, `requiredFeatures`), selector parsing on `labels`, supported substitutions of Site values, and executable filtering against an acquired template schema. |
 | Field semantics | The workspace | The names of fields under `properties:` (`aioRelease`, `deployOptions`, the `enable*`/`allow*` toggle prefixes, etc.) and the names of label keys used in selectors (`environment`, `country`, `scope`, etc.). |
 
 Anything in the second row is a convention you can rename for your own
@@ -336,8 +336,9 @@ the field you probably meant:
 Error: Site 'munich-dev' has unknown top-level key(s): `paramaters` (did
   you mean `parameters`?). Allowed: ['apiVersion', 'description',
   'inherits', 'kind', 'labels', 'location', 'name', 'parameters',
-  'properties', 'resourceGroup', 'subscription']. Merged from:
-  sites/base-site.yaml, sites/shared/germany.yaml, sites/munich-dev.yaml.
+  'properties', 'requiredFeatures', 'resourceGroup', 'subscription'].
+  Merged from: sites/base-site.yaml, sites/shared/germany.yaml,
+  sites/munich-dev.yaml.
 ```
 
 The check runs on the merged result of the inherit chain and every overlay, so
@@ -357,8 +358,11 @@ Further rules apply:
   a blank key overrides the inherited value.
 - **`labels`, `properties`, and `parameters` must be mappings** when present.
   Writing one with no value is normalized as an empty mapping before
-  inheritance merge, so it preserves values from the parent. Use an explicit
-  nested value to clear supported state, such as
+  inheritance merge, so it preserves values from the parent. The exception is
+  `labels:` under `metadata` in a file without a `spec` mapping, which clears
+  the labels that earlier files set and
+  [warns](diagnostics.md#warningsite-labels-cleared). Use an explicit nested
+  value to clear supported state, such as
   `resourceSets.dataflows: []`.
 - **A label value must be text.** Selectors compare text, so `release: 2607`
   matches nothing. Quote it as `release: "2607"`.
@@ -404,6 +408,59 @@ those hold content defined by the workspace and the engine stays out of it. A ke
 there that nothing reads is a different problem, and the workspace's own test
 suite catches it rather than the engine.
 
+### Required features
+
+A Site lists the features it needs in `requiredFeatures`, at the top level in
+the flat shape and under `spec` in the envelope shape. Content that cannot
+honor a setting the Site relies on then refuses the Site before any operation
+runs, rather than deploying without it. A Site lists a feature only when it
+uses a setting that needs one, as this Site does for `skipAllRoleAssignments`:
+
+```yaml
+apiVersion: siteops/v1
+kind: Site
+name: munich-dev
+requiredFeatures:
+  - aio.role-assignment-control/v1
+subscription: "00000000-0000-0000-0000-000000000000"
+resourceGroup: rg-iot-munich-dev
+location: germanywestcentral
+parameters:
+  clusterName: munich-dev-arc
+  skipAllRoleAssignments: true
+```
+
+A feature name is lowercase, starts with a letter and ends in a version:
+
+- **A content feature** has a dotted namespace, such as
+  `aio.role-assignment-control/v1`. The selected content provides it in its
+  [content interface](content-interface.md), and its documentation says which
+  settings need it. `siteops validate`, `plan` and `deploy` refuse a Site that
+  needs a content feature the selected content does not provide.
+- **An engine feature** has no dot, such as `step-reports/v1`. A Site that
+  needs an engine feature the installed Site Ops engine lacks fails to load,
+  so a Site written for a newer engine names the feature it needs rather than
+  an unknown field.
+
+Both refusals report
+[`content.site-feature-unsupported`](diagnostics.md#contentsite-feature-unsupported).
+Every file of a Site adds to the list: parent templates, the Site, extra
+trusted directories and `sites.local/`. A child cannot remove a feature that
+its parent lists. Across all of a Site's files, the list holds at most 64
+unique names. `siteops sites` shows the list and, with `--show-sources`, the
+files that contribute to it.
+
+A Site lists a setting's feature whenever it gives the setting a value other
+than the one it compares with: the value that the Site's files set under the
+setting's old name, when one does, or else the setting's default. So a skip
+set to `true` needs the feature, and so does `false` under the new name over
+an old `true`, while `true` over an old `true` does not. Validation refuses
+the Site otherwise.
+A Site saved with `siteops inputs <manifest> --save-site FILE`
+lists the features its answers need. The
+[content interface](content-interface.md) describes these settings and the
+Site settings content renamed.
+
 ### Templates in a parameter name
 
 Supported Site expressions resolve in a parameter **name** as well as a value,
@@ -420,6 +477,15 @@ Keep the template on a **nested** name unless the resolved name at the top
 level is itself a declared template parameter. Executable preparation filters
 a name at the top level that the acquired template does not accept and reports any
 required parameter that remains missing.
+
+A name in a mapping that holds, or leads to, a setting the selected content
+lists or renamed cannot use a template, since validation must see which
+setting a Site sets.
+For the shipped AIO content, that is the top level of `parameters`, where
+`skipAllRoleAssignments` and the other role skips live. Validation refuses
+such a name with
+[`content.site-path-templated`](diagnostics.md#contentsite-path-templated).
+The `siteRoles` example above is nested, so it still works.
 
 These cases fail rather than resolve: a name that cannot be resolved, a
 template that resolves to a whole object or list, and two names that resolve to
@@ -500,8 +566,8 @@ siteops -w workspace --extra-sites-dir ./tests/e2e/sites sites
 SITEOPS_EXTRA_SITES_DIRS=/path/to/lib-sites siteops -w workspace sites
 ```
 
-When both are provided, the CLI flag wins and an INFO log records that
-the env var was ignored.
+When both are provided, the CLI flag wins, and Site Ops prints a note on
+stderr that `SITEOPS_EXTRA_SITES_DIRS` was ignored.
 
 **Merge order (full)**:
 
@@ -623,7 +689,7 @@ namespace for templates.
 | Aspect | `kind: Site` | `kind: SiteTemplate` |
 |--------|--------------|----------------------|
 | Can be deployed | Yes | No |
-| Can be inherited from | Yes | Yes |
+| Can be inherited from | No | Yes |
 | Requires subscription/location | Yes | No |
 | Discovered by `siteops sites` | Yes | No |
 
@@ -631,7 +697,7 @@ namespace for templates.
 
 `inherits target`, then `sites/`, then `<extra trusted dirs>`, then `sites.local/`
 
-Inherited values are overridden by child Site values. Nested objects (labels, parameters, properties) merge recursively. See [Extra trusted Site directories](#extra-trusted-site-directories) for how extra directories participate in the chain.
+Inherited values are overridden by child Site values. Nested objects (labels, parameters, properties) merge recursively. Lists are replaced, except `requiredFeatures`, where every file adds its features to the parent's (see [Required features](#required-features)). See [Extra trusted Site directories](#extra-trusted-site-directories) for how extra directories participate in the chain.
 
 > **Security**: Only base files (in trusted Site directories) can specify `inherits`. Overlays in `sites.local/` cannot inject inheritance, even when extra trusted directories are configured.
 
@@ -661,22 +727,24 @@ siteops plan aio-install -l name=a,name=b          # multi-site (name OR-combine
 
 ## Scaling to a fleet
 
-Once you pass a handful of Sites, composing on two axes (region by environment) duplicates environment config across `<region>-dev.yaml` and `<region>-prod.yaml`. The recommended pattern: introduce intermediate `SiteTemplate` files so each concrete Site inherits one chain.
+Once you pass a handful of Sites, move the values they share into intermediate `SiteTemplate` files, so each Site inherits one chain. Each file has one parent, so a value shared across regions, such as prod settings, repeats in each region's template.
 
 ```
 sites/
-├── base-site.yaml                # workspace defaults
+├── base-site.yaml                # SiteTemplate: workspace defaults
 ├── shared/
-│   ├── env-dev.yaml              # SiteTemplate: dev-only labels + parameters
-│   ├── env-prod.yaml             # SiteTemplate: prod-only labels + parameters
-│   ├── region-eu.yaml            # SiteTemplate: location, country labels
-│   └── region-eu-prod.yaml       # SiteTemplate: inherits region-eu, then env-prod
+│   ├── region-eu.yaml            # SiteTemplate: inherits base-site, sets location, country labels
+│   └── region-eu-prod.yaml       # SiteTemplate: inherits region-eu, adds prod labels + parameters
 ├── munich-dev.yaml               # Site: inherits shared/region-eu.yaml + dev override
 ├── munich-prod.yaml              # Site: inherits shared/region-eu-prod.yaml
 └── ...
 ```
 
-Each concrete Site declares a single `inherits:` parent. The intermediate `SiteTemplate` files capture the axes shared across Sites, so adding a new region or environment changes one file instead of N files across N regions.
+Each Site and `SiteTemplate` declares at most one `inherits:` parent, so
+`munich-prod.yaml` reaches `base-site.yaml` through one chain:
+`region-eu-prod.yaml`, then `region-eu.yaml`. The intermediate `SiteTemplate`
+files capture the values that Sites share, so a change to one of them edits
+one file instead of every Site that uses it.
 
 For an AIO fleet, use one resource group per AIO instance. Each Site deploys into its `resourceGroup`, which is its Arc cluster's resource group, so connect each cluster in its own resource group. Set `resourceGroup` on each concrete Site, not in a shared `SiteTemplate`.
 

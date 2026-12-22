@@ -27,7 +27,7 @@
     "templates/host-bootstrap/aksee/_partial.yaml",
     "templates/host-ops/aksee-upgrade/_partial.yaml"
   ],
-  "indexDigest": "4a226643e0421f1a97797918ae5dd4e1c9fcdfc10446f2f2c3bf36795231c6b6",
+  "indexDigest": "22421969c38ff843a5367dd655acfb040e211ad72622b7536376450b153dcbdf",
   "inputs": [
     {
       "digests": {
@@ -135,9 +135,9 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "36ae0630d6d7fe62cf3a1ea0ecb4de13e9b2c6ca",
-        "git-blob-sha1-crlf": "3c17cbb3ff3b69e39e46c88fb0af8d0cf75b4ac8",
-        "sha256": "d0ef50741c484d6b2543d7b5569876069dc13ff5f1e3206e050d4f6e5057476c"
+        "git-blob-sha1": "9d2b230724ec035cc3aa1a8a3cec5874f3ec1f66",
+        "git-blob-sha1-crlf": "94720841f9c7e0e0acaf93f96a8cfe711630a916",
+        "sha256": "2592993ed312ac2448c7b9cb94fa52e5fc1234d21864caf544d097f8b94ae66f"
       },
       "path": "manifests/aio-install/entry.yaml"
     },
@@ -167,9 +167,9 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "9559f78dd18997a05428fcf9a700d583b6214190",
-        "git-blob-sha1-crlf": "8c6ca35885385f75d97f684f62b31d7a7f916777",
-        "sha256": "f03948e595af73f5b0a9b7a62b609a01b9b1c430a5926dafa9e099fae76fff6e"
+        "git-blob-sha1": "c09f29d05d9a7ede4acf2a9b42d85457790e75a2",
+        "git-blob-sha1-crlf": "6ae046b0273d7a25961e5d6b98fd95323dff359b",
+        "sha256": "49df2d8d5086d5659582c0157c0b8b0698fdea69ad6254e0d5b12e1c8ee88e14"
       },
       "path": "manifests/aio-upgrade/entry.yaml"
     },
@@ -215,9 +215,9 @@
     },
     {
       "digests": {
-        "git-blob-sha1": "85bd6a2cef877f1210a75de86aaefbfbbeca6952",
-        "git-blob-sha1-crlf": "3bf1007c3c435b299b6b7ef93b8d182a1d6a0939",
-        "sha256": "2493d973c1338b122f4d18fd916931d048b4c4ec9c5bb9f4e1d6854d12be4f13"
+        "git-blob-sha1": "2fd22882c731edf48b62e3e4e2c6cb833a8f9ef6",
+        "git-blob-sha1-crlf": "017b3d2db7741cba945723e3f4827a5f0623d442",
+        "sha256": "874ed6d5c47ea92488c8c90d1ab86cc4717cc8ff2391476d9d2d651a7310d50f"
       },
       "path": "manifests/secretsync/entry.yaml"
     },

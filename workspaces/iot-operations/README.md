@@ -61,7 +61,7 @@ evidence of deployment readiness.
 | Goal | Manifest | Read first |
 |---|---|---|
 | Install AIO on a prepared cluster | `manifests/aio-install/manifest.yaml` | [Install guide](manifests/aio-install/README.md) |
-| Upgrade an existing AIO installation | `manifests/aio-upgrade/manifest.yaml` | [Upgrade guide](manifests/aio-upgrade/README.md) |
+| Upgrade an existing AIO installation | `manifests/aio-upgrade/manifest.yaml` | [AIO upgrade guide](manifests/aio-upgrade/README.md) |
 | Apply selected devices, assets, and dataflows | `manifests/aio-resources/manifest.yaml` | [Resource set guide](manifests/aio-resources/README.md) |
 | Enable Secret Sync on an existing instance | `manifests/secretsync/manifest.yaml` | [Enablement guide](manifests/secretsync/README.md) |
 | Bootstrap or upgrade an AKS Edge Essentials host | `manifests/aksee-bootstrap/manifest.yaml` or `manifests/aksee-upgrade/manifest.yaml` | [Host bootstrap](manifests/aksee-bootstrap/README.md) or [host upgrade](manifests/aksee-upgrade/README.md) |
@@ -95,7 +95,7 @@ mutation. `deploy` creates or updates provider resources. See
 | [`sites/`](sites/README.md) | Committed Sites and inherited defaults |
 | `sites.local/` | Gitignored local overlays |
 | [`manifests/`](manifests/README.md) | Core manifest directories and shared `_partials/` |
-| [`contracts/`](contracts/README.md) | Composition identities and reference rules |
+| [`contracts/`](contracts/README.md) | Composition identities and reference rules, and the content interface with the role assignment skips |
 | [`parameters/`](parameters/README.md) | Shared defaults, AIO release pins and step wiring |
 | [`resource-sets/`](resource-sets/README.md) | Reusable workload definitions that Sites select |
 | [`templates/`](templates/README.md) | Bicep and implementation content delivered to hosts |

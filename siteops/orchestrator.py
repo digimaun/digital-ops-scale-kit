@@ -53,6 +53,7 @@ from siteops.composition import (
 from siteops.content_interface import ContentInterface, local_interface_path, read_content_interface
 from siteops.diagnostics import (
     PARAMETER_PATH_RENAMED,
+    SITE_LABELS_CLEARED,
     SITE_PATH_NEAR_MISS,
     SITE_PATH_RENAMED,
     ContentDiagnostic,
@@ -195,6 +196,7 @@ from siteops.site_admission import (
     carried_site,
     carry_parameter_names,
     changed_settings,
+    cleared_labels_warnings,
     parameter_rename_warning,
     private_site_copy,
     reference_parameters,
@@ -2340,6 +2342,17 @@ class Orchestrator:
                 self._name_the_files_behind(canonical_id, str(e)),
                 diagnostic=diagnostic_from_error(e, subject="site", source=site_path),
             ) from e
+
+        # Each Site loads here once, before any selector reads its labels, so each of its files warns once.
+        for message in cleared_labels_warnings(layers):
+            warn(
+                logger, SITE_LABELS_CLEARED,
+                "A Site file writes `labels:` with no value under `metadata` and has no `spec` mapping, so it clears "
+                "the labels that earlier files set. Add `spec: {}` to keep them, or remove `labels:`. Run `siteops "
+                "validate` locally without redaction to see the files."
+                if is_redaction_enabled() else message,
+                site=site.name,
+            )
 
         # Cache under every form the caller might use later. Always
         # under the canonical id (basename or relative path) and the

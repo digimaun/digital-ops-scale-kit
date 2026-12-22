@@ -6,6 +6,7 @@ they cannot read, on every route that reads one.
 """
 
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ import yaml
 
 from siteops import cli, yamlio
 from siteops.content_interface import read_content_interface
-from siteops.diagnostics import ContentError
+from siteops.diagnostics import REGISTRY, ContentError, public_entry, warning_code
 from siteops.executor import DeploymentResult
 from siteops.guided_inputs import load_direct_site
 from siteops.models import Site
@@ -437,6 +438,106 @@ def test_show_sources_reports_the_released_labels(tmp_path, monkeypatch, capsys,
     code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "sites", "plant", "--show-sources")
     assert code == 0, err
     assert ("tier" in out) is with_spec
+
+
+CLEARED = "warning.site-labels-cleared"
+
+
+def _cleared(file: str, earlier: str) -> str:
+    return (f"{file} writes `labels:` with no value under `metadata` and has no `spec` mapping, so it clears the "
+            f"labels that {earlier} set. Add `spec: {{}}` to keep them, or remove `labels:`.")
+
+
+def _label_warnings(caplog) -> list[str]:
+    return [record.getMessage() for record in caplog.records if warning_code(record) == CLEARED]
+
+
+@pytest.mark.parametrize("route,file,earlier", [
+    ("local overlay", "sites.local/plant.yaml", "sites/plant.yaml"),
+    ("extra directory", "extra/plant.yaml", "sites/plant.yaml"),
+    ("template chain", "sites/parent.yaml", "sites/grand.yaml"),
+])
+@pytest.mark.parametrize("with_spec", [False, True], ids=["bare", "with-spec"])
+def test_a_file_that_clears_labels_warns_once_for_its_site(tmp_path, caplog, route, file, earlier, with_spec):
+    engine = Orchestrator(tmp_path, **_layered(tmp_path, route, with_spec=with_spec))
+    engine.load_site("plant")
+    engine.load_all_sites()
+    engine.load_site_with_provenance("plant")
+    assert _label_warnings(caplog) == ([] if with_spec else [_cleared(file, earlier)])
+
+
+def test_a_template_with_a_bare_spec_key_beside_its_bare_labels_warns_too(tmp_path, caplog):
+    _layered(tmp_path, "template chain", with_spec=False)
+    _write(tmp_path, "sites/parent.yaml", (tmp_path / "sites/parent.yaml").read_text(encoding="utf-8") + "spec:\n")
+    assert Orchestrator(tmp_path).load_site("plant").labels == {}
+    assert _label_warnings(caplog) == [_cleared("sites/parent.yaml", "sites/grand.yaml")]
+
+
+@pytest.mark.parametrize("content", [
+    "apiVersion: siteops/v1\nkind: Site\nlabels:\n", "apiVersion: siteops/v1\nkind: Site\nmetadata:\n  labels: {}\n",
+], ids=["flat", "an empty mapping"])
+def test_a_labels_key_that_clears_nothing_does_not_warn(tmp_path, caplog, content):
+    """The flat shape reads a bare key as an empty mapping, and an empty mapping merges."""
+    _workspace(tmp_path, HEAD + "labels:\n  tier: gold\n" if "metadata" not in content else (
+        f"apiVersion: siteops/v1\nkind: Site\nmetadata:\n  name: plant\n  labels:\n    tier: gold\nspec:\n"
+        f"  subscription: '{SUB}'\n  resourceGroup: rg-plant\n  location: eastus\n"))
+    _write(tmp_path, "sites.local/plant.yaml", content)
+    assert Orchestrator(tmp_path).load_site("plant").labels == {"tier": "gold"}
+    assert _label_warnings(caplog) == []
+
+
+def test_a_bare_labels_key_with_no_labels_before_it_does_not_warn(tmp_path, caplog):
+    _workspace(tmp_path, HEAD.replace("name: plant\n", "metadata:\n  name: plant\n").replace(
+        "subscription:", "spec:\n  subscription:").replace("resourceGroup", "  resourceGroup").replace(
+        "location", "  location"))
+    _write(tmp_path, "sites.local/plant.yaml", "apiVersion: siteops/v1\nkind: Site\nmetadata:\n  labels:\n")
+    assert Orchestrator(tmp_path).load_site("plant").labels == {}
+    assert _label_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("command", [["validate"], ["plan", "--describe"]])
+def test_a_selector_that_the_cleared_labels_no_longer_match_still_gives_the_warning(
+    tmp_path, monkeypatch, capsys, command,
+):
+    """The Site leaves the target set because of the labels it lost, so the warning is what explains the refusal."""
+    _layered(tmp_path, "local overlay", with_spec=False)
+    manifest = _workspace(tmp_path, (tmp_path / "sites/plant.yaml").read_text(encoding="utf-8"), sites=None)
+    arguments = ["-w", str(tmp_path), command[0], str(manifest), *command[1:], "-l", "tier=gold"]
+    # Without pytest's own handler, the CLI installs the one that writes warnings to stderr.
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    code, out, err = _cli(monkeypatch, capsys, *arguments)
+    assert code == 1
+    # `plan` shows warnings in the plan, and `validate` on stderr.
+    shown = out if command[0] == "plan" else err
+    assert " ".join(shown.split()).count(_cleared("sites.local/plant.yaml", "sites/plant.yaml")) == 1
+    code, out, err = _cli(monkeypatch, capsys, *arguments, "--output", "json")
+    diagnostics = json.loads(out)["diagnostics"]
+    assert code == 1 and any(item["code"].startswith("plan.targeting") for item in diagnostics)
+    (warned,) = [item for item in diagnostics if item["code"] == CLEARED]
+    entry = public_entry(REGISTRY[CLEARED].member, "site")
+    assert (warned["severity"], warned["guidance"]) == ("warning", entry.guidance)
+    assert "Add `spec: {}`" in entry.guidance
+
+
+def test_a_shared_template_that_clears_labels_warns_once_for_each_site(tmp_path, monkeypatch, capsys):
+    options = _layered(tmp_path, "template chain", with_spec=False)
+    assert options == {}
+    second = (tmp_path / "sites/plant.yaml").read_text(encoding="utf-8").replace("name: plant", "name: other")
+    _write(tmp_path, "sites/other.yaml", second)
+    _write(tmp_path, "sites/apart.yaml", HEAD.replace("name: plant", "name: apart") + "labels:\n  tier: gold\n")
+    manifest = _workspace(tmp_path, (tmp_path / "sites/plant.yaml").read_text(encoding="utf-8"), sites=None)
+    code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "-l", "tier=gold",
+                          "--output", "json")
+    (warned,) = json.loads(out)["diagnostics"]
+    assert (code, warned["code"], warned["occurrences"]) == (0, CLEARED, 2)
+
+
+def test_a_redacted_labels_warning_names_no_file(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+    _layered(tmp_path, "local overlay", with_spec=False)
+    Orchestrator(tmp_path).load_site("plant")
+    (message,) = _label_warnings(caplog)
+    assert "plant" not in message and "Add `spec: {}`" in message
 
 
 # Limits that the Site, parameter and inspection readers keep.

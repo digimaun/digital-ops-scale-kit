@@ -462,6 +462,7 @@ STEP_REPORT_INVALID = "warning.step-report-invalid"
 SITE_PATH_RENAMED = "deprecation.site-path-renamed"
 PARAMETER_PATH_RENAMED = "deprecation.parameter-path-renamed"
 SITE_PATH_NEAR_MISS = "warning.site-path-near-miss"
+SITE_LABELS_CLEARED = "warning.site-labels-cleared"
 _WARNINGS = (
     ("deprecation.manifest-site-selector", "manifest", "A Manifest uses the deprecated siteSelector field.",
      "Rename siteSelector to selector on the Manifest. Both spellings select the same Sites.\n"
@@ -487,6 +488,11 @@ _WARNINGS = (
      "Correct the name. A misspelled setting is ignored.\n"
      "Run `siteops plan <manifest>` locally to see the Site and the setting in the plan. " + _SAME_SELECTION
      + " Leave out `--yes`, which only `deploy` accepts."),
+    (SITE_LABELS_CLEARED, "site", "A Site file clears the labels that earlier files of the Site set.",
+     "The file writes `labels:` with no value under `metadata` and has no `spec` mapping, so a selector on those "
+     "labels no longer matches the Site. Add `spec: {}` to the file to keep the labels, or remove `labels:` from it.\n"
+     "Run `siteops validate <manifest>` locally to see the Site files on stderr. " + _SAME_SELECTION
+     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
     (CLEANUP_INCOMPLETE, None, "Site Ops could not remove some of its temporary or staging files.",
      "When no Site Ops command is running, remove the leftovers. They are usually in the Site Ops temporary "
      "directory, which is `SITEOPS_TEMP_DIR` or the system default, or in the cache's `staging` folder. A local "

@@ -345,6 +345,16 @@ Remove the repeated name from the Manifest's `sites` list. Site Ops deploys each
 Site once. Run `validate` locally to see the Manifest and Site names in the
 command log on stderr.
 
+## warning.site-labels-cleared
+
+A Site overlay or template writes `labels:` with no value under `metadata` and
+has no `spec` mapping, so it clears the labels that earlier files of the Site
+set, and a selector on those labels no longer matches the Site. Local output
+names the files. Add `spec: {}` to the file to keep the labels, or remove
+`labels:` from it. Site Ops warns once for each Site and file, for every Site
+that it loads, selected or not. In any other Site file, `labels:` with no value
+keeps the labels.
+
 ## warning.site-path-near-miss
 
 A Site sets a key that misspells a setting that the selected content declares

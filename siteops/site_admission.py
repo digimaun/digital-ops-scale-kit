@@ -154,6 +154,30 @@ def _containers(data: Any) -> dict[str, Any]:
     return {key: data[key] for key in ("labels", "parameters", "properties") if key in data}
 
 
+def cleared_labels_warnings(layers: Iterable[SiteLayer]) -> tuple[str, ...]:
+    """Return a local warning for each file whose bare `labels:` clears the labels that earlier files set.
+
+    `labels:` with no value reads as an empty mapping, which merges, except
+    in a nested file without a `spec` mapping, where v1.0.0b7 reads it as
+    null, which replaces what earlier files set.
+    """
+    warnings = []
+    setters: list[str] = []
+    for layer in layers:
+        labels = _containers(layer.data).get("labels", {})
+        if isinstance(labels, dict):
+            if labels:
+                setters.append(layer.origin)
+            continue
+        if setters and labels is None and isinstance(layer.data.get("metadata"), dict):
+            warnings.append(
+                f"{layer.origin} writes `labels:` with no value under `metadata` and has no `spec` mapping, so it "
+                f"clears the labels that {_files(setters)} set. Add `spec: {{}}` to keep them, or remove `labels:`."
+            )
+        setters = []
+    return tuple(warnings)
+
+
 def _same(first: Any, second: Any) -> bool:
     """Compare two values by type as well as value, so `true` never equals 1."""
     return first is second or (type(first) is type(second) and first == second)

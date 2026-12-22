@@ -862,24 +862,24 @@ Class ID is not the full resource ID of its type. Site Ops stopped before it
 read or wrote through it.
 
 **Solution**: Set `existingKeyVaultResourceId` or `keyVaultResourceId` to the
-Key Vault's full resource ID, in the form that the message gives, and
-`keyVaultName` to the same vault. For a Secret Provider Class ID, follow the
+Key Vault's full resource ID, in the form that the message gives. For a
+Secret Provider Class ID, follow the
 message. The instance names its custom location, and the custom location
 names its Arc cluster, so inspect the instance in Azure for a malformed
 custom location ID, and its custom location for a malformed Arc cluster ID.
 See
 [bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault).
 
-### "names the Key Vault ... and keyVaultName is"
+### "names no Key Vault"
 
-**Cause**: The `keyVaultResourceId` and `keyVaultName` of `sync-secrets`
-name different Key Vaults. Site Ops stopped before it wrote any secret to a
-Key Vault.
+**Cause**: `sync-secrets` received neither `keyVaultResourceId` nor
+`keyVaultName`. Site Ops stopped before it wrote any secret to a Key Vault.
 
-**Solution**: Set both to the same Key Vault, normally the
-`keyVaultResourceId` and `keyVaultName` outputs of Secret Sync enablement,
-as the Secret Sync sample chains them. See
-[syncing secrets to the cluster](secret-sync.md#syncing-secrets-to-the-cluster).
+**Solution**: Pass the vault's resource ID as `keyVaultResourceId`, as the
+Secret Sync sample chains it from the `keyVaultResourceId` output of Secret
+Sync enablement, or `keyVaultName` for a vault in the deployment resource
+group. See
+[choose the vault for synced secrets](secret-sync.md#choose-the-vault-for-synced-secrets).
 
 ### "Secret Sync needs"
 

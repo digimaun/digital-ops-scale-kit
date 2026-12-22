@@ -26,12 +26,13 @@
 // Key Vault write and just sync an already-present value. The entry still
 // participates in the SPC objects list and gets a SecretSync mapping.
 //
-// Key Vault scope: with `keyVaultResourceId` empty, the secrets are written to
-// the vault named `keyVaultName` in this resource group. With it set, its
-// subscription and resource group locate the vault, its name must equal
-// `keyVaultName`, and a module writes the secrets in that resource group, which
-// can be in another subscription. The Secret Provider Class names the same
-// vault in both cases.
+// Key Vault scope: keyVaultResourceId, when set, names the vault and locates
+// it, and a module writes the secrets in its resource group, which can be in
+// another subscription. keyVaultName is then not used, so a name that another
+// parameter file or the Site sets cannot change the vault. With
+// keyVaultResourceId empty, the secrets are written to the vault named
+// keyVaultName in this resource group. The Secret Provider Class names the
+// same vault in both cases.
 //
 // Usage:
 //   Compose this template as a Site Ops manifest step and supply secret values
@@ -47,10 +48,10 @@ import { isResourceIdOf, resourceIdForm } from '../common/site-scope.bicep'
 // Parameters chained from upstream steps
 // =====================================================================================
 
-@description('Name of the Key Vault (from secretsync.outputs.keyVaultName).')
-param keyVaultName string
+@description('Name of a Key Vault in this resource group (from secretsync.outputs.keyVaultName). Used only when keyVaultResourceId is empty.')
+param keyVaultName string = ''
 
-@description('Full resource ID of the same Key Vault (from secretsync.outputs.keyVaultResourceId), which locates a vault in another resource group or subscription. Its name must equal keyVaultName. Empty writes the secrets to the vault named keyVaultName in this resource group.')
+@description('Full resource ID of the Key Vault (from secretsync.outputs.keyVaultResourceId). When set, it names the vault and locates it in this or another resource group or subscription, and keyVaultName is not used. Empty writes the secrets to the vault named keyVaultName in this resource group.')
 param keyVaultResourceId string = ''
 
 @description('Name of the custom location (from resolve-aio.outputs.customLocationName).')
@@ -83,16 +84,16 @@ param tags object = {}
 // Key Vault: one checked name for the secret writes and the SPC
 // =====================================================================================
 
-// Segment 2 of a checked vault ID is its subscription and segment 4 its
-// resource group.
+// Segment 2 of a checked vault ID is its subscription, segment 4 its resource
+// group and segment 8 its name.
 var vaultRefusal = empty(keyVaultResourceId)
-  ? ''
+  ? empty(keyVaultName)
+    ? 'sync-secrets names no Key Vault, so Site Ops stopped before it wrote any secret to a Key Vault. Set keyVaultResourceId to the Key Vault\'s resource ID, or keyVaultName to the name of a Key Vault in the deployment\'s resource group.'
+    : ''
   : !isResourceIdOf(keyVaultResourceId, 'Microsoft.KeyVault/vaults')
     ? '\'${keyVaultResourceId}\' is not a Key Vault resource ID, so Site Ops stopped before it wrote any secret to a Key Vault. Set keyVaultResourceId to ${resourceIdForm('Microsoft.KeyVault/vaults')}.'
-    : toLower(last(split(keyVaultResourceId, '/'))) != toLower(keyVaultName)
-      ? 'keyVaultResourceId names the Key Vault ${last(split(keyVaultResourceId, '/'))}, and keyVaultName is ${keyVaultName}, so Site Ops stopped before it wrote any secret to a Key Vault. Set both to the same Key Vault.'
-      : ''
-var vaultName = empty(vaultRefusal) ? keyVaultName : fail(vaultRefusal)
+    : ''
+var vaultName = !empty(vaultRefusal) ? fail(vaultRefusal) : empty(keyVaultResourceId) ? keyVaultName : split(keyVaultResourceId, '/')[8]
 var vaultSubscriptionId = empty(keyVaultResourceId) ? subscription().subscriptionId : empty(vaultRefusal) ? split(keyVaultResourceId, '/')[2] : fail(vaultRefusal)
 var vaultResourceGroupName = empty(keyVaultResourceId) ? resourceGroup().name : empty(vaultRefusal) ? split(keyVaultResourceId, '/')[4] : fail(vaultRefusal)
 var vaultSecrets = filter(secrets, s => s.?createInKv ?? true)

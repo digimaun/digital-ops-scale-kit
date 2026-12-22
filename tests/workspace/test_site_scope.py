@@ -395,8 +395,11 @@ class TestEnablementBoundClass:
 
 
 class TestSyncSecretsVault:
-    def test_without_a_vault_id_secrets_are_written_in_the_sites_group(self, site):
-        document = _document(site, "sync-name", SYNC, SECRETS)
+    @pytest.mark.parametrize("vault_id", [None, ""], ids=["omitted", "cleared"])
+    def test_without_a_vault_id_secrets_are_written_in_the_sites_group(self, site, vault_id):
+        """The name alone keeps working for callers that pass no ID, and clearing the ID returns to it."""
+        parameters = SECRETS if vault_id is None else {**SECRETS, "keyVaultResourceId": vault_id}
+        document = _document(site, f"sync-name-{'omitted' if vault_id is None else 'cleared'}", SYNC, parameters)
         assert [secret["id"] for secret in _resources(document, "Microsoft.KeyVault/vaults/secrets")] == [
             f"{_vault(SITE_SUBSCRIPTION, 'rg-plant')}/secrets/written",
         ]
@@ -405,14 +408,22 @@ class TestSyncSecretsVault:
 
     @pytest.mark.parametrize("subscription", [SITE_SUBSCRIPTION, VAULT_SUBSCRIPTION],
                              ids=["another-group", "another-subscription"])
-    def test_a_vault_id_writes_secrets_where_the_vault_is(self, site, subscription):
+    @pytest.mark.parametrize("name", [None, "Shared-KV", "stale-kv"], ids=["no-name", "same-name", "other-name"])
+    def test_a_vault_id_decides_the_vault_whatever_name_another_tier_sets(self, site, subscription, name):
+        """The ID names and locates the vault. A keyVaultName that a lower parameter tier or the Site sets, even
+        for another vault, does not change where the secrets go or the vault that the class names."""
         vault = _vault(subscription, "rg-vault", "Shared-KV")
-        document = _document(site, f"sync-id-{subscription[-1]}", SYNC, {**SECRETS, "keyVaultResourceId": vault})
+        parameters = {**SECRETS, "keyVaultResourceId": vault}
+        if name is None:
+            del parameters["keyVaultName"]
+        else:
+            parameters["keyVaultName"] = name
+        document = _document(site, f"sync-id-{subscription[-1]}-{name or 'none'}", SYNC, parameters)
         assert [secret["id"] for secret in _resources(document, "Microsoft.KeyVault/vaults/secrets")] == [
-            f"{_vault(subscription, 'rg-vault')}/secrets/written",
+            f"{vault}/secrets/written",
         ]
         (spc,) = _resources(document, "Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses")
-        assert spc["properties"]["keyvaultName"] == "shared-kv"
+        assert spc["properties"]["keyvaultName"] == "Shared-KV"
         assert len(_resources(document, "Microsoft.SecretSyncController/secretSyncs")) == 2
 
     def test_a_vault_id_with_no_secret_to_write_deploys_no_module(self, site, workspace):
@@ -430,9 +441,6 @@ class TestSyncSecretsVault:
         assert inner["type"] == "secureObject"
 
     @pytest.mark.parametrize(("value", "message"), [
-        pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault", "other-kv"),
-                     "keyVaultResourceId names the Key Vault other-kv, and keyVaultName is shared-kv, so Site Ops stopped "
-                     f"{SYNC_STOPPED} Set both to the same Key Vault.", id="another-vault"),
         pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault") + "/",
                      f"'{_vault(VAULT_SUBSCRIPTION, 'rg-vault')}/' is not a Key Vault resource ID, so Site Ops stopped {SYNC_STOPPED} Set "
                      f"keyVaultResourceId to {_form(VAULT_TYPE)}.", id="trailing-slash"),
@@ -444,14 +452,19 @@ class TestSyncSecretsVault:
                      f"stopped {SYNC_STOPPED} Set "
                      f"keyVaultResourceId to {_form(VAULT_TYPE)}.", id="percent-encoding"),
     ])
-    def test_a_vault_id_that_is_not_the_named_vault_is_refused(self, site, value, message):
+    def test_a_value_that_is_not_a_vault_id_is_refused(self, site, value, message):
         assert message in _refused(site, f"sync-refused-{zlib.crc32(value.encode())}", SYNC,
                                    {**SECRETS, "keyVaultResourceId": value})
+
+    def test_without_a_vault_id_or_name_nothing_is_written(self, site):
+        parameters = {key: value for key, value in SECRETS.items() if key != "keyVaultName"}
+        assert ("sync-secrets names no Key Vault, so Site Ops stopped before it wrote any secret to a Key Vault. Set "
+                "keyVaultResourceId to the Key Vault's resource ID, or keyVaultName to the name of a Key Vault in the "
+                "deployment's resource group.") in _refused(site, "sync-no-vault", SYNC, parameters)
 
     def test_the_sample_passes_the_vault_that_enablement_used(self, workspace):
         inputs = yaml.safe_load((workspace / "samples" / "secretsync-sample" / "inputs.yaml").read_text(
             encoding="utf-8"))
-        assert inputs["keyVaultName"] == "{{ steps.secretsync.outputs.keyVaultName }}"
         assert inputs["keyVaultResourceId"] == "{{ steps.secretsync.outputs.keyVaultResourceId }}"
 
 

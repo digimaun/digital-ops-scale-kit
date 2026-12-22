@@ -625,14 +625,13 @@ These need action only in uncommon cases.
   resource group. Those that templates create inside a step end with a
   suffix unique to the Site, such as `aio-resources-2026-07-01-<suffix>` in
   the `aio-instance` step. Match a nested deployment by its prefix.
-- `does not have the form`, `is not a Key Vault resource ID` or
-  `and keyVaultName is`: Site Ops now checks the form of each custom
-  location, Arc cluster, Key Vault and Secret Provider Class ID before it
-  reads or writes through one, so a malformed ID never reaches a resource
-  with the same name. It stops that Site before any change through the ID.
-  Set `existingKeyVaultResourceId` or `keyVaultResourceId` to the Key Vault's
-  full resource ID, in the form the message gives, and `keyVaultName` to the
-  same Key Vault.
+- `does not have the form` or `is not a Key Vault resource ID`: Site Ops
+  now checks the form of each custom location, Arc cluster, Key Vault and
+  Secret Provider Class ID before it reads or writes through one, so a
+  malformed ID never reaches a resource with the same name. It stops that
+  Site before any change through the ID. Set `existingKeyVaultResourceId` or
+  `keyVaultResourceId` to the Key Vault's full resource ID, in the form the
+  message gives.
 - `Duplicate step name 'check-aio-prerequisites' after include flattening`:
   the AIO installation partial now checks the Arc cluster at a
   `check-aio-prerequisites` step before any AIO write, and runs it as one
@@ -1368,7 +1367,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `which no Site file can hold`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID`, `and keyVaultName is`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `which no Site file can hold`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

@@ -368,14 +368,16 @@ names its Arc cluster, so the user inspects the instance in Azure for a
 malformed custom location ID, and its custom location for a malformed Arc
 cluster ID. Do not change the IDs yourself.
 
-### "names the Key Vault ... and keyVaultName is"
+### "names no Key Vault"
 
-Cause: `keyVaultResourceId` and `keyVaultName` name different Key Vaults, so
-Site Ops stopped before it wrote any secret to a Key Vault.
+Cause: `sync-secrets` received neither `keyVaultResourceId` nor
+`keyVaultName`, so Site Ops stopped before it wrote any secret to a Key
+Vault.
 
-Fix: Show the message to the user. The user sets both to the same Key Vault,
-normally the `keyVaultResourceId` and `keyVaultName` outputs of Secret Sync
-enablement.
+Fix: Show the message to the user. The user passes the vault's resource ID
+as `keyVaultResourceId`, normally the `keyVaultResourceId` output of Secret
+Sync enablement, or `keyVaultName` for a vault in the deployment resource
+group.
 
 ### "among its cluster extensions"
 

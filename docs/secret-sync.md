@@ -174,7 +174,7 @@ When an existing Key Vault is provided:
 
 The guided `existingVault` input reads a vault in the Site's subscription. For a vault in another subscription, set `existingKeyVaultResourceId` on a configured Site.
 
-`sync-secrets.bicep` writes secrets to the same vault when it receives the vault's ID as `keyVaultResourceId`, as the Secret Sync sample passes it from enablement.
+`sync-secrets.bicep` writes secrets to the vault that its `keyVaultResourceId` names, as the Secret Sync sample passes it from enablement. See [choose the vault for synced secrets](#choose-the-vault-for-synced-secrets).
 
 ## Give your account access to the vault
 
@@ -221,8 +221,8 @@ The template treats the `secrets` array as the desired state. Each deploy PUTs t
 
 | Parameter | Required | Description |
 |-----------|----------|-------------|
-| `keyVaultName` | Yes | Key Vault name (from enablement outputs) |
-| `keyVaultResourceId` | No | Key Vault resource ID (from enablement outputs). Locates a vault in another resource group or subscription, and its name must equal `keyVaultName`. Empty writes to the vault named `keyVaultName` in the deployment resource group |
+| `keyVaultResourceId` | No | Key Vault resource ID (from enablement outputs). Names the vault and locates it, in the deployment resource group or another resource group or subscription. When it is set, `keyVaultName` is not used |
+| `keyVaultName` | Without `keyVaultResourceId` | Name of a Key Vault in the deployment resource group |
 | `customLocationName` | Yes | Custom location name (from `resolve-aio` outputs) |
 | `spcName` | Yes | Default SPC name (from enablement outputs) |
 | `managedIdentityClientId` | Yes | Secret Sync MI client ID (from enablement outputs) |
@@ -239,6 +239,13 @@ Fields of each item in `secrets`:
 | `kubernetesSecretName` | No | `secretName` | Kubernetes Secret name. Multiple entries that set the same value are grouped into one Secret with multiple keys. |
 | `kubernetesSecretKey` | No | `secretName` | Key inside the Kubernetes Secret. Must be unique within a group of entries that share a `kubernetesSecretName`. |
 | `createInKv` | No | `true` | Set `false` to sync a secret already present in the Key Vault |
+
+### Choose the vault for synced secrets
+
+When `keyVaultResourceId` is set, it decides the vault, so a `keyVaultName` that a Site or another parameter file sets does not change where `sync-secrets` writes. In the Secret Sync sample, `sync-secrets` writes to the vault that enablement used, which the Site chooses with `existingKeyVaultResourceId`, as [bringing your own Key Vault](#bringing-your-own-key-vault) describes. In your own Manifest:
+
+- To write to another vault, set `keyVaultResourceId` to that vault's resource ID in a parameter source that outranks the one that sets the current ID, as the [merge order](parameter-resolution.md#merge-order) ranks them.
+- To write to a vault in the deployment resource group by its name, set `keyVaultResourceId` to an empty string in such a source, and `keyVaultName` to the vault's name.
 
 ### Secrets with multiple keys
 
@@ -287,7 +294,6 @@ The chaining file wires upstream step outputs into the sync step, so it attaches
 
 ```yaml
 # samples/secretsync-sample/inputs.yaml
-keyVaultName: "{{ steps.secretsync.outputs.keyVaultName }}"
 keyVaultResourceId: "{{ steps.secretsync.outputs.keyVaultResourceId }}"
 spcName: "{{ steps.secretsync.outputs.spcResourceName }}"
 managedIdentityClientId: "{{ steps.secretsync.outputs.managedIdentityClientId }}"

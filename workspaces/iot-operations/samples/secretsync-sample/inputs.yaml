@@ -5,7 +5,6 @@
 # See docs/parameter-resolution.md for the inputs/outputs convention.
 # Consumed by: sync-secrets (in _partial.yaml)
 
-keyVaultName: "{{ steps.secretsync.outputs.keyVaultName }}"
 keyVaultResourceId: "{{ steps.secretsync.outputs.keyVaultResourceId }}"
 spcName: "{{ steps.secretsync.outputs.spcResourceName }}"
 managedIdentityClientId: "{{ steps.secretsync.outputs.managedIdentityClientId }}"

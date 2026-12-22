@@ -164,9 +164,7 @@ _CONTENT = (
      "even when it does not select that Site. Write repeated values with fewer YAML aliases, nest values in "
      "fewer levels, and remove any alias that refers back to the value that holds it."),
     ("yaml-too-large", "A YAML file is larger than the 4 MiB that Site Ops reads.",
-     "Site Ops refuses a larger Site, parameter, Manifest or composition file before it parses it. Split Site "
-     "values into a SiteTemplate and overlays, parameter values into several files, and Manifest steps into "
-     "included files."),
+     "Site Ops refuses a larger Site, parameter, Manifest or composition file before it parses it."),
     ("yaml-too-deep", "A YAML file nests more than 100 levels deep as written.",
      "Site Ops counts nesting as the file writes it, including a mapping written inline under a merge key `<<`, "
      "and refuses the file before it builds any value. Write the value with fewer levels, or move an inline "
@@ -197,6 +195,13 @@ _ADDENDA = {
         ("composition", "Composition metadata and governed resource definitions belong in Manifest parameter sources."),
     ),
     "schema-unsupported": (("site", "Use SiteTemplate only as an inheritance parent."),),
+    "yaml-too-large": (
+        ("site", "Split its values into a SiteTemplate and overlays."),
+        ("parameters", "Split its values into several files."),
+        ("manifest", "Split its steps into included files."),
+        ("composition", "Shorten the contract, or split it into several that the Manifest lists in "
+                        "`parameterCompositions`, keeping each reference rule with the collections it names."),
+    ),
 }
 _definitions = [
     _definition(

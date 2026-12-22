@@ -234,8 +234,10 @@ most that much of each Site, SiteTemplate, overlay, YAML parameter file,
 Manifest, include and parameter composition contract, and refuses a larger
 file before it parses it. The diagnostic names the file. Split Site values
 into a SiteTemplate and overlays, parameter values into several files, and
-Manifest steps into included files. `--site-file`, input contracts and
-answer files keep their 128 KiB limit.
+Manifest steps into included files. Shorten a composition contract, or split
+it into several that the Manifest lists in `parameterCompositions`, keeping
+each reference rule with the collections it names. `--site-file`, input
+contracts and answer files keep their 128 KiB limit.
 
 ## content.yaml-too-deep
 

@@ -464,8 +464,9 @@ These need action only in uncommon cases.
   Manifests and their includes, and parameter composition contracts, with
   [`content.yaml-too-large`](diagnostics.md#contentyaml-too-large) naming the
   file. Split Site values into a SiteTemplate and overlays, parameter values
-  into several files, and steps into included Manifests. `--site-file`, input
-  contracts and answer files keep their 128 KiB limit.
+  into several files, steps into included Manifests, and a composition
+  contract into several that `parameterCompositions` lists. `--site-file`,
+  input contracts and answer files keep their 128 KiB limit.
 - `nests more than 100 levels deep as written` or
   `nests deeper than 100 levels as written`: Site Ops now counts how deep
   each YAML file nests as written, before it builds any value, and refuses

@@ -502,8 +502,18 @@ _LIMITS = {
 }
 
 
+# What an operator can do about a file past the size limit, by what the file holds.
+_SPLITS = {
+    "site": "Split its values into a SiteTemplate and overlays.",
+    "parameter": "Split its values into several files.",
+    "manifest": "Split its steps into included files.",
+    "composition": "Shorten the contract, or split it into several that the Manifest lists in `parameterCompositions`, "
+                   "keeping each reference rule with the collections it names.",
+}
+
+
 @pytest.mark.parametrize("limit", _LIMITS)
-@pytest.mark.parametrize("reader", ["site", "parameter", "manifest", "composition"])
+@pytest.mark.parametrize("reader", _SPLITS)
 def test_json_names_the_limit_its_remedy_and_the_file(tmp_path, monkeypatch, capsys, reader, limit):
     """JSON gave the generic guidance of its code, which for a Manifest or parameter file said to rerun locally,
     and a composition contract's path was only in local text."""
@@ -523,10 +533,17 @@ def test_json_names_the_limit_its_remedy_and_the_file(tmp_path, monkeypatch, cap
         data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
         data["parameterCompositions"] = ["contracts/things.yaml"]
         _write(tmp_path, "manifests/widget.yaml", data)
-    code_, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "--output", "json")
-    assert code_ == 1, err
-    found = [item for item in json.loads(out)["diagnostics"] if item["code"] == code]
-    assert len(found) == 1, json.loads(out)["diagnostics"]
-    assert Path(found[0]["context"]["sourcePath"]) == path
-    assert named in found[0]["summary"]
-    assert "Inspect the detailed error locally" not in found[0]["guidance"]
+    for redacted in (False, True):
+        monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1" if redacted else "0")
+        code_, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "--output", "json")
+        assert code_ == 1, err
+        found = [item for item in json.loads(out)["diagnostics"] if item["code"] == code]
+        assert len(found) == 1, json.loads(out)["diagnostics"]
+        if redacted:
+            assert "context" not in found[0]
+        else:
+            assert Path(found[0]["context"]["sourcePath"]) == path
+        assert named in found[0]["summary"]
+        assert "Inspect the detailed error locally" not in found[0]["guidance"]
+        if limit == "bytes":
+            assert [reader_ for reader_, split in _SPLITS.items() if split in found[0]["guidance"]] == [reader]

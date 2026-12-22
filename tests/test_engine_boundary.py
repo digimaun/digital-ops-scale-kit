@@ -32,8 +32,8 @@ def _named_lines(engine: Path, manifests: list[str]) -> list[tuple[str, str]]:
 
 
 def test_the_engine_names_no_product_or_shipped_manifest():
-    manifests = [path.parent.name for path in ROOT.glob("workspaces/*/manifests/*/manifest.yaml")]
-    assert "aio-install" in manifests
+    manifests = [path.parent.name for path in ROOT.glob("workspaces/*/*/*/manifest.yaml")]
+    assert {"aio-install", "asset-sample"} <= set(manifests)
     assert _named_lines(ROOT / "siteops", manifests) == EXCEPTIONS, (
         "Engine text, comments and names stay neutral. Move the name to workspace content, or use a neutral example. "
         "Remove an exception whose line is gone."

@@ -468,6 +468,31 @@ def test_a_manifest_that_names_a_site_an_unreadable_file_may_declare_keeps_that_
     assert code == 1
     assert f"sites/west.yaml {SYNTAX}" in " ".join((out + err).split())
 
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+def test_a_manifest_that_names_a_site_whose_parent_file_is_missing_keeps_that_cause(tmp_path, monkeypatch, capsys):
+    """Targeting by `sites:` took a missing parent for a missing Site, and said to create the Site that exists."""
+    manifest = _workspace(tmp_path, HEAD + "inherits: fleet.yaml\n", sites=("plant",))
+    child = tmp_path / "sites/plant.yaml"
+    validated, empty = Orchestrator(tmp_path).validate(manifest).diagnostics
+    assert empty.code == "plan.targeting.empty"
+    assert (validated.code, validated.subject, validated.source_path) == ("content.file-missing", "site", child)
+    assert validated.private_detail.startswith(
+        f"Inherited file not found for `inherits: fleet.yaml` declared in {child}. Searched:")
+    assert str(child.with_name("fleet.yaml")) in validated.private_detail
+    planned = Orchestrator(tmp_path, executor=_Executor()).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert [item.content_diagnostic for item in planned.diagnostics if item.content_diagnostic] == [validated]
+    code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "--output", "json")
+    item = json.loads(out)["diagnostics"][0]
+    assert (code, item["code"], item["context"]) == (1, "content.file-missing", {"sourcePath": str(child)})
+
+
+def test_only_the_names_that_match_no_site_file_join_the_not_found_list(tmp_path):
+    manifest = _workspace(tmp_path, sites=("plant", "east", "west"))
+    missing = Orchestrator(tmp_path).validate(manifest).diagnostics[0]
+    assert missing.private_detail.startswith("Site files not found for manifest 'widget': east, west. Create those")
+
+
 _LIMITS = {
     "depth": (f"deep: {_nested(150)}\n", "content.yaml-too-deep", "100 levels"),
     "bytes": ("# " + "x" * 3000 + "\n", "content.yaml-too-large", "4 MiB"),

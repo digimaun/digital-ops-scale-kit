@@ -414,15 +414,24 @@ def _provider_completion_unknown(result: StepResult) -> bool:
 
 
 class SiteLookupError(FileNotFoundError):
-    """No trusted Site file has a name, while some could not be read, and one of them may declare it.
+    """No trusted Site file has a name.
 
-    `causes` holds the diagnostic of each file that could not be read, which
-    a caller reports beside the name it could not find.
+    `causes` holds the diagnostic of each file that could not be read, since
+    one of them may declare the name. A caller reports them beside the name it
+    could not find.
     """
 
     def __init__(self, message: str, causes: tuple[ContentDiagnostic, ...] = ()):
         super().__init__(message)
         self.causes = causes
+
+
+class InheritedFileMissingError(FileNotFoundError):
+    """A Site or SiteTemplate file names a parent file that does not exist. `diagnostic` names the file."""
+
+    def __init__(self, message: str, source: Path):
+        super().__init__(message)
+        self.diagnostic = ContentDiagnostic("content.file-missing", message, "site", source_path=source)
 
 
 def _normalize_null_site_mappings(data: dict[str, Any]) -> dict[str, Any]:
@@ -1701,8 +1710,8 @@ class Orchestrator:
             Absolute, resolved path to the parent template.
 
         Raises:
-            FileNotFoundError: If the parent cannot be resolved by either
-                strategy. The error lists every path that was checked.
+            InheritedFileMissingError: If the parent cannot be resolved by
+                either strategy. The error lists every path that was checked.
             ValueError: If the value is not a path.
         """
         # Checked here rather than with the other field types, since this is
@@ -1736,9 +1745,10 @@ class Orchestrator:
                     return workspace_candidate
 
         searched = "\n  - ".join(str(p) for p in tried)
-        raise FileNotFoundError(
+        raise InheritedFileMissingError(
             f"Inherited file not found for `inherits: {inherits_value}` "
-            f"declared in {child_path}. Searched:\n  - {searched}"
+            f"declared in {child_path}. Searched:\n  - {searched}",
+            child_path,
         )
 
     def _site_file_layer(self, data: Any, path: Path) -> tuple[Any, SiteLayer]:
@@ -2094,11 +2104,11 @@ class Orchestrator:
             diagnostic = replace(diagnostic, private_detail=f"{label}: {detail}")
         self._unreadable_site_files.setdefault(path.resolve(), diagnostic)
 
-    def _site_lookup_error(self, message: str) -> FileNotFoundError:
+    def _site_lookup_error(self, message: str) -> SiteLookupError:
         """A lookup that found no file, naming and carrying each trusted Site file that could not be read."""
         causes = tuple(self._unreadable_site_files.values())
         if not causes:
-            return FileNotFoundError(message)
+            return SiteLookupError(message)
         files = "1 trusted Site file" if len(causes) == 1 else f"{len(causes)} trusted Site files"
         details = " ".join(
             cause.private_detail if cause.private_detail.endswith(".") else f"{cause.private_detail}."
@@ -3826,8 +3836,10 @@ class Orchestrator:
                 no `selector:`) AND no `-l/--selector` was passed. The
                 operator must add targeting to the manifest or supply it
                 on the CLI.
-            FileNotFoundError: When the manifest lists explicit site names
+            SiteLookupError: When the manifest lists explicit site names
                 that do not resolve to any file in the workspace.
+            FileNotFoundError: When a named Site's file inherits one that does
+                not exist.
 
         Args:
             manifest: The manifest
@@ -3866,7 +3878,7 @@ class Orchestrator:
             for name in manifest.sites:
                 try:
                     site = self._cached_site(name)
-                except FileNotFoundError:
+                except SiteLookupError:
                     missing.append(name)
                     continue
                 if id(site) in seen:

@@ -87,17 +87,13 @@ Planning refuses with this code an integer that Python cannot write in
 decimal, one with more than 4,300 digits by default, where a deployment
 receives it or a template or condition reads it as text. Write it as a string.
 
-A Site built in Python holds only the keys and values that a Site file can:
-mappings, lists, tuples, sets, strings, numbers, booleans, null, dates, and
-bytes, with a date and time in a fixed offset or none. A subclass of one,
-such as `OrderedDict`, `defaultdict` or a string enum, is read as that type.
-A mapping, list, tuple or set whose class defines its own way to read
-members, such as `items` or `__iter__`, is refused with this code, so no
-member goes missing. The message names the plain copy to pass, such as
-`dict(value.items())`. Any other key
-or value, such as a `frozenset`, a path or another object, is refused with
-this code, and so are two keys or set members that are equal, and one that
-holds a mapping, list or set, once read that way.
+A Site that a Python caller passes is a `siteops.models.Site`, not a subclass
+of it, and holds only the plain types that reading a Site file gives: `dict`,
+`list`, `tuple`, `set`, `str`, `int`, `float`, `bool`, `None`, `bytes`, `date`
+and `datetime`, in a fixed offset without a name or in none. This code refuses
+any other type, a subclass such as `OrderedDict`, `defaultdict` or a string
+enum included. Local output names the setting, the type and the plain form to
+pass, such as `dict(value.items())`, or an enum member's `value`.
 
 ## content.required-value-empty
 

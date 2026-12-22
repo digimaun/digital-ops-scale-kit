@@ -495,14 +495,15 @@ These need action only in uncommon cases.
   a Manifest that a path selects. Bring the file within the limits, or, when
   it is not a Manifest, give it a top-level `kind` other than Manifest, as
   Kubernetes manifests do.
-- `which no Site file can hold`: a Site that a Python caller builds now holds
-  only what a Site file can, mappings, lists, tuples, sets, strings,
-  numbers, booleans, null, dates and bytes, and validation, planning and
-  deployment refuse any other key or value with
-  [`content.invalid-type`](diagnostics.md#contentinvalid-type). A subclass of
-  one, such as `OrderedDict` or a string enum, is read as that type, so an
-  enum member gives its value. Convert a `frozenset`, a path, a time zone
-  other than a fixed offset, or another object before you pass the Site.
+- `which no Site file can hold` or `A Site passed from Python is of type`:
+  this concerns only Python code that builds a Site and passes it to Site Ops.
+  Validation, planning and deployment now take a `siteops.models.Site` that
+  holds the plain types that reading a Site file gives, and refuse any other
+  type, a subclass such as `OrderedDict` or a string enum included, with
+  [`content.invalid-type`](diagnostics.md#contentinvalid-type). Pass the plain
+  form that the message names, such as `dict(value.items())`, or an enum
+  member's `value`. In place of a subclass of `Site`, pass a `Site` that holds
+  the same values.
 - `which a template writes into text` or `which a condition compares as text`:
   so that text built from a Site, such as a resource name, stays the same from
   one run to the next, Site Ops now refuses a YAML set (`!!set`), or a value
@@ -516,11 +517,6 @@ These need action only in uncommon cases.
   it or text includes it, with
   [`content.invalid-type`](diagnostics.md#contentinvalid-type). Write it as a
   string.
-- `reads its members through its own`: so that no member of a Site built in
-  Python is left out of a deployment unnoticed, Site Ops now refuses a
-  mapping, list, tuple or set whose class defines its own way to read
-  members, with [`content.invalid-type`](diagnostics.md#contentinvalid-type).
-  Pass the plain copy that the message names, such as `dict(value.items())`.
 - `SITEOPS_ARC_PROXY_WAIT must be a whole number of seconds from 1 to 999999999.`:
   a value that `deploy` cannot use now stops the run before any change.
   This, `SITEOPS_ARC_PROXY_MAX_PORT_RETRIES` and
@@ -1317,7 +1313,7 @@ Find text from the message in the first column, then follow the link.
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `is larger than 4 MiB`, `as written`, `repeats YAML aliases more than Site Ops reads`, `cannot tell whether it is a Manifest`, `which no Site file can hold`, `which a template writes into text`, `which a condition compares as text`, `holds an integer with more than`, `reads its members through its own`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `is larger than 4 MiB`, `as written`, `repeats YAML aliases more than Site Ops reads`, `cannot tell whether it is a Manifest`, `which no Site file can hold`, `which a template writes into text`, `which a condition compares as text`, `holds an integer with more than`, `A Site passed from Python is of type`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

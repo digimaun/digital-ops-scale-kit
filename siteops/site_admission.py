@@ -17,12 +17,11 @@ from __future__ import annotations
 
 import copy
 import json
-from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, fields, replace
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
+from enum import Enum
 from pathlib import Path, PosixPath, WindowsPath
-from types import MemberDescriptorType
 from typing import Any
 
 from siteops import name_matching
@@ -266,24 +265,26 @@ def private_site_copy(site: Site) -> Site:
 
     The copy holds each mapping and list once at each path, so a write at
     one path never reaches another path that YAML aliases or Python
-    references made share it. Every field is copied as a plain value, so no
-    later check runs code of the caller's own classes. Admission and the plan
-    each take one before they read a Site that a caller passes.
+    references made share it. Admission and the plan each take one before
+    they read a Site that a caller passes. A Site is exactly a `Site` and
+    holds only what the Site loaders build, so no code of a caller's own
+    class runs here or in a later check.
 
     Raises:
-        ContentError: `content.site-too-large`, when the Site, a file it
-            merged or its `requiredFeatures`, holds more than 100,000 values,
-            counting each use of a YAML alias, nests more than 100 levels
-            deep, or holds a value that contains itself, and
-            `content.invalid-type` when it holds a key or value of a type
-            that no Site file can hold, or when the object is not a `Site`,
-            does not store a field of one, or carries file layers that
-            loading did not build.
+        ContentError: `content.site-too-large` or `content.invalid-type`, as
+            `bounded_site_value` raises it for each field and each file the
+            Site merged. `content.invalid-type` too, when the object is of
+            another class than `Site`, or carries file layers that loading did
+            not build.
     """
-    stored = _stored_fields(site)
-    name = bounded_site_value(stored["name"], "The name of a Site")
+    if type(site) is not Site:
+        raise ContentError(
+            f"A Site passed from Python is of type {_type_name(type(site))}. Pass a plain `siteops.models.Site` that "
+            "holds the same values.", code="content.invalid-type", subject="site",
+        )
+    name = bounded_site_value({"name": site.name}, "A Site passed from Python")["name"]
     owner = f"Site '{name}'"
-    files = stored["_layers"]
+    files = site._layers
     if type(files) is not tuple or not all(
         type(layer) is SiteLayer
         and (layer.path is None or type(layer.path) is PosixPath or type(layer.path) is WindowsPath)
@@ -294,64 +295,31 @@ def private_site_copy(site: Site) -> Site:
             "without `_layers`.", code="content.invalid-type", subject="site",
         )
     target = bounded_site_value(
-        {key: stored[key] for key in ("subscription", "resource_group", "location")}, owner,
+        {"subscription": site.subscription, "resource_group": site.resource_group, "location": site.location}, owner,
     )
-    containers = bounded_site_value({key: stored[key] for key in ("labels", "parameters", "properties")}, owner)
-    features = _plain_features(stored["required_features"], owner)
+    containers = bounded_site_value(
+        {"labels": site.labels, "parameters": site.parameters, "properties": site.properties}, owner,
+    )
+    features = _features_copy(site.required_features, owner)
     layers = []
     for layer in files:
-        origin = bounded_site_value(layer.origin, owner)
+        origin = bounded_site_value({"origin": layer.origin}, owner)["origin"]
         layers.append(SiteLayer(
-            origin, bounded_site_value(layer.data, origin, layer.path), _plain_features(layer.features, origin),
+            origin, bounded_site_value(layer.data, origin, layer.path), _features_copy(layer.features, origin),
             layer.path,
         ))
     return Site(name=name, **target, **containers, required_features=features, _layers=tuple(layers))
 
 
-def _stored_fields(site: Any) -> dict[str, Any]:
-    """Return what an instance of `Site`, or of a subclass, stores in each field that `Site` declares.
-
-    A subclass keeps a field in the instance's `__dict__` or, as a dataclass
-    with `slots=True` does, in a slot. Both are read past the subclass's own
-    attributes, so none of its code runs. A Site that stores no `_layers`,
-    which only loading sets, has none.
-    """
-    kind = type(site)
-    if not issubclass(kind, Site):
-        raise ContentError(
-            f"A Site passed from Python is of type {_type_name(site)}. Pass a `siteops.models.Site`.",
-            code="content.invalid-type", subject="site",
-        )
-    slots: dict[str, Any] = {}
-    for owner in reversed(type.__dict__["__mro__"].__get__(kind)):
-        members = type.__dict__["__dict__"].__get__(owner)
-        slots.update((name, member) for name, member in members.items() if type(member) is MemberDescriptorType)
-    values = Site.__dict__["__dict__"].__get__(site)
-    stored = {}
-    for item in fields(Site):
-        try:
-            stored[item.name] = slots[item.name].__get__(site) if item.name in slots else dict.__getitem__(
-                values, item.name)
-        except (AttributeError, KeyError):
-            if item.name == "_layers":
-                stored[item.name] = ()
-                continue
-            raise ContentError(
-                f"A Site passed from Python, of type {_type_name(site)}, does not store its `{item.name}`. Pass a "
-                "`siteops.models.Site` built with the value.", code="content.invalid-type", subject="site",
-            ) from None
-    return stored
-
-
-def _plain_features(features: Any, owner: str) -> tuple[Any, ...]:
+def _features_copy(features: Any, owner: str) -> tuple[Any, ...]:
     """Return a private copy of required features, each checked later as a feature name."""
-    plain = bounded_site_value(features, owner)
-    if not isinstance(plain, (tuple, list, set)):
+    copied = bounded_site_value({"required_features": features}, owner)["required_features"]
+    if not isinstance(copied, (tuple, list, set)):
         raise ContentError(
-            f"{owner} holds required features of type {_type_name(plain)}. Use a tuple of feature names.",
+            f"{owner} holds required features of type {type(copied).__name__}. Use a tuple of feature names.",
             code="content.invalid-type", subject="site",
         )
-    return tuple(plain)
+    return tuple(copied)
 
 
 # Far above the values any Site holds, so a value that YAML aliases repeat
@@ -361,164 +329,94 @@ _MAX_SITE_VALUES = 100_000
 # that the walk and every later step that recurses into a value stay well
 # within Python's recursion limit.
 _MAX_SITE_DEPTH = 100
-# The types the Site loaders build, and so the only ones a Site holds: what the
-# YAML loader's constructors build, which a test derives from its constructor
-# table, and of which the JSON loaders for answer and parameter files build a
-# subset. A mapping, a list, the tuples that !!pairs and !!omap hold and the
-# set that !!set loads are walked, so each member counts toward the limits. A
-# subclass of one of these types, such as OrderedDict or a string enum, is
-# read as that type, except a collection that `_own_reader` finds.
+# The exact types the Site loaders build, and so the only ones a Site holds:
+# what the YAML loader's constructors build, which a test derives from its
+# constructor table, and of which the JSON loaders for answer and parameter
+# files build a subset. `!!pairs` and `!!omap` hold tuples, and `!!set` is a
+# set. Each member of a collection counts toward the limits.
 _SITE_COLLECTIONS = (dict, list, tuple, set)
 _SITE_SCALARS = (type(None), bool, int, float, str, bytes, date, datetime)
-# The scalars returned as they are, by identity, since a metaclass can say that its type equals one of them. A
-# date and time is rebuilt, since its time zone can hold values of the caller's own classes.
-_KEPT_SCALARS = frozenset(id(kind) for kind in _SITE_SCALARS if kind is not datetime)
-_SITE_FORMS = "mappings, lists, tuples, sets, strings, numbers, booleans, null, dates or bytes"
-_UNSUPPORTED = object()
-# For each collection type, the methods that read its members, and how to copy what they give to a plain one.
-# `set(value)` would copy what the base type stores rather than what `__iter__` gives.
-_READERS = {
-    dict: (("__iter__", "__getitem__", "__contains__", "get", "items", "keys", "values"),
-           "mapping", "dict(value.items())"),
-    list: (("__iter__", "__getitem__", "__contains__"), "list", "list(value)"),
-    tuple: (("__iter__", "__getitem__", "__contains__"), "tuple", "tuple(value)"),
-    set: (("__iter__", "__contains__"), "set", "set(iter(value))"),
-}
+# Types are compared by identity, since a metaclass can say that its type equals one of these.
+_SITE_COLLECTION_IDS = frozenset(map(id, _SITE_COLLECTIONS))
+_SITE_SCALAR_IDS = frozenset(map(id, _SITE_SCALARS))
+# How to write a value of another class in a type above, by the first of these classes it derives from. Each
+# reads the value as its own class gives it, so no computed member goes missing.
+_PLAIN_FORMS = (
+    (Enum, "value.value"), (dict, "dict(value.items())"), (list, "list(value)"), (tuple, "tuple(value)"),
+    ((set, frozenset), "set(iter(value))"), (str, "str(value)"), (int, "int(value)"), (float, "float(value)"),
+    (bytes, "bytes(value)"), (datetime, "datetime.fromisoformat(value.isoformat())"),
+    (date, "date.fromisoformat(value.isoformat())"),
+)
 
 
-def _own_reader(kind: type, base: type, methods: tuple[str, ...]) -> str | None:
-    """Return the first of `methods` that a collection class does not take from `base` or OrderedDict, or None.
-
-    A class with its own can give members that it does not store, which a
-    copy of the stored ones would leave out. The classes are compared by
-    identity and read through `type`, so no code of theirs runs.
-    """
-    owners = [(owner, type.__dict__["__dict__"].__get__(owner)) for owner in type.__dict__["__mro__"].__get__(kind)]
-    for method in methods:
-        owner = next(owner for owner, members in owners if method in members)
-        if owner is not base and owner is not OrderedDict:
-            return method
-    return None
+def _type_name(kind: type) -> str:
+    """Return the name of a type, without a `__name__` that its metaclass defines."""
+    return str.__str__(type.__dict__["__name__"].__get__(kind))
 
 
-def _type_name(node: Any) -> str:
-    """Return the name of a value's type, without a `__name__` that its metaclass defines."""
-    return str.__str__(type.__dict__["__name__"].__get__(type(node)))
-
-
-def _plain_zone(zone: Any) -> Any:
-    """Return a fixed offset, or none, as the YAML loader builds it, or `_UNSUPPORTED` for another time zone."""
+def _other_time_zone(moment: datetime) -> str | None:
+    """Name the time zone of a date and time unless the loader builds it: none, or a fixed offset without a name."""
+    zone = moment.tzinfo
     if zone is None:
         return None
     if type(zone) is not timezone:
-        return _UNSUPPORTED
-    offset = timezone.utcoffset(zone, None)
-    parts = ("days", "seconds", "microseconds")
-    return timezone(timedelta(*(getattr(timedelta, part).__get__(offset) for part in parts)))
-
-
-def _plain_scalar(node: Any) -> Any:
-    """Return a scalar that the Site loaders build, as its own type, or `_UNSUPPORTED` for any other value.
-
-    A subclass is read through its base type's own methods, so no override
-    runs and a `(str, Enum)` member gives its value. A date and time keeps
-    only a fixed offset, the one time zone that YAML builds. The type is
-    read with `type()`, never `isinstance`, which an object's `__class__`
-    can claim.
-    """
-    kind = type(node)
-    if id(kind) in _KEPT_SCALARS:
-        return node
-    if issubclass(kind, datetime):
-        zone = _plain_zone(datetime.tzinfo.__get__(node))
-        if zone is _UNSUPPORTED:
-            return _UNSUPPORTED
-        parts = (getattr(datetime, part).__get__(node)
-                 for part in ("year", "month", "day", "hour", "minute", "second", "microsecond"))
-        return datetime(*parts, zone, fold=datetime.fold.__get__(node))
-    if issubclass(kind, date):
-        return date(date.year.__get__(node), date.month.__get__(node), date.day.__get__(node))
-    if issubclass(kind, str):
-        return str.__str__(node)
-    if issubclass(kind, int):
-        return int.__int__(node)
-    if issubclass(kind, float):
-        return float.__float__(node)
-    if issubclass(kind, bytes):
-        return bytes.__getitem__(node, slice(None))
-    return _UNSUPPORTED
+        return _type_name(type(zone))
+    # The arguments that build the zone again, a name only when it has one.
+    offset, *name = zone.__getinitargs__()
+    return "named" if name else None if type(offset) is timedelta else _type_name(type(offset))
 
 
 def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> Any:
-    """Copy a value so that each collection in it sits at one path, holding only what a Site file can hold.
+    """Copy a value so that each collection in it sits at one path, holding only what the Site loaders build.
 
     Loading reads each Site file through this before any merge, provenance
     walk or listing reads it, and admission and the plan read a Site and
     its files through it again, since a Site built in Python was never
-    loaded. Each key and value is one of the types the Site loaders build,
-    and a subclass of one is copied as that type. A collection subclass that
-    reads its members its own way is refused, since the copy reads what the
-    base type stores. A mapping key that is a tuple is read as a value is, and
-    any other key keeps its value.
+    loaded. A key or value of any other class, a subclass included, is
+    refused before any of its code runs, since only that code knows what the
+    value means.
 
     Raises:
         ContentError: `content.site-too-large`, naming `owner`, when the value
             holds more than 100,000 values, counting each use of a YAML alias,
             nests more than 100 collections deep, or holds a mapping or list
             that contains itself. `content.invalid-type` when it holds a key
-            or value of another type, a collection whose class reads its
-            members its own way or whose members cannot be read, or keys or
-            set members that are equal, or cannot be hashed, once copied. The walk checks the depth before it reads
-            into a collection, so it never recurses past that depth.
+            or value of another type, or a date and time in a time zone other
+            than a fixed offset without a name. The walk checks the depth
+            before it reads into a collection, so it never recurses past that
+            depth.
     """
     count = 0
-    # The collections on the path from the top to the node being read. A collection is on it only while the
-    # walk reads inside it, so one that YAML aliases repeat elsewhere is read and counted at each use, and one
-    # that holds itself is found on the path. Adding on entry and removing on exit costs the same at any depth.
-    path: set[int] = set()
+    # The collections on the path from the top to the node being read, each with the text key or list position
+    # that the walk is at, or None for another key or a set. A collection is on it only while the walk reads
+    # inside it, so one that YAML aliases repeat elsewhere is read and counted at each use, and one that holds
+    # itself is found on the path. Adding on entry and removing on exit costs the same at any depth.
+    path: dict[int, str | int | None] = {}
 
     def refused(detail: str, code: str = SITE_TOO_LARGE) -> ContentError:
         return ContentError(f"{owner} {detail}", code=code, subject="site", source=source)
 
     def unsupported(node: Any, role: str) -> ContentError:
-        kind = _type_name(node)
-        if issubclass(type(node), datetime):
-            kind = f"{kind} with a {_type_name(datetime.tzinfo.__get__(node))} time zone"
-        return refused(f"holds a {role} of type {kind}, which no Site file can hold. Use {_SITE_FORMS}.",
-                       "content.invalid-type")
+        kind = type(node)
+        name = _type_name(kind) if kind is not datetime else f"datetime with a {_other_time_zone(node)} time zone"
+        place = ""
+        for step in path.values():
+            if step is None:
+                break
+            place += f"[{step}]" if type(step) is int else f".{step}" if place else step
+        form = next((form for base, form in _PLAIN_FORMS if issubclass(kind, base)), None)
+        remedy = (
+            "Use mappings, lists, tuples, sets, strings, numbers, booleans, null, dates or bytes."
+            if form is None else f"Pass the plain form, such as `{form}`."
+        )
+        return refused(
+            f"holds a {role} of type {name}{f' at {place}' if place else ''}, which no Site file can hold. {remedy}",
+            "content.invalid-type",
+        )
 
-    def members(node: Any, read: Callable[[Any], Iterable[Any]]) -> Iterator[Any]:
-        """A collection's members, as a method of its base type gives them.
-
-        Reading an OrderedDict hashes its keys, which can run the caller's code, and a mapping that another
-        thread changes stops its own iteration.
-        """
-        try:
-            yield from read(node)
-        except MemoryError:
-            raise
-        except Exception as error:
-            raise refused(
-                f"holds a {_type_name(node)} whose members cannot be read. Write it as a plain mapping, list, "
-                "tuple or set.", "content.invalid-type",
-            ) from error
-
-    def key_of(key: Any) -> Any:
-        plain = _plain_scalar(key)
-        if plain is not _UNSUPPORTED:
-            return plain
-        if issubclass(type(key), tuple):
-            return copied(key)
-        raise unsupported(key, "mapping key")
-
-    def unhashable() -> ContentError:
-        return refused("holds a mapping key or set member that is or holds a mapping, list or set once read as the "
-                       "types a Site file holds. Use text, a number or a tuple of them.", "content.invalid-type")
-
-    def distinct(read: int, kept: int) -> None:
-        if kept != read:
-            raise refused("holds two mapping keys or set members that are equal once read as the types a Site file "
-                          "holds. Keep one of them.", "content.invalid-type")
+    def is_scalar(node: Any) -> bool:
+        kind = type(node)
+        return id(kind) in _SITE_SCALAR_IDS and (kind is not datetime or _other_time_zone(node) is None)
 
     def copied(node: Any) -> Any:
         nonlocal count
@@ -528,53 +426,41 @@ def bounded_site_value(value: Any, owner: str, source: Path | None = None) -> An
                 f"holds more than {_MAX_SITE_VALUES:,} values, counting each use of a YAML alias. Write "
                 "repeated values with fewer aliases."
             )
-        plain = _plain_scalar(node)
-        if plain is not _UNSUPPORTED:
-            return plain
+        if is_scalar(node):
+            return node
         kind = type(node)
-        base = next((base for base in _SITE_COLLECTIONS if issubclass(kind, base)), None)
-        if base is None:
+        if id(kind) not in _SITE_COLLECTION_IDS:
             raise unsupported(node, "value")
-        methods, plain_kind, form = _READERS[base]
-        own = None if kind is base else _own_reader(kind, base, methods)
-        if own is not None:
-            raise refused(
-                f"holds a {_type_name(node)}, which reads its members through its own `{own}`. Pass a plain "
-                f"{plain_kind} that holds them, such as `{form}`.", "content.invalid-type",
-            )
         if id(node) in path:
             raise refused(
                 "holds a mapping or list that contains itself. Remove the YAML alias that refers back to it."
             )
         if len(path) >= _MAX_SITE_DEPTH:
             raise refused(f"holds a value that nests more than {_MAX_SITE_DEPTH} levels deep. Write it with fewer levels.")
-        path.add(id(node))
+        path[id(node)] = None
         try:
-            if base is dict:
+            if kind is set:
+                return {copied(item) for item in node}
+            if kind is dict:
                 mapping: dict[Any, Any] = {}
-                read = 0
-                for key, item in members(node, OrderedDict.items if issubclass(kind, OrderedDict) else dict.items):
-                    read += 1
-                    value, plain_key = copied(item), key_of(key)
-                    try:
-                        mapping[plain_key] = value
-                    except TypeError:
-                        raise unhashable() from None
-                distinct(read, len(mapping))
+                for key, item in node.items():
+                    path[id(node)] = None
+                    if type(key) is tuple:
+                        plain_key = copied(key)
+                    elif is_scalar(key):
+                        plain_key = key
+                    else:
+                        raise unsupported(key, "mapping key")
+                    path[id(node)] = key if type(key) is str else None
+                    mapping[plain_key] = copied(item)
                 return mapping
-            if base is list:
-                return [copied(item) for item in members(node, list.__iter__)]
-            if base is tuple:
-                return tuple([copied(item) for item in members(node, tuple.__iter__)])
-            items = [copied(item) for item in members(node, set.__iter__)]
-            try:
-                unique = set(items)
-            except TypeError:
-                raise unhashable() from None
-            distinct(len(items), len(unique))
-            return unique
+            items = []
+            for index, item in enumerate(node):
+                path[id(node)] = index
+                items.append(copied(item))
+            return items if kind is list else tuple(items)
         finally:
-            path.discard(id(node))
+            del path[id(node)]
 
     return copied(value)
 

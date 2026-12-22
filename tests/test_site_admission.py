@@ -2,7 +2,6 @@
 
 import argparse
 import copy
-import dataclasses
 import itertools
 import json
 import logging
@@ -1261,31 +1260,6 @@ def test_a_mapping_in_two_places_admits_as_two_mappings_in_either_order(root, sh
             assert view.parameters == carried and view.parameters[VAULT] is not view.parameters["widgetBox"]
 
 
-_COLLECTIONS = {
-    "set": lambda: {"a"},
-    "dict": lambda: {"k": 1}, "OrderedDict": lambda: OrderedDict(k=1),
-    "list": lambda: ["a"], "list subclass": lambda: type("Tagged", (list,), {})(["a"]),
-    "tuple": lambda: ("a",), "namedtuple": lambda: namedtuple("Point", "a")("a"),
-}
-
-
-@pytest.mark.parametrize("first,second", [
-    ("dict", "OrderedDict"), ("list", "list subclass"),
-    ("tuple", "namedtuple"),
-])
-def test_one_orchestrator_gives_each_collection_type_as_a_new_one_does(root, first, second):
-    """Two Sites that differ only in a value's collection type are admitted through one Orchestrator as each would
-    be alone, such as a frozenset for a frozenset."""
-    def admitted(orchestrator, name):
-        site = Site("plant-typed", "00000000-0000-0000-0000-000000000001", "rg", "eastus",
-                    labels={"environment": "dev"}, properties={"members": _COLLECTIONS[name]()})
-        return type(orchestrator.admitted_site(site).properties["members"])
-
-    orchestrator = Orchestrator(root)
-    assert [admitted(orchestrator, name) for name in (first, second)] == [
-        admitted(Orchestrator(root), name) for name in (first, second)]
-
-
 # Integers whose hashes are equal, so a copy of a set of them can iterate in another order.
 _COLLIDING = [1 + index * (2 ** 61 - 1) for index in range(5)]
 
@@ -1352,7 +1326,7 @@ def test_a_value_nested_past_the_depth_limit_is_refused_on_every_admission_route
 
 
 FORMS = "mappings, lists, tuples, sets, strings, numbers, booleans, null, dates or bytes"
-UNSUPPORTED = "holds a {role} of type {kind}, which no Site file can hold. Use " + FORMS + "."
+UNSUPPORTED = "holds a {role} of type {kind} at {place}, which no Site file can hold. {remedy}"
 
 
 class _Opaque:
@@ -1360,6 +1334,11 @@ class _Opaque:
 
     def __init__(self):
         self.payload = _nested_value("list")
+
+
+def _unsupported(kind, place, form=None, role="value"):
+    remedy = f"Use {FORMS}." if form is None else f"Pass the plain form, such as `{form}`."
+    return UNSUPPORTED.format(role=role, kind=kind, place=place, remedy=remedy)
 
 
 def _deep_key():
@@ -1376,16 +1355,22 @@ _TOO_DEEP = {
     "a key of nested tuples under an old name": (
         lambda: {"parameters": {OLD: {_deep_key(): 1}}}, "content.site-too-large", DEEP),
     "an object holding nested lists": (lambda: {"properties": {"box": _Opaque()}}, "content.invalid-type",
-                                       UNSUPPORTED.format(role="value", kind="_Opaque")),
+                                       _unsupported("_Opaque", "properties.box")),
     # RUP7-A: an object as a mapping key, under the old name, so the carried view copies it too.
     "an object as a mapping key under an old name": (
         lambda: {"parameters": {OLD: {_Opaque(): 1}}}, "content.invalid-type",
-        UNSUPPORTED.format(role="mapping key", kind="_Opaque")),
+        _unsupported("_Opaque", f"parameters.{OLD}", role="mapping key")),
     # RUP7-C: ordinary lists, nested deep, in requiredFeatures.
     "nested lists in requiredFeatures": (
         lambda: {"required_features": (_nested_value("list", 1_215), _nested_value("list", 1_215))},
         "content.site-too-large", DEEP),
+    "a subclass of a type a Site file holds": (
+        lambda: {"properties": {"box": OrderedDict(k=1)}}, "content.invalid-type",
+        _unsupported("OrderedDict", "properties.box", "dict(value.items())")),
+    "a subclass of Site": (lambda: _watched_site(), "content.invalid-type", None),
 }
+SITE_TYPE = ("A Site passed from Python is of type {kind}. Pass a plain `siteops.models.Site` that holds the same "
+             "values.")
 _ROUTES = ["admit_site", "_admit", "validate", "plan --describe", "plan", "deploy", "admitted_site", "carried_site",
            "site_to_save", "declare_needed_features", "resolve_parameters"]
 
@@ -1396,12 +1381,13 @@ _ROUTES = ["admit_site", "_admit", "validate", "plan --describe", "plan", "deplo
 def test_a_site_value_no_site_file_can_hold_is_refused_on_every_public_route(root, shape, route):
     """RUP6-A, RUP6-B, RUP7-A and RUP7-C: every public route that reads a Site a caller passes copies it under the
     Site value limits first, its `requiredFeatures` included, so a value too deep, in a value or a mapping key, ends in
-    `content.site-too-large`, and an object of a type that no Site file holds ends in `content.invalid-type`, rather
-    than in `RecursionError`."""
-    fields, code, detail = _TOO_DEEP[shape]
-    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
-                **fields())
-    expected = (code, f"Site 'plant-a' {detail}")
+    `content.site-too-large`, and an object of a type that no Site file holds, or a Site of another class, ends in
+    `content.invalid-type`, rather than in `RecursionError`."""
+    build, code, detail = _TOO_DEEP[shape]
+    built = build()
+    site = built if isinstance(built, Site) else Site(
+        "plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"}, **built)
+    expected = (code, SITE_TYPE.format(kind="_Watched") if detail is None else f"Site 'plant-a' {detail}")
     manifest = root / "manifests" / "widget.yaml"
     orchestrator = Orchestrator(root, executor=_executor())
     if route in ("_admit", "validate"):
@@ -1453,7 +1439,10 @@ def test_a_site_holds_exactly_the_types_the_site_loaders_build():
     built: set = set()
     for tag, (_, text, _) in LOADER_FIXTURES.items():
         _types(yamlio.load(f"{{key: !<{tag}> {text}}}"), built)
-    _types(yamlio.load("{moment: 2026-01-01T10:00:00+02:00}"), built)
+    moments = yamlio.load("[2026-01-01T10:00:00+02:00, 2026-01-01 10:00:00.5 -3:30, 2026-01-01T10:00:00Z, "
+                          "2026-01-01T10:00:00]")
+    _types(moments, built)
+    assert site_admission.bounded_site_value(moments, "The file") == moments
     assert built == {*site_admission._SITE_SCALARS, *site_admission._SITE_COLLECTIONS}
     assert _types(json.loads('{"a": [1, 1.5, "s", true, null, {}]}'), set()) <= built
 
@@ -1466,159 +1455,150 @@ class _Count(IntEnum):
     TWO = 2
 
 
-class _Day(date):
-    pass
-
-
-class _Moment(datetime):
-    pass
-
-
 class _Zone(tzinfo):
     """A time zone of a type that YAML never builds."""
 
     def utcoffset(self, moment):
+        return timedelta(hours=2)
+
+    def dst(self, moment):
         return timedelta(0)
 
 
-_StrEnum = getattr(__import__("enum"), "StrEnum", None)
 _Point = namedtuple("_Point", "x y")
-_Fields = namedtuple("_Fields", "items get")
 _OFFSET = timezone(timedelta(hours=2))
 
 
-def _unread(*_):
-    raise AssertionError("A method of the caller's own class ran")
+class _Watching(type):
+    """The type of a class whose code, and whose own metaclass's code, fails the test once `armed`."""
+
+    armed = False
+
+    def __getattribute__(cls, name):
+        assert not _Watching.armed, f"{name} of the class was read"
+        return super().__getattribute__(name)
+
+    def __eq__(cls, other):
+        assert not _Watching.armed, "The class was compared"
+        return cls is other
+
+    def __hash__(cls):
+        assert not _Watching.armed, "The class was hashed"
+        return 1
+
+    def __instancecheck__(cls, instance):
+        raise AssertionError("The class was asked about an instance")
+
+    __subclasscheck__ = __instancecheck__
 
 
-def _ordered():
-    mapping = OrderedDict(a=1, b=2, c=3)
-    mapping.move_to_end("a")
-    return mapping
+def _checked(name):
+    def method(self, *arguments):
+        assert not _Watching.armed, f"{name} ran"
+        return getattr(super(type(self), self), name)(*arguments)
+    return method
 
 
-@pytest.mark.parametrize("value,expected", [
-    pytest.param(_ordered, {"b": 2, "c": 3, "a": 1}, id="OrderedDict after move_to_end"),
-    pytest.param(lambda: _Point(1, [2]), (1, [2]), id="namedtuple"),
-    pytest.param(lambda: _Tier.GOLD, "gold", id="(str, Enum) member"),
-    pytest.param(lambda: _StrEnum("Mode", {"PRO": "pro"}).PRO, "pro", id="StrEnum member",
-                 marks=pytest.mark.skipif(_StrEnum is None, reason="StrEnum needs Python 3.11")),
-    pytest.param(lambda: _Count.TWO, 2, id="IntEnum member"),
-    pytest.param(lambda: _Day(2026, 1, 2), date(2026, 1, 2), id="date subclass"),
-    pytest.param(lambda: _Moment(2026, 1, 2, 3, tzinfo=_OFFSET), datetime(2026, 1, 2, 3, tzinfo=_OFFSET),
-                 id="datetime subclass with an offset"),
-    pytest.param(lambda: {_Tier.GOLD: [_Count.TWO]}, {"gold": [2]}, id="enum key and member"),
-    pytest.param(lambda: type("_Raw", (bytes,), {"__iter__": _unread, "__bytes__": _unread})(b"x"), b"x",
-                 id="bytes subclass"),
-    pytest.param(lambda: defaultdict(list, a=[1]), {"a": [1]}, id="defaultdict"),
-    pytest.param(lambda: Counter("aab"), {"a": 2, "b": 1}, id="Counter"),
-    pytest.param(lambda: _Fields(1, 2), (1, 2), id="namedtuple with fields named items and get"),
-    pytest.param(lambda: type("_Plain", (OrderedDict,), {"note": 1, "__repr__": _unread})(_ordered()),
-                 {"b": 2, "c": 3, "a": 1}, id="OrderedDict subclass"),
-    pytest.param(lambda: type("_Attributes", (dict,), {"__getattr__": dict.__getitem__})(a=1), {"a": 1},
-                 id="dict read by attribute"),
-    pytest.param(lambda: type("_Default", (dict,), {"__missing__": _unread})(a=1), {"a": 1},
-                 id="dict with a default for a missing key"),
-    pytest.param(lambda: type("_Mixed", (dict, Mapping), {})(a=1), {"a": 1}, id="dict before a mixin it overrides"),
-])
-def test_a_subclass_of_a_type_a_site_file_holds_is_read_as_that_type(value, expected):
-    """The walk reads a subclass through its base type's own methods, so an OrderedDict keeps the order it holds and
-    an enum member gives its value."""
-    copied = site_admission.bounded_site_value(value(), "Site 'plant-a'")
-    assert copied == expected and _shape(copied) == _shape(expected)
-    if isinstance(expected, dict):
-        assert list(copied) == list(expected)
+def _watched(base):
+    """A subclass of `base` whose own methods fail the test once `_Watching.armed` is set."""
+    names = {"__getattribute__", "__iter__", "__len__", "__eq__", "__hash__", "__repr__", "__str__", "__bool__",
+             "__contains__", "__getitem__", "items", "keys", "values", "get", "__int__", "__index__", "__format__",
+             "utcoffset", "isoformat"}
+    return _Watching("_Watched", (base,), {
+        name: _checked(name) for name in names
+        if hasattr(base, name) and (name != "__hash__" or base.__hash__ is not None)
+    })
 
 
-def _computed(base, **methods):
-    """An instance of a `base` subclass that stores nothing and gives its members through its own methods."""
-    return type("_Computed", (base,), methods)()
+@pytest.fixture
+def armed(monkeypatch):
+    """Start the watch after a test has built its values."""
+    yield lambda: monkeypatch.setattr(_Watching, "armed", True)
 
 
-_LABELS = {"tier": "production"}
-_COMPUTED = {
-    "mapping items": (lambda: _computed(dict, items=lambda self: _LABELS.items()), "items", "mapping",
-                      "dict(value.items())", _LABELS),
-    "mapping read by key": (
-        lambda: _computed(dict, __getitem__=lambda self, key: _LABELS[key], items=lambda self: _LABELS.items()),
-        "__getitem__", "mapping", "dict(value.items())", _LABELS),
-    "OrderedDict items": (lambda: _computed(OrderedDict, items=lambda self: _LABELS.items()), "items", "mapping",
-                          "dict(value.items())", _LABELS),
-    "a mixin before dict": (
-        lambda: type("_Computed", (type("_Mixin", (), {"items": lambda self: _LABELS.items()}), dict), {})(),
-        "items", "mapping", "dict(value.items())", _LABELS),
-    "list": (lambda: _computed(list, __iter__=lambda self: iter(["a", "b"])), "__iter__", "list", "list(value)",
-             ["a", "b"]),
-    "tuple": (lambda: _computed(tuple, __iter__=lambda self: iter(["a", "b"])), "__iter__", "tuple", "tuple(value)",
-              ("a", "b")),
-    "set": (lambda: _computed(set, __iter__=lambda self: iter(["a", "b"])), "__iter__", "set", "set(iter(value))",
-            {"a", "b"}),
+class _Watched(Site):
+    """A Site whose class fails the test when any of its attributes is read."""
+
+    def __getattribute__(self, name):
+        raise AssertionError(f"{name} was read")
+
+
+def _watched_site():
+    site = object.__new__(_Watched)
+    plain = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"})
+    object.__getattribute__(site, "__dict__").update(vars(plain))
+    return site
+
+
+_ITEMS, _DATETIME = "dict(value.items())", "datetime.fromisoformat(value.isoformat())"
+# A value of a type that no Site loader builds, its type, the plain form that the refusal names, and what that
+# form gives.
+_OTHER_TYPES = {
+    "OrderedDict": (lambda: OrderedDict(b=1, a=2), "OrderedDict", _ITEMS, {"b": 1, "a": 2}),
+    "defaultdict": (lambda: defaultdict(list, a=[1]), "defaultdict", _ITEMS, {"a": [1]}),
+    "Counter": (lambda: Counter("aab"), "Counter", _ITEMS, {"a": 2, "b": 1}),
+    "a mapping that computes its items": (
+        lambda: type("_Labels", (dict,), {"items": lambda self: {"tier": "live"}.items()})(tier="staged"),
+        "_Labels", _ITEMS, {"tier": "live"}),
+    "a list subclass": (lambda: type("_Tags", (list,), {})(["a"]), "_Tags", "list(value)", ["a"]),
+    "a namedtuple": (lambda: _Point(1, [2]), "_Point", "tuple(value)", (1, [2])),
+    "a set that computes its members": (
+        lambda: type("_Tags", (set,), {"__iter__": lambda self: iter(["live"])})(["staged"]),
+        "_Tags", "set(iter(value))", {"live"}),
+    "frozenset": (lambda: frozenset({"a"}), "frozenset", "set(iter(value))", {"a"}),
+    "a string subclass": (lambda: type("_Text", (str,), {})("a"), "_Text", "str(value)", "a"),
+    "a string enum": (lambda: _Tier.GOLD, "_Tier", "value.value", "gold"),
+    "an integer enum": (lambda: _Count.TWO, "_Count", "value.value", 2),
+    "an integer subclass": (lambda: type("_Size", (int,), {})(3), "_Size", "int(value)", 3),
+    "a float subclass": (lambda: type("_Ratio", (float,), {})(0.5), "_Ratio", "float(value)", 0.5),
+    "a bytes subclass": (lambda: type("_Raw", (bytes,), {})(b"x"), "_Raw", "bytes(value)", b"x"),
+    "a date subclass": (lambda: type("_Day", (date,), {})(2026, 1, 2), "_Day",
+                        "date.fromisoformat(value.isoformat())", date(2026, 1, 2)),
+    "a datetime subclass": (lambda: type("_Moment", (datetime,), {})(2026, 1, 2, 3, tzinfo=_OFFSET), "_Moment",
+                            _DATETIME, datetime(2026, 1, 2, 3, tzinfo=_OFFSET)),
+    "another time zone": (lambda: datetime(2026, 1, 2, 3, tzinfo=_Zone()), "datetime with a _Zone time zone",
+                          _DATETIME, datetime(2026, 1, 2, 3, tzinfo=_OFFSET)),
+    "a named fixed offset": (lambda: datetime(2026, 1, 2, 3, tzinfo=timezone(timedelta(hours=2), "CET")),
+                             "datetime with a named time zone", _DATETIME, datetime(2026, 1, 2, 3, tzinfo=_OFFSET)),
 }
 
 
-@pytest.mark.parametrize("case", _COMPUTED)
-def test_a_collection_that_reads_its_members_its_own_way_is_refused_with_the_plain_form(case):
-    """The copy reads what the base type stores, so members that only the subclass's own methods give, such as
-    computed labels, would go missing. The form that the refusal names keeps them."""
-    build, method, plain, form, expected = _COMPUTED[case]
+@pytest.mark.parametrize("case", _OTHER_TYPES)
+def test_a_type_that_no_site_loader_builds_is_refused_with_the_plain_form_that_the_site_takes(case):
+    """A Site holds only what its loaders build, so nothing has to guess whether a class stores what it shows. The
+    plain form keeps what the caller's own code read."""
+    build, kind, form, expected = _OTHER_TYPES[case]
     value = build()
     with pytest.raises(ContentError) as refused:
-        site_admission.bounded_site_value({"box": value}, "Site 'plant-a'")
+        site_admission.bounded_site_value({"properties": {"box": [1, value]}}, "Site 'plant-a'")
     assert (refused.value.diagnostic.code, str(refused.value)) == (
-        "content.invalid-type",
-        f"Site 'plant-a' holds a _Computed, which reads its members through its own `{method}`. Pass a plain {plain} "
-        f"that holds them, such as `{form}`.")
-    assert site_admission.bounded_site_value(eval(form, {"value": value}), "Site 'plant-a'") == expected
+        "content.invalid-type", f"Site 'plant-a' {_unsupported(kind, 'properties.box[1]', form)}")
+    plain = eval(form, {"value": value, "datetime": datetime, "date": date})
+    copied = site_admission.bounded_site_value(plain, "Site 'plant-a'")
+    assert _shape(copied) == _shape(expected) and repr(getattr(copied, "tzinfo", None)) == repr(
+        getattr(expected, "tzinfo", None))
 
 
-class _Hashed(list):
-    """A list that can be a set member or a part of a mapping key, as no plain list can."""
-
-    def __hash__(self):
-        return 1
-
-
-class _Unstable(str):
-    """A string whose hash stops working after a mapping holds it."""
-
-    broken = False
-
-    def __hash__(self):
-        if self.broken:
-            raise OSError("No hash")
-        return str.__hash__(self)
+@pytest.mark.parametrize("role", ["value", "mapping key"])
+@pytest.mark.parametrize("base", [dict, list, tuple, set, frozenset, str, int, float, bytes, date, datetime, object])
+def test_a_refused_type_runs_none_of_its_code(armed, base, role):
+    arguments = {date: (2026, 1, 2), datetime: (2026, 1, 2)}.get(base, ())
+    value = _watched(base)(*arguments)
+    if role == "mapping key" and base in (dict, list, set):
+        pytest.skip("It has no hash")
+    document = {"box": value} if role == "value" else {"box": {value: 1}}
+    armed()
+    with pytest.raises(ContentError, match=f"holds a {role} of type _Watched at box, which no Site file can hold"):
+        site_admission.bounded_site_value(document, "Site 'plant-a'")
 
 
-def _unreadable():
-    key = _Unstable("k")
-    mapping = OrderedDict({key: 1})
-    key.broken = True
-    return mapping
-
-
-class _EqualToStr(type):
-    """A metaclass whose types say that they equal `str`."""
-
-    def __eq__(cls, other):
-        return other is str
-
-    def __hash__(cls):
-        return hash(str)
-
-
-class _Tagged(str):
-    """A string that a tag tells apart from the same text, so two of them can be different keys."""
-
-    def __new__(cls, text, tag):
-        value = super().__new__(cls, text)
-        value.tag = tag
-        return value
-
-    def __eq__(self, other):
-        return isinstance(other, _Tagged) and str.__eq__(self, other) and self.tag == other.tag
-
-    def __hash__(self):
-        return hash((str.__str__(self), self.tag))
+def test_a_time_zone_runs_none_of_its_code(armed):
+    zones = [_watched(tzinfo)(), timezone(_watched(timedelta)(hours=2)), timezone(timedelta(0), _watched(str)("UTC"))]
+    documents = [{"box": datetime(2026, 1, 2, tzinfo=zone)} for zone in zones]
+    armed()
+    for document in documents:
+        with pytest.raises(ContentError, match="of type datetime with a (_Watched|named) time zone at box"):
+            site_admission.bounded_site_value(document, "Site 'plant-a'")
 
 
 class _Claims:
@@ -1631,173 +1611,57 @@ class _Claims:
     def __class__(self):
         return self._claimed
 
-    def __iter__(self):
-        return iter([1])
 
-    def __hash__(self):
-        return 1
-
-
-READ = "whose members cannot be read. Write it as a plain mapping, list, tuple or set."
-UNHASHABLE = ("holds a mapping key or set member that is or holds a mapping, list or set once read as the types a Site "
-              "file holds. Use text, a number or a tuple of them.")
-EQUAL = "holds two mapping keys or set members that are equal once read as the types a Site file holds. Keep one of them."
-
-
-@pytest.mark.parametrize("value,detail", [
-    pytest.param(lambda: frozenset({"a"}), UNSUPPORTED.format(role="value", kind="frozenset"), id="frozenset"),
-    pytest.param(lambda: Path("x"), UNSUPPORTED.format(role="value", kind="WindowsPath" if sys.platform == "win32"
-                                                         else "PosixPath"), id="path"),
-    pytest.param(lambda: deque([1]), UNSUPPORTED.format(role="value", kind="deque"), id="deque"),
-    pytest.param(lambda: {_Opaque(): 1}, UNSUPPORTED.format(role="mapping key", kind="_Opaque"), id="object key"),
-    pytest.param(lambda: {frozenset({"a"}): 1}, UNSUPPORTED.format(role="mapping key", kind="frozenset"),
-                 id="frozenset key"),
-    pytest.param(lambda: datetime(2026, 1, 1, tzinfo=_Zone()),
-                 UNSUPPORTED.format(role="value", kind="datetime with a _Zone time zone"), id="another time zone"),
-    pytest.param(_unreadable, "holds a OrderedDict " + READ, id="a mapping whose key has no hash"),
-    pytest.param(lambda: {_Hashed([1])}, UNHASHABLE, id="a set member that is a list once copied"),
-    pytest.param(lambda: {(_Hashed([1]),): 1}, UNHASHABLE, id="a key that holds a list once copied"),
-    pytest.param(lambda: _EqualToStr("Text", (), {})(), UNSUPPORTED.format(role="value", kind="Text"),
-                 id="an object whose type equals str"),
-    pytest.param(lambda: {_Tagged("k", 1): 1, _Tagged("k", 2): 2}, EQUAL, id="two keys equal once copied"),
-    pytest.param(lambda: {_Tagged("k", 1), _Tagged("k", 2)}, EQUAL, id="two set members equal once copied"),
-    *(pytest.param(lambda claimed=claimed: _Claims(claimed), UNSUPPORTED.format(role="value", kind="_Claims"),
+@pytest.mark.parametrize("value,kind,place,role", [
+    pytest.param(lambda: Path("x"), type(Path("x")).__name__, "box", "value", id="path"),
+    pytest.param(lambda: deque([1]), "deque", "box", "value", id="deque"),
+    pytest.param(lambda: {"a": {_Opaque(): 1}}, "_Opaque", "box.a", "mapping key", id="object key"),
+    pytest.param(lambda: {1: {"a": _Opaque()}}, "_Opaque", "box", "value", id="below a key that is not text"),
+    pytest.param(lambda: {("a", (_Opaque(),)): 1}, "_Opaque", "box", "value", id="inside a tuple key"),
+    pytest.param(lambda: {(_Opaque(),)}, "_Opaque", "box", "value", id="inside a set member"),
+    pytest.param(lambda: ({"a": 1}, {"b": [_Opaque()]}), "_Opaque", "box[1].b[0]", "value", id="deep"),
+    *(pytest.param(lambda claimed=claimed: _Claims(claimed), "_Claims", "box", "value",
                    id=f"an object that claims {claimed.__name__}") for claimed in (str, int, bytes, list, dict)),
-    pytest.param(lambda: {_Claims(str): 1}, UNSUPPORTED.format(role="mapping key", kind="_Claims"),
-                 id="a key that claims str"),
 ])
-def test_a_value_no_site_file_can_hold_is_refused_with_the_supported_forms(value, detail):
-    """R-1: anything other than the types the Site loaders build, or a subclass of one that cannot be read as that
-    type, is refused with `content.invalid-type`, never `RecursionError`, and never merged into another key."""
+def test_a_value_no_site_file_can_hold_is_refused_with_the_supported_forms(value, kind, place, role):
+    """The place stops at the last mapping key that is text or list position that leads to the value."""
     with pytest.raises(ContentError) as refused:
         site_admission.bounded_site_value({"box": value()}, "Site 'plant-a'")
-    assert (refused.value.diagnostic.code, str(refused.value)) == ("content.invalid-type", f"Site 'plant-a' {detail}")
+    assert (refused.value.diagnostic.code, str(refused.value)) == (
+        "content.invalid-type", f"Site 'plant-a' {_unsupported(kind, place, role=role)}")
 
 
-def test_a_plan_keeps_the_caller_isolated_from_a_key_it_changes(root):
-    """RUP7-B: the copy reads a key of a string subclass as a plain string, so a caller that changes the key's own
-    state after the plan copied its Site changes nothing the plan reads."""
-    key = _Tagged("widgetName", 1)
-    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
-                properties={"box": {key: "x"}})
-    copied = site_admission.private_site_copy(site)
-    key.tag = 2
-    (copied_key,) = copied.properties["box"]
-    assert type(copied_key) is str and copied.properties["box"] == {"widgetName": "x"}
+_TEXT = type("_Text", (str,), {})
 
 
-def test_a_private_copy_keeps_no_object_of_the_callers():
-    """Every field of a Site and of each file it merged is read as a plain value, so nothing that a caller can still
-    change, or that runs the caller's code when it is formatted or compared, reaches a check or the plan."""
-    def text(value):
-        return _Tagged(value, "the caller's")
-
-    zone = timezone(timedelta(hours=2), text("CET"))
-    site = Site(text("plant-a"), text("subscription"), text("rg"), text("eastus"), labels={text("a"): text("b")},
-                properties={"moment": datetime(2026, 1, 1, tzinfo=zone)}, parameters={text("size"): 1},
-                required_features=(text(FEATURE),),
-                _layers=(SiteLayer(text("sites/a.yaml"), {"parameters": {text("size"): 1}}, (text(FEATURE),),
-                                   Path("sites/a.yaml")),))
-    copied = site_admission.private_site_copy(site)
-    assert [name for name in (field.name for field in dataclasses.fields(Site)) if name != "_layers"
-            and _shape(getattr(copied, name)) != _shape(site_admission.bounded_site_value(getattr(site, name), ""))] == []
-    found: set = set()
-    (layer,) = copied._layers
-    for value in (*(getattr(copied, field.name) for field in dataclasses.fields(Site) if field.name != "_layers"),
-                  *(getattr(layer, field.name) for field in dataclasses.fields(SiteLayer) if field.name != "path")):
-        _types(value, found)
-    assert found == {str, dict, tuple, int, datetime}
-    assert (layer.origin, layer.features, layer.path) == ("sites/a.yaml", (FEATURE,), Path("sites/a.yaml"))
-    assert repr(copied.properties["moment"].tzinfo) == repr(timezone(timedelta(hours=2)))
-
-
-@dataclasses.dataclass
-class _InventorySite(Site):
-    """A Site with a field of the caller's own, which fails the test when a route runs code of its class."""
-
-    rack: str = "r1"
-
-    def __getattribute__(self, name):
-        assert not _InventorySite.watched, f"{name} was read"
-        return super().__getattribute__(name)
-
-
-_InventorySite.watched = False
-
-
-@dataclasses.dataclass(slots=True)
-class _SlottedSite(Site):
-    """A Site whose class keeps each field in a slot rather than in the instance's `__dict__`."""
-
-    rack: str = "r1"
-
-
-@pytest.mark.usefixtures("deterministic_local_tools")
-@pytest.mark.parametrize("build", [_InventorySite, _SlottedSite])
-def test_a_site_subclass_prepares_as_the_plain_site_with_its_fields(root, monkeypatch, build):
-    """v1.0.0b7 prepared a Site subclass. Each route copies the base fields it stores into a plain Site, without
-    running the subclass's code."""
-    orchestrator, manifest = Orchestrator(root, executor=_executor()), root / "manifests" / "widget.yaml"
-    fields = {"name": "plant-a", "subscription": "00000000-0000-0000-0000-000000000001", "resource_group": "rg",
-              "location": "eastus", "labels": {"environment": "dev"}, "properties": {"box": [1]},
-              "parameters": {ALL: True}, "required_features": (FEATURE,)}
-    site, plain = build(**fields), Site(**fields)
-    step = orchestrator.load_manifest(manifest).steps[0]
-
-    def outcomes(given):
-        described = orchestrator.build_plan(manifest, intent=PlanIntent.EXECUTABLE, sites=[given])
-        assert described.status is PlanStatus.PLANNED, described.diagnostics
-        return (orchestrator.validate(manifest, sites=[given]).diagnostics, _parameters(described.plan),
-                orchestrator.resolve_parameters(step, given, orchestrator.load_manifest(manifest)))
-
-    expected = outcomes(plain)
-    monkeypatch.setattr(_InventorySite, "watched", True)
-    copied = site_admission.private_site_copy(site)
-    assert (type(copied), copied) == (Site, plain)
-    assert outcomes(site) == expected and expected[0] == ()
-
-
-def test_a_site_subclass_loaded_from_a_file_keeps_its_layers(root):
-    path = _write(root / "sites" / "plant-a.yaml", _site(parameters={OLD: True}))
-    copied = site_admission.private_site_copy(_InventorySite.from_file(path))
-    assert [layer.path for layer in copied._layers] == [path]
-
-
-class _ComputedLabels(Site):
-    """A Site that computes its labels, so the instance stores none."""
-
-    labels = property(_unread)
-
-    def __init__(self):
-        plain = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus")
-        self.__dict__.update({name: value for name, value in vars(plain).items() if name != "labels"})
-
-
-@pytest.mark.parametrize("build,detail", [
-    pytest.param(_ComputedLabels,
-                 "A Site passed from Python, of type _ComputedLabels, does not store its `labels`. Pass a "
-                 "`siteops.models.Site` built with the value.", id="a computed field"),
-    pytest.param(lambda: Site.__new__(Site),
-                 "A Site passed from Python, of type Site, does not store its `name`. Pass a `siteops.models.Site` "
-                 "built with the value.", id="a Site that was never built"),
-    pytest.param(lambda: _Claims(Site),
-                 "A Site passed from Python is of type _Claims. Pass a `siteops.models.Site`.", id="another object"),
+@pytest.mark.parametrize("field,value,owner,place,held", [
+    ("name", _TEXT("plant-a"), "A Site passed from Python", "name", "value of type _Text"),
+    *((field, _TEXT("x"), "Site 'plant-a'", field, "value of type _Text") for field in ("subscription", "resource_group", "location")),
+    ("labels", {_TEXT("a"): "b"}, "Site 'plant-a'", "labels", "mapping key of type _Text"),
+    ("labels", OrderedDict(a="b"), "Site 'plant-a'", "labels", "value of type OrderedDict"),
+    ("properties", {"a": _TEXT("b")}, "Site 'plant-a'", "properties.a", "value of type _Text"),
+    ("parameters", {"a": [_TEXT("b")]}, "Site 'plant-a'", "parameters.a[0]", "value of type _Text"),
+    ("required_features", (_TEXT(FEATURE),), "Site 'plant-a'", "required_features[0]", "value of type _Text"),
+    ("required_features", _Point(FEATURE, FEATURE), "Site 'plant-a'", "required_features", "value of type _Point"),
+    ("_layers", (SiteLayer(_TEXT("sites/a.yaml"), {}),), "Site 'plant-a'", "origin", "value of type _Text"),
+    ("_layers", (SiteLayer("sites/a.yaml", {"parameters": {"a": _TEXT("b")}}),), "sites/a.yaml", "parameters.a", "value of type _Text"),
+    ("_layers", (SiteLayer("sites/a.yaml", {}, (_TEXT(FEATURE),)),), "sites/a.yaml", "required_features[0]", "value of type _Text"),
 ])
-@pytest.mark.parametrize("route", ["admit_site", "admitted_site", "declare_needed_features", "validate", "plan"])
-def test_a_site_whose_fields_are_not_stored_is_refused_without_running_its_code(root, build, detail, route):
-    site, expected = build(), ("content.invalid-type", detail)
-    orchestrator, manifest = Orchestrator(root), root / "manifests" / "widget.yaml"
-    if route == "validate":
-        found = [(item.code, item.private_detail) for item in orchestrator.validate(manifest, sites=[site]).diagnostics]
-    elif route == "plan":
-        found = [(item.code, item.detail) for item in orchestrator.build_plan(manifest, sites=[site]).diagnostics
-                 if item.code != "validation.failed"]
-    else:
-        with pytest.raises(ContentError) as refused:
-            admit_site(site, INTERFACE, INTERFACE.feature_names) if route == "admit_site" else getattr(
-                orchestrator, route)(site)
-        found = [(refused.value.diagnostic.code, str(refused.value))]
-    assert found == [expected]
+def test_every_field_of_a_site_holds_only_the_types_its_loaders_build(field, value, owner, place, held):
+    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus")
+    setattr(site, field, value)
+    with pytest.raises(ContentError) as refused:
+        site_admission.private_site_copy(site)
+    assert str(refused.value).startswith(f"{owner} holds a {held} at {place}, which no Site file can hold.")
+
+
+@pytest.mark.parametrize("kind,build", [
+    ("_Watched", lambda: _watched_site()), ("_Claims", lambda: _Claims(Site)), ("dict", lambda: {"name": "plant-a"}),
+])
+def test_only_a_plain_site_is_read(kind, build):
+    with pytest.raises(ContentError) as refused:
+        site_admission.private_site_copy(build())
+    assert (refused.value.diagnostic.code, str(refused.value)) == ("content.invalid-type", SITE_TYPE.format(kind=kind))
 
 
 @pytest.mark.parametrize("layers", [
@@ -1827,20 +1691,12 @@ def test_required_features_that_are_not_a_sequence_of_names_are_refused(features
         f"Site 'plant-a' holds required features of type {kind}. Use a tuple of feature names.")
 
 
-def test_required_features_that_a_subclass_computes_are_refused():
-    site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus")
-    site.required_features = _computed(tuple, __iter__=lambda self: iter((FEATURE,)))
-    with pytest.raises(ContentError, match="through its own `__iter__`. Pass a plain tuple that holds them"):
-        site_admission.private_site_copy(site)
-
-
 @pytest.mark.parametrize("route", ["validate", "plan"])
 def test_a_refused_site_is_checked_on_the_copy_that_admission_read(root, route):
-    """A Site that admission refuses after it took its copy stays in the later checks as that copy. Those checks
-    format and compare its values, so reading the caller's own object would run the caller's code."""
-    text = type("_Text", (str,), {"__repr__": _unread, "__str__": _unread, "__format__": _unread})("ordinary")
+    """A Site that admission refuses after it took its copy stays in the later checks as that copy, so a caller that
+    changes its own Site meanwhile changes nothing they read."""
     site = Site("plant-a", "00000000-0000-0000-0000-000000000001", "rg", "eastus", labels={"environment": "dev"},
-                parameters={ALL: True}, properties={"payload": text})
+                parameters={ALL: True})
     orchestrator, manifest = Orchestrator(root), root / "manifests" / "widget.yaml"
     seen, admissions = [], []
     tier, admit = orchestrator._resolve_manifest_parameters, orchestrator._admit

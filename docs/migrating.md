@@ -490,11 +490,12 @@ These need action only in uncommon cases.
   A merge key `<<` counts as an alias. Write repeated values out, or reuse
   fewer aliases.
 - `cannot tell whether it is a Manifest`: building a package now refuses a
-  workspace file that one of the limits above stops, unless the file's first
-  keys show it is not a Manifest, since the package would otherwise leave out
-  a Manifest that a path selects. Bring the file within the limits, or, when
-  it is not a Manifest, give it a top-level `kind` other than Manifest, as
-  Kubernetes manifests do.
+  workspace file that one of the limits above stops, unless it is a binary
+  file, such as an image or archive, or its first keys show it is not a
+  Manifest, since the package would otherwise leave out a Manifest that a path
+  selects. Bring the file within the limits, or, when it is not a Manifest,
+  begin it with a top-level `kind` other than Manifest, as Kubernetes
+  manifests do.
 - `which no Site file can hold` or `A Site passed from Python is of type`:
   this concerns only Python code that builds a Site and passes it to Site Ops.
   Validation, planning and deployment now take a `siteops.models.Site` that

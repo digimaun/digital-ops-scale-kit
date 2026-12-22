@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import logging
 import os
@@ -196,18 +197,19 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
     Manifest has, a `kind` that is set and is not Manifest, or an `apiVersion`
     this engine does not read, as `_validate_resource` and `_parse_manifest_spec`
     check them. A collection there proves nothing, since a tag can make it a
-    scalar, as in `kind: !!str {=: Manifest}`. Text that is not UTF-8, or not
-    YAML, is no Manifest either. In a `truncated` prefix, an event that reaches
-    the cut, or a prefix with no document before it, proves nothing, so the
-    caller refuses the file.
+    scalar, as in `kind: !!str {=: Manifest}`. A fault proves nothing either,
+    since a Manifest can hold one, so reading ends at the first byte that is
+    not UTF-8, character that YAML does not read, or syntax error. An event
+    that reaches that end, or the cut of a `truncated` prefix, may be longer
+    than it reads. When nothing before the end starts a mapping, a NUL byte
+    proves a binary file, unless the file starts as UTF-16 text does. The
+    caller refuses a file that nothing proves.
     """
-    try:
-        text = prefix.decode("utf-8")
-    except UnicodeDecodeError as error:
-        # A character cut at the end of a truncated prefix is not evidence.
-        if not truncated or error.start < len(prefix) - 3:
-            return True
-        text = prefix[: error.start].decode("utf-8")
+    # A byte that is not UTF-8 decodes to a surrogate, which YAML does not read.
+    text = prefix.decode("utf-8", "surrogateescape")
+    unread = yaml.reader.Reader.NON_PRINTABLE.search(text)
+    if unread is not None:
+        text, truncated = text[: unread.start()], True
     resolver = yaml.resolver.Resolver()
     depth = 0
     expecting_key = False
@@ -215,7 +217,7 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
     try:
         for event in yaml.parse(text):
             if truncated and event.end_mark.index >= len(text):
-                return False
+                break
             if isinstance(event, (yaml.StreamStartEvent, yaml.DocumentStartEvent)):
                 continue
             if depth == 0:
@@ -252,8 +254,9 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
             elif isinstance(event, yaml.CollectionEndEvent):
                 depth -= 1
     except yaml.YAMLError:
-        return not truncated
-    return False
+        pass
+    return depth == 0 and b"\0" in prefix and not prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+
 
 def _discover_template_sources(root: Path, workspace: str) -> tuple[str, ...]:
     return _discover_workspace(root, workspace)[1]
@@ -312,7 +315,7 @@ def _discover_workspace(root: Path, workspace: str) -> tuple[tuple[str, ...], tu
                 raise yaml_limit_error(
                     f"{manifest_path} {yamlio.limit_predicate(error)}, so Site Ops cannot tell whether it is a "
                     "Manifest, and the package would omit it. Bring it within the limit, or, when it is not a "
-                    "Manifest, give it a top-level `kind` other than Manifest.",
+                    "Manifest, begin it with a top-level `kind` other than Manifest.",
                     error, subject="manifest", source=path,
                 ) from None
             except (ValueError, yaml.YAMLError):

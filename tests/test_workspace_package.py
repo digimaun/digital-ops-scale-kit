@@ -960,6 +960,19 @@ _EXTRA_STEP = "name: extra\nsteps:\n  - name: extra\n    template: templates/sto
     ("custom/cut-kind", "# " + "x" * 4082 + "\nkind: Manifest\n" + _EXTRA_STEP, "is larger than 4,096 bytes"),
     # Nothing but a comment comes before the limit, so no document has started.
     ("custom/late-document", "# " + "x" * 5000 + "\nkind: Manifest\n" + _EXTRA_STEP, "is larger than 4,096 bytes"),
+    # A byte that is not UTF-8 or a character that YAML does not read proves nothing, whatever comes before it.
+    ("custom/latin-comment", ("kind: Manifest\n" + _EXTRA_STEP + "# caf\xe9 " + "x" * 5000 + "\n").encode("latin-1"),
+     "is larger than 4,096 bytes"),
+    ("custom/latin-first", ("# caf\xe9\nkind: Manifest\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n").encode("latin-1"),
+     "is larger than 4,096 bytes"),
+    ("custom/latin-kind", ("kind: Man\xe9ifest\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n").encode("latin-1"),
+     "is larger than 4,096 bytes"),
+    ("custom/nul-comment", "kind: Manifest\n" + _EXTRA_STEP + "# \0 " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
+    ("custom/utf-16", ("kind: Manifest\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n").encode("utf-16"),
+     "is larger than 4,096 bytes"),
+    # Nor does a fault that parsing would reach only after the limit stopped it.
+    ("custom/broken", "kind: Manifest\n" + _EXTRA_STEP + "description: " + "[" * 101 + "x" + "]" * 101 + "\nparameters: [\n",
+     "nests more than 100 levels deep as written"),
 ])
 def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it_out(
     snapshot, tmp_path, monkeypatch, relative, content, reason,
@@ -969,7 +982,7 @@ def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it
     monkeypatch.setattr(yamlio, "MAX_BYTES", 4096)
     manifest = snapshot.joinpath("workspace", *relative.split("/"))
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(content, encoding="utf-8")
+    manifest.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
     with pytest.raises(ArtifactError) as error:
         _build(snapshot, tmp_path / "package.zip")
     assert error.value.code == ("content.yaml-too-deep" if "nests" in reason else "content.yaml-too-large")
@@ -978,17 +991,24 @@ def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it
 
 @pytest.mark.parametrize("content", [
     "apiVersion: v1\nkind: ConfigMap\ndata:\n  blob: FILL\n",
+    b"kind: ConfigMap\ndata:\n  name: caf\xe9\n  blob: FILL\n",
+    # Images, archives and executables hold a NUL byte, and nothing that starts a mapping before their first
+    # byte that no text holds.
+    b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRFILL",
+    b"PK\x03\x04\x14\0\0\0\x08\0FILL",
     "kind: Deployment\nspec:\n  blob: FILL\n",
     "values:\n  blob: FILL\n",
     "- FILL\n",
     "apiVersion: v1\nkind: List\nitems: " + "[" * 120 + "x" + "]" * 120 + "\n",
-], ids=["kubernetes", "kind-only", "data", "list", "deep"])
+], ids=["kubernetes", "latin-1", "png", "zip", "kind-only", "data", "list", "deep"])
 def test_collateral_past_a_parser_limit_is_still_packaged(snapshot, tmp_path, monkeypatch, content):
-    """Its first keys prove it is no Manifest, so discovery skips it as before, and the package keeps the file."""
+    """Its first keys, or its bytes, prove it is no Manifest, so discovery skips it as before, and the package keeps
+    the file."""
     monkeypatch.setattr(yamlio, "MAX_BYTES", 4096)
     collateral = snapshot / "workspace" / "data" / "collateral.yaml"
     collateral.parent.mkdir(parents=True, exist_ok=True)
-    collateral.write_text(content.replace("FILL", "y" * 5000), encoding="utf-8")
+    content = content if isinstance(content, bytes) else content.encode("utf-8")
+    collateral.write_bytes(content.replace(b"FILL", b"y" * 5000))
     built = _build(snapshot, tmp_path / "package.zip")
     assert "workspace/data/collateral.yaml" in {entry.path for entry in built.metadata.files}
 

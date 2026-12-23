@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import codecs
 import hashlib
 import logging
 import os
@@ -15,7 +14,7 @@ import stat
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 import yaml
@@ -49,9 +48,6 @@ from siteops.content_interface import read_content_interface
 from siteops.diagnostics import ContentError, yaml_limit_error
 from siteops.guided_inputs import GuidedInputError, contract_path, declares_string_map
 from siteops.models import (
-    _MANIFEST_FLAT_KNOWN_KEYS,
-    _MANIFEST_NESTED_TOP_KEYS,
-    SUPPORTED_API_VERSIONS,
     DeploymentStep,
     Manifest,
     _parse_manifest_spec,
@@ -186,70 +182,10 @@ def _content_failure(error: ContentError, workspace_path: Path) -> ArtifactError
     return failure
 
 
-_MANIFEST_TOP_KEYS = frozenset(_MANIFEST_FLAT_KNOWN_KEYS | _MANIFEST_NESTED_TOP_KEYS)
-# What a Manifest header can hold as written. A null `kind` passes the header check.
-_HEADER_VALUES: dict[str | None, Collection[str]] = {
-    "kind": ("Manifest", "", "~", "null", "Null", "NULL"), "apiVersion": SUPPORTED_API_VERSIONS,
-}
-
-
-# The blank and comment lines before a document, and the longest key YAML reads without a `?`.
-_LEADING_COMMENTS = re.compile(r"\ufeff?(?:[ \t\r]*(?:#[^\n]*)?(?:\n|\Z))*")
-_MAX_KEY = 1024
-
-
-def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
-    """Whether a document's first events show that it is no Manifest, without building it.
-
-    A Manifest is a UTF-8 YAML mapping, so a file that starts no mapping, such
-    as an image, a PDF or markup, is none. In a mapping only what YAML reads as
-    written is proof: at its top level an untagged key that no Manifest has, or
-    an untagged `kind` or `apiVersion` that this engine does not read. A tag, a
-    merge key or a key that is not a scalar can stand for any header, so reading
-    ends there without proof, as it does at the first byte or character that
-    YAML does not read, at a syntax error and at the cut of a `truncated`
-    prefix. Comments that reach that end, or a first key that it may cut, prove
-    nothing either. The caller refuses a file that nothing proves.
-    """
-    if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return True
-    # A byte that is not UTF-8 decodes to a surrogate, which YAML does not read.
-    text = prefix.decode("utf-8", "surrogateescape")
-    unread = yaml.reader.Reader.NON_PRINTABLE.search(text)
-    if unread is not None:
-        text, truncated = text[: unread.start()], True
-    depth, key, mapping = 0, None, False
-    try:
-        for event in yaml.parse(text):
-            if truncated and event.end_mark.index >= len(text):
-                break
-            if isinstance(event, (yaml.StreamStartEvent, yaml.DocumentStartEvent)):
-                continue
-            tagged = getattr(event, "tag", None) is not None
-            if not mapping:
-                if tagged or not isinstance(event, yaml.MappingStartEvent):
-                    return not tagged
-                mapping = True
-            elif depth == 1 and key is None:
-                if tagged or not isinstance(event, yaml.ScalarEvent) or event.value == "<<":
-                    return False
-                if event.value not in _MANIFEST_TOP_KEYS:
-                    return True
-                key = event.value
-                continue
-            elif depth == 1:
-                accepted = _HEADER_VALUES.get(key)
-                if (
-                    accepted is not None and not tagged and isinstance(event, yaml.ScalarEvent)
-                    and event.value not in accepted
-                ):
-                    return True
-                key = None
-            depth += isinstance(event, yaml.CollectionStartEvent) - isinstance(event, yaml.CollectionEndEvent)
-    except yaml.YAMLError:
-        pass
-    body = _LEADING_COMMENTS.match(text).end()
-    return not mapping and not (body and len(text) - body <= _MAX_KEY)
+# A file that says it is a Manifest, written as people write it. Matching text needs no parse of a file past a limit.
+_SAYS_MANIFEST = re.compile(
+    rb"""^(?:\xef\xbb\xbf)?(["']?)kind\1[ \t]*:[ \t]+(["']?)Manifest\2[ \t]*(?:#[^\n]*)?\r?$""", re.MULTILINE,
+)
 
 
 def _discover_template_sources(root: Path, workspace: str) -> tuple[str, ...]:
@@ -302,14 +238,13 @@ def _discover_workspace(root: Path, workspace: str) -> tuple[tuple[str, ...], tu
             except ArtifactError:
                 raise
             except yamlio.YamlStructureLimitError as error:
-                # A file the parser limits stop may still be a Manifest, which the
-                # package must not omit. Its first events can prove it is not one.
-                if _not_a_manifest(raw[: yamlio.MAX_BYTES], truncated=len(raw) > yamlio.MAX_BYTES):
+                # No command reads a file past a limit. One that says it is a Manifest stops the build, so that its
+                # author learns before a consumer does.
+                if _SAYS_MANIFEST.search(raw[: yamlio.MAX_BYTES]) is None:
                     continue
                 raise yaml_limit_error(
-                    f"{manifest_path} {yamlio.limit_predicate(error)}, so Site Ops cannot tell whether it is a "
-                    "Manifest, and the package would omit it. Bring it within the limit, or, when it is not a "
-                    "Manifest, begin it with a top-level `kind` other than Manifest.",
+                    f"{manifest_path} {yamlio.limit_predicate(error)}, so the package would omit this Manifest. "
+                    "Bring it within the limit, or give it another `kind` if it is not a Site Ops Manifest.",
                     error, subject="manifest", source=path,
                 ) from None
             except (ValueError, yaml.YAMLError):

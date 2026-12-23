@@ -1951,9 +1951,13 @@ def test_inactive_string_map_rejects_explicit_answers_including_an_empty_map(tmp
         with pytest.raises(GuidedInputError) as refused:
             contract.resolve(values_file=answers)
         assert refused.value.private_message == f"{detail} See {answers}."
+        # An inline key replaces the same key of the file. The file stays named while it still gives another.
         with pytest.raises(GuidedInputError) as refused:
             contract.resolve(values_file=answers, inline=["settings=k=v"])
         assert refused.value.private_message == detail
+        with pytest.raises(GuidedInputError) as refused:
+            contract.resolve(values_file=answers, inline=["settings=other=v"])
+        assert refused.value.private_message == (f"{detail} See {answers}." if number else detail)
     with pytest.raises(GuidedInputError) as refused:
         contract.resolve(inline=["settings=k=v"])
     assert refused.value.private_message == detail

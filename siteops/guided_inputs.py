@@ -1040,6 +1040,7 @@ class InputContract:
                 if controller != field.when.equals:
                     if field.name in file_values or field.name in inline_values:
                         expected = json.dumps(field.when.equals)
+                        from_file = field.name in map_sources or field.name not in inline_values
                         error = GuidedInputError(
                             f"Input '{field.name}' applies only for another value of '{field.when.input}'. "
                             f"Remove it, or change '{field.when.input}'."
@@ -1048,7 +1049,7 @@ class InputContract:
                             f"Input '{field.name}' applies only when '{field.when.input}' is {expected}. "
                             f"Remove it, or set '{field.when.input}' to {expected}."
                         )
-                        with nullcontext() if field.name in inline_values else naming_file(values_file, subject="inputs"):
+                        with naming_file(values_file, subject="inputs") if from_file else nullcontext():
                             raise error
                     continue
             value = effective.get(field.name, _MISSING)

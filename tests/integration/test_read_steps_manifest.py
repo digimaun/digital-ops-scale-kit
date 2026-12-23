@@ -106,10 +106,26 @@ def _read(run: ReadRun, site: str, step: str) -> dict:
     return _step(run, site, step).copy_outputs()["result"]
 
 
-def _without_nulls(result: dict) -> dict:
-    # Azure Resource Manager can leave a null property out of an object output.
-    return {**result, "items": [{key: value for key, value in item.items() if value is not None}
-                                for item in result["items"]]}
+def _item_as_sent(item: dict) -> dict:
+    """The item without the `resourceGroup` that Azure CLI adds, from the ID, to each object with an ARM ID it prints."""
+    group = re.search("/resourceGroups/([^/]+)", str(item.get("id")), re.IGNORECASE)
+    added = {"resourceGroup": group[1]} if group else {}
+    return {key: value for key, value in item.items() if key not in added or added[key] != value}
+
+
+def _differences(received: dict, result: dict) -> list[str]:
+    """Name each part of the read result that the template received otherwise. Values stay out, since they are private.
+
+    A null counts as an absent property, since Azure Resource Manager can leave one out of an object output.
+    """
+    found = [key for key in sorted(received.keys() | result.keys()) if key != "items" and received.get(key) != result.get(key)]
+    got, given = ([_item_as_sent(item) for item in side["items"]] for side in (received, result))
+    if len(got) != len(given):
+        return [*found, "the number of items"]
+    return found + sorted({
+        f"items.{key}" for one, other in zip(got, given) for key in one.keys() | other.keys()
+        if one.get(key) != other.get(key)
+    })
 
 
 @pytest.fixture(scope="module")
@@ -156,10 +172,11 @@ class TestReadSteps:
             for name in read_run.before:
                 result = _read(read_run, name, "read-installed")
                 accepted = _step(read_run, name, "accept-installed")
-                received = assert_output_exists(accepted, "installed")
-                same = (_without_nulls(received) == _without_nulls(result)
-                        and assert_output_exists(accepted, "count") == len(result["items"]))
-                require(same, f"Site '{site_name_for_output(name)}': the template received another result than the read.")
+                wrong = _differences(assert_output_exists(accepted, "installed"), result)
+                if assert_output_exists(accepted, "count") != len(result["items"]):
+                    wrong.append("count")
+                require(not wrong, f"Site '{site_name_for_output(name)}': what the template received differs from the "
+                                   f"read in: {', '.join(wrong)}.")
 
     def test_a_check_that_refuses_stops_its_site(self, read_run):
         """Azure reports a `fail()` in an output as a failed deployment, which Site Ops files under `other`."""

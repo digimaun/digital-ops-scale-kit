@@ -44,6 +44,17 @@ def _row(name, extension_type, **properties):
 ROWS = (_row("planted-store", "microsoft.azure.secretstore"), _row("planted-aio", "microsoft.iotoperations"))
 
 
+def _as_azure_cli_prints(value):
+    """Add `resourceGroup` to each object with an ARM ID, as Azure CLI does in the result of every command."""
+    if isinstance(value, list):
+        return [_as_azure_cli_prints(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    printed = {key: _as_azure_cli_prints(item) for key, item in value.items()}
+    group = re.search("/resourceGroups/([^/]+)", str(value.get("id")), re.IGNORECASE)
+    return {**printed, "resourceGroup": group[1]} if group and "resourceGroup" not in value else printed
+
+
 class _World:
     """What Azure holds and answers. `reads` replaces what one read step is given, and `deploy` what one step returns."""
 
@@ -62,10 +73,10 @@ class _World:
 
     def _list(self, args, **_):
         assert args[args.index("--url") + 1] == f"{CLUSTER_ID}/providers/{KIND}?api-version=2023-05-01"
-        return SimpleNamespace(stdout=json.dumps({"value": self.listings.pop(0)}))
+        return SimpleNamespace(stdout=json.dumps(_as_azure_cli_prints({"value": self.listings.pop(0)})))
 
     def _deploy(self, *, step_name, site_name, parameters, template_path, deployment_name, **_):
-        """Evaluate the check template as Azure does, leaving null properties out of its object output."""
+        """Evaluate the check template as Azure does, and read its outputs back as Azure CLI does."""
         template = json.loads(template_path.read_text(encoding="utf-8"))
         assert template["resources"] == [] and set(parameters) == set(template["parameters"])
         with self._lock:
@@ -85,19 +96,28 @@ class _World:
             self._cli.answer(f"{url}?api-version=2026-05-01".encode(), {
                 "id": CLUSTER_ID, "name": "planted-cluster", "type": "Microsoft.Kubernetes/connectedClusters"})
             self._cli.answer(f"{url}/providers/{KIND}?api-version=2023-05-01".encode(),
-                             {"value": self.reads.get(step, ROWS)})
+                             _as_azure_cli_prints({"value": self.reads.get(step, ROWS)}))
         self._cli.answer(f"{ORIGIN}{CLUSTERS}/{phase.MISSING_CLUSTER}?api-version=2026-05-01".encode(), self.missing)
         return RUN(self, tuple(self.sites))
 
 
 def _received(change, count=None):
+    """A check that Azure accepted. Azure can leave null properties out of an object output."""
     def submit(installed, step, site, deployment):
-        output = change(phase._without_nulls(installed))
-        return DeploymentResult(True, step, site, deployment, outputs={
-            "installed": {"type": "Object", "value": output},
-            "count": {"type": "Int", "value": len(installed["items"]) if count is None else count},
-        })
+        items = [{key: value for key, value in item.items() if value is not None} for item in installed["items"]]
+        return DeploymentResult(True, step, site, deployment, outputs=_as_azure_cli_prints({
+            "installed": {"type": "Object", "value": change({**installed, "items": items})},
+            "count": {"type": "Int", "value": len(items) if count is None else count},
+        }))
     return submit
+
+
+def _first_item(**changes):
+    """A check that received the first item with these changes. A field given as None is missing."""
+    def change(result):
+        first = {key: value for key, value in {**result["items"][0], **changes}.items() if value is not None}
+        return {**result, "items": [first, *result["items"][1:]]}
+    return _received(change)
 
 
 def _failed(error, category="other"):
@@ -145,10 +165,19 @@ def _aio(**properties):
     ("reads", {"read-absent": [_row("planted-x", "contoso.never-installed")]},
      {FILTER: "step 'read-absent' kept 1", REFUSED: "'refuse-absent' ended succeeded"}),
     ("deploy", {"accept-installed": _received(lambda result: {**result, "items": result["items"][1:]})},
-     {RECEIVED: "received another result"}),
+     {RECEIVED: "differs from the read in: the number of items."}),
     ("deploy", {"accept-installed": _received(lambda result: {**result, "clusterId": None})},
-     {RECEIVED: "received another result"}),
-    ("deploy", {"accept-installed": _received(lambda result: result, count=1)}, {RECEIVED: "received another result"}),
+     {RECEIVED: "differs from the read in: clusterId."}),
+    ("deploy", {"accept-installed": _received(lambda result: result, count=1)},
+     {RECEIVED: "differs from the read in: count."}),
+    ("deploy", {"accept-installed": _first_item(currentVersion="planted-raw", releaseTrain=None)},
+     {RECEIVED: "differs from the read in: items.currentVersion, items.releaseTrain."}),
+    ("deploy", {"accept-installed": _first_item(configurationSettings="planted-setting")},
+     {RECEIVED: "differs from the read in: items.configurationSettings."}),
+    ("deploy", {"accept-installed": _first_item(resourceGroup="planted-raw")},
+     {RECEIVED: "differs from the read in: items.resourceGroup."}),
+    ("deploy", {"accept-installed": _received(lambda result: {**result, "items": result["items"][::-1]})},
+     {RECEIVED: "differs from the read in: items.extensionType, items.id, items.name."}),
     ("deploy", {"refuse-absent": _failed("(Conflict) planted-raw")}, {REFUSED: "another reason than its refusal"}),
     ("deploy", {"refuse-absent": _failed(phase.REFUSAL, "template-invalid")},
      {REFUSED: "with category template-invalid. Expected failed with category other"}),
@@ -156,6 +185,7 @@ def _aio(**properties):
      {MISSING: "with category read-authorization-failed. Expected failed with category read-not-found"}),
 ], ids=["read-lacks-one", "read-version", "read-null-differs", "extension-appeared", "value-settled",
         "value-settled-first", "filter-drops", "filter-keeps-another", "filter-keeps-any", "template-lacks-one", "template-lacks-cluster", "template-count",
+        "template-fields", "template-extra-field", "template-other-group", "template-order",
         "other-refusal", "other-category", "missing-cluster-denied"])
 def test_a_wrong_result_fails_the_check_that_owns_it(world, part, value, failed):
     setattr(world, part, value)

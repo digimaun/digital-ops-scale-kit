@@ -121,15 +121,25 @@ Site says how many skip it, for example `skipped for 2 of 3 Sites`. A
 Site (`Condition not met: ...`). `Operations:` counts one operation per
 selected Site and step, and the redacted plain plan reports the same counts.
 
-A [read step](manifest-reference.md#read-steps) shows what it will list, the
-cluster and any filter. The plan does not run it, so it shows no result:
+A `kubectl` step and a [read step](manifest-reference.md#read-steps) name the
+Arc cluster that they use. Check the name before you deploy: the plan does not
+contact the cluster, so it cannot tell whether the name exists. When the Sites
+that run the step use clusters with different names, each Site has a line:
 
 ```text
     + 1. read-extensions (read)
          list: arc-cluster-extensions
-         cluster: {{ site.parameters.clusterName }}
+         clusters:
+           munich-dev: arc-munich-dev
+           seattle-dev: arc-seattle-dev
          filter: extensionType = contoso.monitoring
 ```
+
+With one Site, or one name for all of them, the line is
+`cluster: arc-munich-dev`. When only an earlier step's output gives the
+cluster, or no selected Site runs the step, the line keeps the reference that
+the step uses, such as `{{ steps.find-cluster.outputs.clusterId }}`. The plan
+does not run a read step, so it shows no result.
 
 The plan shows the first paragraph of the manifest description, and
 `siteops browse NAME` shows the authored guidance. When more than one Site is
@@ -264,9 +274,10 @@ never from a resolved template parameter, which parameter files and
 expressions produce.
 
 The `local-private` projection can list a parameter name, whether its value is
-known or deferred, and the outputs of prior operations that it reads. Each descriptor
-contains `serialized: false`. The resolved value remains only in the private
-executable plan held in memory.
+known or deferred, and the outputs of prior operations that it reads. The
+cluster of a `kubectl` or read step is described the same way, without its
+name. Each descriptor contains `serialized: false`. The resolved value remains
+only in the private executable plan held in memory.
 
 ## Invalid plans
 

@@ -1084,7 +1084,11 @@ class PlanStep:
 
 @dataclass(frozen=True)
 class PreparedOperation:
-    """One statically classified operation in manifest order."""
+    """One statically classified operation in manifest order.
+
+    `cluster_name` names the Arc cluster of a kubectl or read step when Site
+    values give it. Only the local plain plan shows it.
+    """
 
     identity: OperationIdentity
     step: PlanStep
@@ -1092,6 +1096,7 @@ class PreparedOperation:
     details: OperationDetails
     skip_reason: PlanSkipReason | None = None
     data_references: tuple[DataReference, ...] = ()
+    cluster_name: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -1900,7 +1905,7 @@ def _render_plan_step(
     if isinstance(details, KubectlOperation):
         kind = f"kubectl:{details.operation}"
         detail_lines = [
-            f"cluster: {_render_plan_value(details.cluster_name)}",
+            *_cluster_lines(details.cluster_name, operations),
             *(_render_plan_value(file_value) for file_value in details.files),
         ]
     elif isinstance(details, ArmTagWaitOperation):
@@ -1922,7 +1927,7 @@ def _render_plan_step(
         kind = "read"
         detail_lines = [
             f"list: {details.list_name}",
-            f"cluster: {_render_plan_value(details.cluster)}",
+            *_cluster_lines(details.cluster, operations),
         ]
         if details.filter:
             detail_lines.append(
@@ -1934,6 +1939,23 @@ def _render_plan_step(
     lines.append(f"    {marker} {step.sequence}. {step.name} ({kind}){status}")
     lines.extend(f"{detail_indent}{line}" for line in detail_lines)
     lines.extend(f"{detail_indent}Reason: {reason}" for reason in reasons)
+
+
+def _cluster_lines(authored: PlanValue, operations: list[PreparedOperation]) -> list[str]:
+    """Name the Arc cluster of a step, for each Site when the Sites that run it differ.
+
+    A name that only a step output gives, or that no Site uses, stays as the
+    step writes it.
+    """
+    reference = _render_plan_value(authored)
+    clusters = [
+        (operation.identity.target, operation.cluster_name or reference)
+        for operation in operations if operation.disposition is not PlanDisposition.SKIP
+    ]
+    names = {name for _, name in clusters} or {reference}
+    if len(names) == 1:
+        return [f"cluster: {names.pop()}"]
+    return ["clusters:", *(f"  {site}: {name}" for site, name in clusters)]
 
 
 def _format_resource_identity(identity: ResourceIdentity) -> str:

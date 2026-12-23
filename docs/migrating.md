@@ -560,6 +560,12 @@ These need action only in uncommon cases.
   leaves out the value, which can be sensitive, and names its location and
   the supported syntax instead. Match the diagnostic code rather than the
   text.
+- So that you can check the cluster before you deploy, `siteops plan`, and the
+  plan that `deploy` asks you to confirm, now name the Arc cluster that a
+  `kubectl` step uses, where v1.0.0b7 showed its reference, such as
+  `{{ site.parameters.clusterName }}`. Sites with different clusters are listed
+  one per line. JSON and redacted output do not change. See
+  [plan output](plan-output.md#read-a-plain-plan).
 - With output redaction on, as in pipelines, two warnings now show less of
   your content. The repeated Site warning reads
   `A Manifest names the same Site more than once. Deploying it once.`, and

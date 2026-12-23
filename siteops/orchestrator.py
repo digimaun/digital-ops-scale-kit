@@ -5435,6 +5435,22 @@ class Orchestrator:
             condition=condition,
         )
 
+    def _known_cluster_name(self, step: ManifestStep, site: Site) -> str | None:
+        """Name the Arc cluster that a kubectl or read step uses on a Site, or return None when Site values do not."""
+        if isinstance(step, KubectlStep):
+            authored = step.arc.name
+        elif isinstance(step, ReadStep):
+            authored = step.arc.resource_id or step.arc.name
+        else:
+            return None
+        try:
+            name = self._resolve_template_strings(authored, site)
+        except ValueError:  # validation or preparation reports it
+            return None
+        if not isinstance(name, str) or "{{" in name:
+            return None
+        return name.rsplit("/", 1)[-1] or None
+
     @staticmethod
     def _read_operation(
         step: ReadStep,
@@ -6828,6 +6844,7 @@ class Orchestrator:
                         disposition=disposition,
                         details=plan_step.details,
                         skip_reason=skip_reason,
+                        cluster_name=self._known_cluster_name(source_step, site),
                     )
                 )
 

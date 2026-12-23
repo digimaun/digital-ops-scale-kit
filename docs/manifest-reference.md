@@ -573,6 +573,9 @@ siteops -w <workspace> validate check-extensions
 siteops -w <workspace> plan check-extensions --describe
 ```
 
+The plan names the cluster that each Site reads, so you can spot a mistyped
+name before you deploy.
+
 `deploy` runs the read, then the check. When the check fails, no later step
 runs for that Site. Put the steps that depend on the extension after
 `check-monitoring`.

@@ -399,7 +399,7 @@ class TestReadStepPlanning:
         assert lines[start:start + 4] == [
             "    + 1. inspect (read)",
             "         list: arc-cluster-extensions",
-            "         cluster: {{ site.parameters.clusterName }}",
+            "         cluster: munich-arc-7",
             "         filter: extensionType = microsoft.iotoperations, name = aio-x1",
         ]
 
@@ -746,6 +746,103 @@ def _refused(case, tmp_workspace) -> Path:
     elif case == "shared-cluster":
         sites = [_site(), _site("berlin", "rg-munich")]
     return _workspace(tmp_workspace, [read, consumer], *sites)
+
+
+_USES_CLUSTER = {
+    "read": {"name": "use", "type": "read", "list": "arc-cluster-extensions"},
+    "kubectl": {"name": "use", "type": "kubectl", "operation": "apply", "files": ["config.yaml"]},
+}
+
+
+class TestPlannedClusterName:
+    """A plan names the Arc cluster that a read or kubectl step uses on each Site, so a mistyped name shows in it."""
+
+    @staticmethod
+    def _shown(tmp_workspace, kind, intent, *sites, name="{{ site.parameters.clusterName }}", steps=(), **step):
+        (tmp_workspace / "config.yaml").write_text("kind: ConfigMap\n", encoding="utf-8")
+        group = {"resourceGroup": "{{ site.resourceGroup }}"} if kind == "kubectl" else {}
+        use = {**_USES_CLUSTER[kind], "arc": {"name": name, **group}, **step}
+        result = _plan(tmp_workspace, [*steps, use], *sites, intent=intent)
+        text = render_plain_plan(result, redacted=False)
+        lines = text.split(f" {len(steps) + 1}. use (", 1)[1].split("\n\n", 1)[0].splitlines()[1:]
+        detail = [line.removeprefix(" " * 9) for line in lines]
+        start = next(index for index, line in enumerate(detail) if line.startswith("cluster"))
+        end = next((index for index, line in enumerate(detail) if index > start and line[0] != " "), len(detail))
+        return result, detail[start:end]
+
+    @pytest.mark.parametrize("intent", list(PlanIntent))
+    @pytest.mark.parametrize("kind", list(_USES_CLUSTER))
+    def test_it_replaces_the_reference_and_names_each_site_whose_cluster_differs(
+        self, tmp_workspace, deterministic_local_tools, kind, intent,
+    ):
+        munich = _site(parameters={"clusterName": "arc-munich"})
+        _, shown = self._shown(tmp_workspace, kind, intent, munich)
+        assert shown == ["cluster: arc-munich"]
+        berlin = _site("berlin", "rg-berlin", parameters={"clusterName": "arc-berlin"})
+        _, shown = self._shown(tmp_workspace, kind, intent, munich, berlin)
+        assert shown == ["clusters:", "  munich: arc-munich", "  berlin: arc-berlin"]
+        berlin["parameters"]["clusterName"] = "arc-munich"
+        _, shown = self._shown(tmp_workspace, kind, intent, munich, berlin)
+        assert shown == ["cluster: arc-munich"]
+
+    @pytest.mark.parametrize("intent", list(PlanIntent))
+    @pytest.mark.parametrize("kind", list(_USES_CLUSTER))
+    def test_only_sites_that_run_the_step_are_named(self, tmp_workspace, deterministic_local_tools, kind, intent):
+        munich = _site(parameters={"clusterName": "arc-munich"}, labels={"use": "yes"})
+        berlin = _site("berlin", "rg-berlin", parameters={"clusterName": "arc-berlin"}, labels={"use": "no"})
+        _, shown = self._shown(tmp_workspace, kind, intent, munich, berlin, when="{{ site.labels.use == 'yes' }}")
+        assert shown == ["cluster: arc-munich"]
+        _, shown = self._shown(tmp_workspace, kind, intent, berlin, when="{{ site.labels.use == 'yes' }}")
+        assert shown[0] == "cluster: {{ site.parameters.clusterName }}"
+
+    @pytest.mark.parametrize("intent", list(PlanIntent))
+    @pytest.mark.parametrize(("arc", "expected"), [
+        ({"id": CLUSTER_ID.replace("/arc", "/{{ site.parameters.clusterName }}")}, "cluster: arc-munich"),
+        ({"id": "{{ steps.resolve.outputs.clusterId }}"}, "cluster: {{ steps.resolve.outputs.clusterId }}"),
+        ({"id": "{{ site.parameters.fromStep }}"}, "cluster: {{ site.parameters.fromStep }}"),
+    ], ids=["id", "step-output", "step-output-through-the-site"])
+    def test_a_cluster_id_shows_its_name_and_a_step_output_keeps_the_reference(
+        self, tmp_workspace, deterministic_local_tools, intent, arc, expected,
+    ):
+        site = _site(parameters={"clusterName": "arc-munich", "fromStep": "{{ steps.resolve.outputs.clusterId }}"})
+        _, shown = self._shown(tmp_workspace, "read", intent, site, steps=[_RESOLVE], arc=arc)
+        assert shown == [expected]
+
+    @pytest.mark.parametrize("intent", list(PlanIntent))
+    def test_a_kubectl_step_keeps_a_name_that_only_a_step_output_gives(
+        self, tmp_workspace, deterministic_local_tools, intent,
+    ):
+        name = "{{ steps.resolve.outputs.clusterName }}"
+        _, shown = self._shown(tmp_workspace, "kubectl", intent, _site(), name=name, steps=[_RESOLVE])
+        assert shown == [f"cluster: {name}"]
+
+    @pytest.mark.parametrize("intent", list(PlanIntent))
+    @pytest.mark.parametrize("kind", list(_USES_CLUSTER))
+    def test_json_and_redacted_plans_never_hold_the_name(self, tmp_workspace, deterministic_local_tools, kind, intent):
+        result, shown = self._shown(tmp_workspace, kind, intent, _site(parameters={"clusterName": "arc-munich"}))
+        assert shown == ["cluster: arc-munich"]
+        for document in (*(json.dumps(serialize_plan(result, projection, engine_version="test")) for projection in PlanProjection),
+                         render_plain_plan(result, redacted=True)):
+            assert "arc-munich" not in document
+
+    @pytest.mark.parametrize("intent", list(PlanIntent))
+    def test_a_value_that_a_skipped_site_cannot_use_does_not_stop_the_plan(
+        self, tmp_workspace, deterministic_local_tools, intent,
+    ):
+        munich = _site(parameters={"clusterName": "arc-munich"}, labels={"use": "yes"})
+        berlin = _site("berlin", "rg-berlin", parameters={"clusterName": {"arc-berlin"}}, labels={"use": "no"})
+        arc = {"id": "/subscriptions/{{ site.subscription }}/resourceGroups/{{ site.resourceGroup }}/providers/"
+                     "Microsoft.Kubernetes/connectedClusters/{{ site.parameters.clusterName }}"}
+        result, shown = self._shown(tmp_workspace, "read", intent, munich, berlin, arc=arc,
+                                    when="{{ site.labels.use == 'yes' }}")
+        assert result.diagnostics == ()
+        assert shown == ["cluster: arc-munich"]
+
+    def test_a_refused_plan_still_names_the_clusters(self, tmp_workspace, deterministic_local_tools):
+        sites = [_site(parameters={"clusterName": "arc"}), _site("berlin", "rg-munich", parameters={"clusterName": "ARC"})]
+        result, shown = self._shown(tmp_workspace, "read", PlanIntent.EXECUTABLE, *sites)
+        assert not result.executable
+        assert shown == ["clusters:", "  munich: arc", "  berlin: ARC"]
 
 
 class TestRefusalGuidance:

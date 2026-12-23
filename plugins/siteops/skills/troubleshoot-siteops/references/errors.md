@@ -356,8 +356,10 @@ instance's resources.
 
 Cause: A custom location, Arc cluster, Key Vault or Secret Provider Class ID
 is not the full resource ID of its type, such as a name alone, an ID with a
-trailing slash or a query string, or an ID of another type. Site Ops stopped
-before it read or wrote through the ID.
+trailing slash or a query string, an ID that holds a subscription name
+instead of the subscription's ID, or an ID of another type. An empty ID in
+the message means that the instance or its custom location names none. Site
+Ops stopped before it read or wrote through the ID.
 
 Fix: Show the message to the user. For `existingKeyVaultResourceId` or
 `keyVaultResourceId`, the user sets the Key Vault's full resource ID, in the
@@ -365,8 +367,8 @@ form the message gives. For a Secret Provider Class ID, the user follows the
 message: declare the Site's secrets, or set `preserveExistingSpcObjects` to
 `false`. The instance names its custom location, and the custom location
 names its Arc cluster, so the user inspects the instance in Azure for a
-malformed custom location ID, and its custom location for a malformed Arc
-cluster ID. Do not change the IDs yourself.
+missing or malformed custom location ID, and its custom location for a
+missing or malformed Arc cluster ID. Do not change the IDs yourself.
 
 ### "names the Key Vault ... and keyVaultName names"
 
@@ -421,11 +423,14 @@ before any change.
 
 Fix: Show the message to the user. When the message names an AIO release and
 an AIO CLI version, the user upgrades the instance to that release with that
-CLI version, for example:
+CLI version. The upgrade needs an Azure Device Registry namespace, which an
+AIO 1.1 installation does not create, so the user skips the second command
+only when a namespace exists. For example:
 
 ```text
 az extension add --upgrade --name azure-iot-ops --version 2.7.0
-az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> --name <instance>
+az iot ops ns create --subscription <subscription-ID> --resource-group <resource-group> --name <namespace>
+az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> --name <instance> --ns-resource-id <namespace-resource-ID>
 ```
 
 When the message names no release and says to choose a path, no release that

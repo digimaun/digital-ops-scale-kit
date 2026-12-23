@@ -261,8 +261,8 @@ def test_each_upgrade_path_refusal_has_its_own_action():
 
 def test_a_malformed_cluster_id_leads_to_the_custom_location_that_names_it():
     entry = _check_step_entry('"does not have the form" or "is not a Key Vault resource ID"')
-    assert ("inspect the instance in Azure for a malformed custom location ID, and its custom location for a "
-            "malformed Arc cluster ID") in entry
+    assert ("inspect the instance in Azure for a missing or malformed custom location ID, and its custom location "
+            "for a missing or malformed Arc cluster ID") in entry
     assert "comes from Azure" not in entry
 
 
@@ -292,7 +292,9 @@ def test_the_check_step_section_reads_the_refusal_in_azure_and_retries_only_wher
     intro = " ".join(guide.split("\n## Check step refusals\n", 1)[1].split("\n### ", 1)[0].split())
     # The category and the operation's status are separate facts.
     assert "The category records how Azure reported the error. The operation's status records whether" in intro
-    assert "read it in Azure: in the failed deployment's error" in intro
+    # A local run already has the refusal on stderr, JSON output included, so no Azure read comes before it.
+    assert intro.index("prints the refusal on stderr, also with `--output json`") < intro.index(
+        "read it in Azure: in the failed deployment's error")
     # The local-private projection names the deployment. Without it, the section lists the newest failed
     # deployments first, bounded, says how to see more, and how a name maps to its step.
     assert "The `local-private` JSON projection names each operation's deployment in `deploymentName`" in intro

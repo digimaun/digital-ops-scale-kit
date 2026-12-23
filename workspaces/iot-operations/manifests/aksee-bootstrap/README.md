@@ -213,7 +213,9 @@ failed, then run the `siteops deploy` command again.
 The 10 minutes include the time that each read of the cluster takes. When
 they pass, Phase 3 starts no new read, but a read in progress can finish. If
 that read hangs, the deployment stops when the Manifest's
-`wait-for-bootstrap` step reaches its own timeout of 60 minutes.
+`wait-for-bootstrap` step reaches its own timeout of 60 minutes. The
+Scheduled Task keeps running on the host, so
+[end it before you deploy again](../../../../docs/troubleshooting.md#an-aks-edge-essentials-bootstrap-keeps-running-after-the-deployment-stops).
 
 Phase 3's earlier wait, for the cluster to connect or, with workload
 identity, for its OIDC issuer URL, counts time the same way and allows 20

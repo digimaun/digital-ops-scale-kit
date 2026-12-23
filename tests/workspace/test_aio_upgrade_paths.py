@@ -1411,8 +1411,10 @@ class TestOldestSource:
         upgrade_with = _table()["oldestSource"]["upgradeWith"]
         guide = (workspace / "manifests" / "aio-upgrade" / "README.md").read_text(encoding="utf-8")
         assert (f"```bash\naz extension add --upgrade --name azure-iot-ops --version {upgrade_with['aioCli'][1:]}\n"
+                "az iot ops ns create --subscription <subscription-ID> --resource-group <resource-group> "
+                "--name <namespace>\n"
                 "az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> "
-                "--name <instance>\n```") in guide.replace("\r\n", "\n")
+                "--name <instance> --ns-resource-id <namespace-resource-ID>\n```") in guide.replace("\r\n", "\n")
         prose = " ".join(guide.split())
         assert (f"lists the instance's exact version, upgrade it to {upgrade_with['release']} with AIO CLI "
                 f"{upgrade_with['aioCli']}") in prose

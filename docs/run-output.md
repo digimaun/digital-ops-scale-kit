@@ -359,7 +359,8 @@ Documentation links always point to the fixed main branch
 The `local-private` projection carries identities, typed reasons and an
 operation's failure category with optional admitted code and registry text.
 Neither JSON projection serializes raw provider messages, outputs or parameter
-values. Authorized local plain output retains detailed errors.
+values. Authorized local plain output retains detailed errors, and a local
+JSON run prints them on stderr.
 
 Redacted plain output renders the same allowlisted fields as the publishable
 JSON. Local plain output keeps the detailed view, including private reason

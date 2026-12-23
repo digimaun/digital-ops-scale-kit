@@ -84,7 +84,7 @@ match how you use Scale Kit.
 | Use a template in a parameter name at the top level of a Site's `parameters` | Write the name without a template. See [templated parameter names](#templated-parameter-names). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
-| Upgrade AIO with `aio-upgrade` | `aio-upgrade` now stops before any change on an upgrade path that Microsoft does not support, and on an instance on AIO 1.1, whose migrations only the AIO CLI runs. When the message names an intermediate AIO release, upgrade to it first, such as AIO release 2606 with AIO CLI v2.7.0 for an instance on AIO 1.1. For the other remedies, see [upgrade path check](#upgrade-path-check). |
+| Upgrade AIO with `aio-upgrade` | `aio-upgrade` now stops before any change on an upgrade path that Microsoft does not support, and on an instance that reports AIO 1.1, whose migrations only the AIO CLI runs. When the message names an intermediate AIO release, upgrade to it first, such as AIO release 2606 with AIO CLI v2.7.0 for an instance on AIO 1.1. For the other remedies, see [upgrade path check](#upgrade-path-check). |
 | Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | These routes act on the instance's own custom location and Arc cluster, which must be in the Site's subscription and resource group. Site Ops stops before it reads one in another subscription or resource group. For another layout, use the Azure CLI or your own templates. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
 | Install AIO, or upgrade it with `aio-upgrade` | AIO installation and `aio-upgrade` write only on an Arc cluster that shows connectivity status Connected and provisioning state Succeeded. Deploy when the cluster shows both. See [Arc cluster readiness](#arc-cluster-readiness). |
 | Bootstrap an AKS Edge Essentials host with `aksee-bootstrap` or the `aio-with-aksee-bootstrap` sample | The bootstrap reports success once the Arc cluster shows connectivity status Connected and provisioning state Succeeded, as AIO installation requires, which can take up to 10 more minutes. If Phase 3 stops at that wait, inspect the cluster, then deploy again. See [AKS Edge Essentials bootstrap](#aks-edge-essentials-bootstrap). |
@@ -297,14 +297,20 @@ change is a downgrade or a switch between preview and GA. Upgrade to
 the AIO release that the message names, then to your target. A downgrade or a
 switch needs an uninstall and a new installation.
 
-`aio-upgrade` now leaves an instance on AIO 1.1 to the AIO CLI, so the one
-time migrations that AIO 1.1 needs always run. It stops for such an instance
-whatever the target, even at its installed version. When AIO release 2606
-lists the instance's exact version, upgrade it to 2606 with AIO CLI v2.7.0,
-as Microsoft's [IoT Operations versions](https://aka.ms/aio-versions) page
-lists, then run `aio-upgrade`. For a version that 2606 does not list, the
-message names no release, so choose a path on that page instead. See
+`aio-upgrade` now leaves an instance whose AIO extension reports AIO 1.1 to
+the AIO CLI, which runs the one time migrations that AIO 1.1 needs. It stops
+for such an instance whatever the target, even at its installed version. When
+AIO release 2606 lists the instance's exact version, upgrade it to 2606 with
+AIO CLI v2.7.0, as Microsoft's
+[IoT Operations versions](https://aka.ms/aio-versions) page lists, then run
+`aio-upgrade`. For a version that 2606 does not list, the message names no
+release, so choose a path on that page instead. See
 [choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+When the AIO extension reports no readable installed version, `aio-upgrade`
+warns that it did not check the upgrade path and continues to the target you
+select, unless another check stops it. If an instance can still run AIO 1.1,
+read its installed version first, as the same guide shows.
 
 ```text
 The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updating, so aio-upgrade stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.
@@ -455,6 +461,13 @@ To write to the vault that the ID names, clear the name:
 ```yaml
 keyVaultName: ""
 ```
+
+When both name the same vault, the ID decides the subscription and resource
+group, and `sync-secrets` looks for the vault nowhere else. After a vault
+moves, update each ID that names it: `existingKeyVaultResourceId` on the
+Site, and a `keyVaultResourceId` of your own. You can clear your own
+`keyVaultResourceId` instead when the vault is now in the deployment resource
+group.
 
 See
 [choose the vault for synced secrets](secret-sync.md#choose-the-vault-for-synced-secrets).
@@ -694,7 +707,7 @@ These need action only in uncommon cases.
   malformed ID never reaches a resource with the same name. It stops that
   Site before any change through the ID. Set `existingKeyVaultResourceId` or
   `keyVaultResourceId` to the Key Vault's full resource ID, in the form the
-  message gives.
+  message gives, with the subscription's ID rather than its name.
 - `Duplicate step name 'check-aio-prerequisites' after include flattening`:
   the AIO installation partial now checks the Arc cluster at a
   `check-aio-prerequisites` step before any AIO write, and runs it as one

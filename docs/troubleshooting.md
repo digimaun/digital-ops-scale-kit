@@ -725,6 +725,52 @@ az deployment sub show --name <deployment> --subscription <subscription>
 For a kubectl or wait operation, inspect its resources or condition at the
 target. See [run-output.md](run-output.md).
 
+### An AKS Edge Essentials bootstrap keeps running after the deployment stops
+
+```
+Bootstrap already in flight (state.json shows phase=3 status=running). Pass -Force to reset state and re-register the task, or wait for the existing run to complete.
+```
+
+**Cause**: The bootstrap runs in a Scheduled Task on the Windows host, and
+stopping or timing out the deployment does not end it. `wait-for-bootstrap`
+stops after 60 minutes, while the task can run for up to 4 hours, for example
+when a read of the Arc cluster hangs. While `state.json` still shows
+`running`, a new deployment stops with this message.
+
+**Solution**: On the host, open PowerShell as Administrator and look at the
+task, its state and the end of its newest log:
+
+```powershell
+$dir = 'C:\ProgramData\siteops\aksee-bootstrap'
+Get-ScheduledTask -TaskName SiteOpsAksEeBootstrap | Select-Object TaskName, State
+Get-Content "$dir\state.json"
+Get-ChildItem "$dir\worker-*.log" | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 20
+```
+
+Connecting the cluster to Azure Arc can take 10 minutes without a new line in
+the log. If the log grew more recently than that, wait for the bootstrap to
+finish, then deploy again. If the task is stuck in Phase 3, end it, and list
+any Azure CLI command that it left running:
+
+```powershell
+Stop-ScheduledTask -TaskName SiteOpsAksEeBootstrap
+Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'connectedk8s' | Select-Object ProcessId, CommandLine
+```
+
+End each command that belongs to the bootstrap with
+`Stop-Process -Id <ProcessId>`. Then record that the run failed, so that the
+next deployment can start:
+
+```powershell
+$state = Get-Content -Raw "$dir\state.json" | ConvertFrom-Json
+$state.status = 'failed'
+$state | ConvertTo-Json | Set-Content -Encoding UTF8 "$dir\state.json"
+```
+
+Check the Arc cluster as
+[Phase 3 stops waiting for the Arc cluster](../workspaces/iot-operations/manifests/aksee-bootstrap/README.md#phase-3-stops-waiting-for-the-arc-cluster)
+shows, then deploy again.
+
 ## Check step refusals
 
 AIO content checks the Arc cluster, the instance and the IDs it reads before
@@ -738,14 +784,15 @@ an `unknown` operation in Azure, as
 [an operation reports "unknown"](#an-operation-reports-unknown) shows,
 before another deployment.
 
-Local plain output prints the refusal. Redacted output, as in pipelines,
-and both JSON projections withhold it, so read it in Azure: in the failed
-deployment's error. The `local-private` JSON projection names each
-operation's deployment in `deploymentName`, so show that deployment's error
-directly. Redacted output and the `publishable` projection omit the
-deployment name, so list the newest failed deployments in the Site's
-resource group first, then show the error of the one for the step that
-failed:
+A local run prints the refusal on stderr, also with `--output json`, whose
+JSON document leaves it out. Look at stderr first, and keep that stream
+private. Redacted output, as in pipelines, withholds the refusal, so read it
+in Azure: in the failed deployment's error. The `local-private` JSON
+projection names each operation's deployment in `deploymentName`, so show
+that deployment's error directly. Redacted output and the `publishable`
+projection omit the deployment name, so list the newest failed deployments
+in the Site's resource group first, then show the error of the one for the
+step that failed:
 
 ```bash
 az deployment group list --resource-group <resource-group> --subscription <subscription> --query "reverse(sort_by([?properties.provisioningState=='Failed'], &properties.timestamp))[:5].{name: name, time: properties.timestamp}" --output table
@@ -797,8 +844,9 @@ it. `aio-upgrade` stopped before any change.
 **Solution**: Follow the action that ends the message:
 
 - `Upgrade it to AIO release <release> (<version>) with AIO CLI <version>`:
-  upgrade the instance on AIO 1.1 with that AIO CLI version and
-  `az iot ops upgrade`, then run `aio-upgrade`.
+  upgrade the instance on AIO 1.1 with that AIO CLI version, as
+  [the upgrade guide](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path)
+  shows, then run `aio-upgrade`.
 - `Upgrade to AIO release <release> first`: run `aio-upgrade` to that AIO
   release first, then to the target that you chose.
 - `Choose a path at https://aka.ms/aio-versions`: no AIO release in this
@@ -858,14 +906,17 @@ See
 ### "does not have the form" or "is not a Key Vault resource ID"
 
 **Cause**: A custom location, Arc cluster, Key Vault or Secret Provider
-Class ID is not the full resource ID of its type. Site Ops stopped before it
+Class ID is not the full resource ID of its type, or it holds a subscription
+name instead of the subscription's ID. An empty ID in the message means that
+the instance or its custom location names none. Site Ops stopped before it
 read or wrote through it.
 
 **Solution**: Set `existingKeyVaultResourceId` or `keyVaultResourceId` to the
 Key Vault's full resource ID, in the form that the message gives. For a
 Secret Provider Class ID, follow the message. The instance names its custom location, and the custom location
-names its Arc cluster, so inspect the instance in Azure for a malformed
-custom location ID, and its custom location for a malformed Arc cluster ID.
+names its Arc cluster, so inspect the instance in Azure for a missing or
+malformed custom location ID, and its custom location for a missing or
+malformed Arc cluster ID.
 See
 [bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault).
 

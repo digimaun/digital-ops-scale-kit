@@ -170,7 +170,7 @@ When an existing Key Vault is provided:
 - No new Key Vault is created
 - Role assignments are deployed from the Key Vault's resource group, in the Key Vault's subscription, and scoped to the Key Vault itself
 - The Key Vault must have RBAC authorization enabled (`enableRbacAuthorization: true`)
-- The value must be a Key Vault resource ID, `/subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>`. When it is not, enablement stops before it assigns any Key Vault role or writes the Secret Provider Class
+- The value must be a Key Vault resource ID, `/subscriptions/<subscription-ID>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>`, with the subscription's ID rather than its name. When it is not, enablement stops before it assigns any Key Vault role or writes the Secret Provider Class
 
 The guided `existingVault` input reads a vault in the Site's subscription. For a vault in another subscription, set `existingKeyVaultResourceId` on a configured Site.
 
@@ -258,7 +258,7 @@ keyVaultName: ""
 keyVaultResourceId: "/subscriptions/.../resourceGroups/shared-rg/providers/Microsoft.KeyVault/vaults/my-keyvault"
 ```
 
-You can also set both to the same vault. When they name different vaults, `sync-secrets` stops before it writes any secret. The [merge order](parameter-resolution.md#merge-order) decides each value on its own, so one can come from the step and the other from a Site.
+You can also set both to the same vault. The ID then decides its subscription and resource group, so update the ID after the vault moves. When they name different vaults, `sync-secrets` stops before it writes any secret. The [merge order](parameter-resolution.md#merge-order) decides each value on its own, so one can come from the step and the other from a Site.
 
 ### Secrets with multiple keys
 

@@ -85,8 +85,9 @@ AIO release's, see
 [Pin an extension version or train](../../../../docs/aio-releases.md#pin-an-extension-version-or-train).
 
 `aio-upgrade` upgrades instances on AIO 1.2 and later. An instance on AIO
-1.1 needs one time migrations that the AIO CLI runs, so the check stops for
-it whatever the target, even a rerun at its installed version:
+1.1 needs one time migrations that the AIO CLI runs, so when the extension
+reports AIO 1.1, the check stops whatever the target, even a rerun at its
+installed version:
 
 ```text
 The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrade it to AIO release 2606 (1.3.137) with AIO CLI v2.7.0, which runs the migrations AIO 1.1 needs, then run aio-upgrade.
@@ -94,12 +95,16 @@ The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrad
 
 When AIO release 2606 lists the instance's exact version, upgrade it to
 2606 with AIO CLI v2.7.0, as Microsoft's
-[IoT Operations versions](https://aka.ms/aio-versions) page lists. Name the
-instance's subscription and resource group, which are the Site's:
+[IoT Operations versions](https://aka.ms/aio-versions) page lists. That AIO
+CLI version upgrades to AIO 1.3.137 by default. The upgrade needs an Azure
+Device Registry namespace, which an AIO 1.1 installation does not create.
+Skip the second command if you already have one. Name the instance's
+subscription and resource group, which are the Site's:
 
 ```bash
 az extension add --upgrade --name azure-iot-ops --version 2.7.0
-az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> --name <instance>
+az iot ops ns create --subscription <subscription-ID> --resource-group <resource-group> --name <namespace>
+az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> --name <instance> --ns-resource-id <namespace-resource-ID>
 ```
 
 Then run `aio-upgrade` to your target. For a version that 2606 does not

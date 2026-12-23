@@ -10,7 +10,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import date
@@ -1023,6 +1023,13 @@ class InputContract:
             effective[name] = combined
             if any(key not in entries for key in from_file):
                 map_sources[name] = "input file and inline"
+
+        def naming_answers(*names: str) -> AbstractContextManager[None]:
+            """Name the answer file in a refusal of these answers when the file gave one of them."""
+            if any(name in map_sources or name in file_values and name not in inline_values for name in names):
+                return naming_file(values_file, subject="inputs")
+            return nullcontext()
+
         active_values: dict[str, Any] = {}
         sources: dict[str, str] = {}
         missing_required: list[str] = []
@@ -1040,7 +1047,6 @@ class InputContract:
                 if controller != field.when.equals:
                     if field.name in file_values or field.name in inline_values:
                         expected = json.dumps(field.when.equals)
-                        from_file = field.name in map_sources or field.name not in inline_values
                         detail = (
                             f"Input '{field.name}' applies only when '{field.when.input}' is {expected}. "
                             f"Remove it, or set '{field.when.input}' to {expected}."
@@ -1053,7 +1059,7 @@ class InputContract:
                             subject="inputs",
                         )
                         error.private_message = detail
-                        with naming_file(values_file, subject="inputs") if from_file else nullcontext():
+                        with naming_answers(field.name):
                             raise error
                     continue
             value = effective.get(field.name, _MISSING)
@@ -1084,9 +1090,10 @@ class InputContract:
                 )
             except ArmResourceError as error:
                 category = "type-mismatch" if error.code == "TYPE_MISMATCH" else "invalid-id"
-                raise ResourceInputError(
-                    category, f"Resource input '{field.name}' has an invalid ID."
-                ) from None
+                with naming_answers(field.name):
+                    raise ResourceInputError(
+                        category, f"Resource input '{field.name}' has an invalid ID."
+                    ) from None
             for fact, target_name in field.resource.derive:
                 if fact == "location":
                     continue
@@ -1098,11 +1105,12 @@ class InputContract:
                 }[fact]
                 existing = active_values.get(target_name)
                 if existing is not None and not _same_observed_value(fact, existing, observed):
-                    raise ResourceInputError(
-                        "conflict",
-                        f"Input '{target_name}' ({sources[target_name]}) conflicts "
-                        f"with resource input '{field.name}'.",
-                    )
+                    with naming_answers(target_name, field.name):
+                        raise ResourceInputError(
+                            "conflict",
+                            f"Input '{target_name}' ({sources[target_name]}) conflicts "
+                            f"with resource input '{field.name}'.",
+                        )
                 if existing is None:
                     active_values[target_name] = observed
                     sources[target_name] = f"resource '{field.name}'"
@@ -1115,8 +1123,10 @@ class InputContract:
         bound = BoundInputs(
             MappingProxyType(active_values), MappingProxyType(sources), tuple(resource_refs),
         )
+        subscriptions = [field.name for field in self.fields if field.site_path == ("subscription",)]
         for resource in resource_refs:
-            self._require_resource_scope(resource, bound)
+            with naming_answers(resource.field.name, *subscriptions):
+                self._require_resource_scope(resource, bound)
         resource_fields = self.resource_fields(bound)
         derivable = {
             target for field in resource_fields for _, target in field.resource.derive
@@ -1128,7 +1138,8 @@ class InputContract:
             )
         for name in missing_required:
             if name not in active_values and name not in derivable:
-                raise self._missing_input(name, active_values)
+                with naming_answers(name):
+                    raise self._missing_input(name, active_values)
         for field in self.fields:
             if field.resource is None:
                 continue

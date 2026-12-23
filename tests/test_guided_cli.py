@@ -1144,6 +1144,38 @@ def test_a_refused_answer_file_is_named_in_private_output_only(
     assert "PRIVATE" not in "".join(run(True)) + "".join(run(True, "--output", "json"))
 
 
+@pytest.mark.parametrize("command", ["validate", "plan", "deploy", "inputs"])
+@pytest.mark.parametrize(("answer", "inline", "named", "code"), [
+    ("cluster: PRIVATE_ID", [], True, "inputs.resource.invalid-id"),
+    ("cluster: PRIVATE_ID", ["--input", "cluster=PRIVATE_INLINE"], False, "inputs.resource.invalid-id"),
+    ("siteName: null", [], True, "content.other"),
+    (f"cluster: {_CLUSTER_ID}\n  resourceGroup: PRIVATE_GROUP", [], True, "inputs.resource.conflict"),
+], ids=["invalid-id", "invalid-id-replaced", "required-empty", "conflict"])
+def test_an_answer_refused_after_its_file_is_read_names_the_file_in_private_output_only(
+    guided_workspace, tmp_path, capsys, monkeypatch, command, answer, inline, named, code,
+):
+    workspace = _resource_workspace(guided_workspace)
+    path = tmp_path / "PRIVATE_ANSWERS.yaml"
+    path.write_text(f"{_ANSWERS_HEADER}values:\n  {answer}\n", encoding="utf-8")
+
+    def run(redacted, *output):
+        monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1" if redacted else "0")
+        assert _invoke([
+            "-w", str(workspace), command, _manifest(workspace), *({"deploy": ["--yes"], "plan": ["--describe"]}.get(command, [])),
+            "--input-file", str(path), *inline, *output,
+        ]) == 1
+        captured = capsys.readouterr()
+        return captured.out, captured.err
+
+    private_text = "".join("".join(run(False)).split())
+    assert private_text.count("".join(str(path).split())) == (1 if named else 0)
+    if command != "inputs":
+        diagnostics = json.loads(run(False, "--output", "json")[0])["diagnostics"]
+        assert code in [item["code"] for item in diagnostics]
+        assert (str(path) in [item.get("context", {}).get("sourcePath") for item in diagnostics]) is named
+    assert "PRIVATE" not in "".join(run(True)) + "".join(run(True, "--output", "json"))
+
+
 @pytest.mark.parametrize("option", ["--site-file", "--input-file"])
 @pytest.mark.parametrize("value,reason", [
     ("*PRIVATE", "found an alias that no anchor defines. Quote a value that begins with *."),

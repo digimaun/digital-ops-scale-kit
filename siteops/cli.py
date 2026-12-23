@@ -978,7 +978,11 @@ def _explicit_site_failure(
     )
     issue = diagnostic_from_error(error, subject="site" if getattr(args, "site_file", None) else "inputs")
     if issue.code == "content.other" and isinstance(error, (ResourceReadError, ResourceInputError, ExplicitSiteConflict)):
-        return result
+        if issue.source_path is None:
+            return result
+        # The code already names the problem, so this adds only the file that gave the answer.
+        origin = replace(issue, code=code, subject=None)
+        return replace(result, diagnostics=tuple(replace(item, content_diagnostic=origin) for item in result.diagnostics))
     return replace(result, diagnostics=(*result.diagnostics, content_plan_diagnostic(issue)))
 
 

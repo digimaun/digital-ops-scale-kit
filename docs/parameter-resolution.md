@@ -113,6 +113,9 @@ clExtensionIds: "{{ steps.aio-enablement.outputs.clExtensionIds }}"
 > records them as typed deferred references rather than resolving them to
 > values.
 
+An object that a template returns with an ARM `id` also carries `resourceGroup`
+when a later step receives it, because Azure CLI adds that field to what it prints.
+
 A [read step](manifest-reference.md#pass-the-result-to-a-template) has one
 output, `result`, which goes whole to an object parameter. Write it in a parameter
 file, not in a Site. A later file or Site value that would replace it is refused.

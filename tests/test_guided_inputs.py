@@ -1965,6 +1965,49 @@ def test_inactive_string_map_rejects_explicit_answers_including_an_empty_map(tmp
     assert contract.resolve(inline=["enabled=true", "settings=k=v"]).parameters == {"settings": {"k": "v"}}
 
 
+_CLUSTER = (
+    "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-one/providers/"
+    "Microsoft.Kubernetes/connectedClusters/arc-one"
+)
+_VAULT = _CLUSTER.replace("Microsoft.Kubernetes/connectedClusters", "Microsoft.KeyVault/vaults")
+_OTHER_SUBSCRIPTION = "00000000-0000-0000-0000-000000000002"
+
+
+@pytest.mark.parametrize(("values", "inline", "named", "message"), [
+    ({"cluster": "not-an-arm-id"}, [], True, "Resource input 'cluster' has an invalid ID."),
+    ({"cluster": _VAULT}, [], True, "Resource input 'cluster' has an invalid ID."),
+    ({"cluster": "not-an-arm-id"}, ["cluster=nor-this"], False, "Resource input 'cluster' has an invalid ID."),
+    ({"cluster": None}, ["cluster=nor-this"], False, "Resource input 'cluster' has an invalid ID."),
+    ({"subscription": None}, [], True, "Missing required input 'subscription'."),
+    ({"tags": {}}, ["cluster=" + _CLUSTER], True, "Missing required input 'tags'."),
+    ({"clusterName": "a"}, [], False, "Missing required input 'subscription'."),
+    ({"tags": {"a": "b"}}, ["cluster=" + _CLUSTER, "resourceGroup=rg-two"], False, "conflicts with resource input 'cluster'."),
+    ({"cluster": _CLUSTER, "resourceGroup": "rg-two"}, [], True, "conflicts with resource input 'cluster'."),
+    ({"resourceGroup": "rg-two"}, ["cluster=" + _CLUSTER], True, "conflicts with resource input 'cluster'."),
+    ({"cluster": _CLUSTER}, ["resourceGroup=rg-two"], True, "conflicts with resource input 'cluster'."),
+    ({"vault": _VAULT, "subscription": _OTHER_SUBSCRIPTION}, [], True, "conflicts with the Site subscription."),
+    ({"subscription": _OTHER_SUBSCRIPTION}, ["vault=" + _VAULT], True, "conflicts with the Site subscription."),
+    ({"tags": {"a": "b"}}, ["vault=" + _VAULT, "subscription=" + _OTHER_SUBSCRIPTION], False,
+     "conflicts with the Site subscription."),
+], ids=["invalid-id", "id-of-another-type", "invalid-id-replaced", "empty-id-replaced", "required-empty", "required-empty-map",
+        "required-absent", "conflict-inline", "conflict-file", "conflict-file-answer", "conflict-file-id", "subscription-file",
+        "subscription-file-answer", "subscription-inline"])
+def test_a_refused_answer_names_the_file_only_when_the_file_gave_it(tmp_path, values, inline, named, message):
+    fields = [
+        *_manual_resource_fields(), _resource_role(),
+        _resource_role("vault", resource={"type": "Microsoft.KeyVault/vaults", "apiVersion": "2023-07-01",
+                                          "subscription": "site"}, derive={}, sitePath="parameters.vaultId"),
+        _field("tags", "parameters.tags", type="stringMap", required="tags" in values),
+    ]
+    contract = load_contract(_manifest_and_contract(tmp_path, fields=fields)[0])
+    answers = _values(tmp_path, values)
+    with pytest.raises(GuidedInputError) as refused:
+        contract.bind(values_file=answers, inline=inline)
+    assert message in str(refused.value) and str(answers) not in str(refused.value)
+    assert (refused.value.private_message or "").endswith(f" See {answers}.") is named
+    assert (refused.value.diagnostic.source_path == answers) is named
+
+
 def test_an_inactive_answer_keeps_the_condition_value_out_of_public_text(tmp_path):
     contract = _map_contract(
         tmp_path,

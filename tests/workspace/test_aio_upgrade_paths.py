@@ -21,7 +21,7 @@ from tests.integration.helpers.extension_settings import (
     release_and_site_settings,
 )
 from tests.workspace.bicep_snapshot_helpers import _bicep as _bicep
-from tests.workspace.bicep_snapshot_helpers import _snapshot, _snapshot_document
+from tests.workspace.bicep_snapshot_helpers import _given_reads, _snapshot, _snapshot_document
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
 from tests.workspace.readiness_helpers import _readiness
 
@@ -1043,11 +1043,11 @@ class TestIdentity:
         that the check compares."""
         source = (workspace / IDENTITY_TEMPLATE).read_text(encoding="utf-8")
         assert re.search(r"var locationOutsideSite = siteResourceProblem\(\s*'instance\\'s custom location',\s*"
-                         r"instance\.extendedLocation\.name,\s*'Microsoft\.ExtendedLocation/customLocations',", source)
+                         r"customLocationId,\s*'Microsoft\.ExtendedLocation/customLocations',", source)
         assert re.search(r"var hostOutsideSite = siteResourceProblem\(\s*'custom location\\'s Arc cluster',\s*"
                          r"hostResourceId,\s*'Microsoft\.Kubernetes/connectedClusters',", source)
         assert re.search(r"customLocationResourceId: empty\(locationOutsideSite\)\s*\?\s*"
-                         r"instance\.extendedLocation\.name\s*:\s*fail\(locationOutsideSite\)", source)
+                         r"customLocationId\s*:\s*fail\(locationOutsideSite\)", source)
         assert re.search(r"connectedClusterName: empty\(hostOutsideSite\)\s*\?\s*last\(split\(hostResourceId, '/'\)\)"
                          r"\s*:\s*fail\(hostOutsideSite\)", source)
         identity = next(
@@ -1058,6 +1058,44 @@ class TestIdentity:
         location = (workspace / "templates" / "common" / "modules" / "resolve-custom-location.bicep").read_text(
             encoding="utf-8")
         assert "output clusterExtensionIds array = customLocation.properties.?clusterExtensionIds ?? []" in location
+
+    @pytest.mark.parametrize(("name", "answer", "host", "problem"), [
+        ("no-location", {}, CLUSTER, ("instance's custom location", "", "Microsoft.ExtendedLocation/customLocations")),
+        ("unnamed-location", {"extendedLocation": {"type": "CustomLocation"}}, CLUSTER,
+         ("instance's custom location", "", "Microsoft.ExtendedLocation/customLocations")),
+        ("subscription-name", {"extendedLocation": {"name": LOCATION.replace(SITE_SCOPE.split("/")[2], "Production")}},
+         CLUSTER, ("instance's custom location", LOCATION.replace(SITE_SCOPE.split("/")[2], "Production"),
+                   "Microsoft.ExtendedLocation/customLocations")),
+        ("no-cluster", {"extendedLocation": {"name": LOCATION}}, "",
+         ("custom location's Arc cluster", "", "Microsoft.Kubernetes/connectedClusters")),
+        ("complete", {"extendedLocation": {"name": LOCATION}}, CLUSTER, None),
+    ], ids=["no-location", "unnamed-location", "subscription-name", "no-cluster", "complete"])
+    def test_a_missing_or_malformed_id_is_refused_with_its_owner_and_form(self, templates, name, answer, host, problem):
+        """The step evaluates its own expressions on the instance that the read answers and on the cluster ID that the
+        custom location names, which resolve-custom-location gives as empty when it names none."""
+        source = _given_reads((templates / IDENTITY_TEMPLATE).read_text(encoding="utf-8"), "instance", "broker")
+        read = "var hostResourceId = customLocation.outputs.hostResourceId\n"
+        assert source.count(read) == 1
+        (templates / UPGRADE / "given-identity.bicep").write_text(source.replace(read, "param hostResourceId string\n"),
+                                                                  encoding="utf-8")
+        (templates / f"identity-{name}.bicepparam").write_text("\n".join([
+            f"using '{(UPGRADE / 'given-identity.bicep').as_posix()}'", "param aioInstanceName = 'plant-aio'",
+            f"param hostResourceId = {_bicep(host)}", "param broker = { name: 'default', properties: {} }",
+            f"param instance = {_bicep({'id': IDENTITY['instanceId'], **answer})}",
+        ]) + "\n", encoding="utf-8")
+        result = subprocess.run(
+            [az_path(), "bicep", "snapshot", "--file", str(templates / f"identity-{name}.bicepparam"),
+             "--subscription-id", SITE_SCOPE.split("/")[2], "--resource-group", "rg-plant"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, cwd=templates,
+        )
+        if problem is None:
+            assert result.returncode == 0, result.stderr
+            return
+        owner, value, kind = problem
+        assert result.returncode != 0
+        assert (f"The {owner} ID '{value}' does not have the form /subscriptions/<subscription-ID>/resourceGroups/<group>/"
+                f"providers/{kind}/<name>, so Site Ops stopped this Site before reading it, and no later step ran."
+                ) in " ".join(result.stderr.split())
 
 def _writer(requested: str, installed: str | None = None, *, train: str = "stable", state: str | None = "Succeeded",
             **target) -> dict:
@@ -1976,14 +2014,14 @@ def test_each_refusal_of_this_release_leads_to_one_troubleshooting_entry():
         f"The instance's custom location {OTHER_LOCATION} {outside} {SUPPORTED_IDENTITY} {manage}": "is outside the Site's",
         f"The custom location's Arc cluster {other_cluster} {outside} {SUPPORTED_IDENTITY} {manage}": "is outside the Site's",
         # The form checks of the IDs that the instance routes and Secret Sync read or write through.
-        ("The instance's custom location ID 'plant-location' does not have the form /subscriptions/<subscription>/"
+        ("The instance's custom location ID 'plant-location' does not have the form /subscriptions/<subscription-ID>/"
          "resourceGroups/<group>/providers/Microsoft.ExtendedLocation/customLocations/<name>, so Site Ops stopped this "
          "Site before reading it, and no later step ran. Inspect the resource that names this ID in Azure."):
             "does not have the form",
         (f"'{SITE_SCOPE}/Microsoft.KeyVault/vaults/plant-kv/' is not a Key Vault resource ID, so Secret Sync "
          "enablement stopped before it assigned any Key Vault role or wrote the Secret Provider Class. Set "
          "existingKeyVaultResourceId to /subscriptions/"
-         "<subscription>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>."): "does not have the form",
+         "<subscription-ID>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>."): "does not have the form",
         ("keyVaultResourceId names the Key Vault other-kv, and keyVaultName names plant-kv, so Site Ops stopped before "
          "it wrote any secret to a Key Vault. In the step's last parameter file, set both to the same Key Vault, or "
          "clear one with an empty string."): "names the Key Vault",

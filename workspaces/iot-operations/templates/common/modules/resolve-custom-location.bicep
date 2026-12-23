@@ -39,8 +39,8 @@ output id string = customLocation.id
 @description('Kubernetes namespace associated with the custom location.')
 output namespace string = customLocation.properties.namespace
 
-@description('Full ARM resource ID of the host connected cluster.')
-output hostResourceId string = customLocation.properties.hostResourceId
+@description('Full ARM resource ID of the host connected cluster. Empty when the custom location names none, which every reader of the cluster refuses.')
+output hostResourceId string = customLocation.properties.?hostResourceId ?? ''
 
 @description('Full ARM resource IDs of the cluster extensions the custom location serves.')
 output clusterExtensionIds array = customLocation.properties.?clusterExtensionIds ?? []

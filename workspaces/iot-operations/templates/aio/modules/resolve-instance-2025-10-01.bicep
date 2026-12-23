@@ -18,8 +18,8 @@ resource instance 'Microsoft.IoTOperations/instances@2025-10-01' existing = {
   name: aioInstanceName
 }
 
-@description('Full ARM resource ID of the custom location bound to the instance.')
-output customLocationResourceId string = instance.extendedLocation.name
+@description('Full ARM resource ID of the custom location bound to the instance. Empty when the instance names none, which resolve-custom-location refuses.')
+output customLocationResourceId string = instance.?extendedLocation.?name ?? ''
 
 @description('Instance location.')
 output instanceLocation string = instance.location

@@ -14,13 +14,13 @@
 // -------------------------------------------------------------------------------------
 
 @export()
-@description('Whether id is the full resource ID of a resource of the given type, such as Microsoft.KeyVault/vaults, and not of a child resource: /subscriptions/<subscription>/resourceGroups/<group>/providers/<type>/<name>. The subscription, group and name must each be a plain segment. Compared without regard to case.')
+@description('Whether id is the full resource ID of a resource of the given type, such as Microsoft.KeyVault/vaults, and not of a child resource: /subscriptions/<subscription-ID>/resourceGroups/<group>/providers/<type>/<name>. The subscription must be a GUID, and the group and name must each be a plain segment. Compared without regard to case.')
 func isResourceIdOf(id string, type string) bool =>
   length(split(id, '/')) == 9 && hasResourceIdSegments(concat(split(id, '/'), ['', '', '', '', '', '', '', '', '']), type)
 
 @export()
 @description('The form of a full resource ID of a resource of the given type, for messages.')
-func resourceIdForm(type string) string => '/subscriptions/<subscription>/resourceGroups/<group>/providers/${type}/<name>'
+func resourceIdForm(type string) string => '/subscriptions/<subscription-ID>/resourceGroups/<group>/providers/${type}/<name>'
 
 @export()
 @description('Why a full ID that a resource names is not the resource read in the Site\'s subscription and resource group, or empty when it is. Both IDs come from reads. support names the layout that the content supports.')
@@ -45,11 +45,17 @@ func supportedInstanceLayout() string =>
 
 // The segments are padded, so no index is out of range whatever the ID holds.
 func hasResourceIdSegments(segments array, type string) bool =>
-  empty(segments[0]) && toLower(segments[1]) == 'subscriptions' && isPlainSegment(segments[2]) && toLower(segments[3]) == 'resourcegroups' && isPlainSegment(segments[4]) && toLower(segments[5]) == 'providers' && toLower('${segments[6]}/${segments[7]}') == toLower(type) && isPlainSegment(segments[8])
+  empty(segments[0]) && toLower(segments[1]) == 'subscriptions' && isSubscriptionId(segments[2]) && toLower(segments[3]) == 'resourcegroups' && isPlainSegment(segments[4]) && toLower(segments[5]) == 'providers' && toLower('${segments[6]}/${segments[7]}') == toLower(type) && isPlainSegment(segments[8])
 
 // Segment 2 of a full ID is its subscription and segment 4 its resource group.
 func isInSiteGroup(segments array) bool =>
   toLower(segments[2]) == toLower(subscription().subscriptionId) && toLower(segments[4]) == toLower(resourceGroup().name)
+
+// A subscription ID is a GUID: groups of 8, 4, 4, 4 and 12 hexadecimal digits
+// joined by hyphens. Azure refuses a display name with an error that names
+// neither the ID nor the value to set, so the form check refuses it first.
+func isSubscriptionId(segment string) bool =>
+  join(map(split(segment, '-'), group => string(length(group))), '-') == '8-4-4-4-12' && empty(filter(map(range(0, min(length(segment), 36)), index => toLower(substring(segment, index, 1))), character => !contains('0123456789abcdef-', character)))
 
 // A plain segment is not empty, has no whitespace of any kind around it, is
 // not a path step such as '..', and holds no ASCII space, tab, carriage return

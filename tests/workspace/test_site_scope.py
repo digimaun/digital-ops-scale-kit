@@ -18,7 +18,7 @@ import yaml
 from siteops.models import Manifest
 from siteops.orchestrator import Orchestrator
 from siteops.planning import PlanIntent, PlanStatus, resolve_plan_value
-from tests.workspace.bicep_snapshot_helpers import _bicep
+from tests.workspace.bicep_snapshot_helpers import _bicep, _given_reads
 from tests.workspace.conftest import WORKSPACE_PATH, az_path
 from tests.workspace.plan_helpers import _session
 
@@ -47,7 +47,7 @@ RESOLVERS = {
 
 
 def _form(kind: str) -> str:
-    return f"/subscriptions/<subscription>/resourceGroups/<group>/providers/{kind}/<name>"
+    return f"/subscriptions/<subscription-ID>/resourceGroups/<group>/providers/{kind}/<name>"
 
 
 @pytest.fixture(scope="module")
@@ -152,6 +152,20 @@ class TestForm:
         outputs = _document(site, "form-site", "probe.bicep", {"cases": cases})["outputs"]
         assert outputs == {"shapes": [True] * 4, "problems": [""] * 4}
 
+    def test_only_a_guid_is_a_subscription_id(self, site):
+        """A display name is refused with the ID and its form. A GUID passes in either letter case, and in another
+        subscription than the Site's."""
+        guid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        refused = ["Production", "not-a-subscription", guid.replace("-", ""), f"{{{guid}}}", guid[:-1], f"{guid}0",
+                   guid.replace("d9cb-469f", "d9cb4-69f"), guid.replace("0f8f", "0g8f"), "-" * 36,
+                   guid.replace("0f8f", "\uff10f8f"), "a" * 12_000]
+        cases = [[_id(LOCATION_TYPE, "plant-location", f"/subscriptions/{value}/resourceGroups/rg-plant"), LOCATION_TYPE]
+                 for value in [*refused, guid, guid.upper(), VAULT_SUBSCRIPTION]]
+        outputs = _document(site, "form-subscription", "probe.bicep", {"cases": cases})["outputs"]
+        assert outputs["shapes"] == [False] * len(refused) + [True] * 3
+        for (value, kind), problem in zip(cases[:len(refused)], outputs["problems"], strict=False):
+            assert problem == f"The custom location ID '{value}' does not have the form {_form(kind)}, {MALFORMED}"
+
     def test_the_whitespace_rule_has_the_bound_that_the_library_states(self, site, workspace):
         """The form check refuses ASCII whitespace anywhere in a segment and any whitespace around it. Other
         whitespace inside a segment is for the provider's name rules to refuse."""
@@ -184,6 +198,7 @@ class TestForm:
         section = guide.replace("\r\n", "\n").split("### Instance resources in the Site's resource group\n", 1)[1]
         (quoted,) = re.findall(r"```text\n(.*?)\n```", section.split("\n### ", 1)[0], re.DOTALL)
         subject = _resolve_aio_subjects(workspace)["resolvedCl"]
+        quoted = quoted.replace("<subscription>", SITE_SUBSCRIPTION)
         named = re.match(rf"The {re.escape(subject)} (\S+) ", quoted).group(1)
         message = _refused(site, "resolver-guide", RESOLVERS["custom location"][0],
                            {"customLocationResourceId": named, "subject": subject})
@@ -205,12 +220,16 @@ class TestResolvers:
                 f"{MANAGE}") in message
 
     @pytest.mark.parametrize("what", RESOLVERS)
-    @pytest.mark.parametrize("value", ["", "/", "?api-version=2024-07-15-preview"],
-                             ids=["empty", "trailing-slash", "query-string"])
-    def test_a_malformed_id_is_refused_with_its_form(self, site, what, value):
+    @pytest.mark.parametrize("change", [
+        pytest.param(lambda given: "", id="empty"),
+        pytest.param(lambda given: given + "/", id="trailing-slash"),
+        pytest.param(lambda given: given + "?api-version=2024-07-15-preview", id="query-string"),
+        pytest.param(lambda given: given.replace(SITE_SUBSCRIPTION, "Production"), id="subscription-name"),
+    ])
+    def test_a_malformed_id_is_refused_with_its_form(self, site, what, change):
         template, parameter, kind, name = RESOLVERS[what]
-        given = "" if value == "" else _id(kind, name) + value
-        message = _refused(site, f"resolver-form-{name}-{zlib.crc32(value.encode())}", template, {parameter: given})
+        given = change(_id(kind, name))
+        message = _refused(site, f"resolver-form-{name}-{zlib.crc32(given.encode())}", template, {parameter: given})
         assert f"The {what} ID '{given}' does not have the form {_form(kind)}, {MALFORMED}" in message
 
     @pytest.mark.parametrize("what", RESOLVERS)
@@ -218,6 +237,38 @@ class TestResolvers:
         template, parameter, kind, name = RESOLVERS[what]
         document = _document(site, f"resolver-case-{name}", template, {parameter: _id(kind, name).upper()})
         assert document["outputs"]["name"] == name.upper()
+
+    @pytest.mark.parametrize("api", ["2025-10-01", "2026-03-01", "2026-07-01", "2026-10-01"])
+    def test_an_instance_that_names_no_custom_location_gives_an_empty_id(self, site, api):
+        """The resolver refuses the empty ID with its form, where the missing property would end the read with a
+        template evaluation error."""
+        reader = f"templates/aio/modules/resolve-instance-{api}.bicep"
+        (site / "templates" / "aio" / "modules" / f"given-instance-{api}.bicep").write_text(
+            _given_reads((site / reader).read_text(encoding="utf-8"), "instance"), encoding="utf-8")
+        answer = {"location": "westeurope", "properties": {"schemaRegistryRef": {"resourceId": "registry"}}}
+        location = _id(LOCATION_TYPE, "plant-location")
+        for name, given, expected in (
+            ("absent", {}, ""), ("unnamed", {"extendedLocation": {"type": "CustomLocation"}}, ""),
+            ("null", {"extendedLocation": {"name": None}}, ""),
+            ("named", {"extendedLocation": {"name": location}}, location),
+        ):
+            document = _document(site, f"instance-{api}-{name}", f"templates/aio/modules/given-instance-{api}.bicep",
+                                 {"aioInstanceName": "plant-aio", "instance": {**answer, **given}})
+            assert document["outputs"]["customLocationResourceId"] == expected, name
+
+    def test_a_custom_location_that_names_no_cluster_gives_an_empty_id(self, site):
+        template, parameter, kind, name = RESOLVERS["custom location"]
+        folder = (site / template).parent
+        (folder / "given-custom-location.bicep").write_text(
+            _given_reads((site / template).read_text(encoding="utf-8"), "customLocation"), encoding="utf-8")
+        cluster = _id(CLUSTER_TYPE, "plant-arc")
+        for case, given, expected in (("absent", {}, ""), ("null", {"hostResourceId": None}, ""),
+                                      ("named", {"hostResourceId": cluster}, cluster)):
+            document = _document(site, f"location-{case}", "templates/common/modules/given-custom-location.bicep", {
+                parameter: _id(kind, name),
+                "customLocation": {"name": name, "id": _id(kind, name), "properties": {"namespace": "aio", **given}},
+            })
+            assert document["outputs"]["hostResourceId"] == expected, case
 
     def test_resolve_aio_reads_through_both_resolvers(self, workspace):
         source = (workspace / "templates" / "aio" / "resolve-aio.bicep").read_text(encoding="utf-8")
@@ -321,6 +372,7 @@ class TestEnablementVault:
         pytest.param("shared-kv", id="name-only"),
         pytest.param(_vault(VAULT_SUBSCRIPTION, "rg-vault") + "?api-version=2023-07-01", id="query-string"),
         pytest.param(_vault(VAULT_SUBSCRIPTION, ".."), id="dot-dot-group"),
+        pytest.param(_vault("Production", "rg-vault"), id="subscription-name"),
     ])
     def test_a_value_that_is_not_a_vault_id_is_refused(self, site, value):
         message = _refused(site, f"enable-form-{zlib.crc32(value.encode())}", SECRETSYNC,
@@ -398,6 +450,8 @@ class TestEnablementBoundClass:
         pytest.param("spc-plant", id="name-only"),
         pytest.param(_id(SPC_TYPE, "spc-plant", f"/subscriptions/{SITE_SUBSCRIPTION}/resourceGroups/.."),
                      id="dot-dot-group"),
+        pytest.param(_id(SPC_TYPE, "spc-plant", "/subscriptions/Production/resourceGroups/rg-plant"),
+                     id="subscription-name"),
     ])
     def test_a_bound_class_id_of_another_form_is_refused_before_the_read(self, site, value):
         message = _refused(site, f"enable-spc-{zlib.crc32(value.encode())}", SECRETSYNC,
@@ -486,6 +540,17 @@ class TestSyncSecretsVault:
     def test_a_value_that_is_not_a_vault_id_is_refused(self, site, value, message):
         assert message in _refused(site, f"sync-refused-{zlib.crc32(value.encode())}", SYNC,
                                    {**SECRETS, "keyVaultResourceId": value})
+
+    @pytest.mark.parametrize("name", ["shared-kv", ""], ids=["with-the-name", "id-alone"])
+    @pytest.mark.parametrize("secrets", [SECRETS["secrets"], [{"secretName": "present", "createInKv": False}], []],
+                             ids=["with-a-write", "no-write", "no-secrets"])
+    def test_a_vault_id_with_a_subscription_name_never_rebinds_the_class(self, site, secrets, name):
+        """The Secret Provider Class takes the vault's name from the ID, so the ID is refused also when there is no
+        secret to write."""
+        value = _vault("Production", "rg-shared")
+        assert (f"'{value}' is not a Key Vault resource ID, so Site Ops stopped {SYNC_STOPPED} Set keyVaultResourceId to "
+                f"{_form(VAULT_TYPE)}.") in _refused(site, f"sync-subscription-{len(secrets)}-{len(name)}", SYNC, {
+                    **SECRETS, "keyVaultName": name, "keyVaultResourceId": value, "secrets": secrets})
 
     def test_without_a_vault_id_or_name_nothing_is_written(self, site):
         parameters = {key: value for key, value in SECRETS.items() if key != "keyVaultName"}

@@ -52,9 +52,11 @@ resource broker 'Microsoft.IoTOperations/instances/brokers@2026-07-01' existing 
   name: 'default'
 }
 
+// Empty when the instance names no custom location, which the form check refuses.
+var customLocationId = instance.?extendedLocation.?name ?? ''
 var locationOutsideSite = siteResourceProblem(
   'instance\'s custom location',
-  instance.extendedLocation.name,
+  customLocationId,
   'Microsoft.ExtendedLocation/customLocations',
   supported()
 )
@@ -62,7 +64,7 @@ var locationOutsideSite = siteResourceProblem(
 module customLocation '../../common/modules/resolve-custom-location.bicep' = {
   name: 'aio-extension-cl-${uniqueString(aioInstanceName)}'
   params: {
-    customLocationResourceId: empty(locationOutsideSite) ? instance.extendedLocation.name : fail(locationOutsideSite)
+    customLocationResourceId: empty(locationOutsideSite) ? customLocationId : fail(locationOutsideSite)
     subject: 'instance\'s custom location'
   }
 }
@@ -94,7 +96,7 @@ output aio object = extension.outputs.aio
 @description('The full IDs that check-upgrade-path verifies: those the instance and its custom location name, those this step read, the custom location\'s cluster extensions and the AIO extension\'s type, with the cluster\'s connectivity status and provisioning state for its readiness.')
 output identity object = {
   instanceId: instance.id
-  customLocationId: instance.extendedLocation.name
+  customLocationId: customLocationId
   customLocationReadId: customLocation.outputs.id
   hostResourceId: hostResourceId
   clusterId: extension.outputs.connectedClusterResourceId

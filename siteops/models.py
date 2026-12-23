@@ -2484,6 +2484,13 @@ def _parse_inline_step(step_data: dict[str, Any], source_path: Path, index: int)
             "which only a template deployment step supports.",
             code="content.field-placement-invalid", subject="manifest", source=source_path,
         )
+    # `list` and `filter` belong to a read step only.
+    if "type" not in step_data and step_data.keys() <= _STEP_KEYS["read"] and step_data.keys() & {"list", "filter"}:
+        raise ContentError(
+            f"Step '{step_data['name']}' in '{source_path}' has the keys of a read step, but no `type`. "
+            "Add `type: read`.",
+            code="content.unknown-field", subject="manifest", source=source_path,
+        )
     _validate_known_keys(
         step_data, _STEP_KEYS[step_type], source_path, f"step '{step_data['name']}'", newer_engine=True,
     )

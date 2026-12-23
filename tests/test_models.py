@@ -1434,6 +1434,25 @@ class TestClosedStepSchema:
         assert "unknown top-level key(s): `specs` (did you mean `spec`?)" in str(error)
         assert str(error).endswith(NEWER_ENGINE_HINT)
 
+    @pytest.mark.parametrize("step", [
+        {"name": "inspect", "list": "arc-cluster-extensions", "arc": {"name": "c"}},
+        {"name": "inspect", "list": "arc-cluster-extension"},
+        {"name": "inspect", "arc": {"name": "c"}, "filter": {"name": "aio"}, "when": "{{ site.labels.a == 'b' }}"},
+    ], ids=["list-and-arc", "list-only", "filter"])
+    def test_a_read_step_without_its_type_says_to_add_it(self, tmp_path, step):
+        path = _manifest_file(tmp_path, [step])
+        error = _load_error(path)
+        assert error.diagnostic.code == "content.unknown-field" and error.diagnostic.source_path == path
+        assert str(error) == f"Step 'inspect' in '{path}' has the keys of a read step, but no `type`. Add `type: read`."
+
+    @pytest.mark.parametrize("step", [
+        {"name": "s", "arc": {"name": "c"}}, {"name": "s", "template": "t.json", "list": "x"},
+        {"name": "s", "list": "x", "files": ["a"]}, {"name": "s", "type": "deployment", "list": "x"},
+    ], ids=["arc-is-also-kubectl", "template", "another-key", "typed"])
+    def test_other_steps_with_a_key_of_a_read_step_keep_the_general_error(self, tmp_path, step):
+        error = _load_error(_manifest_file(tmp_path, [step]))
+        assert "Add `type: read`" not in str(error) and str(error).endswith(NEWER_ENGINE_HINT)
+
     def test_an_unknown_reports_key_names_a_newer_engine(self, tmp_path):
         step = {"name": "d", "template": "t.json", "reports": {"warnings": "w", "errors": "e"}}
         error = _load_error(_manifest_file(tmp_path, [step]))

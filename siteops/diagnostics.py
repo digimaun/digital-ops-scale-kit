@@ -16,31 +16,20 @@ from typing import Any, Iterable, Iterator, Mapping, NamedTuple
 
 _INDEX = "https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/diagnostics.md"
 # A command that repeats a stage needs the options that chose the content and
-# the Sites, and none that only the reporting command accepts.
-_SAME_SELECTION = (
-    "Keep the options that chose the content and Sites: `-w` or `--workspace`, `--project`, "
-    "`--extra-sites-dir`, `--approved-source`, `--trust-policy` and `--trusted-root` before the command, and "
-    "`--source`, `--offline-content`, `-l` or `--selector`, `--site-file`, `--input` and `--input-file` after it."
-)
-LOCAL_REPRODUCTION = (
-    "Run `siteops validate <manifest>` locally for the file and line. " + _SAME_SELECTION
-    + " Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` does not accept."
-)
+# the Sites, and none that only the reporting command accepts. The diagnostics
+# guide lists them, so a message keeps its remedy in view.
+_SAME_SELECTION = "with the options that chose the content and Sites and without `--yes`"
+LOCAL_REPRODUCTION = f"Run `siteops validate <manifest>` locally, {_SAME_SELECTION}, for the file and line."
 # Each diagnostic names the command that repeats its stage. `validate` checks
 # content without reading Azure resources or preparing operations, so later
 # stages name `plan` instead.
 TARGETING_REPRODUCTION = (
-    "Run `siteops plan <manifest> --describe` locally to see which Sites match. " + _SAME_SELECTION
-    + " Leave out `--yes`, which only `deploy` accepts."
+    f"Run `siteops plan <manifest> --describe` locally, {_SAME_SELECTION}, to see which Sites match."
 )
-READ_REPRODUCTION = (
-    "Run `siteops plan <manifest> --describe` locally to repeat the read. " + _SAME_SELECTION
-    + " Leave out `--yes`, which only `deploy` accepts."
-)
-PREPARATION_REPRODUCTION = (
-    "Run `siteops plan <manifest>` locally for the detailed error. " + _SAME_SELECTION
-    + " Leave out `--yes`, which only `deploy` accepts."
-)
+READ_REPRODUCTION = f"Run `siteops plan <manifest> --describe` locally, {_SAME_SELECTION}, to repeat the read."
+PREPARATION_REPRODUCTION = f"Run `siteops plan <manifest>` locally, {_SAME_SELECTION}, for the detailed error."
+# The remedy for a step that reads the output of a step that its Site skips, in every output.
+SKIPPED_OUTPUT_REMEDY = "Give both steps the same `when`, or correct the reference."
 # The one remedy for Azure CLI's disabled TLS certificate verification, wherever a read reports it.
 _TLS_REMEDY = (
     "Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS certificate verification for any "
@@ -351,29 +340,22 @@ _GUIDANCE = {
         "deployed.",
     ),
     "plan.dependency-blocked": (
-        "A step reads the output of an earlier step that the Site skips, because of its `when` or its scope. Give both "
-        "steps the same `when`, or correct the reference. Nothing was deployed."
+        "A step reads the output of an earlier step that the Site skips, because of its `when` or its scope. "
+        f"{SKIPPED_OUTPUT_REMEDY} Nothing was deployed."
     ),
     "run.dependency-unavailable": (
         "A step reads the output of an earlier step that gave none. If the earlier step failed during the run, correct "
         "that failure first, and review what the run already deployed. If the Site skips the earlier step, because of "
-        "its `when` or its scope, the deployment stopped before it submitted anything. Give both steps the same "
-        "`when`, or correct the reference."
+        f"its `when` or its scope, the deployment stopped before it submitted anything. {SKIPPED_OUTPUT_REMEDY}"
     ),
     "site.invalid": (
-        "Correct the Site file. Run `siteops validate <manifest> --site-file <file>` locally for the file "
-        "and line. Keep the options that chose the content: `-w` or `--workspace`, `--project`, `--extra-sites-dir`, "
-        "`--approved-source`, `--trust-policy` and `--trusted-root` before the command, and `--source` and "
-        "`--offline-content` after it. Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` "
-        "does not accept."
+        "Correct the Site file. Run `siteops validate <manifest> --site-file <file>` locally, with the options that "
+        "chose the content and without `--yes`, for the file and line."
     ),
     "inputs.invalid": (
-        "Run `siteops inputs <manifest>` locally with the same answers to see the problem and the declared "
-        "input contract. Keep the options that chose the content and answers: `-w` or `--workspace`, `--project`, "
-        "`--approved-source`, `--trust-policy` and `--trusted-root` before the command, and `--source`, "
-        "`--offline-content`, `--input` and `--input-file` after it. Add `--read-resources` when an answer is "
-        "an Azure resource ID, because `inputs` reads declared resources only then. Leave out `--yes`, `-p` or "
-        "`--parallel`, `-l` or `--selector`, and `--site-file`, which `inputs` does not accept."
+        "Run `siteops inputs <manifest>` locally, with the options that chose the content and the same answers and "
+        "without `--yes`, to see the problem and the declared input contract. Add `--read-resources` when an answer "
+        "is an Azure resource ID, because `inputs` reads declared resources only then."
     ),
     "lookup.missing": "Run `siteops browse` to list Manifests, then use an exact name or path.",
     "lookup.incomplete": "Use an explicit Manifest path. Run `siteops browse` to list Manifests and their paths.",
@@ -454,10 +436,8 @@ _RESOURCE_GUIDANCE = {
     ),
     "read-required": (
         "Run `siteops plan <manifest> --describe` locally to read the declared resources, or "
-        "`siteops inputs <manifest> --read-resources` to preview the Site. Keep the options that chose the "
-        "content and answers: `-w` or `--workspace`, `--project`, `--approved-source`, `--trust-policy` and "
-        "`--trusted-root` before the command, and `--source`, `--offline-content`, `--input` and `--input-file` after it. "
-        "Leave out `--yes`, which neither command accepts."
+        "`siteops inputs <manifest> --read-resources` to preview the Site. Run either with the options that chose "
+        "the content and the same answers, and without `--yes`."
     ),
 }
 for _code, _summary in _RESOURCE_SUMMARIES.items():
@@ -545,27 +525,23 @@ _WARNINGS = (
      "the file that the local output names uses content with the new name, and Site Ops v1.0.0b8 or later when "
      "that output names a feature, use the new name in that file, and add any feature that output names to its "
      "requiredFeatures.\n"
-     "Run `siteops validate <manifest>` locally to see the Site file on stderr. " + _SAME_SELECTION
-     + " Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` does not accept."),
+     f"Run `siteops validate <manifest>` locally, {_SAME_SELECTION}, to see the Site file on stderr."),
     (PARAMETER_PATH_RENAMED, "parameters",
      "A parameter file uses a parameter name that the selected content has renamed.",
      "The old name still works, and content from before the rename reads only it. Once every pipeline that reads "
      "the file that the local output names uses content with the new name, use the new name in that file.\n"
-     "Run `siteops validate <manifest>` locally to see the parameter file on stderr. " + _SAME_SELECTION
-     + " Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` does not accept."),
+     f"Run `siteops validate <manifest>` locally, {_SAME_SELECTION}, to see the parameter file on stderr."),
     ("warning.manifest-site-repeated", "manifest", "A Manifest lists the same Site more than once.",
      "Remove the repeated Site name from sites. Site Ops deploys each Site once.\n"
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest and Site names on stderr."),
     (SITE_PATH_NEAR_MISS, "site",
      "A Site setting that no template accepts is close to a setting the selected content declares.",
      "Correct the name. A misspelled setting is ignored.\n"
-     "Run `siteops plan <manifest>` locally to see the Site and the setting in the plan. " + _SAME_SELECTION
-     + " Leave out `--yes`, which only `deploy` accepts."),
+     f"Run `siteops plan <manifest>` locally, {_SAME_SELECTION}, to see the Site and the setting in the plan."),
     (SITE_LABELS_CLEARED, "site", "A Site file clears the labels that earlier files of the Site set.",
      "The file writes `labels:` with no value under `metadata` and has no `spec` mapping, so a selector on those "
      "labels no longer matches the Site. Add `spec: {}` to the file to keep the labels, or remove `labels:` from it.\n"
-     "Run `siteops validate <manifest>` locally to see the Site files on stderr. " + _SAME_SELECTION
-     + " Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` does not accept."),
+     f"Run `siteops validate <manifest>` locally, {_SAME_SELECTION}, to see the Site files on stderr."),
     (CLEANUP_INCOMPLETE, None, "Site Ops could not remove some of its temporary or staging files.",
      "When no Site Ops command is running, remove the leftovers. They are usually in the Site Ops temporary "
      "directory, which is `SITEOPS_TEMP_DIR` or the system default, or in the cache's `staging` folder. A local "

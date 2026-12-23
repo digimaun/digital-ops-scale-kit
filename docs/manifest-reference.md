@@ -497,9 +497,11 @@ Behavior notes:
 ### Read steps
 
 A read step lists what is already installed on an Arc cluster and gives the
-list to a later deployment step. Use one when a template has to decide on the
-cluster's current state, since a template cannot list a cluster's extensions
-itself. A read step changes nothing.
+list to a later deployment step. Use one when a template has to decide on what
+is installed, since a template cannot list a cluster's extensions itself. The
+list is what Azure last recorded for the cluster, which can be old
+[when the cluster is offline](#check-that-the-cluster-is-connected). A read step
+changes nothing.
 
 This example stops a Site unless its cluster has exactly one extension of a
 given type. The read step lists the extensions, and a check template decides.
@@ -628,6 +630,23 @@ A read step has one output, `result`. This one has a single extension:
   with an empty `items`, so your template decides what that means. A read that
   cannot return the whole list fails. It never passes on part of one.
 - The list leaves out extension settings.
+
+#### Check that the cluster is connected
+
+Azure returns the list that it last recorded, so a read also succeeds while the
+cluster is offline. When a decision needs the current state, let the check
+template read the cluster's `connectivityStatus` too. Add this to the example's
+template:
+
+```bicep
+resource cluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
+  name: last(split(installed.clusterId, '/'))
+}
+
+output connected bool = cluster.properties.connectivityStatus == 'Connected'
+  ? true
+  : fail('The cluster is ${cluster.properties.connectivityStatus}, so its list of extensions can be old. Connect the cluster, then deploy again.')
+```
 
 #### Pass the result to a template
 

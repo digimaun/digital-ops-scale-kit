@@ -267,9 +267,12 @@ def test_a_named_reproduction_accepts_what_it_keeps_and_refuses_what_it_leaves_o
     if code == "inputs.invalid":
         # Only a read repeats a resource-derived answer's checks.
         assert command == "inputs" and "Add `--read-resources` when an answer is an Azure resource ID" in guidance
+    # The guide lists the options once. A message that lists them hides its remedy.
+    repeat = guidance[guidance.index(f"Run `siteops {command} <manifest>"):]
+    assert [flag for flag in before | after if f"`{flag}`" in repeat] == []
     suffix = [_OPTION_VALUES[suffix[index - 1]][0] if token.startswith("<") else token
               for index, token in enumerate(suffix)]
-    # A guidance that names one spelling of an option names both, and the command line takes one at a time.
+    # The guide names both spellings of an option, and the command line takes one at a time.
     for short, long in _SPELLINGS:
         for named in (before, after, leave):
             assert (short in named) == (long in named), (short, long)

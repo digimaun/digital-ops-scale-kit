@@ -586,8 +586,9 @@ def test_each_site_setting_warning_repeats_the_run_with_its_selection(code, comm
     """The AIO Manifests select environment=dev by default, so a command without the run's options would
     check other Sites and show no warning."""
     guidance = public_entry(REGISTRY[code].member, "site").guidance
-    assert f"Run `siteops {command} <manifest>` locally to see the Site" in guidance
-    assert "Keep the options that chose the content and Sites:" in guidance and "-w <workspace>" not in guidance
+    assert (f"Run `siteops {command} <manifest>` locally, with the options that chose the content and Sites and "
+            "without `--yes`, to see the Site") in guidance
+    assert "-w <workspace>" not in guidance
 
 
 # The ratchet against an independent oracle: every stack of up to three files,

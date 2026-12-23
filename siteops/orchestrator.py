@@ -64,6 +64,7 @@ from siteops.diagnostics import (
     SITE_LABELS_CLEARED,
     SITE_PATH_NEAR_MISS,
     SITE_PATH_RENAMED,
+    SKIPPED_OUTPUT_REMEDY,
     ContentDiagnostic,
     ContentError,
     DiagnosticCollector,
@@ -6608,7 +6609,10 @@ class Orchestrator:
                             summary=(
                                 "A required prior operation is unavailable."
                             ),
-                            detail=str(error),
+                            detail=(
+                                f"{error} The Site skips that step, because of its `when` or its scope. "
+                                f"{SKIPPED_OUTPUT_REMEDY}"
+                            ),
                             serialized_detail=(
                                 "Select the required prior operation or "
                                 "remove the dependent output reference."

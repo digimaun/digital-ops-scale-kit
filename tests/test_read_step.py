@@ -918,7 +918,15 @@ class TestReadResultBinding:
         report = result.plan.targets[0].operations[1]
         assert report.disposition is PlanDisposition.BLOCKED
         assert report.skip_reason.code is SkipReasonCode.DEPENDENCY_BLOCKED
-        assert [diagnostic.code for diagnostic in result.diagnostics] == ["operation.dependency-blocked"]
+        [diagnostic] = result.diagnostics
+        assert diagnostic.code == "operation.dependency-blocked"
+        remedy = "Give both steps the same `when`, or correct the reference."
+        assert diagnostic.detail == (
+            "Plan value at 'munich.report.parameters.installed' references step 'inspect', whose prior operation is "
+            f"unavailable. The Site skips that step, because of its `when` or its scope. {remedy}"
+        )
+        # Redacted output gives the same remedy.
+        assert remedy in " ".join(REGISTRY["plan.dependency-blocked"].guidance.split())
 
 
 def _declare(tmp_workspace, name, **parameters):
@@ -1222,7 +1230,8 @@ class TestOneSitePerArcCluster:
         assert diagnostic["summary"] == "More than one selected Site reads the same Arc cluster."
         assert diagnostic["guidance"].startswith(
             "Select one Site per Arc cluster, or correct the Arc cluster that a Site's read step names. Nothing was "
-            "deployed.\nRun `siteops plan <manifest>` locally for the detailed error."
+            "deployed.\nRun `siteops plan <manifest>` locally, with the options that chose the content and Sites and "
+            "without `--yes`, for the detailed error."
         )
         assert diagnostic["documentation"].endswith(f"#{code.replace('.', '')}")
 

@@ -372,10 +372,9 @@ pipelines, since an earlier engine refuses a Site that lists one. A run that sel
 `-l` reads every Site file in its Site directories, so that includes
 pipelines that do not deploy the Site. When the local output also names a
 feature, add it to that file's `requiredFeatures`, since the new name with
-that value needs it. Run
-`validate` locally, with the options that chose the content and Sites, to see
-the Site file in the command log on stderr. A file
-that sets both names is refused with
+that value needs it. Run `validate` locally, with the options that chose the
+content and Sites and without `--yes`, to see the Site file in the command log
+on stderr. A file that sets both names is refused with
 [`content.site-path-conflict`](#contentsite-path-conflict).
 
 ## deprecation.parameter-path-renamed
@@ -390,10 +389,10 @@ Content from before the rename reads only the old name, so once every
 pipeline that reads the file that the local output names uses content with
 the new name, use the new name in that file. A parameter file carries no
 `requiredFeatures`, so the advice names none. Run `validate` locally, with
-the options that chose the content and Sites, to see the parameter file in
-the command log on stderr. A file that sets both names is refused with
-[`content.site-path-conflict`](#contentsite-path-conflict), and then does not
-also warn.
+the options that chose the content and Sites and without `--yes`, to see the
+parameter file in the command log on stderr. A file that sets both names is
+refused with [`content.site-path-conflict`](#contentsite-path-conflict), and
+then does not also warn.
 
 ## warning.manifest-site-repeated
 
@@ -433,8 +432,9 @@ only when a deployment step runs for the Site and none of its templates
 accepts the key.
 A Site whose preparation or template compilation failed is not checked.
 `validate` and `plan --describe` compile no templates and do not check. Run
-`plan` locally, with the options that chose the content and Sites, to see the
-Site, the key and the suggested name under the plan's `Diagnostics:`.
+`plan` locally, with the options that chose the content and Sites and without
+`--yes`, to see the Site, the key and the suggested name under the plan's
+`Diagnostics:`.
 
 ## warning.cleanup-incomplete
 
@@ -568,7 +568,8 @@ report this.
 A step reads the output of an earlier step that the Site skips, because of its
 `when` or its scope. Give both steps the same `when`, or correct the reference.
 Nothing was deployed. Run `siteops plan <manifest>` locally, with the options
-that chose the content and Sites, to see both steps and the reason for each.
+that chose the content and Sites and without `--yes`, to see both steps and the
+reason for each.
 
 ## run.dependency-unavailable
 
@@ -595,13 +596,13 @@ Install the tools needed by the selected steps, then plan again.
 ## site.invalid
 ## inputs.invalid
 
-Check the Site structure, then run `siteops validate <manifest> --site-file <file>`
-for the file and line, keeping the options that chose the content, such as `-w`
-or `--project`. For typed answers, run `siteops inputs <manifest>` with the same
-`--input` and `--input-file` answers to see the problem and the declared input
-contract. Add `--read-resources` when an answer is an Azure resource ID, because
-`inputs` reads declared resources only then. `inputs` does not accept `-l`,
-`--site-file`, `-p`, `--describe` or `--yes`.
+Correct the Site file. Run `siteops validate <manifest> --site-file <file>`
+locally, with the options that chose the content and without `--yes`, for the
+file and line. For typed answers, run `siteops inputs <manifest>` locally, with
+the options that chose the content and the same answers and without `--yes`, to
+see the problem and the declared input contract. Add `--read-resources` when an
+answer is an Azure resource ID, because `inputs` reads declared resources only
+then.
 
 ## lookup.missing
 ## lookup.incomplete
@@ -676,7 +677,8 @@ not a deployment outcome. Run `siteops plan <manifest> --describe` locally, with
 the options that chose the content and Sites and without `--yes`, to repeat the
 read. Validation does not read Azure resources, so
 `inputs.resource.read-required` names that command, or
-`siteops inputs <manifest> --read-resources` to preview the Site.
+`siteops inputs <manifest> --read-resources` to preview the Site. Run either with
+the options that chose the content and the same answers, and without `--yes`.
 
 ## inputs.resource.timeout
 

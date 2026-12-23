@@ -394,12 +394,12 @@ def classify_plan_value(
         if limit is not None:
             raise ContentError(
                 f"{_value_location(path)} holds an integer with more than {limit:,} digits, which deployment cannot "
-                "encode. Write it as a string.", code="content.invalid-type",
+                "encode. Write it as a string.", code="content.value-not-deployable", subject="parameters",
             )
     if isinstance(value, float) and not math.isfinite(value):
         raise ContentError(
             f"{_value_location(path)} holds a number that is not finite, which deployment cannot encode. Write a "
-            "finite number or a string.", code="content.invalid-type",
+            "finite number or a string.", code="content.value-not-deployable", subject="parameters",
         )
     if value is None or isinstance(value, (bool, int, float)):
         return LiteralValue(value)
@@ -1661,6 +1661,9 @@ def _json_value(value: Any) -> Any:
         return [[_json_scalar(key), _json_value(item)] for _, key, item in entries]
     if isinstance(value, (list, tuple)):
         return [_json_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        # JSON has no set, and a set's own order changes from run to run.
+        return sorted(map(_json_value, value), key=lambda item: json.dumps(item, ensure_ascii=False, default=str))
     if isinstance(value, float) and not math.isfinite(value):
         return ".nan" if math.isnan(value) else ".inf" if value > 0 else "-.inf"
     if type(value) is int and exceeded_digit_limit(value) is not None:

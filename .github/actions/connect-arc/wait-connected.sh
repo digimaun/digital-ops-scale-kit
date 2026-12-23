@@ -36,9 +36,9 @@ for attempt in $(seq 1 $MAX_ATTEMPTS); do
     STATUS=""
   fi
 
-  # Letter case and surrounding whitespace do not matter, as in the AIO installation check.
-  read -r CONNECTIVITY PROVISIONING <<< "${STATUS,,}" || true
-  if [ "${CONNECTIVITY}" = "connected" ] && [ "${PROVISIONING}" = "succeeded" ]; then
+  # Letter case and surrounding blanks do not matter, as in the AIO installation check. The match covers the
+  # whole reply, so one with another word or line is not ready.
+  if [[ "${STATUS,,}" =~ ^[[:blank:]]*connected[[:blank:]]+succeeded[[:blank:]]*$ ]]; then
     echo "Arc cluster is Connected and Succeeded (attempt ${attempt})."
     exit 0
   fi

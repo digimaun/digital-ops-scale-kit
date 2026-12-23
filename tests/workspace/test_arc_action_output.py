@@ -227,6 +227,8 @@ fi
         ("connected", 0, "Arc cluster is Connected and Succeeded"),
         ("other-case", 0, "Arc cluster is Connected and Succeeded"),
         ("no-connectivity", 1, "Arc cluster did not reach Connected and Succeeded"),
+        ("second-line", 1, "Arc cluster did not reach Connected and Succeeded"),
+        ("two-lines", 1, "Arc cluster did not reach Connected and Succeeded"),
         ("updating", 1, "Arc cluster did not reach Connected and Succeeded"),
         ("pending", 1, "Arc cluster did not reach Connected and Succeeded"),
         ("failed", 1, "Arc connectivity could not be queried"),
@@ -253,6 +255,14 @@ az() {
       ;;
     other-case)
       printf '  connected   SUCCEEDED \\n'
+      return 0
+      ;;
+    second-line)
+      printf 'Connected Succeeded\\nSurprise\\n'
+      return 0
+      ;;
+    two-lines)
+      printf 'Connected\\nSucceeded\\n'
       return 0
       ;;
     no-connectivity)

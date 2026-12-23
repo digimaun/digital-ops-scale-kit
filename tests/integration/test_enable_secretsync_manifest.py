@@ -1,6 +1,7 @@
 """Integration tests for the secretsync.yaml manifest."""
 
 import json
+import os
 
 import pytest
 
@@ -9,19 +10,21 @@ from tests.integration.conftest import WORKSPACE_PATH
 from tests.integration.helpers.assertions import (
     assert_output_exists,
     assert_output_starts_with,
+    assert_same_resource_id,
     assert_step_succeeded,
     find_step,
     site_names,
     site_results,
 )
 from tests.integration.helpers.azure import run_az
-from tests.integration.helpers.kube import KubectlError, kubectl_object
+from tests.integration.helpers.kube import KubectlError, error_category, kubectl_object
 from tests.integration.helpers.roles import (
     admitted_parameters,
     assert_content_names,
     content_grants,
     deployed_vault_grants,
     published_failure,
+    require,
 )
 
 pytestmark = [pytest.mark.integration]
@@ -31,15 +34,12 @@ class TestSecretSyncDeployment:
     """Validate that secretsync.yaml deploys successfully."""
 
     def test_no_failures(self, secretsync_result):
-        assert secretsync_result.status is RunStatus.SUCCEEDED
+        require(secretsync_result.status is RunStatus.SUCCEEDED, "The Secret Sync deployment did not succeed.")
 
     def test_all_sites_succeeded(self, secretsync_result):
         for site in site_results(secretsync_result):
-            assert site.status is SiteStatus.SUCCEEDED, (
-                f"Site '{site.target}' did not succeed: "
-                f"{site.failure_reason()}"
-            )
-            assert len(site.operations) == 3
+            require(site.status is SiteStatus.SUCCEEDED, f"Site '{site.target}' did not succeed.")
+            require(len(site.operations) == 3, f"Site '{site.target}' did not run three operations.")
 
 
 class TestSecretSyncResolveAio:
@@ -77,9 +77,8 @@ class TestSecretSyncIssuer:
         for name in site_names(secretsync_result):
             resolved = assert_output_exists(find_step(secretsync_result, name, "resolve-aio"), "oidcIssuerUrl")
             guard = assert_step_succeeded(secretsync_result, name, "check-secretsync-prerequisites")
-            assert assert_output_exists(guard, "oidcIssuerUrl") == resolved, (
-                f"Site '{name}': the prerequisite guard changed the issuer."
-            )
+            require(assert_output_exists(guard, "oidcIssuerUrl") == resolved,
+                    f"Site '{name}': the prerequisite guard changed the issuer.")
 
     def test_credential_issuer_matches_the_cluster_exactly(self, secretsync_result):
         for name in site_names(secretsync_result):
@@ -94,10 +93,9 @@ class TestSecretSyncIssuer:
                 "--output", "json",
             ])
             issuer = json.loads(proc.stdout).get("issuer")
-            assert issuer == resolved, (
-                f"Site '{name}': the federated credential's issuer differs from the cluster's issuer."
-            )
-            assert issuer[:8].casefold() == "https://", f"Site '{name}': the credential's issuer is not HTTPS."
+            require(issuer == resolved,
+                    f"Site '{name}': the federated credential's issuer differs from the cluster's issuer.")
+            require(issuer[:8].casefold() == "https://", f"Site '{name}': the credential's issuer is not HTTPS.")
 
 class TestSecretSyncEnablement:
     """Validate secretsync step outputs across all sites."""
@@ -124,6 +122,21 @@ class TestSecretSyncEnablement:
             step = assert_step_succeeded(secretsync_result, name, "secretsync")
             assert_output_exists(step, "keyVaultName")
             assert_output_starts_with(step, "keyVaultResourceId", "/subscriptions/")
+
+    def test_the_site_uses_the_vault_that_the_run_created_in_another_group(self, secretsync_result):
+        expected = os.environ.get("E2E_EXISTING_KEY_VAULT_ID", "")
+        if not expected:
+            pytest.skip("The run sets no vault-resource-group.")
+        # The maskers know only the vault that the run created, so a failure never prints the one it found.
+        with published_failure("The vault check"):
+            for name in site_names(secretsync_result):
+                step = assert_step_succeeded(secretsync_result, name, "secretsync")
+                vault = assert_output_exists(step, "keyVaultResourceId")
+                require(vault.casefold() == expected.casefold(), "Secret Sync uses another vault than the run created.")
+                # The Secret Provider Class is in the Site's resource group.
+                site_group = assert_output_exists(step, "spcResourceId").split("/")[4]
+                require(vault.split("/")[4].casefold() != site_group.casefold(),
+                        "The vault is in the Site's resource group.")
 
     def test_federated_credential_created(self, secretsync_result):
         for name in site_names(secretsync_result):
@@ -168,7 +181,7 @@ class TestSecretSyncIdempotency:
             manifest_path=WORKSPACE_PATH / "manifests" / "secretsync" / "manifest.yaml",
             selector=selector,
         )
-        assert result2.status is RunStatus.SUCCEEDED
+        require(result2.status is RunStatus.SUCCEEDED, "The redeploy did not succeed.")
 
         stable_outputs = (
             "spcResourceId",
@@ -186,23 +199,15 @@ class TestSecretSyncIdempotency:
             for output_name in stable_outputs:
                 v1 = assert_output_exists(step1, output_name)
                 v2 = assert_output_exists(step2, output_name)
-                assert v1 == v2, (
-                    f"Site '{name}': {output_name} changed on redeploy "
-                    f"({v1!r} -> {v2!r})"
-                )
+                assert_same_resource_id(v1, v2, f"Site '{name}': {output_name}")
             for output_name in identity_outputs:
                 v1 = assert_output_exists(step1, output_name)
                 v2 = assert_output_exists(step2, output_name)
-                assert v1, (
-                    f"Site '{name}': {output_name} is empty, so a recreated "
-                    f"managed identity could not be told from a reconciled one."
-                )
-                assert v1 == v2, (
-                    f"Site '{name}': {output_name} changed on redeploy "
-                    f"({v1!r} -> {v2!r}), so the managed identity was recreated "
-                    f"rather than reconciled. Its federated credential and vault "
-                    f"role no longer apply."
-                )
+                require(bool(v1), f"Site '{name}': {output_name} is empty, so a recreated managed identity could "
+                                  "not be told from a reconciled one.")
+                require(v1 == v2, f"Site '{name}': {output_name} changed on redeploy, so the managed identity was "
+                                  "recreated rather than reconciled. Its federated credential and vault role no "
+                                  "longer apply.")
 
 
 class TestSecretSyncInstanceAdoption:
@@ -227,10 +232,7 @@ class TestSecretSyncInstanceAdoption:
             install_step = find_step(aio_install_result, name, "aio-instance")
             aio = assert_output_exists(install_step, "aio")
             instance_name = aio.get("name") if isinstance(aio, dict) else None
-            assert instance_name, (
-                f"Site '{name}': aio-install aio-instance.aio has no `name` "
-                f"field (got {aio!r})"
-            )
+            require(bool(instance_name), f"Site '{name}': aio-install aio-instance.aio has no `name` field.")
 
             secretsync_step = find_step(secretsync_result, name, "secretsync")
             expected_spc = assert_output_exists(secretsync_step, "spcResourceName")
@@ -247,18 +249,15 @@ class TestSecretSyncInstanceAdoption:
                 )
             except KubectlError as e:
                 pytest.fail(
-                    f"Site '{name}': could not read AIO instance custom "
-                    f"resource '{instance_name}' in '{aio_namespace}': {e}"
+                    f"Site '{name}': the AIO instance custom resource could not be read: {error_category(e)}.",
+                    pytrace=False,
                 )
 
             ref = instance.get("spec", {}).get("defaultSecretProviderClassRef")
             actual = _extract_spc_name_from_ref(ref)
-            assert actual == expected_spc, (
-                f"Site '{name}': AIO instance defaultSecretProviderClassRef "
-                f"resolved to ({actual!r}) but the deployed SPC was "
-                f"({expected_spc!r}). Raw ref field: {ref!r}. "
-                f"The enable-secretsync instance update did not take effect."
-            )
+            require(actual == expected_spc,
+                    f"Site '{name}': the AIO instance's defaultSecretProviderClassRef does not name the deployed "
+                    "Secret Provider Class, so the enable-secretsync instance update did not take effect.")
 
 
 def _extract_spc_name_from_ref(ref: object) -> str | None:

@@ -183,9 +183,12 @@ def assert_output_starts_with(
     output_name: str,
     prefix: str,
 ) -> str:
-    """Assert an output value starts with the given prefix."""
+    """Assert an output value starts with the given prefix, without printing the value.
+
+    The value can name a resource that no masker knows, and a failure message
+    reaches public logs and reports.
+    """
     value = assert_output_exists(step_result, output_name)
-    assert isinstance(value, str) and value.startswith(prefix), (
-        f"Output '{output_name}' expected to start with '{prefix}', got: {value}"
-    )
+    if not (isinstance(value, str) and value.startswith(prefix)):
+        pytest.fail(f"Output '{output_name}' does not start with '{prefix}'.", pytrace=False)
     return value

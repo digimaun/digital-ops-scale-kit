@@ -10,12 +10,26 @@
 # accepts a version from either list. Workspace tests keep the rows equal to
 # the release files. Adding an AIO release adds its row here.
 #
+# oldestSource is the oldest AIO version that aio-upgrade upgrades from. An
+# older GA version needs one time migrations that only the AIO CLI runs, so
+# aio-upgrade refuses it. upgradeWith names the newest release here that lists
+# an older source, and the AIO CLI version that upgrades to it with those
+# migrations, as Microsoft's IoT Operations versions page gives them. The
+# decision refuses every change when oldestSource or one of its fields is
+# missing.
+#
 # upgrade-path.bicep loads this file at compile time. Sites cannot change it.
 
 source:
   url: https://github.com/Azure/azure-iot-ops-cli-extension/wiki/IoT-Operations-versions
   revision: 0182dc19562beba4876b465ec8af540d26f9013b
   retrieved: "2026-11-30"
+
+oldestSource:
+  version: "1.2.0"
+  upgradeWith:
+    release: "2606"
+    aioCli: v2.7.0
 
 releases:
   "2512":

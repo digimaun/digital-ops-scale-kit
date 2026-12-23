@@ -131,7 +131,7 @@ resource cluster 'Microsoft.Kubernetes/connectedClusters@2024-07-15-preview' exi
 /*****************************************************************************/
 
 module resources_2025 './modules/instance-2025-10-01.bicep' = if (aioApiVersion == '2025-10-01') {
-  name: 'aio-resources-2025-10-01'
+  name: 'aio-resources-2025-10-01-${uniqueString(cluster.id)}'
   params: {
     clusterName: clusterName
     clusterNamespace: clusterNamespace
@@ -157,7 +157,7 @@ module resources_2025 './modules/instance-2025-10-01.bicep' = if (aioApiVersion 
 }
 
 module resources_2026 './modules/instance-2026-03-01.bicep' = if (aioApiVersion == '2026-03-01') {
-  name: 'aio-resources-2026-03-01'
+  name: 'aio-resources-2026-03-01-${uniqueString(cluster.id)}'
   params: {
     clusterName: clusterName
     clusterNamespace: clusterNamespace
@@ -183,7 +183,7 @@ module resources_2026 './modules/instance-2026-03-01.bicep' = if (aioApiVersion 
 }
 
 module resources_2026_07 './modules/instance-2026-07-01.bicep' = if (aioApiVersion == '2026-07-01') {
-  name: 'aio-resources-2026-07-01'
+  name: 'aio-resources-2026-07-01-${uniqueString(cluster.id)}'
   params: {
     clusterName: clusterName
     clusterNamespace: clusterNamespace
@@ -209,7 +209,7 @@ module resources_2026_07 './modules/instance-2026-07-01.bicep' = if (aioApiVersi
 }
 
 module resources_2026_10 './modules/instance-2026-10-01.bicep' = if (aioApiVersion == '2026-10-01') {
-  name: 'aio-resources-2026-10-01'
+  name: 'aio-resources-2026-10-01-${uniqueString(cluster.id)}'
   params: {
     clusterName: clusterName
     clusterNamespace: clusterNamespace

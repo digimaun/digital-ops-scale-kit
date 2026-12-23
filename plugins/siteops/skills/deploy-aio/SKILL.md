@@ -88,7 +88,12 @@ roles the chosen operation writes:
   `secretsync`, writes Key Vault Secrets User and Key Vault Reader on the
   vault. Delegate those two at the cluster's resource group when Secret Sync
   creates the vault, or at the vault for `existingVault`. A vault in another
-  resource group also needs permission to deploy in that resource group.
+  resource group or subscription also needs permission to deploy in that
+  resource group, unless `skipSecretSyncKeyVaultRoleAssignments` or
+  `skipAllRoleAssignments` is `true`, because the assignments deploy there.
+  `existingVault` reads a vault in the Site's subscription, so a vault in
+  another subscription needs `parameters.existingKeyVaultResourceId` on a
+  configured Site.
 
 Mention this once, with a link to
 [Assign Azure roles](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/ci-cd-setup.md#assign-azure-roles),
@@ -190,6 +195,15 @@ With exactly one match, use it. The plan in step 6 shows it for
 confirmation. With several, show them and ask which one. With none, ask the
 user which subscription holds the cluster, then look it up again with
 `--subscription <subscription-ID>`. Do not change the default subscription.
+The cluster must report connectivity status `Connected` and provisioning
+state `Succeeded`. Otherwise the `check-aio-prerequisites` step stops the
+deployment before any AIO write, and its message names the state and what
+to do. With v1.0.0b7, no step checks this, so read both states with this
+read only command before you plan, and stop until the cluster shows both:
+
+```text
+az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv
+```
 
 Then check that the cluster's resource group has no AIO instance yet. Take
 the subscription ID and resource group from the cluster's resource ID

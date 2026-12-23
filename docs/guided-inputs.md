@@ -61,7 +61,9 @@ executable plan with each Site's subscription, resource group and operations.
 It asks for confirmation, then executes that same plan. For JSON,
 CI or any noninteractive invocation, add `--yes` to authorize execution
 explicitly. Without it the command stops with a usage error before content
-or Azure access. The cluster and resource group must already exist. The
+or Azure access. The cluster and resource group must already exist, and the
+cluster must report connectivity status `Connected` and provisioning state
+`Succeeded`. The
 declared resource ID answer authorizes bounded reads using your Azure CLI
 identity to derive subscription, resource group, region and cluster name.
 An explicit manual value must agree with those facts. Deployment can create
@@ -205,9 +207,12 @@ siteops deploy aio-install --source "official@<release>" --input "cluster=<Arc-c
 
 You may supply an optional `existingVault` resource ID when
 enabled. It must be in the same subscription as the Site but may be in
-a different resource group. Omit it to create a new vault. A successful
-resource read establishes those reported settings at that moment, not
-cluster readiness, federation success or secret materialization.
+a different resource group. For a vault in another subscription, set
+`parameters.existingKeyVaultResourceId` on a configured Site instead, as
+[bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault)
+shows. Omit it to create a new vault. A successful resource read
+establishes those reported settings at that moment, not cluster
+readiness, federation success or secret materialization.
 
 Unless you skip them, enablement grants vault roles only to the Secret Sync
 managed identity. To add or view the vault's secrets yourself, for example
@@ -354,9 +359,13 @@ The default Site name comes from the associated cluster, matching the
 basic AIO resource route. Supply `siteName` to retain an earlier explicit
 name. Optional `environment` and `country` values label enablement resources.
 Add `existingVault` to use your existing Key Vault, including one in another
-resource group of the same subscription. Otherwise enablement uses its
-default vault. Review that choice before updating an existing Secret Sync
-configuration. Add `skipAllRoleAssignments` or `skipSecretSyncKeyVaultRoleAssignments`
+resource group of the same subscription. For a vault in another
+subscription, set `parameters.existingKeyVaultResourceId` on a configured
+Site, as
+[bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault)
+shows. Otherwise enablement uses its default vault. Review that choice
+before updating an existing Secret Sync configuration. Add
+`skipAllRoleAssignments` or `skipSecretSyncKeyVaultRoleAssignments`
 when your identity cannot assign roles, or when the Secret Sync identity
 already has the vault roles.
 

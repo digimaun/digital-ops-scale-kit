@@ -21,6 +21,7 @@ from tests.integration.helpers.assertions import (
 )
 from tests.integration.helpers.azure import run_az
 from tests.integration.helpers.kube import is_pod_ready, list_opcua_connector_templates, list_pods
+from tests.integration.helpers.readiness import check_install_readiness
 from tests.integration.helpers.releases import (
     EXTENSION_API_VERSION,
     installed_aio_version,
@@ -86,6 +87,11 @@ class TestAioInstallDeployment:
                 f"Site '{site.target}' did not succeed: "
                 f"{site.failure_reason()}"
             )
+
+    def test_arc_cluster_readiness_check_passes(self, aio_install_result):
+        """check-aio-prerequisites reads the Arc cluster before any AIO write and succeeds only when the
+        cluster is connected and provisioned."""
+        check_install_readiness(aio_install_result)
 
     def test_schema_registry_outputs(self, aio_install_result):
         for name in site_names(aio_install_result):

@@ -46,7 +46,7 @@ from siteops.results import (
     RunResult,
     SiteStatus,
 )
-from siteops.sanitize import site_name_for_output
+from siteops.sanitize import is_redaction_enabled, site_name_for_output
 from tests.integration.helpers.assertions import outcome_reason_for_output
 
 WORKSPACE_PATH = Path(__file__).parent.parent.parent / "workspaces" / "iot-operations"
@@ -86,6 +86,7 @@ _UPGRADE_PHASE_INSTALL_SENTINEL = {"_upgrade_phase_sentinel": True}
 _UPGRADE_PHASE_ALLOWED_CLASSES = frozenset({
     "TestAioUpgradeDeployment",
     "TestAioUpgradeOidcOptionality",
+    "TestAioUpgradeResolveAioExtension",
     "TestAioUpgradeResolveExtensions",
     "TestAioUpgradeSelfConsistency",
     "TestAioUpgradeIdempotency",
@@ -282,6 +283,26 @@ def pytest_collection_finish(session):
                 f"so the upgrade phase would assert nothing.",
                 returncode=1,
             )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Keep frame arguments and locals out of a failure report where Site Ops redacts its output.
+
+    pytest's long report prints the arguments of each frame, such as a run result that holds its Site
+    targets, or a fixture's selector, and `--showlocals` prints each frame's locals in the long and short
+    styles. Where output is redacted, as in CI, a failure keeps its traceback in its style, and its
+    message, without them, in the job log and in JUnit alike.
+    """
+    report = yield
+    traceback = getattr(report.longrepr, "reprtraceback", None)
+    style = getattr(traceback, "style", None)
+    if report.failed and call.excinfo is not None and style in ("long", "short") and is_redaction_enabled():
+        report.longrepr = call.excinfo.getrepr(
+            funcargs=False, showlocals=False, style=style,
+            tbfilter=False if item.config.getoption("fulltrace", False) else getattr(item, "_traceback_filter", True),
+        )
+    return report
 
 
 def pytest_sessionfinish(session, exitstatus):

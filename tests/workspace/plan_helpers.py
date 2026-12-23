@@ -1,4 +1,6 @@
-"""Plan workspace Manifests offline, with Bicep builds answered locally, for the workspace tests."""
+"""Plan workspace Manifests offline, with Bicep builds answered locally, for the workspace tests. A module,
+not a test file, so several test modules can share it without importing each other.
+"""
 
 import json
 import re
@@ -15,7 +17,7 @@ from siteops.planning import (
     PlanIntent,
     PlanStatus,
 )
-from tests.test_orchestrator_planning import _arm_template, _RecordingToolRunner
+from tests.planning_helpers import _arm_template, _RecordingToolRunner
 
 MANUAL = [
     "siteName=plant-one", "subscription=00000000-0000-0000-0000-000000000001",
@@ -24,6 +26,8 @@ MANUAL = [
 
 
 def _session(tmp_path: Path) -> TemplateCompilationSession:
+    """A compilation session that compiles each template locally into an ARM shape with its parameters and
+    outputs, so a plan builds without the Bicep CLI."""
     runner = _RecordingToolRunner()
 
     def compile_locally(argv, timeout):
@@ -65,6 +69,7 @@ def _plan(workspace: Path, tmp_path: Path, manifest: str, monkeypatch, **selecti
 
 
 def _parameters(plan, step: str) -> dict:
+    """The literal parameters of a step's deployment in the plan's first Site, which the plan must execute."""
     operation = next(op for op in plan.targets[0].operations if op.identity.step == step)
     assert operation.disposition is PlanDisposition.EXECUTE
     assert isinstance(operation.details, DeploymentOperation) and operation.details.parameters is not None

@@ -24,18 +24,20 @@
 // the backend redundancy factor has the same shape in every API version this
 // content supports. A read writes nothing through the custom location.
 //
-// It reads the instance, its default broker, its custom location and the AIO
-// extension, and none of the dependency extensions, which resolve-extensions
-// reads after the check.
+// It reads the instance, its default broker, its custom location, the Arc
+// cluster with its readiness and the AIO extension, and none of the dependency
+// extensions, which resolve-extensions reads after the check.
 //
 // The custom location, cluster and extension reads are lookups by name in the
 // Site's subscription and resource group. The step fails before it reads a
-// custom location or cluster that a full ID names elsewhere, so it never reads
-// a same-named one in the Site's resource group, and reports the full IDs for
-// check-upgrade-path to verify with upgrade-identity.bicep.
+// custom location or cluster that a full ID names elsewhere, or whose ID is
+// malformed, so it never reads one with the same name in the Site's resource
+// group, and reports the full IDs for check-upgrade-path to verify with
+// upgrade-identity.bicep.
 // -------------------------------------------------------------------------------------
 
-import { outsideSite } from 'upgrade-identity.bicep'
+import { siteResourceProblem } from '../../common/site-scope.bicep'
+import { supported } from 'upgrade-identity.bicep'
 
 @description('Name of the existing IoT Operations instance.')
 param aioInstanceName string
@@ -50,24 +52,29 @@ resource broker 'Microsoft.IoTOperations/instances/brokers@2026-07-01' existing 
   name: 'default'
 }
 
-var locationOutsideSite = outsideSite(
+// Empty when the instance names no custom location, which the form check refuses.
+var customLocationId = instance.?extendedLocation.?name ?? ''
+var locationOutsideSite = siteResourceProblem(
   'instance\'s custom location',
-  instance.extendedLocation.name,
-  resourceId('Microsoft.ExtendedLocation/customLocations', last(split(instance.extendedLocation.name, '/')))
+  customLocationId,
+  'Microsoft.ExtendedLocation/customLocations',
+  supported()
 )
 
 module customLocation '../../common/modules/resolve-custom-location.bicep' = {
   name: 'aio-extension-cl-${uniqueString(aioInstanceName)}'
   params: {
-    customLocationResourceId: empty(locationOutsideSite) ? instance.extendedLocation.name : fail(locationOutsideSite)
+    customLocationResourceId: empty(locationOutsideSite) ? customLocationId : fail(locationOutsideSite)
+    subject: 'instance\'s custom location'
   }
 }
 
 var hostResourceId = customLocation.outputs.hostResourceId
-var hostOutsideSite = outsideSite(
-  'custom location\'s host cluster',
+var hostOutsideSite = siteResourceProblem(
+  'custom location\'s Arc cluster',
   hostResourceId,
-  resourceId('Microsoft.Kubernetes/connectedClusters', last(split(hostResourceId, '/')))
+  'Microsoft.Kubernetes/connectedClusters',
+  supported()
 )
 
 module extension 'modules/read-aio-extension.bicep' = {
@@ -77,7 +84,7 @@ module extension 'modules/read-aio-extension.bicep' = {
   }
 }
 
-@description('Name of the Arc-connected cluster that hosts the instance, from its custom location.')
+@description('Name of the Arc cluster that hosts the instance, from its custom location.')
 output connectedClusterName string = extension.outputs.connectedClusterName
 
 @description('Full ARM resource ID of that cluster, from which the AIO Arc extension name is derived as the install derived it.')
@@ -86,13 +93,15 @@ output connectedClusterResourceId string = extension.outputs.connectedClusterRes
 @description('AIO Arc extension snapshot, in the shape of resolve-extensions.outputs.aio. currentVersion is the version it runs and version the version it requests.')
 output aio object = extension.outputs.aio
 
-@description('The full IDs that check-upgrade-path verifies: those the instance and its custom location name, those this step read, the custom location\'s cluster extensions and the AIO extension\'s type.')
+@description('The full IDs that check-upgrade-path verifies: those the instance and its custom location name, those this step read, the custom location\'s cluster extensions and the AIO extension\'s type, with the cluster\'s connectivity status and provisioning state for its readiness.')
 output identity object = {
   instanceId: instance.id
-  customLocationId: instance.extendedLocation.name
+  customLocationId: customLocationId
   customLocationReadId: customLocation.outputs.id
   hostResourceId: hostResourceId
   clusterId: extension.outputs.connectedClusterResourceId
+  clusterConnectivityStatus: extension.outputs.connectivityStatus
+  clusterProvisioningState: extension.outputs.provisioningState
   clusterExtensionIds: customLocation.outputs.clusterExtensionIds
   extensionId: extension.outputs.aio.id
   extensionType: extension.outputs.aio.extensionType

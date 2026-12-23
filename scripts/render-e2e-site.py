@@ -22,6 +22,9 @@ Auto-computed when unset for local development. CI sets these explicitly:
                          Defaults to `managed`, which adds no role skip. `skip-all` sets
                          `skipAllRoleAssignments` and `storage-existing` sets
                          `skipSchemaRegistryStorageRoleAssignments`, each with the feature it needs.
+    E2E_EXISTING_KEY_VAULT_ID
+                         Defaults to empty, so Secret Sync creates its Key Vault. An ID sets
+                         `existingKeyVaultResourceId`.
 
 Usage:
     python scripts/render-e2e-site.py \
@@ -51,6 +54,7 @@ OPTIONAL_VARS = (
     "E2E_ENABLE_SECRET_SYNC",
     "E2E_OPCUA_MODE",
     "E2E_ROLE_ASSIGNMENT_MODE",
+    "E2E_EXISTING_KEY_VAULT_ID",
 )
 ALL_VARS = REQUIRED_VARS + OPTIONAL_VARS
 
@@ -147,6 +151,8 @@ def render(template_path: Path, values: dict[str, str]) -> str:
     role_skip = ROLE_SKIPS[values.get("E2E_ROLE_ASSIGNMENT_MODE") or "managed"]
     role_features = f"requiredFeatures:\n  - {ROLE_FEATURE}" if role_skip else ""
     role_parameters = f"  {role_skip}: true" if role_skip else ""
+    vault_id = values.get("E2E_EXISTING_KEY_VAULT_ID")
+    vault_parameters = f'  existingKeyVaultResourceId: "{vault_id}"' if vault_id else ""
     # `safe_substitute` lets bare `$` characters (e.g. shell-style `$VAR` in
     # comments, or `$$` literals) pass through unchanged. The
     # `UNRESOLVED_PATTERN` check below still catches genuine missing
@@ -156,6 +162,7 @@ def render(template_path: Path, values: dict[str, str]) -> str:
         E2E_OPCUA_FEATURES=opcua_features,
         E2E_ROLE_FEATURES=role_features,
         E2E_ROLE_PARAMETERS=role_parameters,
+        E2E_VAULT_PARAMETERS=vault_parameters,
     )
 
     leftovers = UNRESOLVED_PATTERN.findall(rendered)

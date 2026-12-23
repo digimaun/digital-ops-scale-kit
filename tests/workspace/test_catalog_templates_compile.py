@@ -187,6 +187,106 @@ def test_no_deployed_template_exceeds_the_arm_function_limit(workspace):
     assert not over, "\n".join(over)
 
 
+def _nested_deployments(template: dict, label: str, passed: dict | None = None):
+    """Each nested deployment of a compiled template and of its nested templates: where it is, its
+    name expression, and whether it sets its own resource group or subscription. A name reads each
+    parameter as the expression that the step's own template passes for it."""
+
+    def expression(value) -> str:
+        text = str(value)
+        text = text[1:-1] if text.startswith("[") and text.endswith("]") else f"'{text}'"
+        return re.sub(r"parameters\('(\w+)'\)", lambda name: (passed or {}).get(name[1], name[0]), text)
+
+    resources = template.get("resources", [])
+    for key, resource in resources.items() if isinstance(resources, dict) else enumerate(resources):
+        if str(resource.get("type")).casefold() != "microsoft.resources/deployments":
+            continue
+        where = f"{label} > {key}"
+        yield where, expression(resource.get("name", "")), "resourceGroup" in resource or "subscriptionId" in resource
+        properties = resource.get("properties")
+        inner = properties.get("template") if isinstance(properties, dict) else None
+        if isinstance(inner, dict):
+            given = {name: expression(value["value"] if isinstance(value, dict) and "value" in value else value)
+                     for name, value in properties.get("parameters", {}).items()}
+            yield from _nested_deployments(inner, where, given)
+
+
+# Parameters of the step templates that name a resource of one AIO instance in its resource group.
+_INSTANCE_NAMES = {"aioInstanceName", "clusterName", "customLocationName", "spcName"}
+
+
+def _shared_deployment_names(template: dict, label: str) -> list[str]:
+    """Nested deployment names that two Sites deploying at once could both use.
+
+    ARM keeps one deployment per name in a scope. While one Site's nested deployment runs, a second
+    Site's deployment with the same name fails, and once it ends, the next one replaces its record.
+    A name holds a `uniqueString` of a resource that belongs to one instance, not only of one that instances
+    can share, such as a Device Registry namespace or a Key Vault. A module scoped to another resource group or
+    subscription writes its deployment there, where Sites from several resource groups meet, so its
+    name also holds the caller's `resourceGroup().id`."""
+    shared = []
+    for where, name, elsewhere in _nested_deployments(template, label):
+        if "uniqueString(" not in name:
+            shared.append(f"{where}: {name} is the same for every Site")
+        elif not _INSTANCE_NAMES & set(re.findall(r"parameters\('(\w+)'\)", name)):
+            shared.append(f"{where}: {name} is the same for Sites that share what it names")
+        elif elsewhere and "resourceGroup().id" not in name:
+            shared.append(f"{where}: {name} deploys to another scope without the caller's resourceGroup().id")
+    return shared
+
+
+def test_every_nested_deployment_name_is_unique_to_its_site_except_the_namespace_it_shares(workspace):
+    """The namespace deployment belongs to the namespace, so Sites that share one share its name, as the
+    migration guide says."""
+    templates = _step_templates(workspace)
+    compiled = {template: _compiled(template) for template in templates}
+    nested = [
+        where for template, document in compiled.items()
+        for where, _, _ in _nested_deployments(document, template.relative_to(workspace).as_posix())
+    ]
+    # Two levels deep: instance.bicep's per-API module composes the connector template, and
+    # enable-secretsync.bicep's instance update composes its per-API module.
+    assert any(where.count(" > ") >= 2 for where in nested), nested
+    shared = [
+        problem for template, document in compiled.items()
+        for problem in _shared_deployment_names(document, template.relative_to(workspace).as_posix())
+    ]
+    assert [problem.split("uniqueString", 1)[0] for problem in shared] == [
+        f"templates/deps/adr-ns.bicep > {index}: format('adr-ns-{version}-{{0}}', "
+        for index, version in enumerate(("2025-10-01", "2026-04-01"))
+    ], "\n".join(shared)
+
+
+def test_a_shared_nested_deployment_name_is_found_at_any_depth():
+    def deployment(name: str, template: dict | None = None, parameters: dict | None = None, **scope) -> dict:
+        return {"type": "Microsoft.Resources/deployments", "apiVersion": "2022-09-01", "name": name, **scope,
+                "properties": {"mode": "Incremental", "template": template or {"resources": []},
+                               "parameters": {key: {"value": value} for key, value in (parameters or {}).items()}}}
+
+    inner = {"resources": {
+        "static": deployment("connector"),
+        "elsewhere": deployment("[format('roles-{0}', uniqueString(parameters('owner')))]", resourceGroup="rg-vault"),
+        "elsewhereSite": deployment(
+            "[format('roles-{0}', uniqueString(resourceGroup().id, parameters('owner')))]", subscriptionId="sub",
+        ),
+        "namespace": deployment("[format('assets-{0}', uniqueString(parameters('shared')))]"),
+    }}
+    document = {"resources": [
+        deployment("[format('instance-{0}', uniqueString(parameters('clusterName')))]", inner, {
+            "owner": "[coalesce(parameters('aioInstanceName'), 'aio')]", "shared": "[parameters('adrNamespaceName')]",
+        }),
+        deployment("[format('update-{0}', uniqueString(parameters('aioInstanceName')))]"),
+    ]}
+
+    assert _shared_deployment_names(document, "main") == [
+        "main > 0 > static: 'connector' is the same for every Site",
+        "main > 0 > elsewhere: format('roles-{0}', uniqueString(coalesce(parameters('aioInstanceName'), 'aio'))) "
+        "deploys to another scope without the caller's resourceGroup().id",
+        "main > 0 > namespace: format('assets-{0}', uniqueString(parameters('adrNamespaceName'))) "
+        "is the same for Sites that share what it names",
+    ]
+
+
 def _writes(template: dict, depth: int = 0) -> list[str]:
     """Name each resource a deployment of this compiled template would write."""
     resources = template.get("resources", [])

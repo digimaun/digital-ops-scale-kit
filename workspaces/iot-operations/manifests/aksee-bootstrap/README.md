@@ -35,7 +35,7 @@ The VM must already be onboarded to Azure Arc as a `Microsoft.HybridCompute/mach
 The bootstrap uses no service principal. The worker authenticates as the Arc machine's system-assigned managed identity for everything it does in Azure: the Phase 3 Arc connection, the AIO feature enablement, and the Phase 99 state tag write. Grant that identity access on the Site's resource group, either `Contributor` (simplest) or, for least privilege, `Kubernetes Cluster - Azure Arc Onboarding` (connect and enable features) plus `Tag Contributor` (for the `Microsoft.Resources/tags/write` the tag needs).
 
 ```bash
-ARC_PRINCIPAL_ID=$(az resource show -g <rg> -n <vm-name> --resource-type Microsoft.HybridCompute/machines --query "identity.principalId" -o tsv)
+ARC_PRINCIPAL_ID=$(az resource show --subscription <subscription-ID> -g <rg> -n <vm-name> --resource-type Microsoft.HybridCompute/machines --query "identity.principalId" -o tsv)
 # Simplest: one Contributor grant on the resource group.
 az role assignment create --assignee-object-id $ARC_PRINCIPAL_ID --assignee-principal-type ServicePrincipal --role "Contributor" --scope "/subscriptions/<sub>/resourceGroups/<rg>"
 ```
@@ -150,14 +150,14 @@ $env:KUBECONFIG = 'C:\ProgramData\siteops\aksee-bootstrap\kubeconfig'
 kubectl get nodes
 # Expect: one node, status Ready
 
-az connectedk8s show --name <cluster-name> --resource-group <rg> --query connectivityStatus
-# Expect: Connected
+az connectedk8s show --subscription <subscription-ID> --name <cluster-name> --resource-group <rg> --query "[connectivityStatus, provisioningState]"
+# Expect: Connected, Succeeded
 ```
 
 If you bootstrapped with workload identity enabled (see "Optional flags" below), additionally verify the OIDC issuer and workload identity surface:
 
 ```powershell
-az connectedk8s show --name <cluster-name> --resource-group <rg> --query "{oidc:oidcIssuerProfile.enabled, wi:securityProfile.workloadIdentity.enabled}"
+az connectedk8s show --subscription <subscription-ID> --name <cluster-name> --resource-group <rg> --query "{oidc:oidcIssuerProfile.enabled, wi:securityProfile.workloadIdentity.enabled}"
 # Expect: oidc=true, wi=true
 ```
 
@@ -188,6 +188,38 @@ Get-ChildItem 'C:\ProgramData\siteops\aksee-bootstrap\aksee-deploy-*.log*' | Sor
     Get-Content $_.FullName -Tail 20
 }
 ```
+
+### Phase 3 stops waiting for the Arc cluster
+
+After its last change to the Arc cluster, Phase 3 waits up to 10 minutes
+for connectivity status `Connected` and provisioning state `Succeeded`, the
+state that AIO installation requires. When that wait ends first, Phase 3
+fails, and the error in `state.json` names the last states read, or the last
+read error, for example:
+
+```text
+Cluster my-aksee-cluster did not reach connected + provisioned status within 600s. Last read: connectivity=Connected provisioning=Updating. Inspect it with 'az connectedk8s show --subscription <subscription-ID> --name my-aksee-cluster --resource-group my-rg', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again.
+```
+
+Inspect the cluster in the Site's subscription and resource group:
+
+```powershell
+az connectedk8s show --subscription <subscription-ID> --name <cluster-name> --resource-group <rg> --query "[connectivityStatus, provisioningState]"
+```
+
+Wait for any operation on it to finish, or repair its Arc connection if it
+failed, then run the `siteops deploy` command again.
+
+The 10 minutes include the time that each read of the cluster takes. When
+they pass, Phase 3 starts no new read, but a read in progress can finish. If
+that read hangs, the deployment stops when the Manifest's
+`wait-for-bootstrap` step reaches its own timeout of 60 minutes. The
+Scheduled Task keeps running on the host, so
+[end it before you deploy again](../../../../docs/troubleshooting.md#an-aks-edge-essentials-bootstrap-keeps-running-after-the-deployment-stops).
+
+Phase 3's earlier wait, for the cluster to connect or, with workload
+identity, for its OIDC issuer URL, counts time the same way and allows 20
+minutes, so its message says `within 1200s`. The steps above apply to it too.
 
 ### Scheduled Task is not firing
 
@@ -256,6 +288,8 @@ calling `Install-AksEdgeHostFeatures` so the scheduled task trigger at startup
 resumes at Phase 2 after the reboot.
 
 Phase 3 adds features specific to AIO on top of the basic cluster connected to Azure Arc. The reason for layering instead of doing everything in Phase 2: the inner `aksedge-config.json` schema does not recognize OIDC issuer, workload identity, or custom locations fields. Phase 3 handles them explicitly through `az connectedk8s` commands.
+
+Phase 3 ends when the cluster reports connectivity status `Connected` and provisioning state `Succeeded` after its last change, the custom locations feature, because AIO installation checks both before it writes. That wait can take up to 10 minutes before Phase 99, plus the rest of a read in progress when they pass.
 
 ## Bootstrap state tag
 

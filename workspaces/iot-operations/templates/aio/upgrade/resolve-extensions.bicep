@@ -4,7 +4,8 @@
 // extensions on the cluster hosting the AIO instance, returning uniform
 // snapshots that update-extensions consumes. In aio-upgrade it runs after
 // check-upgrade-path, which decides on the AIO extension that
-// resolve-aio-extension read, and update-extensions writes that one.
+// resolve-aio-extension read, and update-extensions writes that one. There it
+// reads the cluster that the check verified.
 //
 // Discovery: direct `existing` lookups by names sourced from
 // `templates/common/extension-names.bicep`, the same module the install path
@@ -38,10 +39,10 @@ import { aioExtensionSnapshot } from 'extension-snapshots.bicep'
 // Parameters
 // =====================================================================================
 
-@description('Name of the Arc-connected cluster hosting the AIO instance. Chained from resolve-aio.outputs.connectedClusterName.')
+@description('Name of the Arc cluster hosting the AIO instance. In aio-upgrade, chained from resolve-aio-extension.outputs.connectedClusterName, the cluster that check-upgrade-path verified.')
 param connectedClusterName string
 
-@description('Full ARM resource ID of the connected cluster. Chained from resolve-aio.outputs.connectedClusterResourceId. Used to derive the AIO Arc extension name via the same uniqueString algebra the install path uses.')
+@description('Full ARM resource ID of the connected cluster. In aio-upgrade, chained from resolve-aio-extension.outputs.connectedClusterResourceId. Used to derive the AIO Arc extension name via the same uniqueString algebra the install path uses.')
 param connectedClusterResourceId string
 
 @description('Whether scalekit owns cert-manager on this cluster. Sourced from `site.properties.deployOptions.enableCertManager`. False skips cert-manager resolution entirely so externally-managed cert-manager installs are never read by this template.')

@@ -863,8 +863,9 @@ SECRET_INPUTS = {
     "e2e-test.yaml": {
         "MASK_RESOURCE_GROUPS": "${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, "
                                 "secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}",
-        # The cluster name can be an operator input, and a failed check can print an ID that contains it.
-        "MASK_VALUES": "${{ steps.names.outputs.cluster }}",
+        # The cluster name can be an operator input, and a failed check can print an ID that contains it. A
+        # failure can also print the Site name, which GitHub masks only in the job log.
+        "MASK_VALUES": "${{ format('{0},{1}', steps.names.outputs.cluster, steps.names.outputs.site_name) }}",
         # The live role tests add each private name they read, so the log and the report hide it.
         "MASK_VALUES_FILE": "${{ runner.temp }}/e2e-mask-values",
         # A fixture error can carry the selector into the report.
@@ -916,3 +917,29 @@ def test_workflows_mask_live_test_output_and_publish_only_masked_reports(name):
         mask = names.index("Mask secret values")
         assert 'echo "INTEGRATION_SELECTOR=$SELECTOR" >> "$GITHUB_ENV"' in steps[mask]["run"]
         assert all(mask < steps.index(step) for step in tests) and mask < names.index("Mask the test report")
+
+
+def _render(value: str, outputs: dict[str, str]) -> str:
+    """Render the step output expressions in an E2E mask setting, plain or joined with format()."""
+    def render(match: re.Match) -> str:
+        call = re.fullmatch(r"format\('([^']*)', (.+)\)", match[1].strip())
+        names = call[2].split(", ") if call else [match[1].strip()]
+        values = [outputs[name.removeprefix("steps.names.outputs.")] for name in names]
+        return call[1].format(*values) if call else values[0]
+
+    return re.sub(r"\$\{\{(.+?)\}\}", render, value)
+
+
+def test_e2e_masks_a_site_name_that_differs_from_the_cluster_name(tmp_path):
+    """A failure can print a run result, which holds the Site name. When the Site and the Arc cluster have
+    different names, each E2E log and report masks both."""
+    jobs = cached_safe_load((ROOT / ".github" / "workflows" / "e2e-test.yaml").read_text(encoding="utf-8"))["jobs"]
+    steps = [step for job in jobs.values() for step in job.get("steps", []) if "MASK_VALUES" in step.get("env", {})]
+    outputs = {"cluster": "qx3arc-cluster", "site_name": "qx3e2e-site"}
+    text = "RunResult(sites=(SiteResult(target='qx3e2e-site', ...),)) /connectedClusters/qx3arc-cluster\n"
+    # Two test steps stream their output, and two maskers mask their reports.
+    assert len(steps) == 4
+    for step in steps:
+        environment = {key: _render(step["env"][key], outputs) for key in ("MASK_VALUES", "INTEGRATION_SELECTOR")
+                       if key in step["env"]}
+        _assert_masked(tmp_path, environment, text, ["qx3e2e-site", "qx3arc-cluster"], ["SiteResult(target="])

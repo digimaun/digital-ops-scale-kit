@@ -253,30 +253,38 @@ return $cluster.connectivityStatus -eq 'Connected'
 return $false
 }
 }
+function Get-MonotonicSeconds {
+return [Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency
+}
 function Wait-ArcClusterReady {
 param(
 [string]$ClusterName,
 [string]$ResourceGroup,
-[int]$RetrySeconds = 10,
-[int]$MaxRetries   = 60,
+[string]$Subscription,
+[int]$RetrySeconds   = 10,
+[int]$TimeoutSeconds = 600,
 [switch]$WaitForIssuerUrl
 )
-for ($i = 0; $i -lt $MaxRetries; $i++) {
-$json = & az connectedk8s show --name $ClusterName --resource-group $ResourceGroup --output json 2>$null
-if ($LASTEXITCODE -eq 0) {
-$cluster = $json | ConvertFrom-Json
+$last = 'none'
+$deadline = (Get-MonotonicSeconds) + $TimeoutSeconds
+while ((Get-MonotonicSeconds) -lt $deadline) {
+$out = & { $ErrorActionPreference = 'Continue'; & az connectedk8s show --name $ClusterName --resource-group $ResourceGroup --output json 2>&1 }
+$exitCode = $LASTEXITCODE
+if ($exitCode -eq 0) {
+$cluster = (@($out | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n") | ConvertFrom-Json
 $obj = Get-Prop $cluster 'properties' $cluster
 $connStatus = Get-Prop $obj 'connectivityStatus'
+$provisioningState = Get-Prop $obj 'provisioningState'
 $issuerUrl  = Get-Prop (Get-Prop $obj 'oidcIssuerProfile') 'issuerUrl'
 $agentState = Get-Prop (Get-Prop $obj 'arcAgentProfile') 'agentState'
 $wi         = Get-Prop (Get-Prop $obj 'securityProfile') 'workloadIdentity'
 $wiEnabled  = [bool](Get-Prop $wi 'enabled')
+$last = "connectivity=$connStatus provisioning=$provisioningState"
 if ($WaitForIssuerUrl) {
-Write-Log "Arc cluster status: connectivity=$connStatus agentState=$agentState issuerUrl=$(if ($issuerUrl) { 'present' } else { '(none)' }) wiEnabled=$wiEnabled"
-} else {
-Write-Log "Arc cluster status: connectivity=$connStatus"
+$last += " agentState=$agentState issuerUrl=$(if ($issuerUrl) { 'present' } else { '(none)' }) wiEnabled=$wiEnabled"
 }
-if ($connStatus -eq 'Connected') {
+Write-Log "Arc cluster status: $last"
+if ($connStatus -eq 'Connected' -and $provisioningState -eq 'Succeeded') {
 if (-not $WaitForIssuerUrl) {
 return
 }
@@ -284,10 +292,14 @@ if ((-not [string]::IsNullOrEmpty($issuerUrl)) -and $agentState -eq 'Succeeded' 
 return $issuerUrl
 }
 }
+} else {
+$last = "read error (exit $exitCode): $((@($out | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }) -join ' ').Trim())"
+Write-Log "Arc cluster $last"
 }
-Start-Sleep -Seconds $RetrySeconds
+$left = [Math]::Ceiling($deadline - (Get-MonotonicSeconds))
+if ($left -gt 0) { Start-Sleep -Seconds ([Math]::Min($RetrySeconds, $left)) }
 }
-throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected' }) status within $($MaxRetries * $RetrySeconds)s"
+throw "Cluster $ClusterName did not reach $(if ($WaitForIssuerUrl) { 'connected + provisioned + OIDC-issuer-provisioned + workload-identity-enabled' } else { 'connected + provisioned' }) status within ${TimeoutSeconds}s. Last read: $($last.TrimEnd('.')). Inspect it with 'az connectedk8s show --subscription $Subscription --name $ClusterName --resource-group $ResourceGroup', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again."
 }
 function Patch-K3sApiServer {
 param([string]$IssuerUrl)
@@ -559,7 +571,7 @@ if ($LASTEXITCODE -ne 0) {
 throw "az connectedk8s update --enable-oidc-issuer failed for ${cluster}: $wiUpdateOut"
 }
 Write-Log 'Waiting for Arc to provision the OIDC issuer URL'
-$issuerUrl = Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -WaitForIssuerUrl
+$issuerUrl = Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub -TimeoutSeconds 1200 -WaitForIssuerUrl
 Write-Log "OIDC issuer URL: $issuerUrl"
 Patch-K3sApiServer -IssuerUrl $issuerUrl
 Wait-K3sApiServerReady
@@ -570,7 +582,7 @@ if ($LASTEXITCODE -ne 0) { Write-Log 'WARNING: rollout restart (azure-arc) retur
 if ($LASTEXITCODE -ne 0) { Write-Log 'WARNING: rollout status (azure-arc) did not complete in 300s.' }
 } else {
 Write-Log 'Workload identity not requested. Verifying basic Arc connection only.'
-Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg
+Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub -TimeoutSeconds 1200
 }
 Write-Log "Enabling custom-locations feature (OID $oid)"
 $featuresOut = & az connectedk8s enable-features `
@@ -582,6 +594,8 @@ $featuresOut = & az connectedk8s enable-features `
 if ($LASTEXITCODE -ne 0) {
 throw "az connectedk8s enable-features failed for ${cluster}: $featuresOut"
 }
+Write-Log 'Waiting for the Arc cluster to settle after enabling features'
+Wait-ArcClusterReady -ClusterName $cluster -ResourceGroup $rg -Subscription $sub
 Set-State -Phase 99 -Status 'running'
 Write-Log "Phase 3: complete (cluster Arc-connected, custom-locations enabled$(if ($enableWi) { ', OIDC issuer wired' }))"
 }

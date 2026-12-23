@@ -84,8 +84,12 @@ match how you use Scale Kit.
 | Use a template in a parameter name at the top level of a Site's `parameters` | Write the name without a template. See [templated parameter names](#templated-parameter-names). |
 | Limit the roles your deployment identity can assign | Allow Azure Device Registry Administrator, or skip that grant. See [schema registry role](#schema-registry-role). |
 | Set `brokerConfig.backendRedundancyFactor` to 1, or upgrade an instance whose broker uses 1 | Use 2 or more. An existing instance needs a new installation. See [broker redundancy](#broker-redundancy). |
-| Upgrade AIO with `aio-upgrade` | Follow a supported upgrade path. When the upgrade stops, upgrade to the AIO release the message names first. See [upgrade path check](#upgrade-path-check). |
+| Upgrade AIO with `aio-upgrade` | `aio-upgrade` now stops before any change on an upgrade path that Microsoft does not support, and on an instance that reports AIO 1.1, whose migrations only the AIO CLI runs. When the message names an intermediate AIO release, upgrade to it first, such as AIO release 2606 with AIO CLI v2.7.0 for an instance on AIO 1.1. For the other remedies, see [upgrade path check](#upgrade-path-check). |
+| Run `secretsync`, `aio-resources`, `aio-upgrade` or a sample on an instance whose custom location or Arc cluster is in another resource group or subscription | These routes act on the instance's own custom location and Arc cluster, which must be in the Site's subscription and resource group. Site Ops stops before it reads one in another subscription or resource group. For another layout, use the Azure CLI or your own templates. See [instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group). |
+| Install AIO, or upgrade it with `aio-upgrade` | AIO installation and `aio-upgrade` write only on an Arc cluster that shows connectivity status Connected and provisioning state Succeeded. Deploy when the cluster shows both. See [Arc cluster readiness](#arc-cluster-readiness). |
+| Bootstrap an AKS Edge Essentials host with `aksee-bootstrap` or the `aio-with-aksee-bootstrap` sample | The bootstrap reports success once the Arc cluster shows connectivity status Connected and provisioning state Succeeded, as AIO installation requires, which can take up to 10 more minutes. If Phase 3 stops at that wait, inspect the cluster, then deploy again. See [AKS Edge Essentials bootstrap](#aks-edge-essentials-bootstrap). |
 | Enable Secret Sync | Enable the OIDC issuer and workload identity on the Arc cluster first. See [Secret Sync prerequisites](#secret-sync-prerequisites). |
+| Deploy `sync-secrets.bicep` from your own Manifest, and set `keyVaultName` after the Secret Sync sample's `inputs.yaml`, or set `keyVaultResourceId` on a Site or in a parameter file | `sync-secrets` now stops before any write when the two name different Key Vaults. Choose the vault in the step's last parameter file. See [Key Vault for synced secrets](#key-vault-for-synced-secrets). |
 | Select AIO release 2512 or 2602 | Plan an upgrade to AIO release 2609. See [AIO releases 2512 and 2602](#aio-releases-2512-and-2602). |
 | Treat every diagnostic in JSON results as a failure | Check its `severity`. See [warnings in JSON results](#warnings-in-json-results). |
 
@@ -282,7 +286,8 @@ See [the default broker](https://learn.microsoft.com/azure/iot-operations/manage
 ### Upgrade path check
 
 ```text
-Microsoft's supported upgrade list for AIO release 2609 (1.4.112) does not include AIO 1.1.69. Upgrade to AIO release 2606 first.
+Microsoft's supported upgrade list for AIO release 2610 (1.5.45) does not include AIO 1.2.189. Upgrade to AIO release 2609 first.
+The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrade it to AIO release 2606 (1.3.137) with AIO CLI v2.7.0, which runs the migrations AIO 1.1 needs, then run aio-upgrade.
 ```
 
 `aio-upgrade` now checks the upgrade path against Microsoft's supported
@@ -290,8 +295,117 @@ upgrade list before it changes anything. It stops when the target AIO release
 does not list the installed AIO version as a supported upgrade, or when the
 change is a downgrade or a switch between preview and GA. Upgrade to
 the AIO release that the message names, then to your target. A downgrade or a
-switch needs an uninstall and a new installation. See
+switch needs an uninstall and a new installation.
+
+`aio-upgrade` now leaves an instance whose AIO extension reports AIO 1.1 to
+the AIO CLI, which runs the one time migrations that AIO 1.1 needs. It stops
+for such an instance whatever the target, even at its installed version. When
+AIO release 2606 lists the instance's exact version, upgrade it to 2606 with
+AIO CLI v2.7.0, as Microsoft's
+[IoT Operations versions](https://aka.ms/aio-versions) page lists, then run
+`aio-upgrade`. For a version that 2606 does not list, the message names no
+release, so choose a path on that page instead. See
 [choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+When the AIO extension reports no readable installed version, `aio-upgrade`
+warns that it did not check the upgrade path and continues to the target you
+select, unless another check stops it. If an instance can still run AIO 1.1,
+read its installed version first, as the same guide shows.
+
+```text
+The AIO extension 'azure-iot-operations-abcde' reports provisioning state Updating, so aio-upgrade stopped before any change. Wait for the change in progress to finish, then run aio-upgrade again.
+```
+
+`aio-upgrade` changes the AIO extension only when the extension reports a
+settled provisioning state: `Succeeded`, `Failed` or `Canceled`. It stops
+while the extension reports `Creating`, `Updating`, `Deleting` or another
+state of a change in progress, and when it reports none. Wait for the change
+to finish, then run `aio-upgrade` again. The check and the extension update
+decide on the same snapshot of the extension, taken before any change, so
+make no other change to the cluster's extensions, such as with
+`az iot ops upgrade` or the Azure portal, until `aio-upgrade` finishes.
+After a `Failed` or `Canceled` change, run `aio-upgrade` again with the
+Site's AIO release to repair it. When the extension reports no provisioning
+state, inspect it in Azure. Custom content that passes its own AIO extension
+snapshot to `check-upgrade-path` or `update-extensions` must include its
+`provisioningState`.
+
+### Instance resources in the Site's resource group
+
+```text
+The instance's custom location /subscriptions/<subscription>/resourceGroups/rg-iot-shared/providers/Microsoft.ExtendedLocation/customLocations/munich-dev-cl is outside the Site's subscription and resource group, so Site Ops stopped this Site before reading it, and no later step ran. Site Ops supports an instance whose custom location and Arc cluster are in the Site's subscription and resource group. Manage this instance with the Azure CLI, such as az iot ops, or your own templates.
+```
+
+`secretsync`, `aio-resources`, `aio-upgrade` and the samples that run on an
+existing instance act on the instance's own custom location and Arc cluster,
+which must be in the Site's subscription and resource group. Site Ops checks
+the full ID of each, as the instance and its custom location name them, and
+stops before it reads one in another subscription or resource group, rather
+than read a resource with the same name in the Site's resource group. For an
+instance with another layout, use the Azure CLI, such as `az iot ops`, or
+your own templates.
+
+Secret Sync passes on the instance's ADR namespace by its full ID, and
+`aio-upgrade` does not use it. The catalog's asset steps, as in
+`aio-resources`, and the OPC UA solution sample take only the namespace's
+name, and each finds the ADR namespace by its name in the Site's resource
+group, so keep the namespace there for them.
+
+### Arc cluster readiness
+
+```text
+Arc cluster 'munich-dev-arc' reports connectivity status Offline, not Connected, so Site Ops stopped this Site before any AIO write in resource group 'rg-iot-munich-dev'. Check that the cluster's Arc agents are running and can reach Azure, then deploy again when the cluster shows Connected.
+Arc cluster 'munich-dev-arc' reports provisioning state Updating, not Succeeded, so Site Ops stopped this Site before any AIO write in resource group 'rg-iot-munich-dev'. Wait for the operation on the cluster to finish, or repair its Arc connection if it failed, then deploy again.
+```
+
+`aio-install`, the samples that install AIO and `aio-upgrade` write AIO
+resources only on an Arc cluster that reports connectivity status
+`Connected` and provisioning state `Succeeded`. The installations read the
+Arc cluster at the new `check-aio-prerequisites` step, and `aio-upgrade`
+reads it before any change. Both stop on any other state, and the message
+names the state and what to do. Steps at subscription scope and a host
+bootstrap run before the check. Wait until the cluster shows both, for
+example with
+`az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv`,
+then deploy again.
+
+The check is one more operation for each Site that installs AIO. Against
+v1.0.0b7, `aio-install` plans two more operations for each Site: this check
+and `check-secretsync-prerequisites`, which a Site without Secret Sync plans
+as skipped. If your automation asserts the operation count of a plan or a
+run, update it for both.
+
+An `Expired` cluster must connect to Azure Arc again, and reconnecting
+deletes the cluster's Arc extensions. Before an installation, check which
+extensions the cluster runs. For `aio-upgrade`, AIO is one of them, so the
+instance then needs a new installation with `aio-install` rather than an
+upgrade. Plan it with the cluster's owner.
+
+The deployment identity reads the cluster, so a custom Azure role needs
+`Microsoft.Kubernetes/connectedClusters/read`, which Reader and Contributor
+include. Custom content that passes its own `identity` to
+`check-upgrade-path` must include `clusterConnectivityStatus` and
+`clusterProvisioningState`, as `resolve-aio-extension` outputs them.
+Without them, the check reports that the cluster has no connectivity status.
+
+### AKS Edge Essentials bootstrap
+
+```text
+Cluster munich-dev-arc did not reach connected + provisioned status within 600s. Last read: connectivity=Connected provisioning=Updating. Inspect it with 'az connectedk8s show --subscription <subscription-ID> --name munich-dev-arc --resource-group rg-iot-munich-dev', wait for any operation on it to finish or repair its Arc connection, then run the bootstrap again.
+```
+
+The AKS Edge Essentials bootstrap reports success only once the Arc cluster
+reports connectivity status `Connected` and provisioning state `Succeeded`,
+which [the AIO installation checks](#arc-cluster-readiness). This holds in
+`aksee-bootstrap` and in the `aio-with-aksee-bootstrap` sample. After its
+last change to the cluster, Phase 3 waits up to 10 minutes for both, so a
+bootstrap can take that much longer. The 10 minutes include the time that
+each read of the cluster takes, and a read in progress when they pass can
+finish. If the wait ends first, Phase 3 fails with this message in the
+worker's `state.json`, and `wait-for-bootstrap` stops. Inspect the cluster,
+wait for any operation on it to finish or repair its Arc connection, then
+deploy again. See
+[Phase 3 stops waiting for the Arc cluster](../workspaces/iot-operations/manifests/aksee-bootstrap/README.md#phase-3-stops-waiting-for-the-arc-cluster).
 
 ### Secret Sync prerequisites
 
@@ -306,7 +420,7 @@ when either is not enabled, or when the issuer URL does not start with
 `https://`. Enable both on the cluster:
 
 ```bash
-az connectedk8s update --name <cluster> --resource-group <resource-group> --enable-oidc-issuer --enable-workload-identity
+az connectedk8s update --name <cluster> --resource-group <resource-group> --subscription <subscription-ID> --enable-oidc-issuer --enable-workload-identity
 ```
 
 Then configure the cluster's API server to issue tokens with its issuer URL,
@@ -317,6 +431,46 @@ Because the check runs as its own step, a custom Manifest that includes the
 Secret Sync partial and already has a step named
 `check-secretsync-prerequisites` stops with `Duplicate step name`. Rename
 your step.
+
+### Key Vault for synced secrets
+
+```text
+keyVaultResourceId names the Key Vault shared-kv, and keyVaultName names plant-kv, so Site Ops stopped before it wrote any secret to a Key Vault. In the step's last parameter file, set both to the same Key Vault, or clear one with an empty string.
+```
+
+So that your secrets reach only the Key Vault you chose, `sync-secrets.bicep`
+stops before any write when `keyVaultName` and `keyVaultResourceId` name
+different Key Vaults. You need to act if your own Manifest deploys it and
+either:
+
+- sets `keyVaultName` in a parameter file after
+  `samples/secretsync-sample/inputs.yaml`, which now sets both values, or
+- receives `keyVaultResourceId` from a Site or a parameter file, which
+  v1.0.0b7 ignored on this step.
+
+Choose the vault in the step's last parameter file. To keep the vault that
+`keyVaultName` names in the deployment resource group, as in v1.0.0b7, clear
+the ID:
+
+```yaml
+keyVaultResourceId: ""
+```
+
+To write to the vault that the ID names, clear the name:
+
+```yaml
+keyVaultName: ""
+```
+
+When both name the same vault, the ID decides the subscription and resource
+group, and `sync-secrets` looks for the vault nowhere else. After a vault
+moves, update each ID that names it: `existingKeyVaultResourceId` on the
+Site, and a `keyVaultResourceId` of your own. You can clear your own
+`keyVaultResourceId` instead when the vault is now in the deployment resource
+group.
+
+See
+[choose the vault for synced secrets](secret-sync.md#choose-the-vault-for-synced-secrets).
 
 ### AIO releases 2512 and 2602
 
@@ -553,8 +707,15 @@ These need action only in uncommon cases.
   that sets `aioVersion` or
   `aioTrain` on the `update-extensions` step of `aio-upgrade` must set it on
   the Site or on `check-upgrade-path` instead.
+- `references unknown step 'resolve-aio-extension'`: so that an upgrade
+  changes only the instance it checked, the parameter files of `aio-upgrade`
+  now take the outputs of its new check steps. If your own Manifest copies
+  the upgrade steps of an earlier release, replace them with the steps and
+  the `requiredFeatures` of the current
+  [`aio-upgrade` Manifest](../workspaces/iot-operations/manifests/aio-upgrade/manifest.yaml).
+  Site Ops stops the old steps before any deployment.
 - `aio-upgrade` now reads the default broker to check its redundancy, and
-  checks that the custom location, host cluster and AIO extension it reads
+  checks that the custom location, Arc cluster and AIO extension it reads
   belong to the instance. The deployment identity needs
   `Microsoft.IoTOperations/instances/brokers/read`, which Contributor
   includes. See the
@@ -609,6 +770,24 @@ These need action only in uncommon cases.
   deployment identity can delete deployments and no `CanNotDelete` lock
   blocks it. If a deployment fails with `DeploymentQuotaExceeded`, see
   [deployment history deletions](https://learn.microsoft.com/azure/azure-resource-manager/templates/deployment-history-deletions).
+- The nested deployments of each Site now keep their own names in a shared
+  resource group. Those that templates create inside a step end with a
+  suffix for the Site's instance, such as `aio-resources-2026-07-01-<suffix>`
+  in the `aio-instance` step. Match a nested deployment by its prefix. Sites
+  in one resource group that share a Device Registry namespace also share its
+  `adr-ns-*` deployment name, so deploy those Sites with `--parallel 1`.
+- `does not have the form` or `is not a Key Vault resource ID`: Site Ops
+  now checks the form of each custom location, Arc cluster, Key Vault and
+  Secret Provider Class ID before it reads or writes through one, so a
+  malformed ID never reaches a resource with the same name. It stops that
+  Site before any change through the ID. Set `existingKeyVaultResourceId` or
+  `keyVaultResourceId` to the Key Vault's full resource ID, in the form the
+  message gives, with the subscription's ID rather than its name.
+- `Duplicate step name 'check-aio-prerequisites' after include flattening`:
+  the AIO installation partial now checks the Arc cluster at a
+  `check-aio-prerequisites` step before any AIO write, and runs it as one
+  more operation for each Site. Rename a step of that name in a custom
+  Manifest that includes `_aio-fundamentals.yaml`.
 - `because it wrote more than 64 MiB to`: Site Ops now keeps at most 64 MiB
   from each output stream of an Azure CLI call that submits or follows a
   deployment, polls a wait condition or compiles a template, and stops a
@@ -1333,11 +1512,15 @@ Find text from the message in the first column, then follow the link.
 | `renamed parameters.skipSecretSyncKeyVaultRoleAssignments`, `which needs aio.role-assignment-control/v1`, `which overrides parameters.skipRoleAssignments` or `Set skipSecretSyncKeyVaultRoleAssignments or skipRoleAssignments` | v1.0.0b8 | [Key Vault role skip](#key-vault-role-skip) |
 | `with a template, under` or `content.site-path-templated` | v1.0.0b8 | [Templated parameter names](#templated-parameter-names) |
 | `The default broker runs with a backend redundancy factor of 1` | v1.0.0b8 | [Broker redundancy](#broker-redundancy) |
-| `Microsoft's supported upgrade list for AIO release` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
+| `Microsoft's supported upgrade list for AIO release`, `The instance runs AIO` or `The AIO extension '` | v1.0.0b8 | [Upgrade path check](#upgrade-path-check) |
+| `is outside the Site's subscription and resource group` | v1.0.0b8 | [Instance resources in the Site's resource group](#instance-resources-in-the-sites-resource-group) |
+| `Arc cluster '` | v1.0.0b8 | [Arc cluster readiness](#arc-cluster-readiness) |
+| `did not reach connected + provisioned status` | v1.0.0b8 | [AKS Edge Essentials bootstrap](#aks-edge-essentials-bootstrap) |
 | `Secret Sync needs` or `Duplicate step name 'check-secretsync-prerequisites'` | v1.0.0b8 | [Secret Sync prerequisites](#secret-sync-prerequisites) |
+| `and keyVaultName names` | v1.0.0b8 | [Key Vault for synced secrets](#key-vault-for-synced-secrets) |
 | `AIO release 2512 is deprecated` or `AIO release 2602 is deprecated` | v1.0.0b8 | [AIO releases 2512 and 2602](#aio-releases-2512-and-2602) |
 | `Run the installer as your own user, without sudo.`, `with bash, not source.`, `not by dot-sourcing it or through Invoke-Expression.`, `A positional parameter cannot be found that accepts argument`, `Warning: new terminals run`, `CPython 3.14.7 could not be downloaded.` or `Cache paths need trusted ownership and access controls.` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
-| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `is larger than 4 MiB`, `as written`, `repeats YAML aliases more than Site Ops reads`, `so the package would omit this Manifest`, `which no Site file can hold`, `which a template writes into text`, `which a condition compares as text`, `holds an integer with more than`, `holds a number that is not finite`, `Site file <file> must contain a mapping`, `A Site passed from Python is of type`, `must be a whole number`, `update-extensions would apply AIO`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
+| `The trusted-root snapshot must be JSON Lines`, `found a duplicate key '='`, `is not a valid property path`, `cannot be read:`, `holds more than 100,000 values`, `nests more than 100 levels deep`, `contains itself`, `is larger than 4 MiB`, `as written`, `repeats YAML aliases more than Site Ops reads`, `so the package would omit this Manifest`, `which no Site file can hold`, `which a template writes into text`, `which a condition compares as text`, `holds an integer with more than`, `holds a number that is not finite`, `Site file <file> must contain a mapping`, `A Site passed from Python is of type`, `must be a whole number`, `update-extensions would apply AIO`, `references unknown step 'resolve-aio-extension'`, `which its release declaration does not list`, `The artifact proof names a runner class`, `Missing required input`, `applies only when`, `contains an unresolved or unsupported template`, `may have reached Azure`, `DeploymentQuotaExceeded`, `because it wrote more than 64 MiB to`, `Workspace pin not found`, `Duplicate step name 'check-aio-prerequisites'`, `does not have the form`, `is not a Key Vault resource ID`, `A field that a newer Site Ops engine added needs that engine.`, `Warning (<N> Sites):` or `Did you mean one of:` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs Azure CLI's TLS certificate verification` or `inputs.resource.tls-verification-disabled` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `This read did not start. It needs the active Azure CLI cloud's Resource Manager endpoint` or `inputs.resource.invalid-endpoint` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |
 | `inputs.resource.throttled` or `inputs.resource.server-error` | v1.0.0b8 | [Other changes in v1.0.0b8](#other-changes-in-v100b8) |

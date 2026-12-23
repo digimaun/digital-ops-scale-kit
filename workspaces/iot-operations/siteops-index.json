@@ -235,7 +235,7 @@
         ],
         "outcome": "Install AIO platform fundamentals on an existing Kubernetes cluster connected to Azure Arc.",
         "prerequisites": [
-          "An existing resource group and a Kubernetes cluster connected to Azure Arc that meet the selected AIO release's requirements.",
+          "An existing resource group and a Kubernetes cluster connected to Azure Arc that meet the selected AIO release's requirements. The check-aio-prerequisites step stops the Site before any AIO write unless the cluster reports connectivity status Connected and provisioning state Succeeded.",
           "Azure CLI for ARM deployment. Source template preparation requires Bicep. Verified workspace packages contain compiled ARM JSON and need no local Bicep compiler for this manifest. This manifest contains no kubectl step.",
           "Guided inputs derived from a resource ID require an explicit read by the selected Azure provider using the operator's already configured Azure identity. Source access and deployment authorization remain separate.",
           "An authorized deployment identity, including the permissions required to create role assignments. Common guidance is Contributor plus Role Based Access Control Administrator, with a condition that allows only the roles the content assigns. An identity without role assignment rights sets skipAllRoleAssignments, with aio.role-assignment-control/v1 in the Site's requiredFeatures, and an administrator grants each role, as Deploy without role assignment rights in the CI/CD setup guide lists.",
@@ -315,7 +315,7 @@
           "manifests/aio-upgrade/README.md"
         ],
         "effects": [
-          "Reads the AIO extension and the default broker, then checks the upgrade path before any read that the target release selects and before any change. Stops when the custom location, cluster or extension it read is not the instance's own in the Site's resource group, when the target is invalid, when a version change finds the default broker at a backend redundancy factor of 1, when the target's list does not include the installed AIO version, or when the version change is a downgrade or a switch between preview and GA.",
+          "Reads the AIO extension and the default broker, then checks the upgrade path before any read that the target release selects and before any change. Stops when the custom location, cluster or extension it read is not the instance's own in the Site's resource group, when the Arc cluster is not Connected and Succeeded, when the AIO extension reports a change in progress or no provisioning state, when the target is invalid, when a version change finds the default broker at a backend redundancy factor of 1, when the installed AIO version is older than 1.2, when the target's list does not include the installed AIO version, or when the version change is a downgrade or a switch between preview and GA.",
           "Updates extensions and the resources the AIO release requires while preserving supported existing configuration.",
           "With enableCertManager false, leaves the cert-manager extension unread and unchanged.",
           "Does not perform general migrations of instance child resources.",
@@ -368,7 +368,7 @@
         ],
         "outcome": "Upgrade the AIO extensions and the resources that the selected AIO release explicitly requires.",
         "prerequisites": [
-          "An existing AIO installation whose AIO version is in the target AIO release's supported upgrade list.",
+          "An existing AIO installation on AIO 1.2 or later whose AIO version is in the target AIO release's supported upgrade list.",
           "The target AIO release, in properties.aioRelease of a configured Site selected with -l or a standalone Site file passed with --site-file, or as a typed answer with the AIO instance resource ID.",
           "Permission for the selected updates.",
           "A broker backend redundancy factor of 2 or more, the default, so the broker can upgrade."

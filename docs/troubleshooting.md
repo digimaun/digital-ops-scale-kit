@@ -749,6 +749,233 @@ az deployment sub show --name <deployment> --subscription <subscription>
 For a kubectl or wait operation, inspect its resources or condition at the
 target. See [run-output.md](run-output.md).
 
+### An AKS Edge Essentials bootstrap keeps running after the deployment stops
+
+```
+Bootstrap already in flight (state.json shows phase=3 status=running). Pass -Force to reset state and re-register the task, or wait for the existing run to complete.
+```
+
+**Cause**: The bootstrap runs in a Scheduled Task on the Windows host, and
+stopping or timing out the deployment does not end it. `wait-for-bootstrap`
+stops after 60 minutes, while the task can run for up to 4 hours, for example
+when a read of the Arc cluster hangs. While `state.json` still shows
+`running`, a new deployment stops with this message.
+
+**Solution**: On the host, open PowerShell as Administrator and look at the
+task, its state and the end of its newest log:
+
+```powershell
+$dir = 'C:\ProgramData\siteops\aksee-bootstrap'
+Get-ScheduledTask -TaskName SiteOpsAksEeBootstrap | Select-Object TaskName, State
+Get-Content "$dir\state.json"
+Get-ChildItem "$dir\worker-*.log" | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 20
+```
+
+Connecting the cluster to Azure Arc can take 10 minutes without a new line in
+the log. If the log grew more recently than that, wait for the bootstrap to
+finish, then deploy again. If the task is stuck in Phase 3, end it, and list
+any Azure CLI command that it left running:
+
+```powershell
+Stop-ScheduledTask -TaskName SiteOpsAksEeBootstrap
+Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'connectedk8s' | Select-Object ProcessId, CommandLine
+```
+
+End each command that belongs to the bootstrap with
+`Stop-Process -Id <ProcessId>`. Then record that the run failed, so that the
+next deployment can start:
+
+```powershell
+$state = Get-Content -Raw "$dir\state.json" | ConvertFrom-Json
+$state.status = 'failed'
+$state | ConvertTo-Json | Set-Content -Encoding UTF8 "$dir\state.json"
+```
+
+Check the Arc cluster as
+[Phase 3 stops waiting for the Arc cluster](../workspaces/iot-operations/manifests/aksee-bootstrap/README.md#phase-3-stops-waiting-for-the-arc-cluster)
+shows, then deploy again.
+
+## Check step refusals
+
+AIO content checks the Arc cluster, the instance and the IDs it reads before
+it relies on them. A refusal names what it found, where the Site stopped and
+what to do next. Site Ops reports it in category
+[`provider.other`](diagnostics.md#providerother) or
+[`provider.template-invalid`](diagnostics.md#providertemplate-invalid). The
+category records how Azure reported the error. The operation's status
+records whether the deployment failed or its result is unknown, so confirm
+an `unknown` operation in Azure, as
+[an operation reports "unknown"](#an-operation-reports-unknown) shows,
+before another deployment.
+
+A local run prints the refusal on stderr, also with `--output json`, whose
+JSON document leaves it out. Look at stderr first, and keep that stream
+private. Redacted output, as in pipelines, withholds the refusal, so read it
+in Azure: in the failed deployment's error. The `local-private` JSON
+projection names each operation's deployment in `deploymentName`, so show
+that deployment's error directly. Redacted output and the `publishable`
+projection omit the deployment name, so list the newest failed deployments
+in the Site's resource group first, then show the error of the one for the
+step that failed:
+
+```bash
+az deployment group list --resource-group <resource-group> --subscription <subscription> --query "reverse(sort_by([?properties.provisioningState=='Failed'], &properties.timestamp))[:5].{name: name, time: properties.timestamp}" --output table
+az deployment group show --name <deployment> --resource-group <resource-group> --subscription <subscription> --query properties.error --output json
+```
+
+The list shows the five newest failed deployments. To see more, raise the
+5 in `[:5]`. A deployment name is `<manifest>-<Site>-<step>` followed by the
+run's UTC start time and the first eight characters of its run ID, such as
+`aio-install-munich-aio-instance-20261204120000-0a1b2c3d`. A prefix longer
+than 40 characters is cut to 29 characters and followed by a 10 character
+SHA-256 suffix, so the name may not show the whole step name. If Azure
+rejected the deployment as it validated it, read the error in the Azure
+activity log instead. A local run with `SITEOPS_REDACT_OUTPUT=0` also
+prints the refusal, but it repeats the steps before the check, so run it
+only where repeating those writes is safe.
+
+### "Arc cluster '...' reports"
+
+**Cause**: The Arc cluster does not report connectivity status `Connected`
+and provisioning state `Succeeded`. The installation stopped before any AIO
+write, and `aio-upgrade` before any change.
+
+**Solution**: Check both states with
+`az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv`,
+then deploy again once the cluster shows both. Connecting an `Expired`
+cluster to Azure Arc again deletes its Arc extensions, AIO included, so
+after an `aio-upgrade` refusal the instance needs a new installation. See
+[Arc cluster readiness](migrating.md#arc-cluster-readiness).
+
+### "The AIO extension '...' reports"
+
+**Cause**: `aio-upgrade` found the AIO extension in the middle of a change,
+such as `Updating`, or with no provisioning state, and stopped before any
+change.
+
+**Solution**: Wait for the change to finish, then run `aio-upgrade` again.
+With no provisioning state, the extension's state is unknown, so inspect it
+in Azure before you run `aio-upgrade` again. Until `aio-upgrade` finishes,
+make no other change to the cluster's extensions. See the
+[aio-upgrade guide](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "supports AIO 1.2 and later" or "Microsoft's supported upgrade list for AIO release"
+
+**Cause**: The installed AIO version cannot upgrade to the target: it is
+older than AIO 1.2, or the target's supported upgrade list does not include
+it. `aio-upgrade` stopped before any change.
+
+**Solution**: Follow the action that ends the message:
+
+- `Upgrade it to AIO release <release> (<version>) with AIO CLI <version>`:
+  upgrade the instance on AIO 1.1 with that AIO CLI version, as
+  [the upgrade guide](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path)
+  shows, then run `aio-upgrade`.
+- `Upgrade to AIO release <release> first`: run `aio-upgrade` to that AIO
+  release first, then to the target that you chose.
+- `Choose a path at https://aka.ms/aio-versions`: no AIO release in this
+  content upgrades the installed version. Choose a supported path there,
+  then run `aio-upgrade` once the instance runs a version that the target
+  lists.
+
+See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "Switching between preview and GA" or "does not support a downgrade"
+
+**Cause**: The target is older than the installed AIO version, or one of
+them is a preview version and the other a GA version. Azure IoT Operations
+supports neither change as an upgrade, so `aio-upgrade` stopped before any
+change.
+
+**Solution**: Choose a target that the installed version can upgrade to. To
+move to that version anyway, uninstall Azure IoT Operations, then install
+the version with `aio-install`. A reinstall replaces the instance, so plan
+it with the instance's owner. See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "is outside the Site's subscription and resource group"
+
+**Cause**: The instance's custom location or Arc cluster is in another
+subscription or resource group than the Site. Site Ops stopped the Site
+before reading it.
+
+**Solution**: Manage that instance with the Azure CLI, such as
+`az iot ops`, or your own templates. See
+[instance resources in the Site's resource group](migrating.md#instance-resources-in-the-sites-resource-group).
+
+### "among its cluster extensions"
+
+**Cause**: The instance's custom location does not list the AIO extension
+that `aio-upgrade` read among its cluster extensions. `aio-upgrade` stopped
+before any change.
+
+**Solution**: Add the AIO extension's ID to the custom location's cluster
+extensions, or install AIO again. See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "which is not ... in the Site's subscription and resource group", "is not an extension of the cluster" or "not microsoft.iotoperations"
+
+**Cause**: `aio-upgrade` read the instance's custom location, its Arc
+cluster and the AIO extension, and one of them is not the instance's own:
+the custom location names another Arc cluster, the extension belongs to
+another cluster, or it has another type. `aio-upgrade` stopped before any
+change.
+
+**Solution**: `aio-upgrade` does not support this layout. Manage that
+instance with the Azure CLI, such as `az iot ops`, or your own templates.
+See
+[choose a supported upgrade path](../workspaces/iot-operations/manifests/aio-upgrade/README.md#choose-a-supported-upgrade-path).
+
+### "does not have the form" or "is not a Key Vault resource ID"
+
+**Cause**: A custom location, Arc cluster, Key Vault or Secret Provider
+Class ID is not the full resource ID of its type, or it holds a subscription
+name instead of the subscription's ID. An empty ID in the message means that
+the instance or its custom location names none. Site Ops stopped before it
+read or wrote through it.
+
+**Solution**: Set `existingKeyVaultResourceId` or `keyVaultResourceId` to the
+Key Vault's full resource ID, in the form that the message gives. For a
+Secret Provider Class ID, follow the message. The instance names its custom location, and the custom location
+names its Arc cluster, so inspect the instance in Azure for a missing or
+malformed custom location ID, and its custom location for a missing or
+malformed Arc cluster ID.
+See
+[bringing your own Key Vault](secret-sync.md#bringing-your-own-key-vault).
+
+### "names the Key Vault ... and keyVaultName names"
+
+**Cause**: The `keyVaultResourceId` and `keyVaultName` that `sync-secrets`
+received name different Key Vaults, often because a Site or a parameter file
+sets only one of them. Site Ops stopped before it wrote any secret to a Key
+Vault.
+
+**Solution**: Choose the vault in the step's last parameter file. Set both to
+the same Key Vault, or set one and clear the other with an empty string. See
+[choose the vault for synced secrets](secret-sync.md#choose-the-vault-for-synced-secrets).
+
+### "names no Key Vault"
+
+**Cause**: `sync-secrets` received neither `keyVaultResourceId` nor
+`keyVaultName`. Site Ops stopped before it wrote any secret to a Key Vault.
+
+**Solution**: Pass the vault's resource ID as `keyVaultResourceId`, or the
+name of a vault in the deployment resource group as `keyVaultName`. The
+Secret Sync sample chains both from the outputs of Secret Sync enablement.
+See
+[choose the vault for synced secrets](secret-sync.md#choose-the-vault-for-synced-secrets).
+
+### "Secret Sync needs"
+
+**Cause**: The Arc cluster lacks a Secret Sync prerequisite: the OIDC
+issuer, workload identity, or an HTTPS issuer URL. Site Ops stopped before
+any Secret Sync write.
+
+**Solution**: Prepare the cluster as the message says, then run Secret Sync
+again. See
+[Secret Sync needs the OIDC issuer or workload identity](secret-sync.md#secret-sync-needs-the-oidc-issuer-or-workload-identity).
+
 ## Azure Pipelines templates
 
 ### "The templates need their matching automation scripts"
@@ -778,8 +1005,8 @@ An earlier log line names the cause, as described in the entries below.
 
 **Solution**:
 
-1. Verify cluster is connected: `az connectedk8s show -n <cluster> -g <rg>`
-2. Enable cluster connect: `az connectedk8s enable-features -n <cluster> -g <rg> --features cluster-connect`
+1. Verify cluster is connected: `az connectedk8s show --subscription <subscription-ID> -n <cluster> -g <rg>`
+2. Enable cluster connect: `az connectedk8s enable-features --subscription <subscription-ID> -n <cluster> -g <rg> --features cluster-connect`
 
 ### "Arc proxy needs the Azure CLI connectedk8s extension"
 
@@ -805,7 +1032,7 @@ connections on its local port. On first use it also downloads its proxy
 binary, which needs network access.
 
 **Solution**: Check the cluster with
-`az connectedk8s show -n <cluster> -g <rg>`, enable cluster connect as shown
+`az connectedk8s show --subscription <subscription-ID> -n <cluster> -g <rg>`, enable cluster connect as shown
 above, and confirm that the account signed in to Azure CLI can access the
 cluster resource. Then retry.
 
@@ -819,7 +1046,7 @@ Arc proxy opened local port 47021 but did not become responsive within 180s. Che
 cluster's API server through it before the deadline.
 
 **Solution**: Confirm the cluster is connected and its agents are healthy with
-`az connectedk8s show -n <cluster> -g <rg>`. Check that the account can use
+`az connectedk8s show --subscription <subscription-ID> -n <cluster> -g <rg>`. Check that the account can use
 cluster connect on the cluster, then retry.
 
 ### "Connection refused" during Arc proxy setup

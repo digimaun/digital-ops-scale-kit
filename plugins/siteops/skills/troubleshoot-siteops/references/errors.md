@@ -340,6 +340,144 @@ whichever is missing, as
 shows. Do not assign the roles yourself. See
 [RoleAssignmentExists](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/troubleshooting.md#roleassignmentexists).
 
+### "is outside the Site's subscription and resource group"
+
+Cause: The AIO instance names a custom location or Arc cluster in another
+subscription or resource group than the Site. Site Ops supports them only in
+the Site's subscription and resource group, so it stopped the Site before
+reading them, and no later step ran.
+
+Fix: Show the message to the user and report that Site Ops does not support
+this layout for the route. The user can manage that instance with the Azure
+CLI, such as `az iot ops`, or their own templates. Do not propose moving the
+instance's resources.
+
+### "does not have the form" or "is not a Key Vault resource ID"
+
+Cause: A custom location, Arc cluster, Key Vault or Secret Provider Class ID
+is not the full resource ID of its type, such as a name alone, an ID with a
+trailing slash or a query string, an ID that holds a subscription name
+instead of the subscription's ID, or an ID of another type. An empty ID in
+the message means that the instance or its custom location names none. Site
+Ops stopped before it read or wrote through the ID.
+
+Fix: Show the message to the user. For `existingKeyVaultResourceId` or
+`keyVaultResourceId`, the user sets the Key Vault's full resource ID, in the
+form the message gives. For a Secret Provider Class ID, the user follows the
+message: declare the Site's secrets, or set `preserveExistingSpcObjects` to
+`false`. The instance names its custom location, and the custom location
+names its Arc cluster, so the user inspects the instance in Azure for a
+missing or malformed custom location ID, and its custom location for a
+missing or malformed Arc cluster ID. Do not change the IDs yourself.
+
+### "names the Key Vault ... and keyVaultName names"
+
+Cause: `keyVaultResourceId` and `keyVaultName` name different Key Vaults, so
+Site Ops stopped before it wrote any secret to a Key Vault. A Site or a
+parameter file often sets only one of them.
+
+Fix: Show the message to the user and ask which vault should receive the
+secrets. In the step's last parameter file, the user sets both to that Key
+Vault, or sets one and clears the other with an empty string. A name alone
+finds only a vault in the deployment resource group. Do not choose the vault
+yourself.
+
+### "names no Key Vault"
+
+Cause: `sync-secrets` received neither `keyVaultResourceId` nor
+`keyVaultName`, so Site Ops stopped before it wrote any secret to a Key
+Vault.
+
+Fix: Show the message to the user. The user passes the vault's resource ID
+as `keyVaultResourceId`, or the name of a vault in the deployment resource
+group as `keyVaultName`, normally both from the outputs of Secret Sync
+enablement.
+
+### "among its cluster extensions"
+
+Cause: The instance's custom location does not list the AIO extension that
+`aio-upgrade` read among its cluster extensions, so `aio-upgrade` stopped
+before any change.
+
+Fix: Show the message to the user. The user adds the AIO extension's ID to
+the custom location's cluster extensions, or installs AIO again. Do not
+change the resources yourself.
+
+### "which is not ... in the Site's subscription and resource group", "is not an extension of the cluster" or "not microsoft.iotoperations"
+
+Cause: `aio-upgrade` read the instance's custom location, its Arc cluster
+and the AIO extension, and one of them is not the instance's own. The reads
+place an ID elsewhere, the extension belongs to another cluster, or it has
+another type. `aio-upgrade` stopped before any change.
+
+Fix: Show the message to the user and report that `aio-upgrade` does not
+support this layout. The user can manage that instance with the Azure CLI,
+such as `az iot ops`, or their own templates. Do not change the resources
+yourself.
+
+### "supports AIO 1.2 and later"
+
+Cause: The instance runs an AIO version older than 1.2, such as AIO 1.1,
+whose one time migrations only the AIO CLI runs, so `aio-upgrade` stopped
+before any change.
+
+Fix: Show the message to the user. When the message names an AIO release and
+an AIO CLI version, the user upgrades the instance to that release with that
+CLI version. That CLI stops when the instance names no Azure Device Registry
+namespace and the user passes none, so the user skips the second command
+only when a namespace exists. For example:
+
+```text
+az extension add --upgrade --name azure-iot-ops --version 2.7.0
+az iot ops ns create --subscription <subscription-ID> --resource-group <resource-group> --name <namespace>
+az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> --name <instance> --ns-resource-id <namespace-resource-ID>
+```
+
+When the message names no release and says to choose a path, no release that
+`aio-upgrade` knows upgrades that version. The user chooses a supported path
+from Microsoft's IoT Operations versions page, https://aka.ms/aio-versions.
+Either way, prepare the `aio-upgrade` plan again after that upgrade.
+
+### "Arc cluster '...' reports"
+
+Cause: The Arc cluster does not report connectivity status `Connected` and
+provisioning state `Succeeded`, so the AIO installation or `aio-upgrade`
+stopped before any AIO write. The message names the state.
+
+Fix: Show the message to the user and follow its remedy. This read only
+command shows both states:
+
+```text
+az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv
+```
+
+Prepare the plan again once the cluster shows `Connected` and `Succeeded`.
+An `Expired` cluster needs its owner to connect it to Azure Arc again,
+which deletes the cluster's Arc extensions. Tell the user before anyone
+reconnects it. After an `aio-upgrade` refusal, AIO is one of those
+extensions, so the instance then needs a new installation with
+`aio-install`, not another upgrade. Never reconnect the cluster yourself.
+
+### "The AIO extension '...' reports"
+
+Cause: `aio-upgrade` found the AIO extension in the middle of a change, or
+without a provisioning state, and stopped before any change.
+
+Fix: Show the message to the user. This read only command shows the state
+of the extension that the message names:
+
+```text
+az k8s-extension show --cluster-type connectedClusters --cluster-name <cluster> --resource-group <resource-group> --subscription <subscription-ID> --name <extension> --query provisioningState
+```
+
+- When it reports a change in progress, such as `Updating`, wait until the
+  change finishes, then prepare the upgrade plan again. Never retry while
+  the change runs.
+- When it reports no provisioning state, its state is unknown, so do not
+  assume that no change is running. Ask the user to inspect the extension in
+  the Azure portal with its owner, and prepare the plan again only once it
+  reports a state.
+
 ### A kubectl step fails with "is forbidden"
 
 Cause: The identity can reach the cluster through Azure Arc but lacks

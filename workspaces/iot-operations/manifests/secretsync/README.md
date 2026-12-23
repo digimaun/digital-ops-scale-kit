@@ -49,19 +49,32 @@ instance's Secret Sync configuration. Review the
 [Secret Sync reference](../../../../docs/secret-sync.md) for settings that
 cover an existing vault, permissions and object preservation.
 
+An existing vault can be in another resource group or subscription. The
+`existingVault` answer reads a vault in the Site's subscription, so for a
+vault in another subscription, set `parameters.existingKeyVaultResourceId`
+on a configured Site. See
+[bringing your own Key Vault](../../../../docs/secret-sync.md#bringing-your-own-key-vault).
+
+Site Ops supports an instance whose custom location and Arc cluster are in
+the Site's subscription and resource group. `resolve-aio` stops before it
+reads a custom location or cluster that the instance names elsewhere.
+
 The deployment identity needs Contributor at the deployment scope.
 Enablement also assigns Key Vault Secrets User and Key Vault Reader to its
 managed identity on the vault (`Microsoft.Authorization/roleAssignments/write`),
 so the identity needs Role Based Access Control Administrator with a
 condition that allows only those two roles: at the vault for an existing
 vault, or at the Site's resource group when enablement creates the vault.
-For an existing vault in another resource group, a nested deployment there
-writes the assignments, so the identity also needs permission to deploy in
-that resource group. With `skipSecretSyncKeyVaultRoleAssignments: true` or
+For an existing vault in another resource group or subscription, a nested
+deployment there writes the assignments, so the identity also needs
+permission to deploy in that resource group, unless
+`skipSecretSyncKeyVaultRoleAssignments` or `skipAllRoleAssignments` is
+`true`. With `skipSecretSyncKeyVaultRoleAssignments: true` or
 `skipAllRoleAssignments: true`, and `aio.role-assignment-control/v1` in the
-Site's `requiredFeatures`, enablement writes no role assignments and needs no
-role assignment rights. Grant both roles yourself, before enablement when
-the vault and the identity already exist, or after it, as
+Site's `requiredFeatures`, enablement writes no role assignments, deploys
+nothing in the vault's resource group and needs no role assignment rights.
+Grant both roles yourself, before enablement when the vault and the identity
+already exist, or after it, as
 [deploy without role assignment rights](../../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
 shows. `skipRoleAssignments`, the earlier name of
 `skipSecretSyncKeyVaultRoleAssignments`, still works.

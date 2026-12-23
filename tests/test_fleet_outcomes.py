@@ -29,21 +29,23 @@ def module(name):
 
 
 def deployment_run():
-    statuses = {
-        "global-edge-site": "skipped", "edge-site": "skipped", "schema-registry": "succeeded",
-        "adr-ns": "succeeded", "aio-enablement": "succeeded", "aio-instance": "succeeded",
-        "schema-registry-role": "succeeded", "resolve-aio": "skipped", "secretsync": "skipped",
-    }
+    """A successful fleet run of the steps that tests/workspace/test_fleet_steps.py pins to aio-install,
+    with counts taken from its operations."""
+    statuses = module("deploy-release-fleet").EXPECTED_OPERATIONS
+    sites = [{
+        "target": f"fleet-{slot}", "status": "succeeded",
+        "operations": [{"identity": {"target": f"fleet-{slot}", "step": name}, "status": status}
+                       for name, status in statuses.items()],
+    } for slot in ("one", "two")]
+    outcomes = [operation["status"] for site in sites for operation in site["operations"]]
     return {
         "apiVersion": "siteops/v1alpha1", "kind": "DeploymentRun", "projection": "local-private",
         "status": "succeeded", "exitCode": 0, "engine": {"version": "1.0.0b1"},
         "summary": {"interrupted": False, "sites": {"total": 2, "counts": {"succeeded": 2}},
-                    "operations": {"total": 18, "counts": {"succeeded": 10, "skipped": 8, "failed": 0}}},
-        "sites": [{
-            "target": f"fleet-{slot}", "status": "succeeded",
-            "operations": [{"identity": {"target": f"fleet-{slot}", "step": name}, "status": status}
-                           for name, status in statuses.items()],
-        } for slot in ("one", "two")],
+                    "operations": {"total": len(outcomes), "counts": {
+                        "succeeded": outcomes.count("succeeded"), "skipped": outcomes.count("skipped"), "failed": 0,
+                    }}},
+        "sites": sites,
     }
 
 

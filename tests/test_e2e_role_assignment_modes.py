@@ -1303,8 +1303,10 @@ def _outside_the_wrapper(source: str, owner: str | None) -> tuple[list[str], int
 
 
 def test_each_live_role_check_fails_through_require():
-    """A bare assert in a live role check would print what it compared, so each check calls require instead."""
-    found = [f"{relative}:{line}" for relative, owner in {**LIVE_CHECK_OWNERS, "helpers/roles.py": None}.items()
+    """A bare assert in a live role check would print what it compared, so each check calls require instead, and so
+    does every other Secret Sync check, whose outputs can name a vault that no masker knows."""
+    owners = {**LIVE_CHECK_OWNERS, "helpers/roles.py": None, "test_enable_secretsync_manifest.py": None}
+    found = [f"{relative}:{line}" for relative, owner in owners.items()
              for line in _bare_asserts(_live_source(relative), owner)]
     assert found == []
 

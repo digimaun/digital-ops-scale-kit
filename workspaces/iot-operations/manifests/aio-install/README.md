@@ -19,10 +19,12 @@ its storage container, so the deployment identity needs Contributor at the
 deployment scope, and Role Based Access Control Administrator with a
 condition that allows only the roles `aio-install` writes. With
 `enableSecretSync`, it also writes the two Key Vault roles on the vault.
-Delegate those at the vault for an existing vault, which also needs
-permission to deploy in its resource group when that is another one. An
-identity with Contributor alone sets `skipAllRoleAssignments`, and an
-administrator grants each role afterwards, as
+Delegate those at the vault for an existing vault. When that vault is in
+another resource group or subscription, the assignments deploy there, so
+the identity also needs permission to deploy in that resource group, unless
+`skipSecretSyncKeyVaultRoleAssignments` or `skipAllRoleAssignments` is
+`true`. An identity with Contributor alone sets `skipAllRoleAssignments`,
+and an administrator grants each role afterwards, as
 [deploy without role assignment rights](../../../../docs/ci-cd-setup.md#deploy-without-role-assignment-rights)
 lists. See [Assign Azure roles](../../../../docs/ci-cd-setup.md#assign-azure-roles)
 and [schema registry role](#schema-registry-role).
@@ -36,7 +38,17 @@ this resource route. Supplied labels become resource tags, while omitted
 labels are not invented. The manual route retains explicit Site fields.
 
 Confirm the Site's subscription, resource group, location and
-`parameters.clusterName`. The cluster and resource group must already exist.
+`parameters.clusterName`. The cluster and resource group must already exist,
+and the cluster must report connectivity status `Connected` and provisioning
+state `Succeeded`. The `check-aio-prerequisites` step reads both and stops
+the Site before any AIO write otherwise, with the state and what to do. To
+check them before you deploy, run this read only command, which needs no
+Azure CLI extension:
+
+```text
+az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv
+```
+
 Confirm the inherited `properties.aioRelease` and that the cluster meets its
 [AIO prerequisites](https://learn.microsoft.com/azure/iot-operations/).
 When the selected AIO release is
@@ -257,7 +269,7 @@ registry, and that a new assignment has had time to take effect, before
 removing Contributor:
 
 ```bash
-az k8s-extension show --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --name "<AIO-extension-name>" --query identity.principalId -o tsv
+az k8s-extension show --cluster-type connectedClusters --cluster-name "<cluster>" --resource-group "<resource-group>" --subscription "<subscription-ID>" --name "<AIO-extension-name>" --query identity.principalId -o tsv
 az role assignment list --assignee "<AIO-extension-principal-ID>" --scope "<schema-registry-resource-ID>" --role "12675fd7-7f59-493f-9201-f7944860a2f1" --query "[].id" -o tsv
 az role assignment list --assignee "<AIO-extension-principal-ID>" --scope "<schema-registry-resource-ID>" --role "b24988ac-6180-42a0-ab88-20f7382dd24c" --query "[].id" -o tsv
 az role assignment delete --ids "<Contributor-role-assignment-ID>"

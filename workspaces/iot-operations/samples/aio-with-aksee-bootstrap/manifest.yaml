@@ -14,12 +14,13 @@ description: |
     1. aksee-bootstrap          (Windows VM through K3s + Arc + custom locations)
     2. wait-for-bootstrap       (gate on the siteops.bootstrap.state tag)
     3. global-edge-site         (gated by enableGlobalSite)
-    4. edge-site                (gated by enableEdgeSite)
-    5. schema-registry
-    6. adr-ns
-    7. aio-enablement
-    8. aio-instance
-    9. schema-registry-role
+    4. check-aio-prerequisites  (Arc cluster Connected and Succeeded)
+    5. edge-site                (gated by enableEdgeSite)
+    6. schema-registry
+    7. adr-ns
+    8. aio-enablement
+    9. aio-instance
+   10. schema-registry-role
 
 # Default selector. Override at the CLI with `-l <key>=<value>`.
 selector: "environment=dev"

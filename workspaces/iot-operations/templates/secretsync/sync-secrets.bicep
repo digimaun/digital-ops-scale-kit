@@ -26,6 +26,15 @@
 // Key Vault write and just sync an already-present value. The entry still
 // participates in the SPC objects list and gets a SecretSync mapping.
 //
+// Key Vault scope: keyVaultResourceId or keyVaultName alone names the vault. An
+// ID also locates it, and a module writes the secrets in its resource group,
+// which can be in another subscription. A name alone finds the vault in this
+// resource group. When both are set, they must name the same vault, or the
+// deployment stops before any write, so a value from one parameter source never
+// moves the secrets away from the vault that another source names. Vault names
+// are unique in Azure, so equal names are the same vault. The Secret Provider
+// Class names the vault that receives the secrets.
+//
 // Usage:
 //   Compose this template as a Site Ops manifest step and supply secret values
 //   through a same-name sites.local overlay or the CI SITE_OVERRIDES secret.
@@ -34,13 +43,17 @@
 
 import { aioSecretSyncServiceAccountName } from '../common/extension-names.bicep'
 import { spcObjectsYaml as renderSpcObjects } from './spc-objects.bicep'
+import { isResourceIdOf, resourceIdForm } from '../common/site-scope.bicep'
 
 // =====================================================================================
 // Parameters chained from upstream steps
 // =====================================================================================
 
-@description('Name of the Key Vault (from secretsync.outputs.keyVaultName).')
-param keyVaultName string
+@description('Name of the Key Vault (from secretsync.outputs.keyVaultName). When keyVaultResourceId is empty, the vault must be in this resource group. When both are set, they must name the same vault.')
+param keyVaultName string = ''
+
+@description('Full resource ID of the Key Vault (from secretsync.outputs.keyVaultResourceId). It locates the vault in this or another resource group or subscription. When keyVaultName is also set, both must name the same vault. Empty writes the secrets to the vault named keyVaultName in this resource group.')
+param keyVaultResourceId string = ''
 
 @description('Name of the custom location (from resolve-aio.outputs.customLocationName).')
 param customLocationName string
@@ -69,11 +82,31 @@ param secretValues object = {}
 param tags object = {}
 
 // =====================================================================================
+// Key Vault: one checked name for the secret writes and the SPC
+// =====================================================================================
+
+// Segment 2 of a checked vault ID is its subscription, segment 4 its resource
+// group and segment 8 its name.
+var vaultRefusal = empty(keyVaultResourceId)
+  ? empty(keyVaultName)
+    ? 'sync-secrets names no Key Vault, so Site Ops stopped before it wrote any secret to a Key Vault. Set keyVaultResourceId to the Key Vault\'s resource ID, or keyVaultName to the name of a Key Vault in the deployment\'s resource group.'
+    : ''
+  : !isResourceIdOf(keyVaultResourceId, 'Microsoft.KeyVault/vaults')
+    ? '\'${keyVaultResourceId}\' is not a Key Vault resource ID, so Site Ops stopped before it wrote any secret to a Key Vault. Set keyVaultResourceId to ${resourceIdForm('Microsoft.KeyVault/vaults')}.'
+    : !empty(keyVaultName) && toLower(split(keyVaultResourceId, '/')[8]) != toLower(keyVaultName)
+      ? 'keyVaultResourceId names the Key Vault ${split(keyVaultResourceId, '/')[8]}, and keyVaultName names ${keyVaultName}, so Site Ops stopped before it wrote any secret to a Key Vault. In the step\'s last parameter file, set both to the same Key Vault, or clear one with an empty string.'
+      : ''
+var vaultName = !empty(vaultRefusal) ? fail(vaultRefusal) : empty(keyVaultResourceId) ? keyVaultName : split(keyVaultResourceId, '/')[8]
+var vaultSubscriptionId = empty(keyVaultResourceId) ? subscription().subscriptionId : empty(vaultRefusal) ? split(keyVaultResourceId, '/')[2] : fail(vaultRefusal)
+var vaultResourceGroupName = empty(keyVaultResourceId) ? resourceGroup().name : empty(vaultRefusal) ? split(keyVaultResourceId, '/')[4] : fail(vaultRefusal)
+var vaultSecrets = filter(secrets, s => s.?createInKv ?? true)
+
+// =====================================================================================
 // Existing Resources
 // =====================================================================================
 
 resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
-  name: keyVaultName
+  name: vaultName
 }
 
 resource customLocation 'Microsoft.ExtendedLocation/customLocations@2021-08-31-preview' existing = {
@@ -98,10 +131,11 @@ var spcObjectsYaml = renderSpcObjects(secrets)
 var k8sSecretNames = union(map(secrets, s => s.?kubernetesSecretName ?? s.secretName), [])
 
 // =====================================================================================
-// Key Vault Secrets (one per entry that asks for createInKv)
+// Key Vault Secrets (one per entry that asks for createInKv), in this resource
+// group, or through a module in the resource group of keyVaultResourceId
 // =====================================================================================
 
-resource kvSecrets 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = [for s in secrets: if (s.?createInKv ?? true) {
+resource kvSecrets 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = [for s in secrets: if (empty(keyVaultResourceId) && (s.?createInKv ?? true)) {
   parent: keyVault
   name: s.secretName
   tags: tags
@@ -109,6 +143,17 @@ resource kvSecrets 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = [for s in se
     value: secretValues[s.secretName]
   }
 }]
+
+module scopedKvSecrets './modules/keyvault-secrets.bicep' = if (!empty(keyVaultResourceId) && !empty(vaultSecrets)) {
+  name: 'kv-secrets-${uniqueString(resourceGroup().id, vaultName, spcName)}'
+  scope: resourceGroup(vaultSubscriptionId, vaultResourceGroupName)
+  params: {
+    keyVaultName: vaultName
+    secretNames: map(vaultSecrets, s => s.secretName)
+    secretValues: secretValues
+    tags: tags
+  }
+}
 
 // =====================================================================================
 // SPC update. PUT with the union of all secret object names
@@ -127,7 +172,7 @@ resource spc 'Microsoft.SecretSyncController/azureKeyVaultSecretProviderClasses@
   // any part of it is not known at preflight.
   properties: {
     clientId: managedIdentityClientId
-    keyvaultName: keyVaultName
+    keyvaultName: vaultName
     tenantId: tenant().tenantId
     objects: spcObjectsYaml
   }
@@ -157,6 +202,7 @@ resource secretSyncs 'Microsoft.SecretSyncController/secretSyncs@2024-08-21-prev
   }
   dependsOn: [
     kvSecrets
+    scopedKvSecrets
   ]
 }]
 

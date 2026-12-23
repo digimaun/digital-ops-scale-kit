@@ -208,7 +208,11 @@ Each run generates a fresh identifier. It appears in `local-private` JSON for
 correlating one execution and is not published, so public automation should
 not depend on it. Each Azure deployment name of the run ends with the run's
 UTC start time and the first eight characters of this identifier, such as
-`aio-install-munich-aio-instance-20261204120000-0a1b2c3d`.
+`aio-install-munich-aio-instance-20261204120000-0a1b2c3d`. The name starts
+with `<manifest>-<Site>-<step>` when that prefix has 40 characters or fewer.
+A longer prefix is cut to 29 characters and followed by a 10 character
+SHA-256 suffix. To find a failed step's deployment when the output withholds
+its name, see [check step refusals](troubleshooting.md#check-step-refusals).
 
 ## Read failure diagnostics
 
@@ -355,7 +359,8 @@ Documentation links always point to the fixed main branch
 The `local-private` projection carries identities, typed reasons and an
 operation's failure category with optional admitted code and registry text.
 Neither JSON projection serializes raw provider messages, outputs or parameter
-values. Authorized local plain output retains detailed errors.
+values. Authorized local plain output retains detailed errors, and a local
+JSON run prints them on stderr.
 
 Redacted plain output renders the same allowlisted fields as the publishable
 JSON. Local plain output keeps the detailed view, including private reason

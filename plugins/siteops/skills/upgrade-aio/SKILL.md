@@ -160,7 +160,13 @@ and 2602 are 1.2, 2603 to 2606 are 1.3, 2607 to 2609 are 1.4, and 2610 is
 so an instance on AIO 1.2 upgrades to 2609 before 2610. 2512 and 2602 are
 deprecated, so a successful deploy that selects one shows a warning. A
 downgrade, or a switch between preview and GA, needs an uninstall and
-reinstall. Confirm the current and target AIO releases with the user.
+reinstall. `aio-upgrade` upgrades instances on AIO 1.2 and later. For an
+instance on AIO 1.1, stop and explain the route. When AIO release 2606
+lists the instance's exact version, Microsoft's route upgrades it to 2606
+with AIO CLI v2.7.0 first, as
+[IoT Operations versions](https://aka.ms/aio-versions) lists. Otherwise the
+user chooses a path on that page. Confirm the current and target AIO
+releases with the user.
 
 `aio-upgrade` checks the path before any change and stops when the target's
 list does not include the installed version. When a release in the content
@@ -238,12 +244,41 @@ identity but changes nothing. The plan's Site name is the cluster's name in
 lowercase. When you found the instance from a cluster, check that this is
 the cluster the user named, and stop if it is not.
 
+The upgrade stops before any change unless the Arc cluster reports
+connectivity status `Connected` and provisioning state `Succeeded`, and
+while the AIO extension reports a change in progress. The check and the
+extension update decide on the same snapshot of the extension, taken before
+any change, so the upgrade cannot see a change that another tool starts
+later. With v1.0.0b7, `aio-upgrade` checks neither the cluster nor the
+extension, so before you show the plan, read each Site's Arc cluster and its
+states, and continue only when every cluster shows both. For the route that
+saves a Site, use the cluster resource ID from step 2. For configured Sites,
+find each Site's instance first: its name is the Site's
+`parameters.aioInstanceName` when
+`siteops --project "<project>" sites <site-name> --output yaml` shows one,
+and otherwise the Site name with `-aio` added. Take the
+subscription and resource group from that output too. Then read the
+instance's custom location and the Arc cluster that the custom location
+names, as step 2 does. Do not take the cluster from the Site's
+`clusterName`, which need not name the cluster that the instance runs on:
+
+```text
+az resource show --resource-group <resource-group> --subscription <subscription-ID> --resource-type Microsoft.IoTOperations/instances --name <instance-name> --query extendedLocation.name --output tsv
+az resource show --ids <custom-location-resource-ID> --query properties.hostResourceId --output tsv
+az resource show --ids <cluster-ID> --query "[properties.connectivityStatus, properties.provisioningState]" --output tsv
+```
+
+Also ask the user to confirm in the Azure portal that each AIO extension
+reports no change in progress.
+
 Continue only when the plan prints `Executable: yes`. Summarize the plan
 with one line for each Site (name, resource group, region, current and
-target AIO release), then the plan's Operations line. End your reply with
-this line, in plain text: "Reply deploy to run this plan." Do not ask
-through a question tool or form. Then end your turn. Do not upgrade in this
-turn.
+target AIO release), then the plan's Operations line. Tell the user that
+nobody should change the cluster's extensions, for example with
+`az iot ops upgrade` or the Azure portal, until the upgrade finishes. End
+your reply with this line, in plain text: "Reply deploy to run this plan."
+Do not ask through a question tool or form. Then end your turn. Do not
+upgrade in this turn.
 
 ## 5. Upgrade after confirmation
 

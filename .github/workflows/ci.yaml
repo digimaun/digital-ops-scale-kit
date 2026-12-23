@@ -413,6 +413,7 @@ jobs:
           # Tests named for Windows or PowerShell need the native runner.
           python -m pytest tests\test_bootstrap_scripts.py tests\test_uv_bootstrap_windows.py `
               tests\test_bootstrap_engine_reference.py tests\test_installation_guide.py `
+              tests\workspace\test_aksee_launcher_contracts.py `
               -k 'windows or powershell' -q -n auto `
               --basetemp="$env:SITEOPS_WINDOWS_TEST_TEMP" `
               --junitxml="$env:RUNNER_TEMP\windows-test-results\bootstrap.xml"

@@ -3,10 +3,37 @@
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 # Pattern to extract step references: {{ steps.<step_name>.outputs.<path> }}
 STEP_OUTPUT_PATTERN = re.compile(r"\{\{\s*steps\.([^.]+)\.outputs\.(\S+?)\s*\}\}")
+
+# resolve-aio outputs kept for custom content that chains them, though no official Manifest does.
+KEPT_RESOLVE_AIO_OUTPUTS = {"connectedClusterResourceId"}
+
+
+def test_every_workspace_text_file_ends_with_a_line_break(workspace):
+    """Parameter files, templates and JSON in the workspace end with a line break, so a tool that appends
+    to one, or reads it line by line, never joins its last line to another."""
+    endless = [
+        path.relative_to(workspace).as_posix()
+        for pattern in ("*.yaml", "*.bicep", "*.json")
+        for path in workspace.rglob(pattern)
+        if path.stat().st_size and not path.read_bytes().endswith(b"\n")
+    ]
+    assert not endless, endless
+
+
+@pytest.mark.parametrize("template", [
+    "templates/aio/check-prerequisites.bicep", "templates/common/arc-readiness.bicep",
+    "templates/common/site-scope.bicep", "templates/common/modules/resolve-cluster.bicep",
+    "templates/aio/upgrade/resolve-extensions.bicep", "templates/aio/upgrade/resolve-aio-extension.bicep",
+    "templates/aio/upgrade/modules/read-aio-extension.bicep",
+])
+def test_the_readiness_and_scope_templates_say_arc_cluster(workspace, template):
+    """The templates that this release adds or extends for the Arc cluster use the glossary term."""
+    assert "Arc-connected" not in (workspace / template).read_text(encoding="utf-8")
 
 
 class TestParameterChaining:
@@ -68,7 +95,13 @@ class TestParameterChaining:
                 if step_name == "resolve-aio":
                     consumed.add(output_path.split(".")[0])
 
-        orphaned = outputs - consumed
+        assert KEPT_RESOLVE_AIO_OUTPUTS <= outputs
+        # A kept output says whom it serves, and names no official consumer that no longer reads it.
+        source = resolve_aio.read_text(encoding="utf-8")
+        for name in KEPT_RESOLVE_AIO_OUTPUTS:
+            description = re.search(rf"@description\('((?:[^'\\]|\\.)*)'\)\s*output {name} ", source)[1]
+            assert "custom content" in description and "upgrade flow" not in description, description
+        orphaned = outputs - consumed - KEPT_RESOLVE_AIO_OUTPUTS
         assert not orphaned, (
             f"resolve-aio.bicep emits outputs no attached parameter file consumes: "
             f"{sorted(orphaned)}. Either chain each into the step that needs it, or drop it."

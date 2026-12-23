@@ -37,6 +37,7 @@ from tests.integration.helpers.kube import (
     kubectl_object,
     wait_for_secret,
 )
+from tests.integration.helpers.roles import record_private
 from tests.integration.helpers.secretsync import dump_secretsync_status
 
 pytestmark = [pytest.mark.integration]
@@ -711,6 +712,10 @@ class TestSyncSecretsExistingKvSecret:
             sync_secret_result, site_name, "secretsync"
         )
         kv_name = assert_output_exists(secretsync_step, "keyVaultName")
+        # The vault can be in another resource group than the Site.
+        vault_id = assert_output_exists(secretsync_step, "keyVaultResourceId")
+        # An Azure CLI error below can name the vault, so the maskers learn it first.
+        record_private(kv_name, vault_id.split("/")[4])
         spc_name = assert_output_exists(secretsync_step, "spcResourceName")
         mi_client_id = assert_output_exists(
             secretsync_step, "managedIdentityClientId"
@@ -748,11 +753,6 @@ class TestSyncSecretsExistingKvSecret:
         # role, scope). Cleanup deletes by --ids and never touches another
         # runner's assignment.
         caller_oid, caller_principal_type = _discover_caller_principal()
-        vault_id = (
-            f"/subscriptions/{site.subscription}"
-            f"/resourceGroups/{site.resource_group}"
-            f"/providers/Microsoft.KeyVault/vaults/{kv_name}"
-        )
         role_assignment_name = str(uuid.uuid4())
         run_az([
             "az", "role", "assignment", "create",
@@ -807,6 +807,7 @@ class TestSyncSecretsExistingKvSecret:
                 "contentVersion": "1.0.0.0",
                 "parameters": {
                     "keyVaultName": {"value": kv_name},
+                    "keyVaultResourceId": {"value": vault_id},
                     "customLocationName": {"value": custom_location_name},
                     "spcName": {"value": spc_name},
                     "managedIdentityClientId": {"value": mi_client_id},

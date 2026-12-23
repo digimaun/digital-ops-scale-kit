@@ -57,6 +57,10 @@ on:
         description: Pre-existing RG (persistent mode). Empty selects the E2E_SITE_RESOURCE_GROUPS pool when it is set, otherwise ephemeral mode.
         type: string
         default: ""
+      vault-resource-group:
+        description: "Source AIO scenario only: another pre-existing RG. The run creates one Key Vault there, uses it for Secret Sync and deletes only that vault. Needs Secret Sync enabled and tests that include enable-secretsync and sync-secrets."
+        type: string
+        default: ""
       cluster-name:
         description: Arc cluster name to register. Empty = auto-generated.
         type: string
@@ -153,8 +157,8 @@ jobs:
           if (str(request.get("skip-teardown", "false")).lower() == "true"
                   or str(request.get("keep-cluster-alive-minutes", "0")) not in {"", "0"}
                   or any(request.get(key, "").strip() for key in (
-                      "resource-group", "cluster-name", "custom-locations-oid", "upgrade-to", "upgrade-first-hop",
-                      "tests", "published-release", "published-source-sha",
+                      "resource-group", "vault-resource-group", "cluster-name", "custom-locations-oid", "upgrade-to",
+                      "upgrade-first-hop", "tests", "published-release", "published-source-sha",
                   ))):
               raise SystemExit("Candidate scenarios use owned targets and mandatory cleanup, not single-Site overrides.")
           prior = (request.get("original-run", ""), request.get("original-attempt", ""))
@@ -319,6 +323,7 @@ jobs:
       published-source-sha: ${{ steps.v.outputs.published_source_sha }}
       published-journey: ${{ steps.v.outputs.published_journey }}
       secret-sync-steps: ${{ steps.v.outputs.secret_sync_steps }}
+      install-check-steps: ${{ steps.v.outputs.install_check_steps }}
       candidate-mode: ${{ steps.v.outputs.candidate_mode }}
       role-assignment-mode: ${{ steps.v.outputs.role_assignment_mode }}
     steps:
@@ -419,13 +424,17 @@ jobs:
               sys.exit("Workflow target inputs are unavailable.")
           rg_in = target_inputs.get("resource-group", "")
           cl_in = target_inputs.get("cluster-name", "")
-          if not isinstance(rg_in, str) or not isinstance(cl_in, str):
+          vault_rg = target_inputs.get("vault-resource-group", "")
+          if not all(isinstance(value, str) for value in (rg_in, cl_in, vault_rg)):
               sys.exit("Workflow target inputs must be text.")
           rg_in = output_token(rg_in.strip(), "resource-group")
           cl_in = output_token(cl_in.strip(), "cluster-name")
-          # Both names reach Azure Resource Manager request paths, so a path separator, query,
+          vault_rg = output_token(vault_rg.strip(), "vault-resource-group")
+          # Each name reaches Azure Resource Manager request paths, so a path separator, query,
           # fragment, escape or dot segment could address a resource outside the locked group.
-          for value, label in ((rg_in, "resource-group"), (cl_in, "cluster-name")):
+          for value, label in (
+              (rg_in, "resource-group"), (cl_in, "cluster-name"), (vault_rg, "vault-resource-group"),
+          ):
               if value in {".", ".."} or any(character in "/\\?#%" for character in value):
                   sys.exit(f"{label} must be one resource name, without / \\ ? # or %.")
           upgrade_to = output_token(
@@ -584,6 +593,16 @@ jobs:
               pytest_paths = "tests/integration/"
           selected_tests = set(tests_in) if tests_in else set(test_map)
           isolate_dataflow_sample = profile_heavy.issubset(selected_tests)
+          # The selected tests must use the vault, so a run cannot pass without it.
+          if vault_rg and (
+              published_mode or os.environ["INPUT_CANDIDATE_SET"] == "true" or role_mode != "managed"
+              or secret_sync_modes != ["enabled"]
+              or not {"enable-secretsync", "sync-secrets"} <= selected_tests
+          ):
+              sys.exit(
+                  "vault-resource-group needs secret-sync-modes=enabled, role-assignment-modes=managed and "
+                  "tests that include enable-secretsync and sync-secrets, without published-release or candidate."
+              )
           # The mode's own module grants what the later modules need, so it runs first.
           if role_mode != "managed":
               pytest_paths = f"tests/integration/test_role_assignment_modes.py {pytest_paths}"
@@ -677,6 +696,15 @@ jobs:
               else ["resolve-aio", "check-secretsync-prerequisites", "secretsync"]
           )
           print(f"secret_sync_steps={json.dumps(secret_sync_steps, separators=(',', ':'))}")
+          # The check that the AIO installation runs before any AIO write. This
+          # checkout and releases after v1.0.0b7 add it, and an unrecognized tag
+          # gets it, so a missing check fails.
+          install_check_steps = (
+              []
+              if published_key is not None and published_key <= release_key("v1.0.0b7")
+              else ["check-aio-prerequisites"]
+          )
+          print(f"install_check_steps={json.dumps(install_check_steps, separators=(',', ':'))}")
           print(f"published_source_sha={published_source_sha}")
           print(f"pytest_paths={pytest_paths}")
           print(
@@ -743,7 +771,14 @@ jobs:
           if any(name.fullmatch(member) is None for member in members):
               raise SystemExit("E2E_SITE_RESOURCE_GROUPS must name resource groups separated by commas.")
           with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
-              development = str(json.load(stream).get("inputs", {}).get("resource-group", "")).strip()
+              inputs = json.load(stream).get("inputs", {})
+          development = str(inputs.get("resource-group", "")).strip()
+          vault_group = str(inputs.get("vault-resource-group", "")).strip()
+          if vault_group and vault_group.casefold() in {
+              group.casefold() for group in (site, development, *members, *fleet.split(","))
+          }:
+              # Cleanup of those groups removes what it did not find at the start of a run.
+              raise SystemExit("vault-resource-group must differ from every resource group that a run deploys into.")
           if members:
               # Each group serves one assignment, so no two runs can share it through different roles.
               assigned = [*members, *filter(None, [site, development]), *filter(None, fleet.split(","))]
@@ -828,6 +863,7 @@ jobs:
       POOL_MEMBER_SHA: ${{ needs.site-groups.outputs.pool == 'true' && fromJSON(needs.site-groups.outputs.members)[format('{0}|{1}|{2}', matrix.aio-release, matrix.secret-sync-mode, matrix.opcua-mode)][github.run_attempt] || '' }}
       PUBLISHED_JOURNEY: ${{ needs.prep.outputs.published-journey }}
       E2E_SECRET_SYNC_STEPS: ${{ needs.prep.outputs.secret-sync-steps }}
+      E2E_INSTALL_CHECK_STEPS: ${{ needs.prep.outputs.install-check-steps }}
       CANDIDATE_MODE: ${{ needs.prep.outputs.candidate-mode }}
       E2E_OPCUA_MODE: ${{ matrix.opcua-mode }}
       # Read by the Site renderer and the integration tests. One mode serves every cell of a run.
@@ -862,6 +898,7 @@ jobs:
           for name, output_name in (
               ("resource-group", "rg_in"),
               ("cluster-name", "cluster_in"),
+              ("vault-resource-group", "vault_rg_in"),
           ):
               value = inputs.get(name, "")
               if not isinstance(value, str):
@@ -891,6 +928,7 @@ jobs:
         shell: bash
         env:
           JOB_TIMEOUT_MINUTES: ${{ (inputs.keep-cluster-alive-minutes > 0 || inputs.upgrade-to != '') && 360 || (needs.prep.outputs.candidate-mode == 'true' && 240 || 180) }}
+          VAULT_REMOVAL_SECONDS: ${{ steps.target-inputs.outputs.vault_rg_in != '' && 480 || 0 }}
         run: |
           set -euo pipefail
           now=$(date +%s)
@@ -898,8 +936,9 @@ jobs:
           started=$(stat -c %Y "$GITHUB_EVENT_PATH")
           (( started <= now )) || started=$now
           echo "started=$started" >> "$GITHUB_OUTPUT"
-          # Work before teardown stops 40 minutes before the job limit, and teardown ends by it.
-          echo "E2E_PRE_TEARDOWN_DEADLINE=$(( started + JOB_TIMEOUT_MINUTES * 60 - 2400 ))" >> "$GITHUB_ENV"
+          # Work before teardown stops 40 minutes before the job limit, and teardown ends by it. A vault in
+          # another resource group is removed first, in minutes of its own.
+          echo "E2E_PRE_TEARDOWN_DEADLINE=$(( started + JOB_TIMEOUT_MINUTES * 60 - ${VAULT_REMOVAL_SECONDS:-0} - 2400 ))" >> "$GITHUB_ENV"
           echo "E2E_JOB_END=$(( started + JOB_TIMEOUT_MINUTES * 60 ))" >> "$GITHUB_ENV"
 
       # The cell knows its member only by hash, so the name stays in the environment secret.
@@ -1012,6 +1051,7 @@ jobs:
         env:
           RG_IN: "${{ steps.target-inputs.outputs.rg_in }}"
           CL_IN: "${{ steps.target-inputs.outputs.cluster_in }}"
+          VAULT_RG_IN: "${{ steps.target-inputs.outputs.vault_rg_in }}"
           RELEASE: "${{ matrix.aio-release }}"
           SECRET_SYNC_MODE: "${{ matrix.secret-sync-mode }}"
           RUN_ID: "${{ github.run_id }}"
@@ -1048,6 +1088,12 @@ jobs:
           echo "rg=$RG" >> "$GITHUB_OUTPUT"
           echo "cluster=$CL" >> "$GITHUB_OUTPUT"
           echo "site_name=$SN" >> "$GITHUB_OUTPUT"
+          # The ID is known before the vault is created, so teardown can remove it wherever the run stops.
+          if [[ -n "${VAULT_RG_IN:-}" ]]; then
+            VAULT="kve2e$(printf '%s' "$LONG_SUFFIX" | sha256sum | cut -c 1-16)"
+            echo "::add-mask::$VAULT"
+            echo "E2E_EXISTING_KEY_VAULT_ID=/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$VAULT_RG_IN/providers/Microsoft.KeyVault/vaults/$VAULT" >> "$GITHUB_ENV"
+          fi
 
       - uses: ./.github/actions/setup-published-siteops
         if: needs.prep.outputs.published-mode == 'true' && env.CANDIDATE_MODE != 'true'
@@ -1456,16 +1502,18 @@ jobs:
 
           # E2E_SECRET_SYNC_STEPS is the Secret Sync step set that the selected
           # content must gate, decided in prep from the content source. Those
-          # steps are skipped here. The other seven steps are fixed, and a
-          # reported condition never replaces their dispositions.
+          # steps are skipped here. The other steps are fixed, and a reported
+          # condition never replaces their dispositions. E2E_INSTALL_CHECK_STEPS,
+          # also decided in prep, adds the installation check that runs.
           GATE = "{{ site.properties.deployOptions.enableSecretSync }}"
-          FIXED = {
-              "global-edge-site": "skip", "edge-site": "skip",
-              "schema-registry": "execute", "adr-ns": "execute",
-              "aio-enablement": "execute", "aio-instance": "execute",
-              "schema-registry-role": "execute",
-          }
           try:
+              FIXED = {
+                  **dict.fromkeys(json.loads(os.environ["E2E_INSTALL_CHECK_STEPS"]), "execute"),
+                  "global-edge-site": "skip", "edge-site": "skip",
+                  "schema-registry": "execute", "adr-ns": "execute",
+                  "aio-enablement": "execute", "aio-instance": "execute",
+                  "schema-registry-role": "execute",
+              }
               contract = json.loads(os.environ["E2E_SECRET_SYNC_STEPS"])
               result = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
               summary = result["summary"]
@@ -1715,10 +1763,12 @@ jobs:
           targets = plan.get("targets", [])
           # E2E_SECRET_SYNC_STEPS, decided in prep from the content source, names
           # the steps the content must gate on Secret Sync. They follow the
-          # Site's choice. The other seven steps are fixed, and a reported
-          # condition never replaces their dispositions.
+          # Site's choice. The other steps are fixed, and a reported condition
+          # never replaces their dispositions. E2E_INSTALL_CHECK_STEPS, also
+          # decided in prep, adds the installation check that runs.
           gate = "{{ site.properties.deployOptions.enableSecretSync }}"
           fixed = {
+              **dict.fromkeys(json.loads(os.environ["E2E_INSTALL_CHECK_STEPS"]), "execute"),
               "global-edge-site": "skip", "edge-site": "skip",
               "schema-registry": "execute", "adr-ns": "execute",
               "aio-enablement": "execute", "aio-instance": "execute",
@@ -2003,6 +2053,40 @@ jobs:
         with:
           install-dev: "true"
 
+      # The group can hold resources of other owners, so no step lists or changes anything in it except this
+      # vault. The create command takes the group's location by default and refuses a vault that exists.
+      - name: Create the Key Vault in the other resource group
+        id: other-group-vault
+        if: env.E2E_EXISTING_KEY_VAULT_ID != ''
+        timeout-minutes: 10
+        shell: bash scripts/run-before-teardown.sh {0}
+        env:
+          VAULT_RG: ${{ steps.target-inputs.outputs.vault_rg_in }}
+          SITE_RG: ${{ steps.names.outputs.rg }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ "${VAULT_RG,,}" == "${SITE_RG,,}" ]]; then
+            echo "::error::vault-resource-group must differ from the resource group of the Site."
+            exit 1
+          fi
+          VAULT="${E2E_EXISTING_KEY_VAULT_ID##*/}"
+          # The maskers of the test output and reports read this file.
+          printf '%s\n' "$VAULT_RG" "$VAULT" >> "$RUNNER_TEMP/e2e-mask-values"
+          # Until the creation succeeds, Azure can still show the vault later, so its removal reads this marker.
+          : > "$RUNNER_TEMP/e2e-unfinished-vault"
+          if ! az keyvault create --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$VAULT_RG" \
+            --name "$VAULT" --enable-rbac-authorization true --retention-days 7 \
+            --tags managedBy=siteops-e2e "run_id=$RUN_ID" "run_attempt=$RUN_ATTEMPT" \
+            --only-show-errors --output none \
+            > "$RUNNER_TEMP/other-group-vault.out" 2> "$RUNNER_TEMP/other-group-vault.err"; then
+            echo "::error::The Key Vault could not be created in the other resource group."
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/e2e-unfinished-vault"
+
       - name: Render E2E site
         if: needs.prep.outputs.published-mode != 'true' && env.E2E_ROLE_ASSIGNMENT_MODE != 'skip-all'
         shell: bash scripts/run-before-teardown.sh {0}
@@ -2024,7 +2108,7 @@ jobs:
           # fields the template fills from the environment are masked and the
           # rest is printed as-is.
           echo "::group::Rendered site (identifying values masked)"
-          sed -E 's/^([[:space:]]*(subscription|resourceGroup|location|clusterName)):.*/\1: <masked>/' \
+          sed -E 's/^([[:space:]]*(subscription|resourceGroup|location|clusterName|existingKeyVaultResourceId)):.*/\1: <masked>/' \
             "$RUNNER_TEMP/e2e-sites/${E2E_SITE_NAME}.yaml"
           echo "::endgroup::"
 
@@ -2086,8 +2170,9 @@ jobs:
           SITEOPS_TEST_KUBECONFIG: /etc/rancher/k3s/k3s.yaml
           # The masker reads the configured groups from the environment, never the command line.
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
-          # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
-          MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The Arc cluster name can be an operator input, and resource IDs in failures carry it. A failure
+          # can also print the Site name, which GitHub masks in the job log but not in a JUnit report.
+          MASK_VALUES: ${{ format('{0},{1}', steps.names.outputs.cluster, steps.names.outputs.site_name) }}
           # The live role tests add each private name they read, such as the storage account's, so both maskers
           # hide it.
           MASK_VALUES_FILE: ${{ runner.temp }}/e2e-mask-values
@@ -2642,8 +2727,9 @@ jobs:
         env:
           REPORT: e2e-results-${{ matrix.aio-release }}-secretsync-${{ matrix.secret-sync-mode }}-opcua-${{ matrix.opcua-mode }}.xml
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
-          # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
-          MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The Arc cluster name can be an operator input, and resource IDs in failures carry it. A failure
+          # can also print the Site name, which GitHub masks in the job log but not in a JUnit report.
+          MASK_VALUES: ${{ format('{0},{1}', steps.names.outputs.cluster, steps.names.outputs.site_name) }}
           # The live role tests add each private name they read, such as the storage account's, so both maskers
           # hide it.
           MASK_VALUES_FILE: ${{ runner.temp }}/e2e-mask-values
@@ -2713,7 +2799,7 @@ jobs:
             --template tests/e2e/sites/e2e-test.yaml.tmpl \
             --output-dir "$RUNNER_TEMP/e2e-sites"
           echo "::group::Rendered site (upgrade-to ${E2E_AIO_RELEASE}, identifying values masked)"
-          sed -E 's/^([[:space:]]*(subscription|resourceGroup|location|clusterName)):.*/\1: <masked>/' \
+          sed -E 's/^([[:space:]]*(subscription|resourceGroup|location|clusterName|existingKeyVaultResourceId)):.*/\1: <masked>/' \
             "$RUNNER_TEMP/e2e-sites/${E2E_SITE_NAME}.yaml"
           echo "::endgroup::"
 
@@ -2736,8 +2822,9 @@ jobs:
           # See the comment on the prior "Run E2E integration tests" step.
           SITEOPS_TEST_KUBECONFIG: /etc/rancher/k3s/k3s.yaml
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
-          # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
-          MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The Arc cluster name can be an operator input, and resource IDs in failures carry it. A failure
+          # can also print the Site name, which GitHub masks in the job log but not in a JUnit report.
+          MASK_VALUES: ${{ format('{0},{1}', steps.names.outputs.cluster, steps.names.outputs.site_name) }}
           # The live role tests add each private name they read, such as the storage account's, so both maskers
           # hide it.
           MASK_VALUES_FILE: ${{ runner.temp }}/e2e-mask-values
@@ -2773,8 +2860,9 @@ jobs:
         env:
           REPORT: e2e-results-${{ matrix.aio-release }}-to-${{ needs.prep.outputs.upgrade-to }}-secretsync-${{ matrix.secret-sync-mode }}-opcua-${{ matrix.opcua-mode }}.xml
           MASK_RESOURCE_GROUPS: ${{ format('{0},{1},{2},{3}', secrets.E2E_SITE_RESOURCE_GROUP, secrets.E2E_SITE_RESOURCE_GROUPS, secrets.E2E_FLEET_RESOURCE_GROUPS, steps.names.outputs.rg) }}
-          # The Arc cluster name can be an operator input, and resource IDs in failures carry it.
-          MASK_VALUES: ${{ steps.names.outputs.cluster }}
+          # The Arc cluster name can be an operator input, and resource IDs in failures carry it. A failure
+          # can also print the Site name, which GitHub masks in the job log but not in a JUnit report.
+          MASK_VALUES: ${{ format('{0},{1}', steps.names.outputs.cluster, steps.names.outputs.site_name) }}
           # The live role tests add each private name they read, such as the storage account's, so both maskers
           # hide it.
           MASK_VALUES_FILE: ${{ runner.temp }}/e2e-mask-values
@@ -2821,6 +2909,91 @@ jobs:
             HOLD=$(( HOLD - PAUSE ))
             echo "keep-alive heartbeat: ${HOLD}s left"
           done
+
+      # Runs before the other teardown, so a cancelled run still reaches it. It addresses the vault only by the
+      # ID that this run computed, and deletes it only when its tags name this run and attempt.
+      - name: Remove the Key Vault from the other resource group
+        if: always() && env.E2E_EXISTING_KEY_VAULT_ID != '' && steps.other-group-vault.outcome != 'skipped' && !inputs.skip-teardown
+        timeout-minutes: 8
+        shell: bash
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          JOB_STATUS: ${{ job.status }}
+          REMOVE_BUDGET_SECONDS: "300"
+          CANCELLED_BUDGET_SECONDS: "60"
+          REMOVE_POLL_SECONDS: "10"
+          ARM_VISIBILITY_SECONDS: "120"
+        run: |
+          set -euo pipefail
+          umask 077
+          ID="$E2E_EXISTING_KEY_VAULT_ID"
+          ERR="$RUNNER_TEMP/other-group-vault-removal.err"
+          UNFINISHED="$RUNNER_TEMP/e2e-unfinished-vault"
+          stop() {
+            echo "::error::$1 Inspect the other resource group for a Key Vault tagged managedBy=siteops-e2e, run_id=$RUN_ID, run_attempt=$RUN_ATTEMPT."
+            echo "- Key Vault in the other resource group: removal not confirmed" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          [[ "$ID" =~ ^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.KeyVault/vaults/kve2e[0-9a-f]{16}$ ]] \
+            || stop "The recorded ID is not one Key Vault, so nothing was deleted."
+          # A step that was refused, stopped or cancelled may have sent a request that Azure lists only later.
+          # This wait covers every such request, so the markers go and the next teardown does not wait again.
+          # The vault's own marker stays, because no wait proves that an unfinished creation made no vault.
+          if compgen -G "$RUNNER_TEMP/e2e-unfinished-steps/*" > /dev/null; then
+            echo "A step stopped before it finished, so teardown waits ${ARM_VISIBILITY_SECONDS}s for Azure to list its requests."
+            sleep "$ARM_VISIBILITY_SECONDS"
+            rm -rf "$RUNNER_TEMP/e2e-unfinished-steps"
+          fi
+          # GitHub ends a cancelled job after 5 minutes, and the next teardown needs some of them.
+          [[ "${JOB_STATUS:-}" != "cancelled" ]] || REMOVE_BUDGET_SECONDS=$CANCELLED_BUDGET_SECONDS
+          DEADLINE=$(( $(date +%s) + REMOVE_BUDGET_SECONDS ))
+          # No call starts after the budget, and each is cut at the time left.
+          bounded() {
+            local left=$(( DEADLINE - $(date +%s) ))
+            : > "$ERR"
+            (( left >= 1 )) && timeout --kill-after=5 "$left" "$@" 2> "$ERR"
+          }
+          absent() { grep -qE '\((ResourceNotFound|ResourceGroupNotFound)\)' "$ERR"; }
+          # Prints who created the vault, or nothing when Azure reports it absent. Any other answer fails.
+          owner() {
+            bounded az resource show --ids "$ID" --api-version 2023-07-01 --only-show-errors --output tsv \
+              --query "join('/', [tags.managedBy || 'none', tags.run_id || 'none', tags.run_attempt || 'none'])" || absent
+          }
+          # Deletes each role assignment at exactly the vault's scope, and none that the scope inherits.
+          clear_assignments() {
+            local listed id
+            listed=$(bounded az role assignment list --scope "$ID" --fill-principal-name false \
+              --fill-role-definition-name false --only-show-errors --output tsv --query "[].id") || { absent; return; }
+            for id in $listed; do
+              [[ "${id,,}" == "${ID,,}/providers/microsoft.authorization/roleassignments/"* ]] || return 1
+              bounded az role assignment delete --ids "$id" --only-show-errors --output none || return 1
+            done
+          }
+          FOUND=$(owner) || stop "The Key Vault could not be read, so it may remain."
+          # After an unfinished creation, the removal looks again until its budget ends.
+          while [[ -z "$FOUND" && -e "$UNFINISHED" ]]; do
+            (( DEADLINE - $(date +%s) > REMOVE_POLL_SECONDS )) \
+              || stop "The Key Vault's creation did not finish, and Azure shows no Key Vault, so one may still appear."
+            sleep "$REMOVE_POLL_SECONDS"
+            FOUND=$(owner) || stop "The Key Vault could not be read, so it may remain."
+          done
+          if [[ -z "$FOUND" ]]; then
+            echo "The other resource group holds no Key Vault from this run."
+            exit 0
+          fi
+          [[ "$FOUND" == "siteops-e2e/$RUN_ID/$RUN_ATTEMPT" ]] \
+            || stop "The Key Vault's tags do not name this run and attempt, so it was not deleted."
+          clear_assignments || stop "The role assignments on the Key Vault could not be removed, so it was not deleted."
+          bounded az resource delete --ids "$ID" --api-version 2023-07-01 --only-show-errors --output none || true
+          until FOUND=$(owner) && [[ -z "$FOUND" ]]; do
+            (( DEADLINE - $(date +%s) > REMOVE_POLL_SECONDS )) || stop "The Key Vault could not be confirmed as deleted."
+            sleep "$REMOVE_POLL_SECONDS"
+          done
+          # A deployment that still ran could have assigned a role after the first pass.
+          clear_assignments || stop "The Key Vault is deleted, but role assignments may remain at its scope."
+          rm -f "$UNFINISHED"
+          echo "The Key Vault in the other resource group and its role assignments are removed."
 
       - name: Teardown (ephemeral mode, delete RG)
         if: always() && env.PERSISTENT_RG != 'true' && env.CANDIDATE_MODE != 'true' && !inputs.skip-teardown

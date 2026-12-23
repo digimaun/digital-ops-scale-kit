@@ -34,6 +34,8 @@
 #   E2E_ROLE_ASSIGNMENT_MODE
 #                        `skip-all` or `storage-existing` adds that role skip and
 #                        the feature it needs. `managed` adds neither.
+#   E2E_EXISTING_KEY_VAULT_ID
+#                        Key Vault that Secret Sync uses. Empty lets it create one.
 
 apiVersion: siteops/v1
 kind: Site
@@ -66,6 +68,7 @@ parameters:
   clusterName: "${E2E_CLUSTER_NAME}"
 ${E2E_OPCUA_FEATURES}
 ${E2E_ROLE_PARAMETERS}
+${E2E_VAULT_PARAMETERS}
   brokerConfig:
     memoryProfile: Low
   defaultDataflowInstanceCount: 1

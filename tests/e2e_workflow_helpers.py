@@ -36,6 +36,7 @@ def _parse_inputs(**changes: str) -> subprocess.CompletedProcess[str]:
         "INPUT_RELEASES": "2609",
         "INPUT_RG": "",
         "INPUT_CLUSTER": "",
+        "INPUT_VAULT_RG": "",
         "INPUT_UPGRADE_TO": "",
         "INPUT_UPGRADE_FIRST_HOP": "",
         "INPUT_SECRET_SYNC_MODES": "enabled",
@@ -53,6 +54,7 @@ def _parse_inputs(**changes: str) -> subprocess.CompletedProcess[str]:
         "resource-group": environment.pop("INPUT_RG"),
         "cluster-name": environment.pop("INPUT_CLUSTER"),
         "custom-locations-oid": environment.pop("INPUT_OID", ""),
+        "vault-resource-group": environment.pop("INPUT_VAULT_RG"),
     }
     with tempfile.TemporaryDirectory() as directory:
         event_path = Path(directory) / "event.json"

@@ -72,7 +72,7 @@ def _parameters(plan, step: str) -> dict:
     """The literal parameters of a step's deployment in the plan's first Site, which the plan must execute."""
     operation = next(op for op in plan.targets[0].operations if op.identity.step == step)
     assert operation.disposition is PlanDisposition.EXECUTE
-    assert isinstance(operation.details, DeploymentOperation)
+    assert isinstance(operation.details, DeploymentOperation) and operation.details.parameters is not None
     return {
         entry.key.value: entry.value for entry in operation.details.parameters.entries
         if isinstance(entry.key, LiteralValue)

@@ -317,7 +317,7 @@ def test_engine_validates_loaded_inputs_before_tool_preflight(
             orchestrator, "resolve_sites", return_value=sites
         ) as resolve_sites,
         patch.object(
-            orchestrator, "validate", wraps=orchestrator.validate
+            orchestrator, "_validate_and_admit", wraps=orchestrator._validate_and_admit
         ) as validate,
         patch(
             "siteops.orchestrator.TemplateCompilationSession",
@@ -960,7 +960,7 @@ def test_commands_load_and_validate_inputs_once(tmp_path, command):
             orchestrator, "resolve_sites", wraps=orchestrator.resolve_sites
         ) as resolve_sites,
         patch.object(
-            orchestrator, "validate", wraps=orchestrator.validate
+            orchestrator, "_validate_and_admit", wraps=orchestrator._validate_and_admit
         ) as validate,
         patch(
             "siteops.orchestrator.TemplateCompilationSession", return_value=session

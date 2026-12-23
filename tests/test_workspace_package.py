@@ -1001,6 +1001,9 @@ def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it
     # byte that no text holds.
     b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRFILL",
     b"PK\x03\x04\x14\0\0\0\x08\0FILL",
+    # Nor is a file whose first characters start no YAML document, such as a PDF.
+    b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nFILL",
+    "@startuml\nA -> B: FILL\n",
     "kind: Deployment\nspec:\n  blob: FILL\n",
     "values:\n  blob: FILL\n",
     "- FILL\n",
@@ -1009,7 +1012,7 @@ def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it
     b"\xff\xfeFILL",
     b"\xfe\xffFILL",
     "apiVersion: v1\nkind: List\nitems: " + "[" * 120 + "x" + "]" * 120 + "\n",
-], ids=["kubernetes", "latin-1", "png", "zip", "kind-only", "data", "list", "utf-16", "utf-16-le-no-nul", "utf-16-be-no-nul", "deep"])
+], ids=["kubernetes", "latin-1", "png", "zip", "pdf", "diagram", "kind-only", "data", "list", "utf-16", "utf-16-le-no-nul", "utf-16-be-no-nul", "deep"])
 def test_collateral_past_a_parser_limit_is_still_packaged(snapshot, tmp_path, monkeypatch, content):
     """Its first keys, or its bytes, prove it is no Manifest, so discovery skips it as before, and the package keeps
     the file."""

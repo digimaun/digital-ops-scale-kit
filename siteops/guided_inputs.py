@@ -174,8 +174,11 @@ def _read_yaml(path: Path, *, label: str) -> Any:
             else f"{label} must be valid UTF-8 YAML within structural limits."
         )
         refused = GuidedInputError(message, diagnostic=diagnostic_from_error(error, subject="inputs", source=path))
-        line = refused.diagnostic.line
-        refused.private_message = f"{message} See {path}{f', line {line}' if line else ''}."
+        line, problem = refused.diagnostic.line, getattr(error, "problem", None)
+        detail = f" {error}" if isinstance(error, yamlio.YamlStructureLimitError) else (
+            f" The parser {str(problem).rstrip('.')}." if problem else ""
+        )
+        refused.private_message = f"{message}{detail} See {path}{f', line {line}' if line else ''}."
         raise refused from error
 
 

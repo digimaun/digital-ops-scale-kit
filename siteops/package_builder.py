@@ -201,8 +201,8 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
     `kind` or `apiVersion` that this engine does not read. A tag, a merge key
     or a key that is not a scalar can stand for any header, so reading ends
     there without proof, as it does at the first byte or character that YAML
-    does not read, at a syntax error and at the cut of a `truncated` prefix. A
-    NUL byte proves a binary file when no mapping starts before that end, and a
+    does not read, at a syntax error and at the cut of a `truncated` prefix. An
+    error before any document starts, as in a PDF, is proof too. A NUL byte proves a binary file when no mapping starts before that end, and a
     UTF-16 byte order mark proves a file that no Manifest reader decodes. The
     caller refuses a file that nothing proves.
     """
@@ -213,9 +213,10 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
     unread = yaml.reader.Reader.NON_PRINTABLE.search(text)
     if unread is not None:
         text, truncated = text[: unread.start()], True
-    depth, key = 0, None
+    depth, key, started = 0, None, False
     try:
         for event in yaml.parse(text):
+            started = started or isinstance(event, yaml.DocumentStartEvent)
             if truncated and event.end_mark.index >= len(text):
                 break
             if isinstance(event, (yaml.StreamStartEvent, yaml.DocumentStartEvent)):
@@ -240,6 +241,9 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
                     return True
                 key = None
             depth += isinstance(event, yaml.CollectionStartEvent) - isinstance(event, yaml.CollectionEndEvent)
+    except yaml.MarkedYAMLError as error:
+        if not started and error.problem_mark is not None and error.problem_mark.index < len(text):
+            return True
     except yaml.YAMLError:
         pass
     return depth == 0 and b"\0" in prefix

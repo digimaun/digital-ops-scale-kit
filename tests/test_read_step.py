@@ -6,6 +6,7 @@
 import inspect
 import io
 import json
+import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 import yaml
 
 from siteops.arm_resources import _ERROR_TEXT, LIST_DEFINITIONS, ArmResourceError
+from siteops.cli import main
 from siteops.diagnostics import REGISTRY, ContentError, ProviderFailure, provider_document
 from siteops.executor import DeploymentResult, ReadResult
 from siteops.models import (
@@ -52,6 +54,7 @@ from siteops.results import (
     RunStatus,
 )
 from siteops.workspace_compatibility import READ_STEPS_FEATURE
+from tests.diagnostic_helpers import reproduction
 from tests.scripted_azure_cli import ORIGIN, ScriptedAzureCli, cloud
 from tests.test_content_diagnostics import _adapter
 
@@ -248,16 +251,22 @@ class TestReadStepValidation:
         assert message in issues[0][1]
 
     @pytest.mark.parametrize(("arc", "code", "message"), [
-        ({"name": "{{ site.parameters.missing }}"}, "content.other", "`arc.name` did not resolve for Site 'munich'."),
+        ({"name": "{{ site.parameters.missing }}"}, "content.read-step-invalid",
+         "reads `{{ site.parameters.missing }}` in `arc.name`, which has no value for Site 'munich'. Set it on the "
+         "Site, or correct the reference."),
+        ({"id": CLUSTER_ID.replace("/arc", "/{{ site.parameters.missing }}")}, "content.read-step-invalid",
+         "reads `{{ site.parameters.missing }}` in `arc.id`, which has no value for Site 'munich'. Set it on the "
+         "Site, or correct the reference."),
         ({"name": "{{ site.parameters.cluster }}"}, "content.invalid-type",
-         "`arc.name` resolved to a non-string value for Site 'munich'."),
-    ], ids=["unresolved", "not-text"])
+         "reads `{{ site.parameters.cluster }}` in `arc.name`, which is not text for Site 'munich'. Write the value "
+         "in quotes, or correct the reference."),
+    ], ids=["unresolved", "unresolved-in-text", "not-text"])
     def test_a_site_value_the_read_cannot_use_is_refused(self, tmp_workspace, arc, code, message):
         issues = _validation(tmp_workspace, [_read(arc=arc)], _site(parameters={"cluster": ["arc"]}))
         assert issues == [(code, f"Step 'inspect' (type: read) {message}")]
 
     @pytest.mark.parametrize(("arc", "value", "expected"), [
-        ({"name": "{{ site.parameters.cluster }}"}, float("nan"), ("content.invalid-type", "`arc.name` resolved to a")),
+        ({"name": "{{ site.parameters.cluster }}"}, float("nan"), ("content.invalid-type", "`{{ site.parameters.cluster }}` in `arc.name`, which is not text")),
         ({"id": CLUSTER_ID.replace("/arc", "/{{ site.parameters.cluster }}")}, {"arc"},
          ("content.site-set-in-text", "`arc.id`: Site 'munich' holds a set at parameters.cluster")),
     ], ids=["not-finite", "set-in-text"])
@@ -656,10 +665,7 @@ class TestReadResultBinding:
 
     def test_a_number_that_is_not_finite_beside_a_result_is_refused(self, tmp_workspace, deterministic_local_tools):
         consumer = _consumer(tmp_workspace)
-        template = tmp_workspace / "templates" / "report.json"
-        document = json.loads(template.read_text(encoding="utf-8"))
-        document["parameters"]["limits"] = {"type": "array"}
-        template.write_text(json.dumps(document), encoding="utf-8")
+        _declare(tmp_workspace, "report", limits="array")
         result = _plan(tmp_workspace, [_read(), consumer], _site(parameters={"limits": [1, float("inf")]}))
         assert not result.executable
         assert result.diagnostics[1].code == "content.value-not-deployable"
@@ -694,6 +700,85 @@ class TestReadResultBinding:
         assert report.disposition is PlanDisposition.BLOCKED
         assert report.skip_reason.code is SkipReasonCode.DEPENDENCY_BLOCKED
         assert [diagnostic.code for diagnostic in result.diagnostics] == ["operation.dependency-blocked"]
+
+
+def _declare(tmp_workspace, name, **parameters):
+    template = tmp_workspace / "templates" / f"{name}.json"
+    document = json.loads(template.read_text(encoding="utf-8"))
+    document["parameters"].update({key: {"type": value} for key, value in parameters.items()})
+    template.write_text(json.dumps(document), encoding="utf-8")
+
+
+def _refused(case, tmp_workspace) -> Path:
+    """A Manifest that `deploy` refuses because of its read step, for each kind of refusal."""
+    read, consumer, sites = _read(), _consumer(tmp_workspace), [_site()]
+    arc = {"name": "{{ site.parameters.clusterName }}"}
+    if case == "undeclared-parameter":
+        consumer = _consumer(tmp_workspace, name="report")
+        (tmp_workspace / "parameters" / "report.yaml").write_text(yaml.safe_dump({"instaled": _RESULT}), encoding="utf-8")
+        _declare(tmp_workspace, "report", installed="object")
+    elif case == "parameter-type":
+        consumer = _consumer(tmp_workspace, "array")
+    elif case == "part-of-a-result":
+        consumer = _consumer(tmp_workspace, value="{{ steps.inspect.outputs.result.items }}")
+    elif case == "part-from-the-site":
+        consumer = _consumer(tmp_workspace, value="{{ site.parameters.found }}")
+        sites = [_site(parameters={"found": "{{ steps.inspect.outputs.result.items }}"})]
+    elif case == "result-in-another-step":
+        read = _read(name="again", arc={"id": _RESULT})
+        return _workspace(tmp_workspace, [_read(), read], *sites)
+    elif case == "unknown-list":
+        read = _read(list="arc-cluster-extension")
+    elif case == "other-group":
+        read = _read(arc={"name": "arc", "resourceGroup": "rg-other"})
+    elif case == "missing-site-value":
+        read = _read(arc=arc)
+    elif case == "number-as-a-name":
+        read, sites = _read(arc=arc), [_site(parameters={"clusterName": 20261})]
+    elif case == "set-in-text":
+        read = _read(arc={"id": CLUSTER_ID.replace("/arc", "/{{ site.parameters.clusterName }}")})
+        sites = [_site(parameters={"clusterName": {"arc"}})]
+    elif case == "not-finite-beside-a-result":
+        _declare(tmp_workspace, "report", limit="int")
+        sites = [_site(parameters={"limit": float("inf")})]
+    elif case == "skipped-read":
+        read = _read(when="{{ site.labels.read == 'yes' }}")
+    elif case == "shared-cluster":
+        sites = [_site(), _site("berlin", "rg-munich")]
+    return _workspace(tmp_workspace, [read, consumer], *sites)
+
+
+class TestRefusalGuidance:
+    @pytest.mark.parametrize(("case", "found_by"), [
+        ("part-of-a-result", "validate"), ("result-in-another-step", "validate"), ("unknown-list", "validate"),
+        ("other-group", "validate"), ("missing-site-value", "validate"), ("number-as-a-name", "validate"),
+        ("set-in-text", "validate"), ("undeclared-parameter", "plan"), ("parameter-type", "plan"),
+        ("part-from-the-site", "plan"), ("not-finite-beside-a-result", "plan"), ("skipped-read", "plan"),
+        ("shared-cluster", "plan"),
+    ])
+    def test_each_refusal_names_a_command_that_shows_the_same_problem(self, tmp_workspace, monkeypatch, capsys,
+                                                                      deterministic_local_tools, case, found_by):
+        def invoke(argv, code=1):
+            monkeypatch.setattr(sys, "argv", ["siteops", *argv])
+            with pytest.raises(SystemExit) as stopped:
+                main()
+            assert stopped.value.code == code, argv
+            return capsys.readouterr()
+
+        workspace, manifest = ["-w", str(tmp_workspace)], str(_refused(case, tmp_workspace))
+        for command in (["validate", manifest], ["plan", manifest, "--describe"]):
+            invoke([*workspace, *command], 1 if found_by == "validate" else 0)
+        deployment = [*workspace, "deploy", manifest, "--yes"]
+        problem = " ".join(invoke(deployment).err.split("Error: ", 1)[1].split())
+        published = json.loads(invoke([*deployment, "--output", "json", "--projection", "publishable"]).out)
+        assert published["diagnostics"]
+        for item in published["diagnostics"]:
+            repeated = invoke(reproduction(deployment, item["guidance"]))
+            assert problem in " ".join((repeated.err + repeated.out).split()), item["code"]
+        monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+        for command in (deployment, [*workspace, "plan", manifest]):
+            redacted = invoke(command)
+            assert [name for name in ("munich", "inspect", "installed", "clusterName") if name in redacted.err + redacted.out] == []
 
 
 def _shared(result) -> list[str]:
@@ -819,6 +904,11 @@ class TestReadVerificationAdmission:
             "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION turns off for any nonempty value, including 0 and "
             "false. Nothing was submitted. Unset it."
         ) in " ".join(captured.err.split())
+        monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
+        assert cli.cmd_deploy(_command_args(tmp_workspace, path), orchestrator) == 1
+        redacted = capsys.readouterr().err
+        assert "Error: A read step needs Azure CLI's TLS certificate verification" in redacted
+        assert "'inspect'" not in redacted
 
     def test_execution_refuses_before_any_operation(self, tmp_workspace, deterministic_local_tools, monkeypatch):
         from siteops.orchestrator import ReadVerificationDisabledError
@@ -978,6 +1068,13 @@ class TestReadStepExecution:
         assert azure.keys() == ["cloud", _cluster_url(CLUSTER_ID), _extensions_url(CLUSTER_ID)]
         # Every call runs the Azure CLI that the plan bound.
         assert {call.argv[0] for call in azure.calls} == {str((tmp_path / "tools" / "az").resolve())}
+
+    def test_each_run_passes_on_what_the_cluster_holds_then(self, tmp_workspace, monkeypatch, azure):
+        run = _Run(tmp_workspace, monkeypatch, [_read(), _consumer(tmp_workspace)], _site())
+        for names in (["alpha"], [], ["beta", "gamma"]):
+            azure.lists(CLUSTER_ID, *names)
+            run.execute()
+            assert run.deployed["munich", "report"]["installed"]["items"] == [_item(name) for name in names]
 
     def test_no_document_carries_what_the_read_named_or_returned(self, tmp_workspace, monkeypatch, azure):
         azure.lists(CLUSTER_ID, "metering")

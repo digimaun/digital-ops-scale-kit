@@ -727,8 +727,9 @@ def _check_execution(plan: DeploymentPlan, *, read_settings: bool) -> None:
             for operation in target.operations
             if operation.disposition is PlanDisposition.EXECUTE and operation.kind is OperationKind.READ
         )
+        needing = "A read step needs" if is_redaction_enabled() else _steps_needing(reads)
         raise ReadVerificationDisabledError(
-            f"{_steps_needing(reads)} Azure CLI's TLS certificate verification to read Azure, which "
+            f"{needing} Azure CLI's TLS certificate verification to read Azure, which "
             f"{_TLS_VERIFICATION_VARIABLE} turns off for any nonempty value, including 0 and false. Nothing "
             "was submitted. Unset it. Behind a proxy that inspects TLS, set REQUESTS_CA_BUNDLE to a CA bundle "
             f"that also holds the proxy's certificate, as {_AZURE_CLI_PROXY_GUIDE} describes."
@@ -5085,14 +5086,18 @@ class Orchestrator:
                     break
                 if not isinstance(resolved, str):
                     errors = errors.add(
-                        f"Step '{step.name}' (type: read) `{field_name}` resolved to a non-string value for "
-                        f"Site '{site.name}'.",
+                        f"Step '{step.name}' (type: read) reads `{authored.strip()}` in `{field_name}`, which is not "
+                        f"text for Site '{site.name}'. Write the value in quotes, or correct the reference.",
                         code="content.invalid-type", subject="manifest",
                     )
                     break
-                if UNRESOLVED_SITE_TEMPLATE_PATTERN.search(resolved):
+                unresolved = UNRESOLVED_SITE_TEMPLATE_PATTERN.search(resolved)
+                if unresolved is not None:
+                    reference = resolved[unresolved.start():].split("}}", 1)[0] + "}}"
                     errors = errors.add(
-                        f"Step '{step.name}' (type: read) `{field_name}` did not resolve for Site '{site.name}'."
+                        f"Step '{step.name}' (type: read) reads `{reference}` in `{field_name}`, which has no value "
+                        f"for Site '{site.name}'. Set it on the Site, or correct the reference.",
+                        code="content.read-step-invalid", subject="manifest",
                     )
                     break
                 values[field_name] = resolved

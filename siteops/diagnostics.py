@@ -230,8 +230,9 @@ _ADDENDA = {
                         "`parameterCompositions`, keeping each reference rule with the collections it names."),
     ),
 }
-# Validation resolves no deployment parameter, so a value refused there needs `plan` to repeat it.
-_PREPARED_CONTENT = frozenset({"site-set-in-text", "value-not-deployable"})
+# Validation resolves no deployment parameter and compiles no template, so a value refused there needs `plan` to
+# repeat it.
+_PREPARED_CONTENT = frozenset({"read-output-invalid", "site-set-in-text", "value-not-deployable"})
 _definitions = [
     _definition(
         f"content.{code}", summary, guidance, addenda=_ADDENDA.get(code, ()),
@@ -349,9 +350,10 @@ _GUIDANCE = {
         "Select one Site per Arc cluster, or correct the Arc cluster that a Site's read step names. Nothing was "
         "deployed.",
     ),
-    "run.dependency-unavailable": (
-        "Review the outcome of the earlier operation whose outputs this operation reads, "
-        "and correct that failure first."
+    **dict.fromkeys(
+        ("plan.dependency-blocked", "run.dependency-unavailable"),
+        "A step reads the output of an earlier step that the Site skips, because of its `when` or its scope. Give both "
+        "steps the same `when`, or correct the reference. Nothing was deployed.",
     ),
     "site.invalid": (
         "Correct the Site file. Run `siteops validate <manifest> --site-file <file>` locally for the file "
@@ -383,7 +385,7 @@ _REPRODUCTIONS = {
     ), TARGETING_REPRODUCTION),
     **dict.fromkeys((
         "plan.composition-invalid", "plan.operation-preparation-failed", "plan.parameter-selection-invalid",
-        "run.preparation-invalid", "plan.dependency-blocked",
+        "run.preparation-invalid", "plan.dependency-blocked", "run.dependency-unavailable",
         "plan.targeting-read-parent-shared", "run.targeting-read-parent-shared",
     ), PREPARATION_REPRODUCTION),
 }

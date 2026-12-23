@@ -562,9 +562,10 @@ report this.
 ## plan.dependency-blocked
 ## run.dependency-unavailable
 
-A required prior operation is unavailable. Review its outcome and the reference.
-For a plan, run `siteops plan <manifest>` locally with the options that chose
-the content and Sites for the detailed error.
+A step reads the output of an earlier step that the Site skips, because of its
+`when` or its scope. Give both steps the same `when`, or correct the reference.
+Nothing was deployed. Run `siteops plan <manifest>` locally, with the options
+that chose the content and Sites, to see both steps and the reason for each.
 
 ## plan.compilation-failed
 ## run.compilation-failed
@@ -787,8 +788,8 @@ before it submits anything, so nothing was submitted. Unset the variable.
 Behind a proxy that inspects TLS, set `REQUESTS_CA_BUNDLE` to a CA bundle that
 also holds the proxy's certificate, as
 [Work behind a proxy](https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy)
-describes. The error on stderr names the read steps. `plan` runs no read step,
-so only `deploy` makes this check.
+describes. The error on stderr names the read steps, unless output is redacted.
+`plan` runs no read step, so only `deploy` makes this check.
 
 ## provider.subscription-not-visible
 

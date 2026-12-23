@@ -660,8 +660,9 @@ cluster.
 
 - **One Site for each Arc cluster.** Two Sites that read one cluster could
   both decide on the same state and then both change it. `plan` and `deploy`
-  refuse such a selection. When only a step output names the cluster, the
-  second Site stops during the run instead.
+  refuse such a selection. `validate` and `plan --describe` do not check it.
+  When only a step output names the cluster, the second Site stops during the
+  run instead.
 - **Only Sites with a resource group.** A Site at subscription level skips the
   step.
 - **Skipped reads.** A step that uses the result cannot run without it, so give
@@ -677,16 +678,18 @@ cluster.
 
 #### When a read step fails
 
-`validate` finds a step or a result that is written wrongly, and `plan` and
-`deploy` stop before any step runs. A failure during the run stops the Site at
-the step, and the read changed nothing. Each code links to its cause and next
-action:
+`validate` finds most mistakes in how a step or a result is written. `plan` and
+`deploy` find the rest, such as a parameter that the template does not declare,
+since only they compile the template. Both stop before any step runs. A failure
+during the run stops the Site at the step, and the read changed nothing. Each
+code links to its cause and next action:
 
 | What happened | Code |
 |---|---|
-| The step or its cluster is not valid | [`content.read-step-invalid`](diagnostics.md#contentread-step-invalid) |
+| The step or its cluster is not valid | [`content.read-step-invalid`](diagnostics.md#contentread-step-invalid), or [`content.invalid-type`](diagnostics.md#contentinvalid-type) for a cluster name or ID that is not text |
 | The result goes somewhere it cannot | [`content.read-output-invalid`](diagnostics.md#contentread-output-invalid) |
-| Two selected Sites read one cluster | [`plan.targeting-read-parent-shared`](diagnostics.md#plantargeting-read-parent-shared), or [`provider.read-parent-shared`](diagnostics.md#providerread-parent-shared) during a run |
+| A step uses the result of a read that is skipped | [`plan.dependency-blocked`](diagnostics.md#plandependency-blocked) or [`run.dependency-unavailable`](diagnostics.md#rundependency-unavailable) |
+| Two selected Sites read one cluster | [`plan.targeting-read-parent-shared`](diagnostics.md#plantargeting-read-parent-shared) or [`run.targeting-read-parent-shared`](diagnostics.md#runtargeting-read-parent-shared), or [`provider.read-parent-shared`](diagnostics.md#providerread-parent-shared) during a run |
 | A step output does not name the Site's cluster | [`provider.read-parent-invalid`](diagnostics.md#providerread-parent-invalid) |
 | The cluster or its list was not found | [`provider.read-not-found`](diagnostics.md#providerread-not-found) |
 | Azure CLI is not signed in, or lacks access | [`provider.not-logged-in`](diagnostics.md#providernot-logged-in), [`provider.read-authorization-failed`](diagnostics.md#providerread-authorization-failed) or [`provider.subscription-not-visible`](diagnostics.md#providersubscription-not-visible) |

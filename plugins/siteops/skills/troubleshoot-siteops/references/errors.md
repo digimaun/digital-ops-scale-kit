@@ -423,8 +423,8 @@ before any change.
 
 Fix: Show the message to the user. When the message names an AIO release and
 an AIO CLI version, the user upgrades the instance to that release with that
-CLI version. The upgrade needs an Azure Device Registry namespace, which an
-AIO 1.1 installation does not create, so the user skips the second command
+CLI version. That CLI stops when the instance names no Azure Device Registry
+namespace and the user passes none, so the user skips the second command
 only when a namespace exists. For example:
 
 ```text

@@ -95,11 +95,12 @@ The instance runs AIO 1.1.69, and aio-upgrade supports AIO 1.2 and later. Upgrad
 
 When AIO release 2606 lists the instance's exact version, upgrade it to
 2606 with AIO CLI v2.7.0, as Microsoft's
-[IoT Operations versions](https://aka.ms/aio-versions) page lists. That AIO
-CLI version upgrades to AIO 1.3.137 by default. The upgrade needs an Azure
-Device Registry namespace, which an AIO 1.1 installation does not create.
-Skip the second command if you already have one. Name the instance's
-subscription and resource group, which are the Site's:
+[IoT Operations versions](https://aka.ms/aio-versions) page lists. That
+CLI version upgrades to AIO 1.3.137 unless you choose another version. It
+stops when the instance names no Azure Device Registry namespace and you
+pass none, so the commands create one and pass it. Skip the second command
+if you already have one. Name the instance's subscription and resource
+group, which are the Site's:
 
 ```bash
 az extension add --upgrade --name azure-iot-ops --version 2.7.0
@@ -107,8 +108,9 @@ az iot ops ns create --subscription <subscription-ID> --resource-group <resource
 az iot ops upgrade --subscription <subscription-ID> --resource-group <resource-group> --name <instance> --ns-resource-id <namespace-resource-ID>
 ```
 
-Then run `aio-upgrade` to your target. For a version that 2606 does not
-list, the message names no release, so choose a path on that page instead.
+Check that the extension's installed version is then 1.3.137, and run
+`aio-upgrade` to your target. For a version that 2606 does not list, the
+message names no release, so choose a path on that page instead.
 
 The check also stops before any change when the Arc cluster does not report
 connectivity status `Connected` and provisioning state `Succeeded`, with the

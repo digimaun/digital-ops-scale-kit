@@ -458,45 +458,45 @@ These need action only in uncommon cases.
   selected. Write repeated values with fewer YAML aliases, nest values in
   fewer levels, and remove any alias that refers back to the value that
   holds it.
-- `is larger than 4 MiB`: Site Ops now reads at most 4 MiB of each YAML file
-  that it parses, and refuses a larger file before parsing it. This covers
-  configured Sites, SiteTemplates and overlays, YAML parameter files,
-  Manifests and their includes, and parameter composition contracts, with
+- `is larger than 4 MiB`: so that one oversized file cannot use up memory, Site
+  Ops now reads at most 4 MiB of each YAML file that it parses, and refuses a
+  larger file before parsing it. This covers configured Sites, SiteTemplates
+  and overlays, YAML parameter files, Manifests and their includes, and
+  parameter composition contracts, with
   [`content.yaml-too-large`](diagnostics.md#contentyaml-too-large) naming the
   file. Split Site values into a SiteTemplate and overlays, parameter values
-  into several files, steps into included Manifests, and a composition
-  contract into several that `parameterCompositions` lists. `--site-file`,
-  input contracts and answer files keep their 128 KiB limit.
-- `nests more than 100 levels deep as written` or
-  `nests deeper than 100 levels as written`: Site Ops now counts how deep
-  each YAML file nests as written, before it builds any value, and refuses
-  more than 100 levels with
+  into several files, steps into included Manifests, and a composition contract
+  into several that `parameterCompositions` lists. `--site-file`, input
+  contracts and answer files keep their 128 KiB limit.
+- `nests more than 100 levels deep as written` or `nests deeper than 100 levels
+  as written`: so that a deeply nested file gets a clear message, Site Ops now
+  counts how deep each YAML file nests as written, before it builds any value,
+  and refuses more than 100 levels with
   [`content.yaml-too-deep`](diagnostics.md#contentyaml-too-deep). Manifests,
-  includes and parameter composition
-  contracts, which earlier releases read at any depth until a Python
-  traceback stopped them near 490 levels, now have this limit. For
-  configured Sites, SiteTemplates, overlays and YAML parameter files, the
-  count also includes a mapping written inline under a merge key `<<`,
-  which the merge then removes, so a file within the limit of 100 levels
+  includes and parameter composition contracts, which earlier releases read at
+  any depth until a Python traceback stopped them near 490 levels, now have
+  this limit. For configured Sites, SiteTemplates, overlays and YAML parameter
+  files, the count also includes a mapping written inline under a merge key
+  `<<`, which the merge then removes, so a file within the limit of 100 levels
   once read can be refused. Move such a mapping to an anchor at a shallower
   level and merge it through an alias, or write the value with fewer levels.
-- `repeats YAML aliases more than Site Ops reads`: Site Ops now refuses a
-  YAML file in which aliases supply almost all of the values, by the rule of
-  Go's yaml.v3: once more than 100 values come from aliases and more than
-  1,000 are read in all, aliases may supply at most 99 percent of them, a
-  share that falls to 10 percent at 4,000,000 values, and refuses the rest
-  with
+- `repeats YAML aliases more than Site Ops reads`: so that a small file cannot
+  expand into millions of values, Site Ops now refuses a YAML file in which
+  aliases supply almost all of the values, by the rule of Go's yaml.v3: once
+  more than 100 values come from aliases and more than 1,000 are read in all,
+  aliases may supply at most 99 percent of them, a share that falls to 10
+  percent at 4,000,000 values, and refuses the rest with
   [`content.yaml-too-many-aliases`](diagnostics.md#contentyaml-too-many-aliases).
   A merge key `<<` counts when it merges an alias. `--site-file`, input
   contracts and answer files keep their smaller limits instead of this rule.
   Write repeated values out, or reuse fewer aliases.
-- `cannot tell whether it is a Manifest`: building a package now refuses a
+- `cannot tell whether it is a Manifest`: so that a package does not silently
+  leave out a Manifest that a path selects, building one now refuses a
   workspace file that one of the limits above stops, unless it is a binary
   file, such as an image or archive, or its first keys show it is not a
-  Manifest, since the package would otherwise leave out a Manifest that a path
-  selects. Bring the file within the limits, or, when it is not a Manifest,
-  begin it with a top-level `kind` other than Manifest, as Kubernetes
-  manifests do.
+  Manifest. Bring the file within the limits, or, when it is not a Manifest,
+  begin it with a top-level `kind` other than Manifest, as Kubernetes manifests
+  do.
 - `which no Site file can hold` or `A Site passed from Python is of type`:
   this concerns only Python code that builds a Site and passes it to Site Ops.
   Validation, planning and deployment now take a `siteops.models.Site` that
@@ -522,11 +522,12 @@ These need action only in uncommon cases.
 - `holds a number that is not finite`: planning now refuses `.nan`, `.inf` and
   `-.inf` where a deployment receives them, since JSON has no such number.
   Write a finite number or a string.
-- `Site file <file> must contain a mapping`: a configured Site's file or
-  overlay now holds settings or nothing, which is an empty file, `null` or
-  `[]`. Earlier releases also read `false`, `0` and any other empty value as
-  nothing. Empty the file, or write the settings it should hold. A file passed
-  with `--site-file` still holds a complete Site.
+- `Site file <file> must contain a mapping`: so that a mistyped overlay is not
+  silently ignored, a configured Site's file or overlay now holds settings or
+  nothing, which is an empty file, `null` or `[]`. Earlier releases also read
+  `false`, `0` and any other empty value as nothing. Empty the file, or write
+  the settings it should hold. A file passed with `--site-file` still holds a
+  complete Site.
 - `SITEOPS_ARC_PROXY_WAIT must be a whole number of seconds from 1 to 999999999.`:
   a value that `deploy` cannot use now stops the run before any change.
   This, `SITEOPS_ARC_PROXY_MAX_PORT_RETRIES` and

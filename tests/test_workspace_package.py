@@ -966,6 +966,8 @@ _EXTRA_STEP = "name: extra\nsteps:\n  - name: extra\n    template: templates/sto
     ("custom/cut-kind", "# " + "x" * 4082 + "\nkind: Manifest\n" + _EXTRA_STEP, "is larger than 4,096 bytes"),
     # Nothing but a comment comes before the limit, so no document has started.
     ("custom/late-document", "# " + "x" * 5000 + "\nkind: Manifest\n" + _EXTRA_STEP, "is larger than 4,096 bytes"),
+    # Nor has one when the limit cuts its first key.
+    ("custom/cut-key", "# " + "x" * 4091 + "\nkind: Manifest\n" + _EXTRA_STEP, "is larger than 4,096 bytes"),
     # A byte that is not UTF-8 or a character that YAML does not read proves nothing, whatever comes before it.
     ("custom/latin-comment", ("kind: Manifest\n" + _EXTRA_STEP + "# caf\xe9 " + "x" * 5000 + "\n").encode("latin-1"),
      "is larger than 4,096 bytes"),
@@ -974,6 +976,8 @@ _EXTRA_STEP = "name: extra\nsteps:\n  - name: extra\n    template: templates/sto
     ("custom/latin-kind", ("kind: Man\xe9ifest\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n").encode("latin-1"),
      "is larger than 4,096 bytes"),
     ("custom/nul-comment", "kind: Manifest\n" + _EXTRA_STEP + "# \0 " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
+    ("custom/comment-first", "# " + "x" * 3000 + "\n---\nkind: Manifest\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n",
+     "is larger than 4,096 bytes"),
     # Nor does a fault that parsing would reach only after the limit stopped it.
     ("custom/broken", "kind: Manifest\n" + _EXTRA_STEP + "description: " + "[" * 101 + "x" + "]" * 101 + "\nparameters: [\n",
      "nests more than 100 levels deep as written"),
@@ -997,13 +1001,14 @@ def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it
 @pytest.mark.parametrize("content", [
     "apiVersion: v1\nkind: ConfigMap\ndata:\n  blob: FILL\n",
     b"kind: ConfigMap\ndata:\n  name: caf\xe9\n  blob: FILL\n",
-    # Images, archives and executables hold a NUL byte, and nothing that starts a mapping before their first
-    # byte that no text holds.
+    # Images, archives, documents and markup start no YAML mapping, and a Manifest is one.
     b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRFILL",
     b"PK\x03\x04\x14\0\0\0\x08\0FILL",
-    # Nor is a file whose first characters start no YAML document, such as a PDF.
     b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nFILL",
     "@startuml\nA -> B: FILL\n",
+    '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><desc>FILL</desc></svg>',
+    '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg">\n<desc>FILL</desc>\n</svg>\n',
+    "# Notes\n\nFILL\n",
     "kind: Deployment\nspec:\n  blob: FILL\n",
     "values:\n  blob: FILL\n",
     "- FILL\n",
@@ -1012,10 +1017,10 @@ def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it
     b"\xff\xfeFILL",
     b"\xfe\xffFILL",
     "apiVersion: v1\nkind: List\nitems: " + "[" * 120 + "x" + "]" * 120 + "\n",
-], ids=["kubernetes", "latin-1", "png", "zip", "pdf", "diagram", "kind-only", "data", "list", "utf-16", "utf-16-le-no-nul", "utf-16-be-no-nul", "deep"])
+], ids=["kubernetes", "latin-1", "png", "zip", "pdf", "diagram", "svg", "svg-lines", "notes", "kind-only", "data", "list", "utf-16", "utf-16-le-no-nul", "utf-16-be-no-nul", "deep"])
 def test_collateral_past_a_parser_limit_is_still_packaged(snapshot, tmp_path, monkeypatch, content):
-    """Its first keys, or its bytes, prove it is no Manifest, so discovery skips it as before, and the package keeps
-    the file."""
+    """It starts no mapping, or its first keys prove it is no Manifest, so discovery skips it as before, and the package
+    keeps the file."""
     monkeypatch.setattr(yamlio, "MAX_BYTES", 4096)
     collateral = snapshot / "workspace" / "data" / "collateral.yaml"
     collateral.parent.mkdir(parents=True, exist_ok=True)

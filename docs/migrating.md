@@ -492,11 +492,11 @@ These need action only in uncommon cases.
   Write repeated values out, or reuse fewer aliases.
 - `cannot tell whether it is a Manifest`: so that a package does not silently
   leave out a Manifest that a path selects, building one now refuses a
-  workspace file that one of the limits above stops, unless it is a binary
-  file, such as an image or archive, or its first keys show it is not a
-  Manifest. Bring the file within the limits, or, when it is not a Manifest,
-  begin it with a top-level `kind` other than Manifest, as Kubernetes manifests
-  do.
+  workspace file that one of the limits above stops, unless it does not begin
+  as a YAML mapping, such as an image, archive or SVG, or its first keys show
+  it is not a Manifest. Bring the file within the limits, or, when it is a YAML
+  file but not a Manifest, begin it with a top-level `kind` other than
+  Manifest, as Kubernetes manifests do.
 - `which no Site file can hold` or `A Site passed from Python is of type`:
   this concerns only Python code that builds a Site and passes it to Site Ops.
   Validation, planning and deployment now take a `siteops.models.Site` that
@@ -637,9 +637,10 @@ These need action only in uncommon cases.
   while that input has another value is refused with
   `Input '<name>' applies only when '<controller>' is <value>. Remove it, or set '<controller>' to <value>.`,
   where v1.0.0b7 printed
-  `Input '<name>' was supplied while its condition is inactive.` The code
-  stays [`inputs.invalid`](diagnostics.md#inputsinvalid). Match the code
-  rather than the text.
+  `Input '<name>' was supplied while its condition is inactive.` Redacted
+  output leaves the value out. The code stays
+  [`inputs.invalid`](diagnostics.md#inputsinvalid). Match the code rather than
+  the text.
 - `Did you mean one of:`, or a suggestion that is gone: Site Ops now
   suggests a name only when the typed one reads as a typing error in it, so
   that a suggestion is less likely to name another setting, input,

@@ -193,18 +193,23 @@ _HEADER_VALUES: dict[str | None, Collection[str]] = {
 }
 
 
-def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
-    """Whether a document's first events prove it is no Manifest, without building it.
+# The blank and comment lines before a document, and the longest key YAML reads without a `?`.
+_LEADING_COMMENTS = re.compile(r"\ufeff?(?:[ \t\r]*(?:#[^\n]*)?(?:\n|\Z))*")
+_MAX_KEY = 1024
 
-    Only what YAML reads as written is proof: a document that is not a mapping,
-    and at its top level an untagged key that no Manifest has, or an untagged
-    `kind` or `apiVersion` that this engine does not read. A tag, a merge key
-    or a key that is not a scalar can stand for any header, so reading ends
-    there without proof, as it does at the first byte or character that YAML
-    does not read, at a syntax error and at the cut of a `truncated` prefix. An
-    error before any document starts, as in a PDF, is proof too. A NUL byte proves a binary file when no mapping starts before that end, and a
-    UTF-16 byte order mark proves a file that no Manifest reader decodes. The
-    caller refuses a file that nothing proves.
+
+def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
+    """Whether a document's first events show that it is no Manifest, without building it.
+
+    A Manifest is a UTF-8 YAML mapping, so a file that starts no mapping, such
+    as an image, a PDF or markup, is none. In a mapping only what YAML reads as
+    written is proof: at its top level an untagged key that no Manifest has, or
+    an untagged `kind` or `apiVersion` that this engine does not read. A tag, a
+    merge key or a key that is not a scalar can stand for any header, so reading
+    ends there without proof, as it does at the first byte or character that
+    YAML does not read, at a syntax error and at the cut of a `truncated`
+    prefix. Comments that reach that end, or a first key that it may cut, prove
+    nothing either. The caller refuses a file that nothing proves.
     """
     if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return True
@@ -213,18 +218,18 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
     unread = yaml.reader.Reader.NON_PRINTABLE.search(text)
     if unread is not None:
         text, truncated = text[: unread.start()], True
-    depth, key, started = 0, None, False
+    depth, key, mapping = 0, None, False
     try:
         for event in yaml.parse(text):
-            started = started or isinstance(event, yaml.DocumentStartEvent)
             if truncated and event.end_mark.index >= len(text):
                 break
             if isinstance(event, (yaml.StreamStartEvent, yaml.DocumentStartEvent)):
                 continue
             tagged = getattr(event, "tag", None) is not None
-            if depth == 0:
+            if not mapping:
                 if tagged or not isinstance(event, yaml.MappingStartEvent):
                     return not tagged
+                mapping = True
             elif depth == 1 and key is None:
                 if tagged or not isinstance(event, yaml.ScalarEvent) or event.value == "<<":
                     return False
@@ -241,12 +246,10 @@ def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
                     return True
                 key = None
             depth += isinstance(event, yaml.CollectionStartEvent) - isinstance(event, yaml.CollectionEndEvent)
-    except yaml.MarkedYAMLError as error:
-        if not started and error.problem_mark is not None and error.problem_mark.index < len(text):
-            return True
     except yaml.YAMLError:
         pass
-    return depth == 0 and b"\0" in prefix
+    body = _LEADING_COMMENTS.match(text).end()
+    return not mapping and not (body and len(text) - body <= _MAX_KEY)
 
 
 def _discover_template_sources(root: Path, workspace: str) -> tuple[str, ...]:

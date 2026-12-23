@@ -2073,6 +2073,8 @@ jobs:
           VAULT="${E2E_EXISTING_KEY_VAULT_ID##*/}"
           # The maskers of the test output and reports read this file.
           printf '%s\n' "$VAULT_RG" "$VAULT" >> "$RUNNER_TEMP/e2e-mask-values"
+          # Until the creation succeeds, Azure can still show the vault later, so its removal reads this marker.
+          : > "$RUNNER_TEMP/e2e-unfinished-vault"
           if ! az keyvault create --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$VAULT_RG" \
             --name "$VAULT" --enable-rbac-authorization true --retention-days 7 \
             --tags managedBy=siteops-e2e "run_id=$RUN_ID" "run_attempt=$RUN_ATTEMPT" \
@@ -2081,6 +2083,7 @@ jobs:
             echo "::error::The Key Vault could not be created in the other resource group."
             exit 1
           fi
+          rm -f "$RUNNER_TEMP/e2e-unfinished-vault"
 
       - name: Render E2E site
         if: needs.prep.outputs.published-mode != 'true' && env.E2E_ROLE_ASSIGNMENT_MODE != 'skip-all'
@@ -2914,6 +2917,7 @@ jobs:
         env:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          JOB_STATUS: ${{ job.status }}
           REMOVE_BUDGET_SECONDS: "300"
           REMOVE_POLL_SECONDS: "10"
           ARM_VISIBILITY_SECONDS: "120"
@@ -2922,6 +2926,7 @@ jobs:
           umask 077
           ID="$E2E_EXISTING_KEY_VAULT_ID"
           ERR="$RUNNER_TEMP/other-group-vault-removal.err"
+          UNFINISHED="$RUNNER_TEMP/e2e-unfinished-vault"
           stop() {
             echo "::error::$1 Inspect the other resource group for a Key Vault tagged managedBy=siteops-e2e, run_id=$RUN_ID, run_attempt=$RUN_ATTEMPT."
             echo "- Key Vault in the other resource group: removal not confirmed" >> "$GITHUB_STEP_SUMMARY"
@@ -2931,6 +2936,7 @@ jobs:
             || stop "The recorded ID is not one Key Vault, so nothing was deleted."
           # A step that was refused, stopped or cancelled may have sent a request that Azure lists only later.
           # This wait covers every such request, so the markers go and the next teardown does not wait again.
+          # The vault's own marker stays, because no wait proves that an unfinished creation made no vault.
           if compgen -G "$RUNNER_TEMP/e2e-unfinished-steps/*" > /dev/null; then
             echo "A step stopped before it finished, so teardown waits ${ARM_VISIBILITY_SECONDS}s for Azure to list its requests."
             sleep "$ARM_VISIBILITY_SECONDS"
@@ -2960,6 +2966,14 @@ jobs:
             done
           }
           FOUND=$(owner) || stop "The Key Vault could not be read, so it may remain."
+          # After an unfinished creation, the removal looks again until its budget ends. GitHub ends a cancelled
+          # job after 5 minutes, so there it looks once and leaves the rest of the time to the next teardown.
+          while [[ -z "$FOUND" && -e "$UNFINISHED" ]]; do
+            [[ "$JOB_STATUS" != "cancelled" ]] && (( DEADLINE - $(date +%s) > REMOVE_POLL_SECONDS )) \
+              || stop "The Key Vault's creation did not finish, and Azure shows no Key Vault, so one may still appear."
+            sleep "$REMOVE_POLL_SECONDS"
+            FOUND=$(owner) || stop "The Key Vault could not be read, so it may remain."
+          done
           if [[ -z "$FOUND" ]]; then
             echo "The other resource group holds no Key Vault from this run."
             exit 0
@@ -2974,6 +2988,7 @@ jobs:
           done
           # A deployment that still ran could have assigned a role after the first pass.
           clear_assignments || stop "The Key Vault is deleted, but role assignments may remain at its scope."
+          rm -f "$UNFINISHED"
           echo "The Key Vault in the other resource group and its role assignments are removed."
 
       - name: Teardown (ephemeral mode, delete RG)

@@ -839,9 +839,11 @@ them, and deletes only its own vault. It computes the vault's ID before the
 create call, so teardown also covers a run that stops halfway. Teardown reads
 that one ID, and deletes the vault only when its tags name this run and
 attempt, after it removes the role assignments at the vault's scope. It then
-confirms that the vault is gone. A failed removal fails the cell and gives the
-tags to search for, not the name. Work before teardown ends 8 minutes earlier
-to leave time for this. With `skip-teardown: true`, the vault stays, and you
+confirms that the vault is gone. When the create call did not finish and no
+vault shows before the removal's time ends, one can still appear, so the
+removal is not confirmed. An unconfirmed or failed removal fails the cell and
+gives the tags to search for, not the name. Work before teardown ends 8
+minutes earlier to leave time for this. With `skip-teardown: true`, the vault stays, and you
 delete it.
 
 Two records stay behind. The deleted vault stays soft deleted for 7 days, and

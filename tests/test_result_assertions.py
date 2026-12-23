@@ -22,7 +22,7 @@ from siteops.results import (
 from tests.integration.conftest import _assert_deployed
 from tests.integration.helpers import readiness
 from tests.integration.helpers.assertions import assert_same_resource_id, assert_step_succeeded
-from tests.result_publication_helpers import CLUSTER, MARKED_CASES, MARKER, _step_run
+from tests.result_publication_helpers import CLUSTER, MARKED_CASES, MARKER, VAULT_CASES, _step_run
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -251,6 +251,48 @@ def test_live_readiness_failures_publish_no_unrecognized_value(tmp_path):
         assert MARKER not in text, f"{name} published the unrecognized value."
         # The frames that the failure passes through take the run result, which holds its Site target.
         assert "private-site" not in text, f"{name} published the Site."
+
+
+def test_live_vault_failures_publish_no_vault_that_the_run_did_not_create(tmp_path):
+    """The maskers know the vault that the run created. When Secret Sync uses another vault, each live check fails
+    with fixed text, and neither pytest's long report nor JUnit names that vault or its resource group."""
+    script = tmp_path / "test_vaults.py"
+    # The script reads the cases by index, so no marked value appears in the source that pytest prints.
+    script.write_text(textwrap.dedent(f"""
+        import pytest
+
+        from tests.integration import test_enable_secretsync_manifest as live
+        from tests.result_publication_helpers import VAULT_CASES, Redeploy, _step_run
+
+        @pytest.mark.parametrize("case", range({len(VAULT_CASES)}))
+        def test_vault(case, monkeypatch):
+            check, created, outputs, _ = VAULT_CASES[case]
+            monkeypatch.setenv("E2E_EXISTING_KEY_VAULT_ID", created)
+            run = _step_run("secretsync", outputs)
+            if check == "redeploy":
+                live.TestSecretSyncIdempotency().test_redeploy_succeeds_with_same_outputs(Redeploy(), None, run)
+            else:
+                live.TestSecretSyncEnablement().test_the_site_uses_the_vault_that_the_run_created_in_another_group(run)
+    """), encoding="utf-8")
+    junit = tmp_path / "results.xml"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", str(script), "-p", "no:cacheprovider", "-p", "tests.integration.conftest",
+         "--tb=long", "-v", f"--junitxml={junit}", "--rootdir", str(ROOT)],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+        env={**os.environ, "GITHUB_ACTIONS": "true", "SITEOPS_REDACT_OUTPUT": ""},
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and junit.exists(), (result.returncode, output[-4000:])
+    report = junit.read_text(encoding="utf-8")
+    failures = {
+        case.get("name"): case.find("failure").get("message", "")
+        for case in ElementTree.fromstring(report).iter("testcase") if case.find("failure") is not None
+    }
+    assert sorted(failures) == [f"test_vault[{index}]" for index in range(len(VAULT_CASES))], output[-4000:]
+    for index, (_, _, _, expected) in enumerate(VAULT_CASES):
+        assert expected in failures[f"test_vault[{index}]"], (index, output[-4000:])
+    for name, text in (("pytest", output), ("JUnit", report)):
+        assert MARKER not in text, f"{name} published the unexpected vault."
 
 
 def test_redacted_short_report_with_showlocals_publishes_no_local(tmp_path):

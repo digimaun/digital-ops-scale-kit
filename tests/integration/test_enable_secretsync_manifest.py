@@ -10,6 +10,7 @@ from tests.integration.conftest import WORKSPACE_PATH
 from tests.integration.helpers.assertions import (
     assert_output_exists,
     assert_output_starts_with,
+    assert_same_resource_id,
     assert_step_succeeded,
     find_step,
     site_names,
@@ -23,6 +24,7 @@ from tests.integration.helpers.roles import (
     content_grants,
     deployed_vault_grants,
     published_failure,
+    require,
 )
 
 pytestmark = [pytest.mark.integration]
@@ -130,13 +132,16 @@ class TestSecretSyncEnablement:
         expected = os.environ.get("E2E_EXISTING_KEY_VAULT_ID", "")
         if not expected:
             pytest.skip("The run sets no vault-resource-group.")
-        for name in site_names(secretsync_result):
-            step = assert_step_succeeded(secretsync_result, name, "secretsync")
-            vault = assert_output_exists(step, "keyVaultResourceId")
-            assert vault.casefold() == expected.casefold(), "Secret Sync uses another vault than the run created."
-            # The Secret Provider Class is in the Site's resource group.
-            site_group = assert_output_exists(step, "spcResourceId").split("/")[4]
-            assert vault.split("/")[4].casefold() != site_group.casefold(), "The vault is in the Site's resource group."
+        # The maskers know only the vault that the run created, so a failure never prints the one it found.
+        with published_failure("The vault check"):
+            for name in site_names(secretsync_result):
+                step = assert_step_succeeded(secretsync_result, name, "secretsync")
+                vault = assert_output_exists(step, "keyVaultResourceId")
+                require(vault.casefold() == expected.casefold(), "Secret Sync uses another vault than the run created.")
+                # The Secret Provider Class is in the Site's resource group.
+                site_group = assert_output_exists(step, "spcResourceId").split("/")[4]
+                require(vault.split("/")[4].casefold() != site_group.casefold(),
+                        "The vault is in the Site's resource group.")
 
     def test_federated_credential_created(self, secretsync_result):
         for name in site_names(secretsync_result):
@@ -199,10 +204,7 @@ class TestSecretSyncIdempotency:
             for output_name in stable_outputs:
                 v1 = assert_output_exists(step1, output_name)
                 v2 = assert_output_exists(step2, output_name)
-                assert v1 == v2, (
-                    f"Site '{name}': {output_name} changed on redeploy "
-                    f"({v1!r} -> {v2!r})"
-                )
+                assert_same_resource_id(v1, v2, f"Site '{name}': {output_name}")
             for output_name in identity_outputs:
                 v1 = assert_output_exists(step1, output_name)
                 v2 = assert_output_exists(step2, output_name)

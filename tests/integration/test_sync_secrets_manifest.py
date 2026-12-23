@@ -37,6 +37,7 @@ from tests.integration.helpers.kube import (
     kubectl_json,
     wait_for_secret,
 )
+from tests.integration.helpers.roles import record_private
 from tests.integration.helpers.secretsync import dump_secretsync_status
 
 pytestmark = [pytest.mark.integration]
@@ -713,6 +714,8 @@ class TestSyncSecretsExistingKvSecret:
         kv_name = assert_output_exists(secretsync_step, "keyVaultName")
         # The vault can be in another resource group than the Site.
         vault_id = assert_output_exists(secretsync_step, "keyVaultResourceId")
+        # An Azure CLI error below can name the vault, so the maskers learn it first.
+        record_private(kv_name, vault_id.split("/")[4])
         spc_name = assert_output_exists(secretsync_step, "spcResourceName")
         mi_client_id = assert_output_exists(
             secretsync_step, "managedIdentityClientId"

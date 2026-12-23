@@ -3924,6 +3924,7 @@ def test_candidate_cases_take_their_region_from_the_selected_group(tmp_path, per
 # A Key Vault that the run creates in another resource group. The group can hold resources of other owners.
 _VAULT_CREATION = "Create the Key Vault in the other resource group"
 _VAULT_REMOVAL = "Remove the Key Vault from the other resource group"
+_UNFINISHED_VAULT = "e2e-unfinished-vault"
 _VAULT_GROUP = "rg-vault-marker"
 _VAULT_TESTS = "aio-install,enable-secretsync,sync-secrets"
 
@@ -4071,11 +4072,13 @@ def test_the_vault_is_created_only_on_request_and_removed_on_every_outcome(
 
 @pytest.mark.parametrize("code", [0, 1], ids=["created", "refused"])
 def test_the_vault_is_created_with_rbac_and_the_tags_of_this_run(tmp_path, code):
+    unfinished = tmp_path / _UNFINISHED_VAULT
     vault = _vault_id(tmp_path)
     (tmp_path / "bin").mkdir()
     log = tmp_path / "az.log"
     write_executable(tmp_path / "bin" / "az", "#!/usr/bin/env bash\n"
-                     f'printf "%s\\n" "$*" >> {shlex.quote(log.as_posix())}\necho "{vault}" >&2\nexit {code}\n')
+                     f'printf "%s\\n" "$*" >> {shlex.quote(log.as_posix())}\necho "{vault}" >&2\n'
+                     f'[[ -e {shlex.quote(unfinished.as_posix())} ]] || exit 98\nexit {code}\n')
     result = run_script(_step_run(_VAULT_CREATION), tmp_path, {
         "E2E_EXISTING_KEY_VAULT_ID": vault, "SITE_RG": "rg-site", "VAULT_RG": _VAULT_GROUP, "AZURE_SUBSCRIPTION_ID": "sub", "RUN_ID": "42",
         "RUN_ATTEMPT": "1", "RUNNER_TEMP": tmp_path.as_posix(),
@@ -4089,8 +4092,20 @@ def test_the_vault_is_created_with_rbac_and_the_tags_of_this_run(tmp_path, code)
         "true --retention-days 7 --tags managedBy=siteops-e2e run_id=42 run_attempt=1 --only-show-errors --output none",
     ]
     assert (tmp_path / "e2e-mask-values").read_text(encoding="utf-8").split() == [_VAULT_GROUP, name]
-    # The wrapper keeps the marker of a creation that failed, so removal waits for a late request.
+    # The wrapper keeps the marker of a creation that failed, so removal waits for a late request, and the
+    # step's own marker, set before the request and cleared only on success, says that the vault can still appear.
     assert _e2e_step(_VAULT_CREATION)["shell"] == _BEFORE_TEARDOWN
+    assert unfinished.exists() is (code != 0)
+
+
+def test_a_creation_that_sends_no_request_leaves_no_unfinished_vault(tmp_path):
+    vault = _vault_id(tmp_path)
+    result = run_script(_step_run(_VAULT_CREATION), tmp_path, {
+        "E2E_EXISTING_KEY_VAULT_ID": vault, "SITE_RG": _VAULT_GROUP.upper(), "VAULT_RG": _VAULT_GROUP,
+        "RUNNER_TEMP": tmp_path.as_posix(),
+    })
+    assert result.returncode == 1 and "must differ" in result.stdout
+    assert not (tmp_path / _UNFINISHED_VAULT).exists()
 
 
 def test_the_rendered_site_and_the_tests_use_the_recorded_vault():
@@ -4191,6 +4206,52 @@ def test_only_the_vault_of_this_run_and_attempt_is_removed(tmp_path, mode, code,
     assert not markers.exists()
 
 
+@pytest.mark.parametrize(("visible_at", "job", "code", "seconds"), [
+    pytest.param(121, "failure", 0, 130, id="shown-after-the-first-look"),
+    pytest.param(400, "failure", 0, 400, id="shown-near-the-end"),
+    pytest.param(None, "failure", 1, 410, id="never-shown"),
+    pytest.param(None, "cancelled", 1, 120, id="cancelled"),
+])
+def test_an_unfinished_creation_is_never_reported_as_no_vault(tmp_path, visible_at, job, code, seconds):
+    """No fixed wait proves that an unfinished creation made no vault. The removal deletes a vault that shows within
+    its budget. Otherwise it keeps the marker and fails, and in a cancelled job, which GitHub ends after 5 minutes,
+    it leaves the time to the next teardown."""
+    vault = _vault_id(tmp_path)
+    clock = _fake_clock(tmp_path / "bin", 1_000_000)
+    write_executable(tmp_path / "bin" / "az", _VAULT_AZ_DOUBLE)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "assignments").write_text("", encoding="utf-8")
+    (tmp_path / "e2e-unfinished-steps").mkdir()
+    (tmp_path / "e2e-unfinished-steps" / "step-1").write_text("", encoding="utf-8")
+    unfinished = tmp_path / _UNFINISHED_VAULT
+    unfinished.write_text("", encoding="utf-8")
+    step = _e2e_step(_VAULT_REMOVAL)
+    assert step["env"]["JOB_STATUS"] == "${{ job.status }}"
+    summary = tmp_path / "summary.md"
+    result = run_script(step["run"], tmp_path, {
+        "E2E_EXISTING_KEY_VAULT_ID": vault, "RUN_ID": "42", "RUN_ATTEMPT": "1", "RUNNER_TEMP": tmp_path.as_posix(),
+        "GITHUB_STEP_SUMMARY": summary.as_posix(), "FAKE_AZ_LOG": (tmp_path / "az.log").as_posix(),
+        "FAKE_AZ_STATE": state.as_posix(), "FAKE_AZ_MODE": "absent" if visible_at is None else "late",
+        "FAKE_AZ_VISIBLE_AT": str(1_000_000 + (visible_at or 0)), "FAKE_AZ_OWNER": "siteops-e2e/42/1",
+        "FAKE_CLOCK": clock.as_posix(), "JOB_STATUS": job,
+        **{name: value for name, value in step["env"].items() if name.endswith("_SECONDS")},
+    })
+    assert result.returncode == code, result.stdout + result.stderr
+    assert "holds no Key Vault" not in result.stdout
+    assert unfinished.exists() is (code == 1)
+    if code == 1:
+        assert ("::error::The Key Vault's creation did not finish, and Azure shows no Key Vault, so one may still appear. "
+                "Inspect the other resource group") in result.stdout
+        assert "removal not confirmed" in summary.read_text(encoding="utf-8")
+    assert _VAULT_GROUP not in result.stdout + result.stderr and vault.rsplit("/", 1)[1] not in result.stdout + result.stderr
+    assert ("resource delete" in (tmp_path / "az.log").read_text(encoding="utf-8")) is (code == 0)
+    # The next teardown does not wait again, and the step ends inside its own time limit.
+    assert not (tmp_path / "e2e-unfinished-steps").exists()
+    elapsed = int(clock.read_text(encoding="utf-8")) - 1_000_000
+    assert elapsed == seconds < step["timeout-minutes"] * 60
+
+
 @pytest.mark.parametrize("recorded", [
     "", "/subscriptions/sub/resourceGroups/rg-vault-marker",
     "/subscriptions/sub/resourceGroups/rg-vault-marker/providers/Microsoft.KeyVault/vaults/someone-elses",
@@ -4231,8 +4292,8 @@ def test_the_live_tests_take_the_vault_from_enablement_and_check_its_group(monke
     outputs["keyVaultResourceId"] = vault.upper()
     check(None)
     outputs["keyVaultResourceId"] = own
-    with pytest.raises(AssertionError, match="another vault than the run created"):
+    with pytest.raises(pytest.fail.Exception, match=r"^Secret Sync uses another vault than the run created\.$"):
         check(None)
     monkeypatch.setenv("E2E_EXISTING_KEY_VAULT_ID", own)
-    with pytest.raises(AssertionError, match="in the Site's resource group"):
+    with pytest.raises(pytest.fail.Exception, match=r"^The vault is in the Site's resource group\.$"):
         check(None)

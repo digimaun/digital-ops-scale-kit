@@ -193,6 +193,29 @@ Fix, by code:
 | `tls-verification-disabled` | The user unsets `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION`, which turns off TLS certificate verification for any nonempty value, including `0` and `false`. Behind a proxy that inspects TLS, the user sets `REQUESTS_CA_BUNDLE` to a CA bundle that also holds the proxy's certificate, as [Work behind a proxy](https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy) describes. |
 | `invalid-endpoint` | Azure CLI refused to send the read to the active cloud's Resource Manager endpoint, because it does not use HTTPS. The user runs `az cloud show` and checks `endpoints.resourceManager`, which should be an HTTPS address that names only a host and optionally a port, such as `https://management.azure.com/`, then runs `az cloud set --name <cloud>` to select a cloud that has such an endpoint, or `az cloud update --endpoint-resource-manager <address>` to correct it. |
 
+### "needs Azure CLI's TLS certificate verification to read Azure"
+
+Cause: The manifest has a read step, and
+`AZURE_CLI_DISABLE_CONNECTION_VERIFICATION` has a value, which turns off TLS
+certificate verification. Nothing was submitted.
+
+Fix: The user unsets the variable. Behind a proxy that inspects TLS, the user
+sets `REQUESTS_CA_BUNDLE` to a CA bundle that also holds the proxy's
+certificate.
+
+### "failed: read-" under "Failure diagnostics"
+
+Cause: A read step could not list the extensions on the Site's Arc cluster.
+The read changed nothing, and no later step ran for that Site. The same
+heading can show `not-logged-in` or `invalid-endpoint` for a read step.
+
+Fix: Show the user the message and the guidance that Site Ops prints under the
+category. The
+[read step guide](https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/manifest-reference.md#when-a-read-step-fails)
+links each category to its cause. For `read-authorization-failed`, the user
+needs a role that can read the cluster and its extensions, such as Reader. For
+`read-parent-shared`, the user selects one Site for each Arc cluster.
+
 ## Typed inputs
 
 ### "contain an unknown input"

@@ -120,6 +120,23 @@ def test_installed_extension_version_names_the_missing_extension(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("link", [
+    "https://management.azure.com/planted?$skiptoken=planted", "planted", False, [], {}, 0,
+], ids=["link", "text", "false", "list", "mapping", "zero"])
+def test_a_listing_with_a_next_page_fails_without_printing_the_link(monkeypatch, link):
+    page = {"value": [_extension("contoso.a", "1")], "nextLink": link}
+    monkeypatch.setattr(releases, "run_az", lambda *_, **__: SimpleNamespace(stdout=json.dumps(page)))
+    with pytest.raises(AssertionError, match="^The ARM listing has another page, and this check reads only one.$"):
+        releases.cluster_extensions(_site_orchestrator(), "site")
+
+
+@pytest.mark.parametrize("last", [{}, {"nextLink": None}, {"nextLink": ""}], ids=["absent", "null", "empty"])
+def test_a_listing_that_fits_one_page_is_complete(monkeypatch, last):
+    page = {"value": [_extension("contoso.a", "1")], **last}
+    monkeypatch.setattr(releases, "run_az", lambda *_, **__: SimpleNamespace(stdout=json.dumps(page)))
+    assert len(releases.cluster_extensions(_site_orchestrator(), "site")) == 1
+
+
 def test_opcua_endpoint_types_come_from_the_instance_on_the_custom_location(monkeypatch):
     instance_id = f"{GROUP_ID}/providers/Microsoft.IoTOperations/instances/site-aio"
     calls = _fake_arm(

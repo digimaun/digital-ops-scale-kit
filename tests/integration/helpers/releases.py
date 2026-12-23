@@ -72,7 +72,7 @@ def opcua_endpoint_types(api_version: str) -> frozenset[str]:
 
 
 def _arm_list(url: str, redact: tuple[str, ...]) -> list[dict[str, Any]]:
-    """Return the items on the first page of an ARM collection."""
+    """Return the items of an ARM collection that fits on one page, or fail."""
     proc = run_az(["az", "rest", "--method", "get", "--url", url, "-o", "json"], timeout=120, redact=redact)
     try:
         listing = json.loads(proc.stdout)
@@ -81,7 +81,25 @@ def _arm_list(url: str, redact: tuple[str, ...]) -> list[dict[str, Any]]:
     items = listing.get("value") if isinstance(listing, dict) else None
     if not isinstance(items, list):
         raise AssertionError("The ARM listing has no `value` list.")
+    if listing.get("nextLink") not in (None, ""):
+        raise AssertionError("The ARM listing has another page, and this check reads only one.")
     return [item for item in items if isinstance(item, dict)]
+
+
+def cluster_extensions(orchestrator: Orchestrator, site_name: str) -> list[dict[str, Any]]:
+    """Return the Arc extensions on the Site's cluster, as ARM lists them."""
+    site = orchestrator.load_site(site_name)
+    cluster_name = site.parameters.get("clusterName")
+    if not isinstance(cluster_name, str) or not cluster_name:
+        raise AssertionError(f"Site '{site_name}' does not declare parameters.clusterName.")
+    cluster_id = (
+        f"/subscriptions/{site.subscription}/resourceGroups/{site.resource_group}"
+        f"/providers/Microsoft.Kubernetes/connectedClusters/{cluster_name}"
+    )
+    return _arm_list(
+        f"{cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions?api-version={EXTENSION_API_VERSION}",
+        (cluster_id, site.subscription, site.resource_group, cluster_name),
+    )
 
 
 def installed_aio_version(
@@ -115,21 +133,11 @@ def installed_extension_version(
     """
     wanted = extension_type.casefold()
     label = _EXTENSION_LABELS.get(wanted, extension_type)
-    site = orchestrator.load_site(site_name)
-    cluster_name = site.parameters.get("clusterName")
-    if not isinstance(cluster_name, str) or not cluster_name:
-        raise AssertionError(f"Site '{site_name}' does not declare parameters.clusterName.")
-    cluster_id = (
-        f"/subscriptions/{site.subscription}/resourceGroups/{site.resource_group}"
-        f"/providers/Microsoft.Kubernetes/connectedClusters/{cluster_name}"
-    )
-    url = f"{cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions?api-version={EXTENSION_API_VERSION}"
-    redact = (cluster_id, site.subscription, site.resource_group, cluster_name)
     deadline = time.monotonic() + timeout
     while True:
         extensions = [
             extension.get("properties") or {}
-            for extension in _arm_list(url, redact)
+            for extension in cluster_extensions(orchestrator, site_name)
             if str((extension.get("properties") or {}).get("extensionType", "")).casefold() == wanted
         ]
         if len(extensions) != 1:

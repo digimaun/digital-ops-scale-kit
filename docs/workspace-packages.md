@@ -312,11 +312,11 @@ The metadata file is excluded from its own payload inventory.
 
 Supported required features are `manifest/v1`, `composition/v1`,
 `manifest-selection/v1`, `compiled-templates/v1`, `typed-input-maps/v1`,
-`step-reports/v1` and `content-interface/v1`. Package production records the
-requested features, `compiled-templates/v1`, and each feature that a packaged
-Manifest declares or needs by its syntax or that an input contract needs, such
-as `typed-input-maps/v1` for a `stringMap` input. It records
-`content-interface/v1` when the workspace has
+`step-reports/v1`, `content-interface/v1` and `read-steps/v1`. Package
+production records the requested features, `compiled-templates/v1`, and each
+feature that a packaged Manifest declares or needs by its syntax or that an
+input contract needs, such as `typed-input-maps/v1` for a `stringMap` input. It
+records `content-interface/v1` when the workspace has
 `contracts/content-interface.yaml`, after checking that document, and a
 package that carries the document must require the feature.
 Unsupported required features and incompatible engine versions are rejected.

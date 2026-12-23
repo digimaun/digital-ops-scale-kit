@@ -42,6 +42,7 @@ from tests.azure_cli_stderr import (
     rest_form,
 )
 from tests.process_doubles import PosixLauncher, PosixSystem
+from tests.scripted_azure_cli import CLOUD, ORIGIN, ScriptedAzureCli, cloud
 
 RESOURCE_ID = (
     "/subscriptions/12345678-1234-1234-1234-123456789abc/resourceGroups/group-1/"
@@ -116,6 +117,11 @@ def test_parse_resource_id_is_bounded_and_retains_independent_references():
         RESOURCE_ID + "#anchor",
         RESOURCE_ID + "\n",
         RESOURCE_ID.replace("group-1", "group one"),
+        RESOURCE_ID.replace("group-1", "group-1."),
+        RESOURCE_ID.replace("group-1", "."),
+        RESOURCE_ID.replace("group-1", ".."),
+        RESOURCE_ID.replace("group-1", "g" * 91),
+        RESOURCE_ID.replace("group-1", "z\u00fcrich"),
         RESOURCE_ID.replace("cluster-1", "clu\\ster"),
         RESOURCE_ID.replace("Microsoft.Kubernetes", "Microsoft"),
         RESOURCE_ID.replace("connectedClusters", "connected-Clusters"),
@@ -128,6 +134,11 @@ def test_invalid_id_fails_without_echoing_input(value):
         reference(value)
     assert error.value.code == "INVALID_ID"
     assert_safe(error, value, "12345678-1234-1234-1234-123456789abc")
+
+
+@pytest.mark.parametrize("group", ["_ops", "-ops", ".ops", "(ops)", ")ops", "_", "9", "g" * 90, "a.b_"])
+def test_a_resource_group_takes_every_ascii_name_that_azure_allows(group):
+    assert reference(RESOURCE_ID.replace("group-1", group)).resource_group == group
 
 
 @pytest.mark.parametrize("expected", ["Microsoft.Kubernetes", "Microsoft./clusters", "x y/t"])
@@ -1347,6 +1358,9 @@ class FakeFutureArmReader:
     def __init__(self, private_document):
         self._document = private_document
 
+    def preflight(self):
+        pass
+
     def read(self, ref, *, facts=frozenset(), references=frozenset()):
         document = self._document
         observation = ArmResourceObservation(
@@ -1360,7 +1374,7 @@ class FakeFutureArmReader:
         validate_arm_observation(ref, observation)
         return observation
 
-    def list_children(self, request, *, deadline, stop_requested=None, verified_parent=None):
+    def list_children(self, request, *, deadline, stop_requested=None):
         raise ArmResourceError("UNSUPPORTED_PROVIDER")
 
 
@@ -1691,6 +1705,9 @@ def test_selected_provider_is_explicit_and_fake_reader_is_interchangeable(monkey
             name="fake", version=None, version_provenance=VersionProvenance.UNKNOWN
         )
 
+        def preflight(self):
+            pass
+
         def read(self, ref, *, facts=frozenset()):
             return ArmResourceObservation(
                 ref.resource_id,
@@ -1700,7 +1717,7 @@ def test_selected_provider_is_explicit_and_fake_reader_is_interchangeable(monkey
                 {fact: False for fact in facts},
             )
 
-        def list_children(self, request, *, deadline, stop_requested=None, verified_parent=None):
+        def list_children(self, request, *, deadline, stop_requested=None):
             raise ArmResourceError("UNSUPPORTED_PROVIDER")
 
     monkeypatch.setitem(arm_resources._READERS, "fake", FakeReader)
@@ -1724,11 +1741,9 @@ def test_selected_provider_is_explicit_and_fake_reader_is_interchangeable(monkey
 CLUSTER_API = "2026-05-01"
 EXTENSION_TYPE = "Microsoft.KubernetesConfiguration/extensions"
 EXTENSIONS = f"{RESOURCE_ID}/providers/{EXTENSION_TYPE}"
-ORIGIN = "https://management.azure.com"
 CLUSTER_PAYLOAD = f"{ORIGIN}{RESOURCE_ID}?api-version={CLUSTER_API}".encode()
 FIRST_PAGE = f"{ORIGIN}{EXTENSIONS}?api-version=2023-05-01".encode()
 REST = ["rest", "--method", "get", "--url", "@-", "--output", "json", "--only-show-errors"]
-CLOUD = ["cloud", "show", "--output", "json", "--only-show-errors"]
 _ABSENT = object()
 
 
@@ -1774,67 +1789,6 @@ def next_link(token, *, origin=ORIGIN, path=EXTENSIONS, query=None):
 
 def link_payload(link):
     return link.encode()
-
-
-def cloud(resource_manager=ORIGIN + "/"):
-    return {"name": "AzureCloud", "endpoints": {"resourceManager": resource_manager}}
-
-
-class ScriptedAzureCli:
-    """Answers each `az` call by its request: `cloud` for the cloud lookup, else the URL it goes to.
-
-    As Azure CLI 2.94.1 does, a request URL on stdin that holds `://` goes as it is, and any other
-    goes after `resource_manager`, the cloud's endpoint at the time of the call. Each answer is a
-    JSON document, a `(returncode, stdout, stderr)` tuple, an exception to raise or a callable run at
-    the call. A cloud lookup without an answer of its own gets the current endpoint. The fake clock
-    moves `elapsed` seconds per call.
-    """
-
-    def __init__(self, monkeypatch, tmp_path):
-        self.tool = str(tmp_path / ("az.cmd" if os.name == "nt" else "az"))
-        self.routes, self.calls = {}, []
-        self.now, self.elapsed = 1000.0, 0.5
-        self.environment = {"PATH": "unchanged"}
-        self.resource_manager = ORIGIN + "/"
-        self._lock = threading.Lock()
-        monkeypatch.setattr(
-            arm_resources_azure_cli, "resolve_tool_from_path", lambda name: self.tool if name == "az" else None,
-        )
-        monkeypatch.setattr(arm_resources_azure_cli, "_run_az", self.run)
-        monkeypatch.setattr(arm_resources_azure_cli, "azure_cli_environment", lambda: dict(self.environment))
-        monkeypatch.setattr(arm_resources_azure_cli, "time", self)
-
-    def monotonic(self):
-        return self.now
-
-    def answer(self, key, *answers):
-        self.routes.setdefault(key, []).extend(answers)
-        return self
-
-    def run(self, argv, *, command=None, timeout=None, input=None, stdout_limit=None, environment=None):
-        with self._lock:
-            key = "cloud" if argv[1:] == CLOUD else self.destination(input)
-            self.calls.append(SimpleNamespace(
-                argv=argv, key=key, timeout=timeout, input=input, stdout_limit=stdout_limit,
-                environment=environment, at=self.now,
-            ))
-            answers = self.routes.get(key) or ([cloud(self.resource_manager)] if key == "cloud" else self.routes[key])
-            answer = answers.pop(0)
-            self.now += self.elapsed
-        if callable(answer):
-            answer = answer()
-        if isinstance(answer, BaseException):
-            raise answer
-        if isinstance(answer, tuple):
-            return answer
-        return 0, json.dumps(answer).encode(), b""
-
-    def keys(self):
-        return [call.key for call in self.calls]
-
-    def destination(self, payload):
-        url = payload.decode("ascii")
-        return (url if "://" in url else self.resource_manager.rstrip("/") + "/" + url.lstrip("/")).encode()
 
 
 @pytest.fixture
@@ -1909,12 +1863,10 @@ def test_a_single_page_list_checks_the_cloud_endpoint_before_its_first_request(a
     pytest.param("https://management.azure.com/prefix", id="path"),
     pytest.param("https://management.azure.com/?a=1", id="query"),
 ])
-@pytest.mark.parametrize("verified", [False, True], ids=["parent-read", "verified-parent"])
-def test_a_list_sends_no_request_to_a_cloud_endpoint_that_is_not_an_https_host(azure_cli, endpoint, verified):
-    observation = ArmResourceObservation(RESOURCE_ID, TYPE, "eastus", "cluster-1", {}) if verified else None
+def test_a_list_sends_no_request_to_a_cloud_endpoint_that_is_not_an_https_host(azure_cli, endpoint):
     azure_cli.answer("cloud", cloud(endpoint)).answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page())
     with pytest.raises(ArmResourceError) as error:
-        list_extensions(verified_parent=observation)
+        list_extensions()
     assert error.value.code == "INVALID_ENDPOINT" and error.value.attempts == 0
     assert azure_cli.keys() == ["cloud"]
     assert_safe(error, endpoint)
@@ -2274,42 +2226,6 @@ def test_success_depends_on_the_exit_code_and_stdout_never_on_stderr(azure_cli):
     azure_cli.answer(CLUSTER_PAYLOAD, (0, json.dumps(cluster()).encode(), noise))
     azure_cli.answer(FIRST_PAGE, (0, json.dumps(page(extension("a"))).encode(), noise))
     assert [item["name"] for item in list_extensions().items] == ["a"]
-
-
-def test_a_verified_parent_skips_the_cluster_read_but_not_the_page_bound(azure_cli):
-    verified = ArmResourceObservation(RESOURCE_ID.upper(), TYPE.lower(), "eastus", "CLUSTER-1", {})
-    links = [next_link(f"t{index}") for index in range(5)]
-    azure_cli.answer(FIRST_PAGE, page(extension("a"), next_link=links[0])).answer("cloud", cloud())
-    for index in range(4):
-        azure_cli.answer(link_payload(links[index]), page(extension(f"p{index}"), next_link=links[index + 1]))
-    with pytest.raises(ArmResourceError) as error:
-        list_extensions(verified_parent=verified)
-    assert error.value.code == "READ_INCOMPLETE"
-    # Four pages, as when the parent's own call runs.
-    assert [key for key in azure_cli.keys() if key != "cloud"] == [FIRST_PAGE, *map(link_payload, links[:3])]
-
-    azure_cli.calls.clear()
-    azure_cli.answer(FIRST_PAGE, page(extension("a")))
-    result = list_extensions(verified_parent=verified)
-    # A verified parent still leaves the cloud's endpoint to check.
-    assert azure_cli.keys() == ["cloud", FIRST_PAGE] and result.parent_id == RESOURCE_ID.upper() and result.calls == 1
-
-
-@pytest.mark.parametrize("verified", [
-    pytest.param(ArmResourceObservation(RESOURCE_ID.replace("cluster-1", "cluster-2"), TYPE, "eastus", "cluster-2", {}),
-                 id="other-cluster"),
-    pytest.param(ArmResourceObservation(
-        RESOURCE_ID.replace("Microsoft.Kubernetes/connectedClusters", "Microsoft.HybridCompute/machines"),
-        "Microsoft.HybridCompute/machines", "eastus", "cluster-1", {}), id="other-type"),
-    pytest.param(ArmResourceObservation(RESOURCE_ID, "Microsoft.HybridCompute/machines", "eastus", "cluster-1", {}),
-                 id="same-id-other-type"),
-    pytest.param(ArmResourceObservation(None, TYPE, "eastus", "cluster-1", {}), id="id-not-text"),
-    pytest.param(ArmResourceObservation(RESOURCE_ID, None, "eastus", "cluster-1", {}), id="type-not-text"),
-])
-def test_a_verified_parent_of_another_resource_does_not_replace_the_cluster_read(azure_cli, verified):
-    azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page())
-    assert list_extensions(verified_parent=verified).parent_id == RESOURCE_ID
-    assert azure_cli.keys() == ["cloud", CLUSTER_PAYLOAD, FIRST_PAGE]
 
 
 def _child(**changes):

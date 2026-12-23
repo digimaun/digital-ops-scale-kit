@@ -333,8 +333,8 @@ external assertions, and provenance.
 
 ## Step types
 
-A step's `type` is `deployment` (the default), `kubectl` or `wait`, and each
-type accepts only the fields listed below. An unknown field or type is rejected,
+A step's `type` is `deployment` (the default), `kubectl`, `wait` or `read`, and
+each type accepts only the fields listed below. An unknown field or type is rejected,
 with a `did you mean` hint when it misspells a known one, since content written for a newer Site Ops engine
 may use one: [`content.unknown-field`](diagnostics.md#contentunknown-field) or
 [`content.step-type-unsupported`](diagnostics.md#contentstep-type-unsupported).
@@ -354,7 +354,8 @@ Fields: `name`, `type`, `template`, `scope`, `parameters`, `when` and
 
 Executable preparation acquires the template schema, removes supplied
 parameters the template does not declare, and requires every parameter that
-is not nullable and has no default. Nullable parameters may be omitted even
+is not nullable and has no default. It refuses, rather than removes, a
+[read step's result](#pass-the-result-to-a-template). Nullable parameters may be omitted even
 when they declare no default. A parameter name at the top level derived from
 a prior operation remains deferred until that output resolves.
 
@@ -384,7 +385,7 @@ output warnings array = [
 
 - `reports` is a mapping whose only key is `warnings`. Its value is the
   literal name of a template output at the top level, 1 to 256 printable
-  characters. Kubectl, wait and include steps reject `reports`.
+  characters. Kubectl, wait, read and include steps reject `reports`.
 - `validate` checks the declaration. `plan` and
   `deploy` also require the template to declare that output as an `array`.
 - After an applied deployment succeeds, Site Ops reads that output. It must
@@ -492,6 +493,263 @@ Behavior notes:
   preparing and confirming the plan. Fully resolved values get
   the same scalar and pattern checks as execution.
   Outputs of prior operations remain deferred until execution.
+
+### Read steps
+
+A read step lists what is already installed on an Arc cluster and gives the
+list to a later deployment step. Use one when a template has to decide on what
+is installed, since a template cannot list a cluster's extensions itself. The
+list is what Azure last recorded for the cluster, which can be old
+[when the cluster is offline](#check-that-the-cluster-is-connected). A read step
+changes nothing.
+
+This example stops a Site unless its cluster has exactly one extension of a
+given type. The read step lists the extensions, and a check template decides.
+Create these files in a workspace.
+
+`sites/munich.yaml` names the cluster:
+
+```yaml
+apiVersion: siteops/v1
+kind: Site
+name: munich
+subscription: "00000000-0000-0000-0000-000000000000"
+resourceGroup: rg-munich
+location: germanywestcentral
+parameters:
+  clusterName: munich-cluster
+```
+
+`manifests/check-extensions.yaml` reads, then checks:
+
+```yaml
+apiVersion: siteops/v1
+kind: Manifest
+name: check-extensions
+description: Stop a Site unless its cluster has one monitoring extension.
+requiredFeatures:
+  - read-steps/v1
+sites:
+  - munich
+steps:
+  - name: read-extensions
+    type: read
+    list: arc-cluster-extensions
+    arc:
+      name: "{{ site.parameters.clusterName }}"
+
+  - name: check-monitoring
+    template: templates/check-monitoring.bicep
+    parameters:
+      - parameters/check-monitoring.yaml
+```
+
+`parameters/check-monitoring.yaml` passes the whole result to one parameter:
+
+```yaml
+installed: "{{ steps.read-extensions.outputs.result }}"
+extensionType: contoso.monitoring
+```
+
+`templates/check-monitoring.bicep` creates no resources. It selects from the
+result, and fails with your own message when the cluster is not as expected:
+
+```bicep
+@description('What the read step found: the cluster ID and its extensions.')
+param installed object
+
+@description('The extension type that the cluster must have exactly once.')
+param extensionType string
+
+var matches = filter(installed.items, item => toLower(item.extensionType) == toLower(extensionType))
+
+output extensionId string = length(matches) == 1
+  ? matches[0].id
+  : fail('The cluster has ${length(matches)} extensions of type ${extensionType}, and this deployment needs exactly one. Install or remove extensions, then deploy again.')
+```
+
+Check the files and see the plan. Neither command reads Azure:
+
+```bash
+siteops -w <workspace> validate check-extensions
+siteops -w <workspace> plan check-extensions --describe
+```
+
+The plan names the cluster that each Site reads, so you can spot a mistyped
+name before you deploy.
+
+`deploy` runs the read, then the check. When the check fails, no later step
+runs for that Site. Put the steps that depend on the extension after
+`check-monitoring`.
+
+#### Read step fields
+
+| Field | Required | Behavior |
+|-------|----------|----------|
+| `name` | yes | Step name, unique in the Manifest after includes are expanded. |
+| `type` | yes | `read`. |
+| `list` | yes | What to list. `arc-cluster-extensions` is the only list. |
+| `arc.name` | one of `arc.name` and `arc.id` | Name of an Arc cluster in the Site's resource group. Supports Site variables. |
+| `arc.resourceGroup` | no | Only beside `arc.name`. It must equal the Site's resource group, which is the default. |
+| `arc.id` | one of `arc.name` and `arc.id` | Full resource ID of an Arc cluster in the Site's subscription and resource group. Supports Site variables, or one output of an earlier step. |
+| `filter` | no | Keeps only matching extensions. Give `extensionType`, `name` or both as literal text. An extension must match each one, ignoring the case of letters A to Z. |
+| `when` | no | Condition. See [Conditional steps](#conditional-steps). |
+
+Site Ops infers `read-steps/v1` from a read step. Declare it in
+`requiredFeatures`, as the example does, so an engine without read steps refuses
+the Manifest and names the feature. Site Ops v1.0.0b7 does not know
+`requiredFeatures` in a Manifest. It refuses that key as unknown, or says that name
+lookup requires a complete inventory when you give the Manifest's short name. In
+each case, install a newer engine.
+
+#### The result
+
+A read step has one output, `result`. This one has a single extension:
+
+```json
+{
+  "clusterId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-munich/providers/Microsoft.Kubernetes/connectedClusters/munich-cluster",
+  "items": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-munich/providers/Microsoft.Kubernetes/connectedClusters/munich-cluster/providers/Microsoft.KubernetesConfiguration/extensions/monitoring",
+      "name": "monitoring",
+      "extensionType": "contoso.monitoring",
+      "version": null,
+      "currentVersion": "1.2.3",
+      "releaseTrain": "stable",
+      "provisioningState": "Succeeded"
+    }
+  ]
+}
+```
+
+- `items` is sorted by `id`. `version`, `currentVersion`, `releaseTrain` and
+  `provisioningState` can be null. `version` is the version that the extension
+  is pinned to, and `currentVersion` is the one installed.
+- When nothing is installed or nothing matches the filter, the step succeeds
+  with an empty `items`, so your template decides what that means. A read that
+  cannot return the whole list fails. It never passes on part of one.
+- The list leaves out extension settings.
+
+#### Check that the cluster is connected
+
+Azure returns the list that it last recorded, so a read also succeeds while the
+cluster is offline. When a decision needs the current state, let the check
+template read the cluster's `connectivityStatus` too. Add this to the example's
+template:
+
+```bicep
+resource cluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
+  name: last(split(installed.clusterId, '/'))
+}
+
+output connected bool = cluster.properties.connectivityStatus == 'Connected'
+  ? true
+  : fail('The cluster is ${cluster.properties.connectivityStatus}, so its list of extensions can be old. Connect the cluster, then deploy again.')
+```
+
+#### Pass the result to a template
+
+Give `{{ steps.<step>.outputs.result }}` as the whole value of a parameter that
+the template declares as an `object`. The template selects from it. Two rules keep
+a check from running without what the read found:
+
+- **Write the result in a parameter file**, of the deployment step that uses it or
+  of the Manifest. Site Ops refuses a result in any file of a Site, in a condition
+  or in another type of step. It also refuses part of a result, such as
+  `result.items`, and a result in a longer text or a key.
+- **What a parameter file gives a step must reach it.** Site Ops refuses the step
+  when its template does not declare the parameter, or when a later parameter file
+  or a Site value replaces the result. The error names the file, the parameter and
+  the result.
+
+Every deployment step receives a Manifest parameter file, so use the step's own
+file unless all of them declare the parameter. One result can go to several
+parameters and several steps, each time whole.
+
+The deployment history of the resource group records the parameter, with the
+names, types and versions of the extensions, and `filter` passes on less.
+`@secure()` keeps the parameter out of it, but not what the template itself gives
+out. In the example, the `extensionId` output records the ID of the extension and
+its cluster, and the `fail()` message records the extension type. To keep those out
+too, replace the output rather than remove it, since it holds the check:
+
+```bicep
+@secure()
+param installed object
+
+output passed bool = length(matches) == 1
+  ? true
+  : fail('The cluster does not have exactly one extension of the required type. Install or remove extensions, then deploy again.')
+```
+
+The history still records `extensionType`, unless you mark it `@secure()` too.
+
+#### Take the cluster from an earlier step
+
+When an earlier deployment step finds the cluster, give its output as the
+whole of `arc.id`:
+
+```yaml
+- name: read-extensions
+  type: read
+  list: arc-cluster-extensions
+  arc:
+    id: "{{ steps.find-cluster.outputs.clusterId }}"
+```
+
+`plan` checks that the step's template declares that output, and the output's own
+type. Only the run can check the ID itself, or a member of an object output, such
+as `outputs.cluster.id`. The step must run in the same Site's resource group. A
+step with `scope: subscription` runs for another Site, so its output cannot name
+the cluster.
+
+#### Rules for Sites and access
+
+- **One Site for each Arc cluster.** Two Sites that read one cluster could
+  both decide on the same state and then both change it. `plan` and `deploy`
+  refuse such a selection. `validate` and `plan --describe` do not check it.
+  When only a step output names the cluster, the second Site stops during the
+  run instead.
+- **Only Sites with a resource group.** A Site at subscription level skips the
+  step.
+- **Skipped reads.** A step that uses the result cannot run without it, so give
+  it the same `when` as the read step.
+- **Read access.** The deploying identity needs to read the cluster and its
+  extensions. Reader or Contributor on the resource group covers both.
+- **TLS verification.** A read step needs Azure CLI's TLS certificate
+  verification. `deploy` refuses to start when
+  `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION` turns it off. See
+  [`run.tls-verification-disabled`](diagnostics.md#runtls-verification-disabled).
+- **Timing.** The read runs in step order during `deploy`. It does not notice a
+  change that comes after it.
+
+#### When a read step fails
+
+`validate` finds most mistakes in how a step or a result is written. `plan` and
+`deploy` find the rest, such as a parameter or an output that a template does not
+declare, since only they compile templates. Both stop before any step runs. A failure
+during the run stops the Site at the step, and the read changed nothing. Each
+code links to its cause and next action:
+
+| What happened | Code |
+|---|---|
+| The step, its cluster or the output that gives it is not valid | [`content.read-step-invalid`](diagnostics.md#contentread-step-invalid), or [`content.invalid-type`](diagnostics.md#contentinvalid-type) for a cluster name or ID that is not text |
+| The result goes somewhere it cannot | [`content.read-output-invalid`](diagnostics.md#contentread-output-invalid) |
+| A step uses the result of a read that is skipped | [`plan.dependency-blocked`](diagnostics.md#plandependency-blocked) or [`run.dependency-unavailable`](diagnostics.md#rundependency-unavailable) |
+| Two selected Sites read one cluster | [`plan.targeting-read-parent-shared`](diagnostics.md#plantargeting-read-parent-shared) or [`run.targeting-read-parent-shared`](diagnostics.md#runtargeting-read-parent-shared), or [`provider.read-parent-shared`](diagnostics.md#providerread-parent-shared) during a run |
+| A step output does not name the Site's cluster | [`provider.read-parent-invalid`](diagnostics.md#providerread-parent-invalid) |
+| The cluster or its list was not found | [`provider.read-not-found`](diagnostics.md#providerread-not-found) |
+| Azure CLI is not signed in, or lacks access | [`provider.not-logged-in`](diagnostics.md#providernot-logged-in), [`provider.read-authorization-failed`](diagnostics.md#providerread-authorization-failed) or [`provider.subscription-not-visible`](diagnostics.md#providersubscription-not-visible) |
+| Azure was slow, busy or failing | [`provider.read-timeout`](diagnostics.md#providerread-timeout), [`provider.read-throttled`](diagnostics.md#providerread-throttled) or [`provider.read-server-error`](diagnostics.md#providerread-server-error) |
+| The cluster has more extensions than one read takes | [`provider.read-incomplete`](diagnostics.md#providerread-incomplete) |
+| Azure's answer was not usable | [`provider.read-response-invalid`](diagnostics.md#providerread-response-invalid) |
+| Azure CLI's cloud has an unsupported endpoint | [`provider.invalid-endpoint`](diagnostics.md#providerinvalid-endpoint) |
+| Anything else | [`provider.read-failed`](diagnostics.md#providerread-failed) |
+
+A check that calls `fail()` is a failed deployment step rather than a failed
+read. Its message appears in local output, and JSON usually reports
+[`provider.other`](diagnostics.md#providerother).
 
 ### Include steps
 

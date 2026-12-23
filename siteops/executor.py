@@ -22,15 +22,28 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any, TextIO
+from types import MappingProxyType
+from typing import Any, ClassVar, TextIO
 
 from siteops import azure_cli_errors, process_supervision
+from siteops.arm_resources import (
+    LIST_DEFINITIONS,
+    ArmResourceError,
+    ArmResourceReader,
+    ArmResourceRef,
+    ListDefinition,
+    ListRequest,
+    ascii_fold,
+    filter_items,
+    parse_arm_resource_id,
+)
+from siteops.arm_resources_azure_cli import AzureCliArmReader
 from siteops.azure_cli_errors import (
     SERVER_ERROR_CODES,
     SERVER_ERROR_REASONS,
@@ -1177,6 +1190,132 @@ class WaitResult:
         _validate_completion(self.success, self.unconfirmed, self.stopped_before_start)
 
 
+# The category of each reader error that has its own next action. Every other code is `read-failed`.
+_READ_CATEGORIES: Mapping[str, str] = MappingProxyType({
+    "INVALID_ID": "read-parent-invalid",
+    "TYPE_MISMATCH": "read-parent-invalid",
+    "NOT_FOUND": "read-not-found",
+    "THROTTLED": "read-throttled",
+    "SERVER_ERROR": "read-server-error",
+    "TIMEOUT": "read-timeout",
+    "INVALID_OBSERVATION": "read-response-invalid",
+    "READ_INCOMPLETE": "read-incomplete",
+    "NOT_LOGGED_IN": "not-logged-in",
+    "TLS_VERIFICATION_DISABLED": "tls-verification-disabled",
+    "INVALID_ENDPOINT": "invalid-endpoint",
+    "FORBIDDEN": "read-authorization-failed",
+    "SUBSCRIPTION_MISSING": "subscription-not-visible",
+    "TOOL_MISSING": "tool-unavailable",
+})
+
+
+def _read_failure(
+    error: ArmResourceError, definition: ListDefinition, parent: ArmResourceRef,
+) -> tuple[str, ProviderFailure]:
+    """Name the cause of a failed read locally, and its category.
+
+    The category's guidance carries the remedy, so the message repeats none.
+    A message gives its own next action only where that guidance is general.
+    """
+    failure = ProviderFailure(_READ_CATEGORIES.get(error.code, "read-failed"))
+    named = f"{definition.parent_label} '{parent.name}'"
+    budget = definition.budget
+    causes = {
+        # The first call reads the parent, so a later one is a request for the list or its next page.
+        "NOT_FOUND": (
+            f"{named} was not found in resource group '{parent.resource_group}'." if error.attempts <= 1 else
+            f"Azure returned {named}, but then reported that its list of {definition.children_label} was not found."
+        ),
+        "THROTTLED": f"Azure throttled the read of {named}.",
+        "SERVER_ERROR": f"Azure reported a server error for the read of {named}.",
+        "TIMEOUT": (
+            f"The read of {named} did not finish within its limits, {budget.seconds:.0f} seconds in all and "
+            f"{budget.call_seconds:.0f} for each call to Azure."
+        ),
+        "INVALID_OBSERVATION": f"Azure returned a response about {named} that Site Ops cannot use.",
+        "READ_INCOMPLETE": (
+            f"The read of {named} reached its limit of {budget.children} {definition.children_label}, "
+            f"{budget.calls - 1} pages or {budget.output_bytes // (1024 * 1024)} MiB of output before Azure "
+            "returned the whole list."
+        ),
+        "NOT_LOGGED_IN": "Azure CLI is not signed in.",
+        "TLS_VERIFICATION_DISABLED": (
+            f"The read of {named} did not start, because Azure CLI's TLS certificate verification is turned off."
+        ),
+        "INVALID_ENDPOINT": (
+            f"The read of {named} did not start, because the active Azure CLI cloud's Resource Manager endpoint is "
+            "not an HTTPS address that names only a host and optionally a port."
+        ),
+        "FORBIDDEN": (
+            f"The account signed in to Azure CLI cannot read {named} or its {definition.children_label}."
+        ),
+        "SUBSCRIPTION_MISSING": (
+            "The Site's subscription is not visible to the account signed in to Azure CLI. The read changed "
+            "nothing. Run `az account list` to see the subscriptions this account can use."
+        ),
+        "FAILED": (
+            f"The read of {named} failed while Azure CLI looked up its active cloud, before any request."
+            if error.attempts == 0 else f"The read of {named} failed." if error.attempts == 1 else
+            f"Azure returned {named}, but the read of its {definition.children_label} failed at page "
+            f"{error.attempts - 1}."
+        ),
+    }
+    message = causes.get(error.code)
+    if message is None:
+        # The reader's own text names the cause, and the remedy where there is one.
+        return str(error), failure
+    if error.detail is not None:
+        message += f" {error.detail} End any Azure CLI process from this read that is still running."
+    elif error.code == "FAILED":
+        command, purpose = "az cloud show", "see"
+        if error.attempts == 1:
+            command = f'az resource show --ids "{parent.resource_id}"'
+        elif error.attempts > 1:
+            command = (
+                f'az rest --method get --url "{parent.resource_id}/{definition.collection_path}'
+                f'?api-version={definition.child_api_version}"'
+            )
+            purpose = "start the list again from page 1 and see"
+        message += f" Run `{command}` to {purpose} whether Azure CLI reports an error."
+    return message, failure
+
+
+@dataclass
+class ReadResult:
+    """Result of a read step.
+
+    A read changes nothing, so its outcome is never unconfirmed: it has the
+    whole list, or it has none and leaves nothing to check in Azure.
+
+    Attributes:
+        success: Whether the whole list was read.
+        step_name: Name of the step that was executed.
+        site_name: Name of the site.
+        outputs: `{"result": {"clusterId": ..., "items": [...]}}`, only on success.
+        error: Why the read has no result.
+        stopped_in_progress: Whether a stop ended the read after it started
+            and before it had its whole list.
+    """
+
+    unconfirmed: ClassVar[None] = None
+
+    success: bool
+    step_name: str
+    site_name: str
+    outputs: dict[str, Any] = field(default_factory=dict)
+    error: str | None = None
+    stopped_before_start: bool = False
+    stopped_in_progress: bool = False
+    failure: ProviderFailure | None = None
+
+    def __post_init__(self) -> None:
+        _validate_completion(self.success, None, self.stopped_before_start)
+        if self.stopped_in_progress and (self.success or self.stopped_before_start):
+            raise ValueError("A read that a stop ended in progress had started and has no result.")
+        if self.outputs and not self.success:
+            raise ValueError("A read without its whole list has no outputs.")
+
+
 class AzureCliExtensionStatus(str, Enum):
     """Local presence of one Azure CLI extension."""
 
@@ -1280,6 +1419,7 @@ class AzCliExecutor:
     Handles:
     - Resource group and subscription-scoped ARM/Bicep deployments
     - kubectl apply via Arc-connected cluster proxy
+    - Reads of an allowlisted Azure list
 
     Transient files (ARM parameter files, per-proxy kubeconfigs) are written to
     a private directory this executor allocates under the engine temp root, not
@@ -1317,6 +1457,8 @@ class AzCliExecutor:
         self._az_path: str | None = None
         self._kubectl_path: str | None = None
         self._tool_paths_bound = False
+        self._arm_reader: ArmResourceReader | None = None
+        self._arm_reader_lock = threading.Lock()
 
     def bind_tool_paths(
         self,
@@ -1324,12 +1466,14 @@ class AzCliExecutor:
         azure_cli: Path | None = None,
         kubectl: Path | None = None,
     ) -> None:
-        """Use the local executables resolved during plan preflight."""
-        self._az_path = (
-            str(Path(azure_cli).resolve())
-            if azure_cli is not None
-            else None
-        )
+        """Use the local executables resolved during plan preflight, and a new reader for this plan's reads."""
+        with self._arm_reader_lock:
+            self._az_path = (
+                str(Path(azure_cli).resolve())
+                if azure_cli is not None
+                else None
+            )
+            self._arm_reader = None
         self._kubectl_path = (
             str(Path(kubectl).resolve())
             if kubectl is not None
@@ -1350,6 +1494,14 @@ class AzCliExecutor:
         if self._kubectl_path is None and not self._tool_paths_bound:
             self._kubectl_path = shutil.which("kubectl")
         return self._kubectl_path
+
+    @property
+    def arm_reader(self) -> ArmResourceReader:
+        """The reader that every Site's read steps share, on the Azure CLI this executor uses."""
+        with self._arm_reader_lock:
+            if self._arm_reader is None:
+                self._arm_reader = AzureCliArmReader(self.az_path)
+            return self._arm_reader
 
     @property
     def runtime_paths(self) -> RuntimePaths:
@@ -2839,6 +2991,99 @@ class AzCliExecutor:
                 unconfirmed=UnconfirmedCompletion.APPLY_INCOMPLETE if not success else None,
                 failure=call.diagnostic,
             )
+
+    def read_list(
+        self,
+        list_name: str,
+        parent_id: str,
+        *,
+        filter: Mapping[str, str] | None,
+        subscription: str,
+        resource_group: str,
+        step_name: str,
+        site_name: str,
+        claim: Callable[[str], str | None],
+        stop_requested: threading.Event | None = None,
+    ) -> ReadResult:
+        """Read one allowlisted list and return its parent and the children that match `filter`.
+
+        The parent must be in the Site's subscription and resource group.
+        The list has its own bounds on calls, children, output and time. A
+        stop request ends it before its next call, and a call already running
+        ends by its own bound. An interrupt during a call sets
+        `stop_requested`. Nothing is retried.
+
+        Args:
+            list_name: The list to read, a key of `LIST_DEFINITIONS`.
+            parent_id: Full ID of the resource whose children the list reads.
+            filter: Values a child must match, or None to keep every child.
+            subscription: The Site's subscription.
+            resource_group: The Site's resource group.
+            step_name: Site Ops step name.
+            site_name: Site Ops site name.
+            claim: Takes the parent's ID, with ASCII case folded, for this
+                Site right before the first call. Returns the Site that took
+                it earlier in the run, or None.
+
+        Returns:
+            ReadResult. `error` names Site Ops' own cause, never Azure's text.
+        """
+        if _stopping(stop_requested):
+            return ReadResult(False, step_name, site_name, stopped_before_start=True)
+        definition = LIST_DEFINITIONS[list_name]
+        if self.dry_run:
+            logger.info(
+                "Previewing a read." if is_redaction_enabled() else
+                scrub_for_output(f"[DRY-RUN] would read {list_name} of {definition.parent_label} {parent_id}")
+            )
+            return ReadResult(True, step_name, site_name)
+
+        def failed(error: str, failure: ProviderFailure) -> ReadResult:
+            return ReadResult(False, step_name, site_name, error=error, failure=failure)
+
+        if not self.az_path:
+            return failed(_AZURE_CLI_NOT_FOUND, ProviderFailure("tool-unavailable"))
+        try:
+            parent = parse_arm_resource_id(
+                parent_id, expected_type=definition.parent_type, api_version=definition.parent_api_version,
+            )
+        except ArmResourceError:
+            parent = None
+        if (
+            parent is None
+            or ascii_fold(parent.subscription) != ascii_fold(subscription)
+            or ascii_fold(parent.resource_group) != ascii_fold(resource_group)
+        ):
+            return failed(
+                f"'{parent_id}' does not name one {definition.parent_label} in the Site's subscription and "
+                f"resource group '{resource_group}'.",
+                ProviderFailure("read-parent-invalid"),
+            )
+        earlier = claim(ascii_fold(parent.resource_id))
+        if earlier is not None:
+            return failed(
+                f"Site '{site_name}' did not read {definition.parent_label} '{parent.name}', because Site "
+                f"'{earlier}' claimed it for this run.",
+                ProviderFailure("read-parent-shared"),
+            )
+        try:
+            listed = self.arm_reader.list_children(
+                ListRequest(definition, parent), deadline=None, stop_requested=stop_requested,
+            )
+        except ArmResourceError as error:
+            if error.code == "CANCELLED":
+                # The reader also ends this way when it catches an interrupt, which must stop the whole run.
+                if stop_requested is not None:
+                    stop_requested.set()
+                return ReadResult(
+                    False, step_name, site_name, stopped_in_progress=True,
+                    error="Site Ops stopped the read before it finished. The read changed nothing.",
+                )
+            return failed(*_read_failure(error, definition, parent))
+        return ReadResult(True, step_name, site_name, outputs={"result": {
+            "clusterId": listed.parent_id,
+            "items": [dict(item) for item in filter_items(listed.items, filter)],
+        }})
 
     @contextmanager
     def _condition_session(self, condition: Any) -> Generator[None, None, None]:

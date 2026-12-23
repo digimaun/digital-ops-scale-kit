@@ -155,6 +155,11 @@ class AzureCliArmReader:
             raise ArmResourceError("TOOL_MISSING")
         return tool
 
+    def preflight(self) -> None:
+        """Raise `TLS_VERIFICATION_DISABLED` while the environment turns off TLS certificate verification."""
+        if _verification_disabled(azure_cli_environment()):
+            raise ArmResourceError("TLS_VERIFICATION_DISABLED")
+
     def read(
         self, ref: ArmResourceRef, *, facts: frozenset[str] = frozenset(),
         references: frozenset[str] = frozenset(),
@@ -215,18 +220,16 @@ class AzureCliArmReader:
     def list_children(
         self, request: ListRequest, *, deadline: float | None,
         stop_requested: threading.Event | None = None,
-        verified_parent: ArmResourceObservation | None = None,
     ) -> ListResult:
         """List the children `request` names with `az rest`, and return them only once every page is read.
 
         First the list checks the cloud's ARM endpoint, unless the reader
         holds it for the same Azure CLI and environment, and raises
         `INVALID_ENDPOINT` before any request unless the endpoint names only
-        an `https` host and its port. Then it reads the parent, unless
-        `verified_parent` is an earlier observation of the same resource.
-        Each request reaches Azure CLI on stdin as an absolute URL that
-        starts with that endpoint as configured. A page whose `nextLink` is absent,
-        null or empty is the last. The list ends by the earlier of
+        an `https` host and its port. Then it reads the parent. Each request
+        reaches Azure CLI on stdin as an absolute URL that starts with that
+        endpoint as configured. A page whose `nextLink` is absent, null or
+        empty is the last. The list ends by the earlier of
         `deadline`, a `time.monotonic()` value or None, and the definition's
         own bound, which counts from this call. Each call gets the
         definition's per call bound or the time left. That bound is at most
@@ -244,7 +247,7 @@ class AzureCliArmReader:
         listing: _Listing | None = None
         try:
             listing = _Listing(self, request, deadline, stop_requested)
-            return listing.run(verified_parent)
+            return listing.run()
         except KeyboardInterrupt:
             raise ArmResourceError("CANCELLED", attempts=listing.calls if listing else 0) from None
         except ArmResourceError as error:
@@ -395,11 +398,11 @@ class _Listing:
             raise ArmResourceError("TLS_VERIFICATION_DISABLED")
         self.tool = reader._tool()
 
-    def run(self, verified_parent: ArmResourceObservation | None) -> ListResult:
+    def run(self) -> ListResult:
         definition = self.definition
         # Every request goes to this endpoint as an absolute URL, so it is checked before any request.
         endpoint = self._cloud_endpoint()
-        parent_id = self._parent_id(verified_parent, endpoint)
+        parent_id = self._parent_id(endpoint)
         collection = f"{self.parent.resource_id}/{definition.collection_path}"
         payload = _request(endpoint.base, f"{collection}?api-version={definition.child_api_version}")
         seen: set[str] = set()
@@ -414,7 +417,7 @@ class _Listing:
                 raise ArmResourceError("READ_INCOMPLETE")
             if next_link is None:
                 break
-            # The parent's call counts whether or not it ran, so pages never exceed the rest.
+            # The parent took one call, and pages take the rest.
             if self.pages >= definition.budget.calls - 1:
                 raise ArmResourceError("READ_INCOMPLETE")
             payload = self._next_payload(next_link, collection, tokens, endpoint)
@@ -424,15 +427,8 @@ class _Listing:
             pages=self.pages, output_bytes=self.output_bytes,
         )
 
-    def _parent_id(self, verified: ArmResourceObservation | None, endpoint: _Endpoint) -> str:
+    def _parent_id(self, endpoint: _Endpoint) -> str:
         definition, parent = self.definition, self.parent
-        if (
-            isinstance(verified, ArmResourceObservation)
-            and isinstance(verified.resource_id, str) and isinstance(verified.resource_type, str)
-            and ascii_fold(verified.resource_id) == ascii_fold(parent.resource_id)
-            and ascii_fold(verified.resource_type) == ascii_fold(definition.parent_type)
-        ):
-            return verified.resource_id
         document = self._rest(
             _request(endpoint.base, f"{parent.resource_id}?api-version={definition.parent_api_version}"),
         )

@@ -70,6 +70,7 @@ class OutcomeReasonCode(str, Enum):
     EARLIER_OPERATION_FAILED = "earlier-operation-failed"
     EARLIER_OPERATION_UNKNOWN = "earlier-operation-unknown"
     CANCELLED_BEFORE_START = "cancelled-before-start"
+    CANCELLED_IN_PROGRESS = "cancelled-in-progress"
     RUN_INTERRUPTED = "run-interrupted"
     COMPLETION_UNKNOWN = "completion-unknown"
     PREPARATION_INVALID = "preparation-invalid"
@@ -92,6 +93,9 @@ _REASON_SUMMARIES = {
     ),
     OutcomeReasonCode.CANCELLED_BEFORE_START: (
         "The operation was cancelled before it started."
+    ),
+    OutcomeReasonCode.CANCELLED_IN_PROGRESS: (
+        "The operation was stopped before it finished."
     ),
     OutcomeReasonCode.RUN_INTERRUPTED: (
         "The operation was not run because execution was interrupted."

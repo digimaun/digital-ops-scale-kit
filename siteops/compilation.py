@@ -766,9 +766,9 @@ def extract_template_parameters(
 def extract_template_output_types(arm_json: Any) -> tuple[tuple[str, str], ...]:
     """Return each top-level output's name and lowercase ARM type, sorted by name.
 
-    Outputs are read only to check a binding such as `reports.warnings`, so an
-    output whose type cannot be resolved records an empty type rather than
-    failing the template.
+    Outputs are read only to check a binding such as `reports.warnings` or the
+    `arc.id` of a read step, so an output whose type cannot be resolved
+    records an empty type rather than failing the template.
     """
     raw_outputs = arm_json.get("outputs") if isinstance(arm_json, dict) else None
     if not isinstance(raw_outputs, dict):

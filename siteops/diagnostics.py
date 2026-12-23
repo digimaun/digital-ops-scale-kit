@@ -16,30 +16,34 @@ from typing import Any, Iterable, Iterator, Mapping, NamedTuple
 
 _INDEX = "https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/diagnostics.md"
 # A command that repeats a stage needs the options that chose the content and
-# the Sites, and none that only the reporting command accepts.
-_SAME_SELECTION = (
-    "Keep the options that chose the content and Sites: `-w`, `--project`, `--extra-sites-dir`, "
-    "`--approved-source`, `--trust-policy` and `--trusted-root` before the command, and `--source`, "
-    "`--offline-content`, `-l`, `--site-file`, `--input` and `--input-file` after it."
-)
-LOCAL_REPRODUCTION = (
-    "Run `siteops validate <manifest>` locally for the file and line. " + _SAME_SELECTION
-    + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."
-)
+# the Sites, and none that only the reporting command accepts. The diagnostics
+# guide lists them, so a message keeps its remedy in view.
+_SAME_SELECTION = "with the options that chose the content and Sites and without `--yes`"
+LOCAL_REPRODUCTION = f"Run `siteops validate <manifest>` locally, {_SAME_SELECTION}, for the file and line."
 # Each diagnostic names the command that repeats its stage. `validate` checks
 # content without reading Azure resources or preparing operations, so later
 # stages name `plan` instead.
 TARGETING_REPRODUCTION = (
-    "Run `siteops plan <manifest> --describe` locally to see which Sites match. " + _SAME_SELECTION
-    + " Leave out `--yes`, which only `deploy` accepts."
+    f"Run `siteops plan <manifest> --describe` locally, {_SAME_SELECTION}, to see which Sites match."
 )
-READ_REPRODUCTION = (
-    "Run `siteops plan <manifest> --describe` locally to repeat the read. " + _SAME_SELECTION
-    + " Leave out `--yes`, which only `deploy` accepts."
+READ_REPRODUCTION = f"Run `siteops plan <manifest> --describe` locally, {_SAME_SELECTION}, to repeat the read."
+PREPARATION_REPRODUCTION = f"Run `siteops plan <manifest>` locally, {_SAME_SELECTION}, for the detailed error."
+# The remedy for a step that reads the output of a step that its Site skips, in every output.
+SKIPPED_OUTPUT_REMEDY = "Give both steps the same `when`, or correct the reference."
+# The one remedy for Azure CLI's disabled TLS certificate verification, wherever a read reports it.
+_TLS_REMEDY = (
+    "Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS certificate verification for any "
+    "nonempty value, including 0 and false. Behind a proxy that inspects TLS, set REQUESTS_CA_BUNDLE to a CA "
+    "bundle that also holds the proxy's certificate, as "
+    "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
+    "describes."
 )
-PREPARATION_REPRODUCTION = (
-    "Run `siteops plan <manifest>` locally for the detailed error. " + _SAME_SELECTION
-    + " Leave out `--yes`, which only `deploy` accepts."
+# The one remedy for a cloud endpoint that a read cannot use, wherever a read reports it.
+_ENDPOINT_REMEDY = (
+    "Run `az cloud show` and check `endpoints.resourceManager`. It must be an HTTPS address that names only a host "
+    "and optionally a port, such as https://management.azure.com/. Run `az cloud set --name <cloud>` to select a "
+    "cloud that has such an endpoint, or `az cloud update --endpoint-resource-manager <address>` to correct it. "
+    "Then run the command again."
 )
 BICEP_COMPILER_SUMMARY = (
     "Azure CLI (`az`) with Bicep is required for Bicep template steps. Install "
@@ -48,7 +52,7 @@ BICEP_COMPILER_SUMMARY = (
 )
 CAPABILITY_SUMMARIES = {
     "capability.arm-control-plane.missing": (
-        "Azure CLI (`az`) is required for deployment and wait steps. Install "
+        "Azure CLI (`az`) is required for deployment, wait and read steps. Install "
         "it from https://aka.ms/installazurecli, then rerun the command."
     ),
     "capability.bicep-compiler.missing": BICEP_COMPILER_SUMMARY,
@@ -182,6 +186,13 @@ _CONTENT = (
     ("step-type-unsupported", "A step names a type that this engine does not support.",
      "Use a supported step type, or omit type for a deployment step. Content written for a newer "
      "Site Ops engine needs that engine."),
+    ("read-step-invalid", "A read step names an unsupported list, or an invalid Arc cluster or filter.",
+     "Correct the read step's list, arc or filter as the detailed error names. Content written for a "
+     "newer Site Ops engine needs that engine."),
+    ("read-output-invalid", "A read step's result does not reach one object parameter whole.",
+     "Write `{{ steps.<step>.outputs.result }}` in a parameter file of the Manifest or of a later deployment step, "
+     "as the whole value of one object parameter that the template declares. Do not write it in a Site, and do not "
+     "replace it in a later parameter file or a Site value. Select items inside the template."),
     ("other", "Configuration validation reported an unclassified problem.",
      "Inspect the detailed error locally, correct the content, and validate again."),
 )
@@ -209,8 +220,9 @@ _ADDENDA = {
                         "`parameterCompositions`, keeping each reference rule with the collections it names."),
     ),
 }
-# Validation resolves no deployment parameter, so a value refused there needs `plan` to repeat it.
-_PREPARED_CONTENT = frozenset({"site-set-in-text", "value-not-deployable"})
+# Validation resolves no deployment parameter and compiles no template, so a value refused there needs `plan` to
+# repeat it.
+_PREPARED_CONTENT = frozenset({"read-output-invalid", "read-step-invalid", "site-set-in-text", "value-not-deployable"})
 _definitions = [
     _definition(
         f"content.{code}", summary, guidance, addenda=_ADDENDA.get(code, ()),
@@ -234,6 +246,42 @@ _PROVIDERS = (
     ("check-refused", "A template's own check stopped this Site.",
      "The template refused through its own check, such as a Bicep fail(), and the Site's later steps did not "
      "run. Its message names the reason. Correct what it names, then deploy again."),
+    ("read-parent-shared", "A read step names a resource that another Site claimed for this run.",
+     "The read did not start and changed nothing, but the Site's earlier steps may have run. Select one Site per "
+     "Arc cluster, or correct the step's `arc` or the output that it reads, then deploy again."),
+    ("read-parent-invalid", "A read step does not name an Arc cluster that its Site can read.",
+     "The read did not start and changed nothing. Check the step's `arc`, or the output that it reads. It must "
+     "name one Arc cluster in the Site's subscription and resource group."),
+    ("read-not-found", "The resource that a read step names, or the list that it reads, was not found.",
+     "The read changed nothing. If the cluster was not found, check its name, the subscription and the resource "
+     "group. If the list was not found, check in Azure that the cluster still exists and shows its extensions. The "
+     "local error says which one. Then deploy again."),
+    ("read-authorization-failed", "The current identity cannot read what a read step names.",
+     "The read changed nothing. Check which identity is signed in, or which one the pipeline uses, and give it read "
+     "access to the resource that the step names and to the list, such as with the Reader role. Then deploy again."),
+    ("read-throttled", "Azure throttled a read step.",
+     "The read changed nothing. Wait a few minutes, or deploy fewer Sites at once with `--parallel`, then deploy "
+     "again."),
+    ("read-server-error", "Azure reported a server error for a read step.",
+     "The read changed nothing. Deploy again later."),
+    ("read-timeout", "A read step reached its time limit.",
+     "The read changed nothing. Check network access to Azure, then deploy again."),
+    ("read-response-invalid", "Azure returned a response that a read step cannot use.",
+     "The read changed nothing. Deploy again. If the failure repeats, report it with the Site Ops and Azure CLI "
+     "versions."),
+    ("read-incomplete", "A read step reached its limit before Azure returned the whole list.",
+     "The read changed nothing, and another run stops at the same limit. If the cluster has more items than you "
+     "expect, remove those it does not need. Otherwise, report the limit with the Site Ops version."),
+    ("read-failed", "A read step failed.",
+     "The read changed nothing. Inspect the detailed error locally and fix the cause before you deploy again. "
+     "Behind a proxy that inspects TLS, check that REQUESTS_CA_BUNDLE names a CA bundle that also holds the "
+     "proxy's certificate."),
+    ("not-logged-in", "Azure CLI is not signed in.",
+     "Run `az login`, or check the pipeline's Azure identity, then run the command again."),
+    ("tls-verification-disabled", "Azure CLI TLS certificate verification is turned off.",
+     _TLS_REMEDY + " Then run the command again."),
+    ("invalid-endpoint", "The active Azure CLI cloud's Resource Manager endpoint is not a supported HTTPS address.",
+     _ENDPOINT_REMEDY),
 )
 _definitions.extend(_definition("provider." + code, summary, guidance) for code, summary, guidance in _PROVIDERS)
 _PROVIDER_CATEGORIES = frozenset(code for code, _, _ in _PROVIDERS)
@@ -253,6 +301,8 @@ _LEGACY = {
     "run.preparation-invalid": "Preparation failed before execution started.",
     "plan.target-set-incomplete": "The selected target set is incomplete.",
     "run.targeting-incomplete": "The selected target set is incomplete.",
+    "plan.targeting-read-parent-shared": "More than one selected Site reads the same Arc cluster.",
+    "run.targeting-read-parent-shared": "More than one selected Site reads the same Arc cluster.",
     "plan.targeting-empty": "No Sites matched the selected criteria.",
     "run.targeting-empty": "No Sites matched the selected criteria.",
     "plan.targeting-required": "The manifest has no targeting.",
@@ -284,24 +334,28 @@ _GUIDANCE = {
     "run.targeting-required": "Add sites or selector to the Manifest, or pass -l <key>=<value>.",
     "plan.target-set-incomplete": "Correct the Site loading diagnostics or select explicit valid Sites.",
     "run.targeting-incomplete": "Correct the Site loading diagnostics or select explicit valid Sites.",
+    **dict.fromkeys(
+        ("plan.targeting-read-parent-shared", "run.targeting-read-parent-shared"),
+        "Select one Site per Arc cluster, or correct the Arc cluster that a Site's read step names. Nothing was "
+        "deployed.",
+    ),
+    "plan.dependency-blocked": (
+        "A step reads the output of an earlier step that the Site skips, because of its `when` or its scope. "
+        f"{SKIPPED_OUTPUT_REMEDY} Nothing was deployed."
+    ),
     "run.dependency-unavailable": (
-        "Review the outcome of the earlier operation whose outputs this operation reads, "
-        "and correct that failure first."
+        "A step reads the output of an earlier step that gave none. If the earlier step failed during the run, correct "
+        "that failure first, and review what the run already deployed. If the Site skips the earlier step, because of "
+        f"its `when` or its scope, the deployment stopped before it submitted anything. {SKIPPED_OUTPUT_REMEDY}"
     ),
     "site.invalid": (
-        "Correct the Site file. Run `siteops validate <manifest> --site-file <file>` locally for the file "
-        "and line. Keep the options that chose the content: `-w`, `--project`, `--extra-sites-dir`, "
-        "`--approved-source`, `--trust-policy` and `--trusted-root` before the command, and `--source` and "
-        "`--offline-content` after it. Leave out `--yes`, `-p` and `--describe`, which `validate` does not "
-        "accept."
+        "Correct the Site file. Run `siteops validate <manifest> --site-file <file>` locally, with the options that "
+        "chose the content and without `--yes`, for the file and line."
     ),
     "inputs.invalid": (
-        "Run `siteops inputs <manifest>` locally with the same answers to see the problem and the declared "
-        "input contract. Keep the options that chose the content and answers: `-w`, `--project`, "
-        "`--approved-source`, `--trust-policy` and `--trusted-root` before the command, and `--source`, "
-        "`--offline-content`, `--input` and `--input-file` after it. Add `--read-resources` when an answer is "
-        "an Azure resource ID, because `inputs` reads declared resources only then. Leave out `--yes`, `-p`, "
-        "`-l` and `--site-file`, which `inputs` does not accept."
+        "Run `siteops inputs <manifest>` locally, with the options that chose the content and the same answers and "
+        "without `--yes`, to see the problem and the declared input contract. Add `--read-resources` when an answer "
+        "is an Azure resource ID, because `inputs` reads declared resources only then."
     ),
     "lookup.missing": "Run `siteops browse` to list Manifests, then use an exact name or path.",
     "lookup.incomplete": "Use an explicit Manifest path. Run `siteops browse` to list Manifests and their paths.",
@@ -318,7 +372,8 @@ _REPRODUCTIONS = {
     ), TARGETING_REPRODUCTION),
     **dict.fromkeys((
         "plan.composition-invalid", "plan.operation-preparation-failed", "plan.parameter-selection-invalid",
-        "run.preparation-invalid", "plan.dependency-blocked",
+        "run.preparation-invalid", "plan.dependency-blocked", "run.dependency-unavailable",
+        "plan.targeting-read-parent-shared", "run.targeting-read-parent-shared",
     ), PREPARATION_REPRODUCTION),
 }
 for _code, _summary in _LEGACY.items():
@@ -374,28 +429,15 @@ _RESOURCE_GUIDANCE = {
     ),
     "throttled": "The read changed nothing. Wait a few minutes, then run the command again.",
     "server-error": "The read changed nothing. Run the command again later.",
-    "tls-verification-disabled": (
-        "The read did not start. Unset AZURE_CLI_DISABLE_CONNECTION_VERIFICATION, which turns off TLS "
-        "certificate verification for any nonempty value, including 0 and false. Behind a proxy that "
-        "inspects TLS, set REQUESTS_CA_BUNDLE to a CA bundle that also holds the proxy's certificate, as "
-        "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy "
-        "describes. Then run the command again."
-    ),
-    "invalid-endpoint": (
-        "The read did not start. Run `az cloud show` and check `endpoints.resourceManager`. It must be an HTTPS "
-        "address that names only a host and optionally a port, such as https://management.azure.com/. Run "
-        "`az cloud set --name <cloud>` to select a cloud that has such an endpoint, or "
-        "`az cloud update --endpoint-resource-manager <address>` to correct it. Then run the command again."
-    ),
+    "tls-verification-disabled": f"The read did not start. {_TLS_REMEDY} Then run the command again.",
+    "invalid-endpoint": f"The read did not start. {_ENDPOINT_REMEDY}",
     "nothing-to-read": (
         "Supply a declared resource ID with `--input` or `--input-file`, or omit `--read-resources`."
     ),
     "read-required": (
         "Run `siteops plan <manifest> --describe` locally to read the declared resources, or "
-        "`siteops inputs <manifest> --read-resources` to preview the Site. Keep the options that chose the "
-        "content and answers: `-w`, `--project`, `--approved-source`, `--trust-policy` and `--trusted-root` "
-        "before the command, and `--source`, `--offline-content`, `--input` and `--input-file` after it. "
-        "Leave out `--yes`, which neither command accepts."
+        "`siteops inputs <manifest> --read-resources` to preview the Site. Run either with the options that chose "
+        "the content and the same answers, and without `--yes`."
     ),
 }
 for _code, _summary in _RESOURCE_SUMMARIES.items():
@@ -459,6 +501,11 @@ _definitions.append(_definition(
     "`SITEOPS_WAIT_MAX_CONSECUTIVE_ERRORS` to a whole number from 1 to 999999999, or unset it to use its "
     "default. Nothing was submitted. The error on stderr names the variable.",
 ))
+TLS_VERIFICATION_DISABLED = "run.tls-verification-disabled"
+_definitions.append(_definition(
+    TLS_VERIFICATION_DISABLED, "A read step needs Azure CLI TLS certificate verification, which is turned off.",
+    f"Nothing was submitted. {_TLS_REMEDY} Then deploy again.",
+))
 # Warnings that the engine logs on stderr and also records for result documents.
 CLEANUP_INCOMPLETE = "warning.cleanup-incomplete"
 ARC_PROXY_STOP_FORCED = "warning.arc-proxy-stop-forced"
@@ -478,27 +525,23 @@ _WARNINGS = (
      "the file that the local output names uses content with the new name, and Site Ops v1.0.0b8 or later when "
      "that output names a feature, use the new name in that file, and add any feature that output names to its "
      "requiredFeatures.\n"
-     "Run `siteops validate <manifest>` locally to see the Site file on stderr. " + _SAME_SELECTION
-     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
+     f"Run `siteops validate <manifest>` locally, {_SAME_SELECTION}, to see the Site file on stderr."),
     (PARAMETER_PATH_RENAMED, "parameters",
      "A parameter file uses a parameter name that the selected content has renamed.",
      "The old name still works, and content from before the rename reads only it. Once every pipeline that reads "
      "the file that the local output names uses content with the new name, use the new name in that file.\n"
-     "Run `siteops validate <manifest>` locally to see the parameter file on stderr. " + _SAME_SELECTION
-     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
+     f"Run `siteops validate <manifest>` locally, {_SAME_SELECTION}, to see the parameter file on stderr."),
     ("warning.manifest-site-repeated", "manifest", "A Manifest lists the same Site more than once.",
      "Remove the repeated Site name from sites. Site Ops deploys each Site once.\n"
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest and Site names on stderr."),
     (SITE_PATH_NEAR_MISS, "site",
      "A Site setting that no template accepts is close to a setting the selected content declares.",
      "Correct the name. A misspelled setting is ignored.\n"
-     "Run `siteops plan <manifest>` locally to see the Site and the setting in the plan. " + _SAME_SELECTION
-     + " Leave out `--yes`, which only `deploy` accepts."),
+     f"Run `siteops plan <manifest>` locally, {_SAME_SELECTION}, to see the Site and the setting in the plan."),
     (SITE_LABELS_CLEARED, "site", "A Site file clears the labels that earlier files of the Site set.",
      "The file writes `labels:` with no value under `metadata` and has no `spec` mapping, so a selector on those "
      "labels no longer matches the Site. Add `spec: {}` to the file to keep the labels, or remove `labels:` from it.\n"
-     "Run `siteops validate <manifest>` locally to see the Site files on stderr. " + _SAME_SELECTION
-     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
+     f"Run `siteops validate <manifest>` locally, {_SAME_SELECTION}, to see the Site files on stderr."),
     (CLEANUP_INCOMPLETE, None, "Site Ops could not remove some of its temporary or staging files.",
      "When no Site Ops command is running, remove the leftovers. They are usually in the Site Ops temporary "
      "directory, which is `SITEOPS_TEMP_DIR` or the system default, or in the cache's `staging` folder. A local "
@@ -536,6 +579,7 @@ _PUBLIC_NAMES = {
     "parameter-selection.invalid": ("plan.parameter-selection-invalid", "run.preparation-invalid"),
     "validation.failed": ("plan.validation-failed", "run.validation-failed"),
     "plan.target-set-incomplete": ("plan.target-set-incomplete", "run.targeting-incomplete"),
+    "plan.targeting-read-parent-shared": ("plan.targeting-read-parent-shared", "run.targeting-read-parent-shared"),
     "plan.targeting.empty": ("plan.targeting-empty", "run.targeting-empty"),
     "plan.targeting.required": ("plan.targeting-required", "run.targeting-required"),
     "subscription-target.missing": ("plan.subscription-target-missing", "run.preparation-invalid"),

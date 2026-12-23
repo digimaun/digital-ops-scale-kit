@@ -11,6 +11,7 @@ subscription.
 """
 
 import ast
+import json
 import re
 from pathlib import Path
 
@@ -460,6 +461,8 @@ class TestAssertedOutputsAreDeclared:
                     )
                 )
         assert emitted, "No Bicep outputs found, so this check covers nothing."
+        for template in (INTEGRATION_DIR.parent / "fixtures" / "read-steps-workspace" / "templates").glob("*.json"):
+            emitted.update(json.loads(template.read_text(encoding="utf-8"))["outputs"])
 
         asserted: dict[str, set[str]] = {}
         for module in sorted(INTEGRATION_DIR.glob("test_*.py")):

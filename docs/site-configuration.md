@@ -69,7 +69,7 @@ Sites operate at two levels based on whether they have a `resourceGroup`:
 
 | Site has | Site level | Deploys |
 |----------|-----------|--------|
-| `subscription` + `resourceGroup` | Resource group | Resource group steps, and kubectl or wait steps for the Site |
+| `subscription` + `resourceGroup` | Resource group | Resource group steps, and kubectl, wait or read steps for the Site |
 | `subscription` only | Subscription | `scope: subscription` steps, and kubectl or wait steps for the Site |
 
 Sites at resource group level are the common case. A Site at subscription

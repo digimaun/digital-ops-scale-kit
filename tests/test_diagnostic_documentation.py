@@ -7,10 +7,16 @@ from pathlib import Path
 import pytest
 
 from siteops import __version__, process_supervision
-from siteops.arm_resources import _ERROR_TEXT
+from siteops.arm_resources import _ERROR_TEXT, ARC_CLUSTER_EXTENSIONS
 from siteops.diagnostics import REGISTRY, ProviderFailure
 from siteops.orchestrator import Orchestrator
-from siteops.planning import OperationIdentity, OperationKind, PlanProjection, TargetKind
+from siteops.planning import (
+    OperationIdentity,
+    OperationKind,
+    PlanIntent,
+    PlanProjection,
+    TargetKind,
+)
 from siteops.reporting import render_plain_run, serialize_run_json
 from siteops.results import (
     OperationResult,
@@ -91,6 +97,69 @@ def test_documented_failure_aggregate_matches_logical_operations_and_registry():
 def test_the_diagnostic_guide_quotes_the_sigchld_refusal_as_a_deployment_step_reports_it():
     guide = " ".join((DOCS / "diagnostics.md").read_text(encoding="utf-8").split())
     assert f"`{process_supervision._sigchld_refusal('Azure CLI')}`" in guide
+
+
+def _read_step_guide():
+    text = (DOCS / "manifest-reference.md").read_text(encoding="utf-8")
+    return text.split("\n### Read steps\n", 1)[1].split("\n### Include steps\n", 1)[0]
+
+
+def test_the_read_step_example_runs_as_written(tmp_path):
+    # Each file is a paragraph that starts with its path, then its content.
+    files = re.findall(r"^`([\w./-]+)`(?:.|\n(?!\n))*:\n\n```\w+\n((?:.|\n)*?)\n```", _read_step_guide(), re.M)
+    assert [path for path, _ in files] == [
+        "sites/munich.yaml", "manifests/check-extensions.yaml", "parameters/check-monitoring.yaml",
+        "templates/check-monitoring.bicep",
+    ]
+    for path, content in files:
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text(content + "\n", encoding="utf-8")
+    manifest = tmp_path / "manifests" / "check-extensions.yaml"
+    assert Orchestrator(tmp_path).validate(manifest).diagnostics == ()
+    result = Orchestrator(tmp_path).build_plan(manifest, intent=PlanIntent.DESCRIBE)
+    assert result.diagnostics == () and [step.kind.value for step in result.plan.steps] == ["read", "deployment"]
+    # The template declares each parameter that the file passes, and takes the result as an object.
+    declared = dict(re.findall(r"^param (\w+) (\w+)$", dict(files)["templates/check-monitoring.bicep"], re.M))
+    passed = Orchestrator(tmp_path).load_parameters(tmp_path / "parameters" / "check-monitoring.yaml")
+    assert set(passed) == set(declared)
+    assert [declared[name] for name, value in passed.items() if "outputs.result" in value] == ["object"]
+
+
+def test_the_read_step_guide_shows_the_result_that_the_engine_builds():
+    [example] = [json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", _read_step_guide(), re.S)]
+    [item] = example["items"]
+    child = {"id": item["id"], "name": item["name"], "properties": item}
+    assert list(example) == ["clusterId", "items"]
+    assert item == dict(ARC_CLUSTER_EXTENSIONS.project(child))
+    assert item["id"].startswith(f"{example['clusterId']}/{ARC_CLUSTER_EXTENSIONS.collection_path}/")
+
+
+def test_the_read_step_guide_links_every_code_that_only_a_read_step_reports():
+    guide = _read_step_guide()
+    codes = {code for code in REGISTRY if code.startswith(("provider.read-", "content.read-"))}
+    for code in codes | {"provider.not-logged-in", "provider.invalid-endpoint", "run.tls-verification-disabled"}:
+        assert f"[`{code}`](diagnostics.md#{code.replace('.', '')})" in guide, code
+
+
+def test_the_run_guide_lists_every_reason_and_every_failure_category():
+    guide = (DOCS / "run-output.md").read_text(encoding="utf-8")
+    categories = {code.removeprefix("provider.") for code in REGISTRY if code.startswith("provider.")}
+    for value in (*(reason.value for reason in OutcomeReasonCode), *categories):
+        assert guide.count(f"\n| `{value}` | ") == 1, value
+
+
+def test_the_diagnostic_guide_states_the_limits_of_a_read_step():
+    guide = " ".join((DOCS / "diagnostics.md").read_text(encoding="utf-8").split())
+    budget = ARC_CLUSTER_EXTENSIONS.budget
+    mebibytes = budget.output_bytes / (1024 * 1024)
+    assert f"at most {budget.children} extensions, {budget.calls - 1} pages and {mebibytes:.0f} MiB of output" in guide
+    assert f"One read may take {budget.seconds:.0f} seconds in all, and each call to Azure {budget.call_seconds:.0f}." in guide
+
+
+def test_the_diagnostic_guide_quotes_the_input_messages_that_a_read_step_reports():
+    guide = " ".join((DOCS / "diagnostics.md").read_text(encoding="utf-8").split())
+    for message in (process_supervision._input_failed("Azure CLI"), process_supervision._sigpipe_refusal("Azure CLI")):
+        assert f"`{message}`" in guide
 
 
 _PROXY_GUIDE = "https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy"

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "installed": {
+      "type": "object"
+    }
+  },
+  "resources": [],
+  "outputs": {
+    "installed": {
+      "type": "object",
+      "value": "[parameters('installed')]"
+    },
+    "count": {
+      "type": "int",
+      "value": "[if(empty(parameters('installed').items), fail('The read step found no extension.'), length(parameters('installed').items))]"
+    }
+  }
+}

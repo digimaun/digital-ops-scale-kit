@@ -140,7 +140,7 @@ feature only together with the settings that need it.
 
 ```text
 Manifest 'manifests/main.yaml' has unknown step 'deploy' key(s): `parmeters` (did you mean `parameters`?). Allowed: ['name', 'parameters', 'reports', 'scope', 'template', 'type', 'when']. This content may need a newer Site Ops engine.
-Step 'deploy' in 'manifests/main.yaml' has unsupported type `wiat`. Did you mean `wait`? Supported: deployment, kubectl, wait. This content may need a newer Site Ops engine.
+Step 'deploy' in 'manifests/main.yaml' has unsupported type `wiat`. Did you mean `wait`? Supported: deployment, kubectl, wait, read. This content may need a newer Site Ops engine.
 ```
 
 Site Ops now refuses a step field or `type` that it does not define, where
@@ -148,10 +148,10 @@ earlier engines ignored the field or ran the step as a template deployment.
 It reports
 [`content.unknown-field`](diagnostics.md#contentunknown-field) or
 [`content.step-type-unsupported`](diagnostics.md#contentstep-type-unsupported).
-This covers the fields of a step, of a kubectl step's `arc` and of a wait
-step's `condition`. This affects custom Manifests
-and partials, in a workspace or a package you build. Official Scale Kit
-content from every release passes.
+This covers the fields of a step, of a kubectl step's `arc`, of a wait
+step's `condition` and of a read step's `arc` and `filter`. This affects custom
+Manifests and partials, in a workspace or a package you build. Official Scale
+Kit content from every release passes.
 
 Correct or remove the field or type. Removing an unknown field or `type` keeps
 what earlier engines did. Correcting a misspelled field, such as `parameters`
@@ -575,6 +575,12 @@ These need action only in uncommon cases.
   leaves out the value, which can be sensitive, and names its location and
   the supported syntax instead. Match the diagnostic code rather than the
   text.
+- So that you can check the cluster before you deploy, `siteops plan`, and the
+  plan that `deploy` asks you to confirm, now name the Arc cluster that a
+  `kubectl` step uses, where v1.0.0b7 showed its reference, such as
+  `{{ site.parameters.clusterName }}`. Sites with different clusters are listed
+  one per line. JSON and redacted output do not change. See
+  [plan output](plan-output.md#read-a-plain-plan).
 - With output redaction on, as in pipelines, two warnings now show less of
   your content. The repeated Site warning reads
   `A Manifest names the same Site more than once. Deploying it once.`, and
@@ -738,7 +744,7 @@ cannot run and `deploy` submits nothing. A missing tool reports
 
 | Steps | Install |
 |---|---|
-| Deployment and wait steps | Azure CLI 2.70.0 or newer. Run `az upgrade`. |
+| Deployment, wait and read steps | Azure CLI 2.70.0 or newer. Run `az upgrade`. |
 | Bicep template steps | Azure CLI with Bicep. Run `az bicep install`. |
 | kubectl steps | Azure CLI, kubectl and the connectedk8s extension. Run `az extension add --name connectedk8s`. |
 

@@ -19,7 +19,7 @@ from siteops.diagnostics import (
     resolve_member,
     with_warnings,
 )
-from siteops.planning import PlanProjection
+from siteops.planning import OperationKind, PlanProjection
 from siteops.results import (
     OperationResult,
     OperationStatus,
@@ -678,9 +678,10 @@ class TextProgressReporter:
                 f"{suffix}\n"
             )
         if event.kind is ProgressEventKind.OPERATION_WAITING:
+            activity = "reading" if event.operation_kind is OperationKind.READ else "waiting"
             return (
                 f"[{self._target(event)}] {self._step(event)}: "
-                f"waiting, {(event.elapsed or 0):.0f}s elapsed\n"
+                f"{activity}, {(event.elapsed or 0):.0f}s elapsed\n"
             )
         if event.kind is ProgressEventKind.TARGET_BLOCKED:
             return (

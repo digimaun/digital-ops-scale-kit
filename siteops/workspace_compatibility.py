@@ -16,6 +16,7 @@ from siteops.artifacts import ArtifactError
 COMPILED_TEMPLATE_FEATURE = "compiled-templates/v1"
 TYPED_INPUT_MAPS_FEATURE = "typed-input-maps/v1"
 STEP_REPORTS_FEATURE = "step-reports/v1"
+READ_STEPS_FEATURE = "read-steps/v1"
 # A package carrying the content interface document requires this feature, so
 # an engine that cannot read the document refuses the package.
 CONTENT_INTERFACE_FEATURE = "content-interface/v1"
@@ -27,6 +28,7 @@ SUPPORTED_FEATURES = frozenset({
     COMPILED_TEMPLATE_FEATURE,
     TYPED_INPUT_MAPS_FEATURE,
     STEP_REPORTS_FEATURE,
+    READ_STEPS_FEATURE,
     CONTENT_INTERFACE_FEATURE,
 })
 MAX_REQUIRED_FEATURES = 64

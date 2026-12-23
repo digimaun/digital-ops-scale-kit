@@ -1,6 +1,7 @@
 """Expected public diagnostic text comes from its registered definition."""
 
 import re
+from pathlib import Path
 
 from siteops.diagnostics import REGISTRY, public_entry, resolve_member
 
@@ -23,13 +24,33 @@ def _flags(text):
     return set(re.findall(r"`(-[-\w]+)`", text))
 
 
+def _guide_flags(pattern):
+    """The options that one sentence of the diagnostics guide names."""
+    text = " ".join((Path(__file__).parents[1] / "docs" / "diagnostics.md").read_text(encoding="utf-8").split())
+    return _flags(re.search(pattern, text).group(1))
+
+
 def reproduction_rules(guidance):
-    """Read the command a guidance names, and the options it says to keep and to leave out."""
-    named = re.search(r"Run `siteops (\w+) <manifest>([^`]*)`", guidance)
-    keep = re.search(r"Keep the options that chose [^:]*: (.*?) before the command, and (.*?) after it\.", guidance)
-    leave = re.search(r"Leave out (.*?), which", guidance)
-    assert named and keep and leave, guidance
-    return named.group(1), named.group(2).split(), _flags(keep.group(1)), _flags(keep.group(2)), _flags(leave.group(1))
+    """Read the command a guidance names, and the options to keep and to leave out.
+
+    The guidance says which options to keep in words. The diagnostics guide
+    lists them, and what each command does not accept.
+    """
+    named = re.search(r"Run `siteops (\w+) <manifest>([^`]*)` locally", guidance)
+    chosen = re.search(r"the options that chose the content( and Sites| and the same answers|)[ ,.]", guidance)
+    assert named and chosen and "without `--yes`" in guidance, guidance
+    before = _guide_flags(r"Keep (.*?) before the command")
+    after = _guide_flags(r"before the command, and (.*?) after it\.")
+    leave = _guide_flags(r"Only `deploy` accepts (.*?)\.")
+    if named.group(1) != "plan":
+        leave |= _guide_flags(r"`validate` also takes no (.*?), and `inputs`")
+    if named.group(1) == "inputs":
+        leave |= _guide_flags(r"`inputs` takes neither those nor (.*?)\.")
+    if chosen.group(1) != " and Sites":
+        after -= {"-l", "--selector", "--site-file"}
+        if not chosen.group(1):
+            after -= {"--input", "--input-file"}
+    return named.group(1), named.group(2).split(), before, after, leave
 
 
 def reproduction(argv, guidance):

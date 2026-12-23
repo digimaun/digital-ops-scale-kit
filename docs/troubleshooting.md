@@ -287,12 +287,12 @@ needs Azure CLI and which accounts work.
 ### "Azure CLI (`az`) was not found on PATH"
 
 ```
-Error: Azure CLI (`az`) was not found on PATH. Install Azure CLI and retry. Step 'aio-instance' needs Azure CLI to submit ARM deployments or read resource tags. Installation instructions are at https://aka.ms/installazurecli.
+Error: Azure CLI (`az`) was not found on PATH. Install Azure CLI and retry. Step 'aio-instance' needs Azure CLI to submit ARM deployments or read Azure resources. Installation instructions are at https://aka.ms/installazurecli.
 ```
 
-**Cause**: `siteops plan` or `siteops deploy` selected deployment, wait or
-`kubectl` steps, and no `az` executable is on `PATH`. For a `kubectl` step the
-message says the step needs Azure CLI and its connectedk8s extension. Local
+**Cause**: `siteops plan` or `siteops deploy` selected deployment, wait, read
+or `kubectl` steps, and no `az` executable is on `PATH`. For a `kubectl` step
+the message says the step needs Azure CLI and its connectedk8s extension. Local
 JSON plans report `capability.arm-control-plane.missing` or
 `capability.arc-proxy.missing`, and publishable JSON plans report
 `plan.capability-unavailable`, with the same fix.
@@ -540,7 +540,7 @@ Error: Step 'aio-instance' references unknown step 'schema-reg' in parameters/p.
 ### "This content may need a newer Site Ops engine"
 
 ```
-Step 'deploy' in 'manifests/main.yaml' has unsupported type `wiat`. Did you mean `wait`? Supported: deployment, kubectl, wait. This content may need a newer Site Ops engine.
+Step 'deploy' in 'manifests/main.yaml' has unsupported type `wiat`. Did you mean `wait`? Supported: deployment, kubectl, wait, read. This content may need a newer Site Ops engine.
 ```
 
 **Cause**: A step uses a field or `type` that this engine does not define,
@@ -676,6 +676,30 @@ RoleBinding, as the OPC UA sample's simulator does, needs those verbs in the gra
 [ci-cd-setup.md](ci-cd-setup.md#kubernetes-rbac-for-arc-proxy-operations) for the Azure RBAC
 alternative, which keeps the decision in Azure rather than on the cluster.
 
+### "needs Azure CLI's TLS certificate verification to read Azure"
+
+```
+Error: Step 'read-extensions' needs Azure CLI's TLS certificate verification to read Azure, which AZURE_CLI_DISABLE_CONNECTION_VERIFICATION turns off for any nonempty value, including 0 and false. Nothing was submitted. Unset it. Behind a proxy that inspects TLS, set REQUESTS_CA_BUNDLE to a CA bundle that also holds the proxy's certificate, as https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy describes.
+```
+
+**Cause**: The Manifest has a [read step](manifest-reference.md#read-steps), and
+the environment turns off the check that the answer comes from Azure.
+
+**Solution**: Unset `AZURE_CLI_DISABLE_CONNECTION_VERIFICATION`. Behind a proxy
+that inspects TLS, set `REQUESTS_CA_BUNDLE` to a CA bundle that also holds the
+proxy's certificate. See
+[`run.tls-verification-disabled`](diagnostics.md#runtls-verification-disabled).
+
+### A read step fails
+
+**Cause**: Site Ops could not list what is installed on the Site's Arc cluster.
+The read changed nothing, and no later step ran for the Site.
+
+**Solution**: Find the category under `Failure diagnostics`, such as
+`read-not-found`, in
+[when a read step fails](manifest-reference.md#when-a-read-step-fails), which
+links to its next action.
+
 ### Pods restart with exit code 139 on Ubuntu 26.04
 
 **Cause**: One known cause is the default AppArmor profile of containerd, the host's container runtime.
@@ -721,8 +745,9 @@ but a call already running in a child process is not interrupted. Site Ops
 waits for it rather than abandoning scratch files and observed outcomes.
 
 **Solution**: Wait for the call in flight. The bounds are 60 seconds for one
-deployment state read, 5 minutes for a deployment submission, and 10 minutes
-for a kubectl operation. Pressing Ctrl+C again repeats the same expectation.
+deployment state read or one call of a read step, 5 minutes for a deployment
+submission, and 10 minutes for a kubectl operation. Stopping a call that reaches
+its bound can take a few seconds more. Pressing Ctrl+C again repeats the same expectation.
 An interrupted execution prints its final result and exits `130`. Stopping
 locally does not cancel accepted Azure work, so inspect unconfirmed effects
 before deciding to deploy again.

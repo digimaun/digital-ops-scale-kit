@@ -13,12 +13,13 @@ of a targeting, resource read or preparation diagnostic names the `plan` command
 that repeats its stage instead.
 
 The command a guidance names reaches the same content and Sites only with the
-options that chose them. Keep `-w`, `--project`, `--extra-sites-dir`,
-`--approved-source`, `--trust-policy` and `--trusted-root` before the command,
-and `--source`, `--offline-content`, `-l`, `--site-file`, `--input` and
-`--input-file` after it. Leave out options the named command does not
-accept. Only `deploy` accepts `--yes`. `validate` also takes no `-p` or
-`--describe`, and `inputs` takes neither those nor `-l` or `--site-file`.
+options that chose them, in either spelling. Keep `-w` or `--workspace`,
+`--project`, `--extra-sites-dir`, `--approved-source`, `--trust-policy` and
+`--trusted-root` before the command, and `--source`, `--offline-content`, `-l`
+or `--selector`, `--site-file`, `--input` and `--input-file` after it. Leave out
+options the named command does not accept. Only `deploy` accepts `--yes`.
+`validate` also takes no `-p` or `--parallel`, or `--describe`, and `inputs`
+takes neither those nor `-l` or `--selector`, or `--site-file`.
 For example, after
 `siteops --approved-source official --project ops deploy aio-install -l site=munich --yes`
 reports a preparation diagnostic, run
@@ -220,10 +221,10 @@ the next. Local output names the Site and the setting. Write the setting as a
 list, or as the exact text. A value that is one whole reference, such as
 `{{ site.properties.tags }}`, writes no text and is not refused with this code.
 
-`siteops validate` reports one that a Manifest parameter file, a file path or a
-condition reads. `siteops plan` also reports one in the Site's `parameters` and
-in a step's own parameter files and fields, which it resolves for the
-deployment.
+`siteops validate` reports one that a Manifest parameter file, a file path, a
+condition or a read step's `arc` reads. `siteops plan` also reports one in the
+Site's `parameters` and in a step's own parameter files and other fields, which
+it resolves for the deployment.
 
 ## content.value-not-deployable
 
@@ -292,6 +293,47 @@ A step's `type` is not one the installed Site Ops engine supports. Correct the
 type, or omit it for a deployment step. See
 [step types](manifest-reference.md#step-types).
 
+## content.read-step-invalid
+
+Correct the read step's `list`, `arc` or `filter` as the detailed error names.
+`list` names a list this engine reads, `arc-cluster-extensions`. A list that a
+newer Site Ops engine added needs that engine. `arc` gives `name`, with an
+optional `resourceGroup` equal to the Site's resource group, or `id` alone,
+the full ID of an Arc cluster in the Site's subscription and resource group.
+Only `arc.id` takes a step output, as one whole reference to an output of an
+earlier deployment step that runs in the same Site's resource group. The rule
+also holds for a reference that Site values contribute. The subscription is a
+GUID. The resource group name holds only letters A to Z, digits and `._()-`, and
+does not end with a period. The cluster name holds the same characters and starts
+with a letter or digit. `filter` gives `extensionType`, `name` or both, each
+as literal text. Checks of values from Site variables run for each Site the
+step applies to.
+
+`plan` and `deploy` also check that the earlier step's template declares the output
+that gives `arc.id`, and the output's own type. The run checks the value, and a
+member of an object output. `validate` compiles no template, so it checks neither.
+[Read steps](manifest-reference.md#read-steps) has a complete
+example.
+
+## content.read-output-invalid
+
+Write a read step's result as `{{ steps.<step>.outputs.result }}`, the whole
+value of one parameter, in a parameter file of the Manifest or of a later
+deployment step. The step's template declares the parameter as an `object`, or as
+an object marked `@secure()`, and selects items itself. Site Ops refuses the
+result anywhere else, such as inside a longer value, as a key, in a kubectl, wait
+or read step, or in any file of a Site.
+
+`plan` and `deploy` also check the parameter's type, and that each result a
+parameter file gives a step reaches its parameter. A check could otherwise run
+without what the read found. The local error names the file, the parameter and the
+result. Correct the cause:
+
+- The template does not declare the parameter, for example because its name is
+  misspelled. Any other undeclared parameter is left out.
+- A later parameter file or a Site value sets the same parameter. Set it in only
+  one place.
+
 ## content.other
 
 Inspect the detailed error locally, correct the content, and validate again.
@@ -330,10 +372,9 @@ pipelines, since an earlier engine refuses a Site that lists one. A run that sel
 `-l` reads every Site file in its Site directories, so that includes
 pipelines that do not deploy the Site. When the local output also names a
 feature, add it to that file's `requiredFeatures`, since the new name with
-that value needs it. Run
-`validate` locally, with the options that chose the content and Sites, to see
-the Site file in the command log on stderr. A file
-that sets both names is refused with
+that value needs it. Run `validate` locally, with the options that chose the
+content and Sites and without `--yes`, to see the Site file in the command log
+on stderr. A file that sets both names is refused with
 [`content.site-path-conflict`](#contentsite-path-conflict).
 
 ## deprecation.parameter-path-renamed
@@ -348,10 +389,10 @@ Content from before the rename reads only the old name, so once every
 pipeline that reads the file that the local output names uses content with
 the new name, use the new name in that file. A parameter file carries no
 `requiredFeatures`, so the advice names none. Run `validate` locally, with
-the options that chose the content and Sites, to see the parameter file in
-the command log on stderr. A file that sets both names is refused with
-[`content.site-path-conflict`](#contentsite-path-conflict), and then does not
-also warn.
+the options that chose the content and Sites and without `--yes`, to see the
+parameter file in the command log on stderr. A file that sets both names is
+refused with [`content.site-path-conflict`](#contentsite-path-conflict), and
+then does not also warn.
 
 ## warning.manifest-site-repeated
 
@@ -391,8 +432,9 @@ only when a deployment step runs for the Site and none of its templates
 accepts the key.
 A Site whose preparation or template compilation failed is not checked.
 `validate` and `plan --describe` compile no templates and do not check. Run
-`plan` locally, with the options that chose the content and Sites, to see the
-Site, the key and the suggested name under the plan's `Diagnostics:`.
+`plan` locally, with the options that chose the content and Sites and without
+`--yes`, to see the Site, the key and the suggested name under the plan's
+`Diagnostics:`.
 
 ## warning.cleanup-incomplete
 
@@ -510,12 +552,36 @@ a usable partial plan. Run `siteops plan <manifest> --describe` locally, with
 the options that chose the content and Sites and without `--yes`, to see which
 Sites match.
 
+## plan.targeting-read-parent-shared
+## run.targeting-read-parent-shared
+
+Two or more selected Sites have read steps that name the same Arc cluster. Each
+Site reads its own Arc cluster, so select one Site per Arc cluster, for example
+with `-l`, or correct the cluster that a Site's values name. Nothing was
+deployed. Run `siteops plan <manifest>` locally, with the options that chose
+the content and Sites and without `--yes`, to see the Sites, the steps and the
+cluster. `plan --describe` does not prepare the cluster values, so it does not
+report this.
+
 ## plan.dependency-blocked
+
+A step reads the output of an earlier step that the Site skips, because of its
+`when` or its scope. Give both steps the same `when`, or correct the reference.
+Nothing was deployed. Run `siteops plan <manifest>` locally, with the options
+that chose the content and Sites and without `--yes`, to see both steps and the
+reason for each.
+
 ## run.dependency-unavailable
 
-A required prior operation is unavailable. Review its outcome and the reference.
-For a plan, run `siteops plan <manifest>` locally with the options that chose
-the content and Sites for the detailed error.
+A step reads the output of an earlier step that gave none:
+
+- **The earlier step failed during the run**, such as the step of a Site at
+  subscription level that this Site depends on. The result gives this Site's
+  steps the reason `dependency-unavailable`. Correct the earlier step's failure
+  first. Its other work, and other Sites, may already be deployed, so review the
+  result before you deploy again.
+- **The Site skips the earlier step.** `deploy` then stops before it submits
+  anything, as [`plan.dependency-blocked`](#plandependency-blocked) describes.
 
 ## plan.compilation-failed
 ## run.compilation-failed
@@ -530,13 +596,13 @@ Install the tools needed by the selected steps, then plan again.
 ## site.invalid
 ## inputs.invalid
 
-Check the Site structure, then run `siteops validate <manifest> --site-file <file>`
-for the file and line, keeping the options that chose the content, such as `-w`
-or `--project`. For typed answers, run `siteops inputs <manifest>` with the same
-`--input` and `--input-file` answers to see the problem and the declared input
-contract. Add `--read-resources` when an answer is an Azure resource ID, because
-`inputs` reads declared resources only then. `inputs` does not accept `-l`,
-`--site-file`, `-p`, `--describe` or `--yes`.
+Correct the Site file. Run `siteops validate <manifest> --site-file <file>`
+locally, with the options that chose the content and without `--yes`, for the
+file and line. For typed answers, run `siteops inputs <manifest>` locally, with
+the options that chose the content and the same answers and without `--yes`, to
+see the problem and the declared input contract. Add `--read-resources` when an
+answer is an Azure resource ID, because `inputs` reads declared resources only
+then.
 
 ## lookup.missing
 ## lookup.incomplete
@@ -611,7 +677,8 @@ not a deployment outcome. Run `siteops plan <manifest> --describe` locally, with
 the options that chose the content and Sites and without `--yes`, to repeat the
 read. Validation does not read Azure resources, so
 `inputs.resource.read-required` names that command, or
-`siteops inputs <manifest> --read-resources` to preview the Site.
+`siteops inputs <manifest> --read-resources` to preview the Site. Run either with
+the options that chose the content and the same answers, and without `--yes`.
 
 ## inputs.resource.timeout
 
@@ -728,6 +795,19 @@ number from 1 to 999999999, and an operation in the deployment reads it.
 submitted. The error on stderr names the variable and its default. Correct the
 value, or unset it to use the default.
 
+## run.tls-verification-disabled
+
+A read step needs Azure CLI's TLS certificate verification, which
+`AZURE_CLI_DISABLE_CONNECTION_VERIFICATION` turns off for any nonempty value,
+including `0` and `false`. `deploy` checks the variable when the plan holds a
+read step that applies to a selected Site, before it asks for confirmation and
+before it submits anything, so nothing was submitted. Unset the variable.
+Behind a proxy that inspects TLS, set `REQUESTS_CA_BUNDLE` to a CA bundle that
+also holds the proxy's certificate, as
+[Work behind a proxy](https://learn.microsoft.com/cli/azure/use-azure-cli-successfully-troubleshooting#work-behind-a-proxy)
+describes. The error on stderr names the read steps, unless output is redacted.
+`plan` runs no read step, so only `deploy` makes this check.
+
 ## provider.subscription-not-visible
 
 The target subscription is not visible to the current Azure account.
@@ -740,7 +820,9 @@ when it comes from a supported structured Azure error.
 The current identity is not authorized for the requested operation.
 Check the identity and its access at the required Azure scope. For unknown
 work, confirm the provider state before another deployment.
-The admitted structured Azure code is `AuthorizationFailed`.
+The admitted structured Azure code is `AuthorizationFailed`. A read step
+reports [`provider.read-authorization-failed`](#providerread-authorization-failed)
+instead.
 
 When the denied action is `Microsoft.Authorization/roleAssignments/write`,
 the content writes role assignments that the identity may not write.
@@ -768,6 +850,126 @@ the selected steps, then plan again.
 The local execution or observation deadline was reached.
 Confirm the provider state before another deployment. A local deadline does
 not establish whether cloud work completed.
+
+## provider.read-parent-shared
+
+A read step names an Arc cluster that another Site claimed for this run. A Site
+claims its cluster right before it reads it.
+One Site per Arc cluster keeps two Sites from deciding on the same installed
+state and then both changing it. `plan` and `deploy` refuse such a selection
+before any operation when Site values name the cluster. This category covers a
+cluster that an earlier step's output names, which only the run knows.
+
+The read did not start and changed nothing, but the Site's earlier steps may
+have run. The first Site keeps the cluster for the whole run, even when its
+read fails. The local message names both Sites. Select one Site per Arc
+cluster, or correct the step's `arc` or the output that it reads, then deploy
+again.
+
+## provider.read-parent-invalid
+
+A read step does not name one Arc cluster in its Site's subscription and
+resource group, or the output that gives `arc.id` is missing or is not text.
+The read did not start and changed nothing. Check the step's `arc`, or the
+output of the earlier step that it reads. The local message shows the value that
+the step gave, or says why the output gave none.
+
+## provider.read-not-found
+
+Azure reported that the Arc cluster, or the list of its extensions, was not
+found. The read changed nothing. The local message says which one:
+
+- If the cluster was not found, check its name, the subscription and the
+  resource group.
+- If Azure returned the cluster but not its list, the name is right. Check in
+  Azure that the cluster still exists and shows its extensions.
+
+Then deploy again.
+
+## provider.read-authorization-failed
+
+The current identity cannot read the Arc cluster that a read step names, or its
+extensions. The read changed nothing. Check which identity is signed in, or
+which one the pipeline uses. Give it read access to the cluster and its
+extensions, such as with the Reader role, then deploy again.
+
+## provider.read-throttled
+## provider.read-server-error
+
+Azure throttled a read step, or reported a server error for it. The read
+changed nothing, and Site Ops does not repeat it. For `read-throttled`, wait a
+few minutes, or deploy fewer Sites at once with `--parallel`, then deploy
+again. For `read-server-error`, deploy again later.
+
+## provider.read-timeout
+
+A read step did not finish within its time limit. One read may take 120
+seconds in all, and each call to Azure 60. The read changed nothing. Check
+network access to Azure, then deploy again. A throttled read reports
+[`provider.read-throttled`](#providerread-throttled) instead.
+
+## provider.read-response-invalid
+
+Azure returned a response that a read step cannot use, such as one for another
+resource. The read changed nothing, and Site Ops does not use part of a list.
+Deploy again. If the failure repeats, report it with the Site Ops and Azure CLI
+versions.
+
+## provider.read-incomplete
+
+A read step reached its limit before Azure returned the whole list. One read
+takes at most 64 extensions, 4 pages and 2 MiB of output. Site Ops never passes
+a partial list to a later step. The read changed nothing, and another run stops
+at the same limit. If the cluster has more extensions than you expect, remove
+those it does not need. Otherwise, report the limit with the Site Ops version.
+
+## provider.read-failed
+
+A read step failed for a reason without its own category. The read changed
+nothing. Inspect the detailed error locally and fix the cause before you deploy
+again, since a failure such as a certificate error repeats. Behind a proxy that
+inspects TLS, check that `REQUESTS_CA_BUNDLE` names a CA bundle that also holds
+the proxy's certificate.
+
+When Azure CLI reported the failure, the local message names a command for the
+call that failed: the lookup of the active cloud, the read of the cluster, or the
+list of its extensions, which starts again from page 1. The message can instead
+name the cause:
+
+- `Site Ops could not confirm that Azure CLI and every process it started
+  stopped.` On Linux and macOS the message ends `every process in its process
+  group stopped.` End any Azure CLI process from the read that is still
+  running, then deploy again.
+- `Site Ops could not pass the input to Azure CLI.` Azure CLI may have ended
+  before it read its request. Check that `az version` runs, then deploy again.
+- `Site Ops cannot pass input to Azure CLI while SIGPIPE is not ignored,
+  because a closed pipe would end Site Ops. Ignore SIGPIPE first.` This comes
+  from a program that runs Site Ops in its own process on Linux or macOS.
+  Python ignores SIGPIPE when it starts, so restore that before the program
+  calls Site Ops.
+- Any other message about supervising Azure CLI has the cause that
+  [`provider.other`](#providerother) gives for it. After a read, there is
+  nothing to confirm in Azure.
+
+## provider.not-logged-in
+
+Azure CLI is not signed in, so a read step could not run. Run `az login`, or
+check the pipeline's Azure identity, then run the command again.
+
+## provider.tls-verification-disabled
+
+Azure CLI's TLS certificate verification is turned off, so a read step did not
+start. `deploy` checks this before it submits anything and reports
+[`run.tls-verification-disabled`](#runtls-verification-disabled), which gives
+the remedy. This category covers a variable that a program running Site Ops
+sets after that check.
+
+## provider.invalid-endpoint
+
+The active Azure CLI cloud's Resource Manager endpoint is not a supported HTTPS
+address, so a read step did not start.
+[`inputs.resource.invalid-endpoint`](#inputsresourceinvalid-endpoint) gives the
+remedy, which is the same here.
 
 ## provider.check-refused
 

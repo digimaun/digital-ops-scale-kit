@@ -133,6 +133,7 @@ for production.
 | **Project** | An operator directory containing Site configuration and an optional workspace pin |
 | **SiteTemplate** | A reusable Site base referenced through `inherits:` and not deployed directly |
 | **Manifest** | An ordered set of steps with Site targeting and parameter sources |
+| **Read step** | A step that lists what is installed on a Site's Arc cluster and passes the list to a later deployment step. See [read steps](manifest-reference.md#read-steps) |
 | **Partial** | A manifest intended for `include:` composition, conventionally named with a leading underscore |
 | **Plan** | The prepared operation set produced without Azure or Kubernetes mutation |
 | **Run result** | The final account of attempted, skipped, incomplete, and unconfirmed operations |

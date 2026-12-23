@@ -63,6 +63,7 @@ from siteops.diagnostics import (
     PARAMETER_PATH_RENAMED,
     SITE_PATH_RENAMED,
     SOURCE_UNAVAILABLE,
+    TLS_VERIFICATION_DISABLED,
     ContentDiagnostic,
     ContentError,
     ValidationResult,
@@ -100,7 +101,7 @@ from siteops.models import (
     _merge_selector_strings,
     parse_selector,
 )
-from siteops.orchestrator import Orchestrator
+from siteops.orchestrator import Orchestrator, ReadVerificationDisabledError
 from siteops.planning import (
     DeploymentPlan,
     DiagnosticSeverity,
@@ -977,7 +978,11 @@ def _explicit_site_failure(
     )
     issue = diagnostic_from_error(error, subject="site" if getattr(args, "site_file", None) else "inputs")
     if issue.code == "content.other" and isinstance(error, (ResourceReadError, ResourceInputError, ExplicitSiteConflict)):
-        return result
+        if issue.source_path is None:
+            return result
+        # The code already names the problem, so this adds only the file that gave the answer.
+        origin = replace(issue, code=code, subject=None)
+        return replace(result, diagnostics=tuple(replace(item, content_diagnostic=origin) for item in result.diagnostics))
     return replace(result, diagnostics=(*result.diagnostics, content_plan_diagnostic(issue)))
 
 
@@ -1072,7 +1077,11 @@ def _failure_plan(error: Exception, intent: PlanIntent) -> PlanBuildResult:
     if isinstance(error, NoTargetingError):
         return _no_targeting_plan(intent)
     if isinstance(error, (ExecutionSettingError, ArtifactError)):
-        code = EXECUTION_SETTING_INVALID if isinstance(error, ExecutionSettingError) else error.code
+        code = (
+            TLS_VERIFICATION_DISABLED if isinstance(error, ReadVerificationDisabledError)
+            else EXECUTION_SETTING_INVALID if isinstance(error, ExecutionSettingError)
+            else error.code
+        )
         return PlanBuildResult(
             status=PlanStatus.INVALID, executable=False, plan=None, intent=intent,
             diagnostics=(PlanDiagnostic(

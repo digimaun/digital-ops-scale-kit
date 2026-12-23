@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from siteops.executor import ToolCallResult
-from siteops.orchestrator import Orchestrator, _ProgressOwner
+from siteops.orchestrator import Orchestrator, _ProgressOwner, _ReadClaims
 from siteops.planning import (
     OperationIdentity,
     OperationKind,
@@ -528,6 +528,7 @@ class TestOrchestratorAppliesRedaction:
             "ts",
             {},
             execution_mode=PlanExecutionMode.APPLY,
+            read_claims=_ReadClaims(),
             progress=_ProgressOwner(
                 TextProgressReporter(output, redacted=True)
             ),
@@ -574,6 +575,7 @@ class TestOrchestratorAppliesRedaction:
             "ts",
             {},
             execution_mode=PlanExecutionMode.APPLY,
+            read_claims=_ReadClaims(),
             progress=_ProgressOwner(
                 TextProgressReporter(output, redacted=False)
             ),
@@ -611,6 +613,7 @@ class TestOrchestratorAppliesRedaction:
                 "ts",
                 {},
                 PlanExecutionMode.APPLY,
+                read_claims=_ReadClaims(),
                 progress=_ProgressOwner(None),
             )
 

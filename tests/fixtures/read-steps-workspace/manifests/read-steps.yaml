@@ -1,0 +1,47 @@
+apiVersion: siteops/v1
+kind: Manifest
+name: read-steps
+description: Read a cluster's extensions, then pass one list that the check accepts and one that it refuses.
+requiredFeatures:
+  - read-steps/v1
+# The test gives the Sites. One names a cluster that does not exist, so both failures come from one run.
+selector: "purpose=read-steps"
+parallel: true
+steps:
+  - name: read-installed
+    type: read
+    list: arc-cluster-extensions
+    arc:
+      name: "{{ site.parameters.clusterName }}"
+
+  - name: read-aio
+    type: read
+    list: arc-cluster-extensions
+    arc:
+      name: "{{ site.parameters.clusterName }}"
+    filter:
+      extensionType: Microsoft.IoTOperations
+
+  - name: read-absent
+    type: read
+    list: arc-cluster-extensions
+    arc:
+      name: "{{ site.parameters.clusterName }}"
+    filter:
+      extensionType: contoso.never-installed
+
+  - name: accept-installed
+    template: templates/check-installed.template.json
+    parameters:
+      - parameters/accept-installed.yaml
+
+  - name: refuse-absent
+    template: templates/check-installed.template.json
+    parameters:
+      - parameters/refuse-absent.yaml
+
+  - name: after-refusal
+    type: read
+    list: arc-cluster-extensions
+    arc:
+      name: "{{ site.parameters.clusterName }}"

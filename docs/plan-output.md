@@ -22,7 +22,8 @@ the canonical plan. It performs no Azure or Kubernetes mutation.
 An explicit resource ID answer authorizes bounded Azure reads of the
 declared resource and related resources while resolving the Site. The
 planner itself reads no Azure resources, so without such an answer,
-planning makes no Azure reads. `validate` never reads them. `inputs`, which
+planning makes no Azure reads. A read step in the Manifest reads only during
+`deploy`. `validate` never reads them. `inputs`, which
 only inspects, requires `--read-resources` to preview or save a Site from an ID.
 
 Ordinary local workspaces submit source Bicep. Their plans record the
@@ -119,6 +120,28 @@ Site says how many skip it, for example `skipped for 2 of 3 Sites`. A
 `Reason:` line says why, such as a `when:` condition that is false for that
 Site (`Condition not met: ...`). `Operations:` counts one operation per
 selected Site and step, and the redacted plain plan reports the same counts.
+
+A `kubectl` step and a [read step](manifest-reference.md#read-steps) name the
+Arc cluster that they use. Check the name before you deploy: the plan does not
+contact the cluster, so it cannot tell whether the name exists. When the Sites
+that run the step use clusters with different names, each Site has a line:
+
+```text
+    + 1. read-extensions (read)
+         list: arc-cluster-extensions
+         clusters:
+           munich-dev: arc-munich-dev
+           seattle-dev: arc-seattle-dev
+         filter: extensionType = contoso.monitoring
+```
+
+With one Site, or one name for all of them, the line is
+`cluster: arc-munich-dev`. A `kubectl` step shows the exact value that it uses,
+so an ID given in place of a name shows in full. When only an earlier step's
+output gives the cluster, or no selected Site runs the step, the line keeps the
+reference that the step uses, such as
+`{{ steps.find-cluster.outputs.clusterId }}`. The plan does not run a read step,
+so it shows no result.
 
 The plan shows the first paragraph of the manifest description, and
 `siteops browse NAME` shows the authored guidance. When more than one Site is
@@ -253,9 +276,10 @@ never from a resolved template parameter, which parameter files and
 expressions produce.
 
 The `local-private` projection can list a parameter name, whether its value is
-known or deferred, and the outputs of prior operations that it reads. Each descriptor
-contains `serialized: false`. The resolved value remains only in the private
-executable plan held in memory.
+known or deferred, and the outputs of prior operations that it reads. The
+cluster of a `kubectl` or read step is described the same way, without its
+name. Each descriptor contains `serialized: false`. The resolved value remains
+only in the private executable plan held in memory.
 
 ## Invalid plans
 

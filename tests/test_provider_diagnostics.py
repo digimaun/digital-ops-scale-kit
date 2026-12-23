@@ -47,6 +47,13 @@ def test_structured_provider_codes_are_explicitly_admitted(code, category):
     assert result.azure_code == (code if category != "other" else None)
 
 
+@pytest.mark.parametrize("code", [
+    "ResourceNotFound", "TooManyRequests", "InternalServerError", "GatewayTimeout",
+])
+def test_a_deployment_failure_never_takes_a_read_category(code):
+    assert diagnostics.arm_failure([{"code": code}]) == diagnostics.OTHER_FAILURE
+
+
 @pytest.mark.parametrize("children,category,code", [
     ([{"code": "InvalidTemplate"}, {"code": "InvalidTemplate"}], "template-invalid", "InvalidTemplate"),
     ([{"code": "InvalidTemplate"}, {"code": "AuthorizationFailed"}], "other", None),
@@ -504,6 +511,18 @@ def test_real_executor_failure_reaches_run_and_both_renderers(tmp_workspace, mon
             assert document["sites"][0]["operations"][0]["failure"]["category"] == category
             assert all(value not in json.dumps(document) for value in SENTINELS)
     assert all(value not in caplog.text for value in SENTINELS)
+
+
+def test_a_deployment_that_an_engine_fault_ends_stays_unknown(tmp_workspace):
+    from siteops.orchestrator import _TargetExecutionState
+    from tests.test_orchestrator_results import _plan_result
+
+    [target] = _plan_result(step_count=1).plan.targets
+    state = _TargetExecutionState(target)
+    state.begin(target.operations[0], "deployment")
+    [operation] = state.snapshot_failed(RuntimeError("engine fault")).site.operations
+    assert operation.status is OperationStatus.UNKNOWN
+    assert operation.failure == diagnostics.OTHER_FAILURE
 
 
 def test_interrupted_snapshot_retains_completed_evidence_and_normalizes_active_operation(tmp_workspace):

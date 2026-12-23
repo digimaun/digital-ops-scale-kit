@@ -33,12 +33,8 @@ from siteops.diagnostics import (
     resolve_member,
     with_warnings,
 )
-from siteops.models import exceeded_digit_limit
+from siteops.models import STEP_OUTPUT_PATTERN, exceeded_digit_limit
 
-STEP_OUTPUT_PATTERN = re.compile(
-    r"\{\{\s*steps\.([a-zA-Z0-9_-]+)\.outputs\."
-    r"([a-zA-Z0-9_.-]+)\s*\}\}"
-)
 _MALFORMED_TEMPLATE_PATTERN = re.compile(
     r"(?<!\{)\{\s*(?:site|steps)\.[^{}]*\}\}"
 )
@@ -110,6 +106,7 @@ class OperationKind(str, Enum):
     DEPLOYMENT = "deployment"
     KUBECTL = "kubectl"
     WAIT = "wait"
+    READ = "read"
 
 
 class OperationScope(str, Enum):
@@ -1010,8 +1007,33 @@ class ArmTagWaitOperation:
             raise ValueError("Wait poll interval must not exceed its timeout.")
 
 
+@dataclass(frozen=True)
+class ReadOperation:
+    """Prepared read details: the list, the Arc cluster it reads and its filter.
+
+    `cluster` holds the value of `arc.name` or `arc.id`, as `cluster_field`
+    names. `cluster_resource_group` holds `arc.resourceGroup` only when the
+    step gives it. `filter` holds literal field values in display order.
+    """
+
+    input_status: InputStatus
+    list_name: str
+    cluster_field: str
+    cluster: PlanValue
+    cluster_resource_group: PlanValue | None = None
+    filter: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "filter", tuple(self.filter))
+        _require_text(self.list_name, "Read list")
+        if self.cluster_field not in {"arc.name", "arc.id"}:
+            raise ValueError("A read names its Arc cluster with arc.name or arc.id.")
+        if self.cluster_field == "arc.id" and self.cluster_resource_group is not None:
+            raise ValueError("A read that gives arc.id cannot also give arc.resourceGroup.")
+
+
 OperationDetails: TypeAlias = (
-    DeploymentOperation | KubectlOperation | ArmTagWaitOperation
+    DeploymentOperation | KubectlOperation | ArmTagWaitOperation | ReadOperation
 )
 
 
@@ -1024,6 +1046,7 @@ def _validate_operation_details(
         OperationKind.DEPLOYMENT: DeploymentOperation,
         OperationKind.KUBECTL: KubectlOperation,
         OperationKind.WAIT: ArmTagWaitOperation,
+        OperationKind.READ: ReadOperation,
     }[kind]
     if not isinstance(details, expected_details):
         raise TypeError(
@@ -1036,7 +1059,7 @@ def _validate_operation_details(
             "Deployment operations require an Azure deployment scope."
         )
     if kind is not OperationKind.DEPLOYMENT and scope is not OperationScope.TARGET:
-        raise ValueError("Kubectl and wait operations use target scope.")
+        raise ValueError("Kubectl, wait and read operations use target scope.")
 
 
 @dataclass(frozen=True)
@@ -1061,7 +1084,11 @@ class PlanStep:
 
 @dataclass(frozen=True)
 class PreparedOperation:
-    """One statically classified operation in manifest order."""
+    """One statically classified operation in manifest order.
+
+    `cluster_name` names the Arc cluster of a kubectl or read step when Site
+    values give it. Only the local plain plan shows it.
+    """
 
     identity: OperationIdentity
     step: PlanStep
@@ -1069,6 +1096,7 @@ class PreparedOperation:
     details: OperationDetails
     skip_reason: PlanSkipReason | None = None
     data_references: tuple[DataReference, ...] = ()
+    cluster_name: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -1877,7 +1905,7 @@ def _render_plan_step(
     if isinstance(details, KubectlOperation):
         kind = f"kubectl:{details.operation}"
         detail_lines = [
-            f"cluster: {_render_plan_value(details.cluster_name)}",
+            *_cluster_lines(details.cluster_name, operations),
             *(_render_plan_value(file_value) for file_value in details.files),
         ]
     elif isinstance(details, ArmTagWaitOperation):
@@ -1895,12 +1923,39 @@ def _render_plan_step(
             f"timeout {details.timeout_minutes}m, "
             f"poll {details.poll_interval_seconds}s"
         )
+    elif isinstance(details, ReadOperation):
+        kind = "read"
+        detail_lines = [
+            f"list: {details.list_name}",
+            *_cluster_lines(details.cluster, operations),
+        ]
+        if details.filter:
+            detail_lines.append(
+                "filter: " + ", ".join(f"{field} = {value}" for field, value in details.filter)
+            )
     else:
         kind = step.scope.value
         detail_lines = [details.template.as_posix()]
     lines.append(f"    {marker} {step.sequence}. {step.name} ({kind}){status}")
     lines.extend(f"{detail_indent}{line}" for line in detail_lines)
     lines.extend(f"{detail_indent}Reason: {reason}" for reason in reasons)
+
+
+def _cluster_lines(authored: PlanValue, operations: list[PreparedOperation]) -> list[str]:
+    """Name the Arc cluster of a step, for each Site when the Sites that run it differ.
+
+    A name that only a step output gives, or that no Site uses, stays as the
+    step writes it.
+    """
+    reference = _render_plan_value(authored)
+    clusters = [
+        (operation.identity.target, operation.cluster_name or reference)
+        for operation in operations if operation.disposition is not PlanDisposition.SKIP
+    ]
+    names = {name for _, name in clusters} or {reference}
+    if len(names) == 1:
+        return [f"cluster: {names.pop()}"]
+    return ["clusters:", *(f"  {site}: {name}" for site, name in clusters)]
 
 
 def _format_resource_identity(identity: ResourceIdentity) -> str:
@@ -2311,6 +2366,31 @@ def _local_operation_details(
                 )
                 for file_value in details.files
             ],
+            "valuesSerialized": False,
+        }
+    if isinstance(details, ReadOperation):
+        cluster: dict[str, Any] = {
+            "field": details.cluster_field,
+            **_plan_value_descriptor(details.cluster, details.input_status),
+        }
+        if details.cluster_resource_group is not None:
+            cluster["resourceGroup"] = _plan_value_descriptor(
+                details.cluster_resource_group,
+                details.input_status,
+            )
+        return {
+            "type": "read",
+            "inputStatus": details.input_status.value,
+            "list": details.list_name,
+            "cluster": cluster,
+            "filter": (
+                {
+                    "fields": [field for field, _ in details.filter],
+                    "serialized": False,
+                }
+                if details.filter
+                else None
+            ),
             "valuesSerialized": False,
         }
     return {

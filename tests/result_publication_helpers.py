@@ -50,6 +50,10 @@ VAULT_CASES = [
     ("redeploy", CREATED_VAULT, {"spcResourceId": SITE_CLASS, "managedIdentityResourceId": SITE_CLASS,
                                  "keyVaultResourceId": VAULT_ID.format(f"rg-{MARKER}", f"kv-{MARKER}")},
      "keyVaultResourceId resource ID changed on redeploy."),
+    # A value that is not a resource ID, and an answer without the vault.
+    ("created", CREATED_VAULT, {"keyVaultName": "kv", "keyVaultResourceId": VAULT_ID.format(
+        f"rg-{MARKER}", f"kv-{MARKER}").lstrip("/")}, "Output 'keyVaultResourceId' does not start with '/subscriptions/'."),
+    ("created", CREATED_VAULT, {"other": f"kv-{MARKER}"}, "Output 'keyVaultName' not found in step 'secretsync'."),
 ]
 
 

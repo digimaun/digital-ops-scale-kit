@@ -271,6 +271,8 @@ def test_live_vault_failures_publish_no_vault_that_the_run_did_not_create(tmp_pa
             run = _step_run("secretsync", outputs)
             if check == "redeploy":
                 live.TestSecretSyncIdempotency().test_redeploy_succeeds_with_same_outputs(Redeploy(), None, run)
+            elif check == "created":
+                live.TestSecretSyncEnablement().test_key_vault_created(run)
             else:
                 live.TestSecretSyncEnablement().test_the_site_uses_the_vault_that_the_run_created_in_another_group(run)
     """), encoding="utf-8")

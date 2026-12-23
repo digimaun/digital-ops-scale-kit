@@ -2921,6 +2921,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
           JOB_STATUS: ${{ job.status }}
           REMOVE_BUDGET_SECONDS: "300"
+          CANCELLED_BUDGET_SECONDS: "60"
           REMOVE_POLL_SECONDS: "10"
           ARM_VISIBILITY_SECONDS: "120"
         run: |
@@ -2944,6 +2945,8 @@ jobs:
             sleep "$ARM_VISIBILITY_SECONDS"
             rm -rf "$RUNNER_TEMP/e2e-unfinished-steps"
           fi
+          # GitHub ends a cancelled job after 5 minutes, and the next teardown needs some of them.
+          [[ "${JOB_STATUS:-}" != "cancelled" ]] || REMOVE_BUDGET_SECONDS=$CANCELLED_BUDGET_SECONDS
           DEADLINE=$(( $(date +%s) + REMOVE_BUDGET_SECONDS ))
           # No call starts after the budget, and each is cut at the time left.
           bounded() {
@@ -2968,10 +2971,9 @@ jobs:
             done
           }
           FOUND=$(owner) || stop "The Key Vault could not be read, so it may remain."
-          # After an unfinished creation, the removal looks again until its budget ends. GitHub ends a cancelled
-          # job after 5 minutes, so there it looks once and leaves the rest of the time to the next teardown.
+          # After an unfinished creation, the removal looks again until its budget ends.
           while [[ -z "$FOUND" && -e "$UNFINISHED" ]]; do
-            [[ "$JOB_STATUS" != "cancelled" ]] && (( DEADLINE - $(date +%s) > REMOVE_POLL_SECONDS )) \
+            (( DEADLINE - $(date +%s) > REMOVE_POLL_SECONDS )) \
               || stop "The Key Vault's creation did not finish, and Azure shows no Key Vault, so one may still appear."
             sleep "$REMOVE_POLL_SECONDS"
             FOUND=$(owner) || stop "The Key Vault could not be read, so it may remain."

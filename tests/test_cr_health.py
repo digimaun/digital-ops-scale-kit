@@ -879,7 +879,8 @@ def test_a_secret_sync_read_of_a_list_is_unreadable(monkeypatch, read):
     monkeypatch.setattr(sync_secrets, "assert_step_succeeded", lambda *_args: None)
     monkeypatch.setattr(enable_secretsync, "find_step", lambda *_args: None)
 
-    with pytest.raises(pytest.fail.Exception, match="did not return one resource"):
+    # The AIO instance check names only the category, since kubectl's message holds the instance's name.
+    with pytest.raises(pytest.fail.Exception, match="did not return one resource|could not be read: unreadable output"):
         read()
 
 

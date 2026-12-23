@@ -4210,12 +4210,12 @@ def test_only_the_vault_of_this_run_and_attempt_is_removed(tmp_path, mode, code,
     pytest.param(121, "failure", 0, 130, id="shown-after-the-first-look"),
     pytest.param(400, "failure", 0, 400, id="shown-near-the-end"),
     pytest.param(None, "failure", 1, 410, id="never-shown"),
-    pytest.param(None, "cancelled", 1, 120, id="cancelled"),
+    pytest.param(121, "cancelled", 0, 130, id="cancelled-and-shown"),
+    pytest.param(None, "cancelled", 1, 170, id="cancelled"),
 ])
 def test_an_unfinished_creation_is_never_reported_as_no_vault(tmp_path, visible_at, job, code, seconds):
     """No fixed wait proves that an unfinished creation made no vault. The removal deletes a vault that shows within
-    its budget. Otherwise it keeps the marker and fails, and in a cancelled job, which GitHub ends after 5 minutes,
-    it leaves the time to the next teardown."""
+    its budget, which is shorter in a cancelled job. Otherwise it keeps the marker and fails."""
     vault = _vault_id(tmp_path)
     clock = _fake_clock(tmp_path / "bin", 1_000_000)
     write_executable(tmp_path / "bin" / "az", _VAULT_AZ_DOUBLE)
@@ -4250,6 +4250,27 @@ def test_an_unfinished_creation_is_never_reported_as_no_vault(tmp_path, visible_
     assert not (tmp_path / "e2e-unfinished-steps").exists()
     elapsed = int(clock.read_text(encoding="utf-8")) - 1_000_000
     assert elapsed == seconds < step["timeout-minutes"] * 60
+
+
+@pytest.mark.parametrize(("job", "seconds"), [("failure", 420), ("cancelled", 180)])
+def test_a_read_that_hangs_leaves_a_cancelled_job_time_for_the_next_teardown(tmp_path, job, seconds):
+    """GitHub ends a cancelled job after 5 minutes. A first read that never answers is cut at the budget of the job."""
+    vault = _vault_id(tmp_path)
+    clock = _fake_clock(tmp_path / "bin", 1_000_000)
+    # Each call hangs until its limit, which the clock then shows.
+    write_executable(tmp_path / "bin" / "timeout", '#!/usr/bin/env bash\nsleep "$2"\nexit 124\n')
+    (tmp_path / "e2e-unfinished-steps").mkdir()
+    (tmp_path / "e2e-unfinished-steps" / "step-1").write_text("", encoding="utf-8")
+    (tmp_path / _UNFINISHED_VAULT).write_text("", encoding="utf-8")
+    step = _e2e_step(_VAULT_REMOVAL)
+    result = run_script(step["run"], tmp_path, {
+        "E2E_EXISTING_KEY_VAULT_ID": vault, "RUN_ID": "42", "RUN_ATTEMPT": "1", "RUNNER_TEMP": tmp_path.as_posix(),
+        "GITHUB_STEP_SUMMARY": (tmp_path / "summary.md").as_posix(), "FAKE_CLOCK": clock.as_posix(), "JOB_STATUS": job,
+        **{name: value for name, value in step["env"].items() if name.endswith("_SECONDS")},
+    })
+    assert result.returncode == 1 and "The Key Vault could not be read, so it may remain." in result.stdout
+    assert (tmp_path / _UNFINISHED_VAULT).exists()
+    assert int(clock.read_text(encoding="utf-8")) - 1_000_000 == seconds
 
 
 @pytest.mark.parametrize("recorded", [

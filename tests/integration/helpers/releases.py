@@ -8,7 +8,6 @@ import json
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 import yaml
 
@@ -72,43 +71,19 @@ def opcua_endpoint_types(api_version: str) -> frozenset[str]:
     return OPCUA_ENDPOINT_TYPES[api_version]
 
 
-_MAX_LIST_PAGES = 10
-
-
-def _next_page(link: Any, path: str) -> str | None:
-    """Return the next page's path and query, without the host, so Azure CLI sends it to its own cloud."""
-    try:
-        parts = urlsplit(link)
-        if parts.scheme == "https" and parts.path.casefold() == path.casefold():
-            return f"{parts.path}?{parts.query}"
-    except (AttributeError, TypeError, ValueError):
-        pass
-    return None
-
-
 def _arm_list(url: str, redact: tuple[str, ...]) -> list[dict[str, Any]]:
-    """Return the items on every page of an ARM collection, or fail."""
-    command, path = ["az", "rest", "--method", "get", "-o", "json", "--url"], url.partition("?")[0]
-    found: list[dict[str, Any]] = []
-    for page in range(_MAX_LIST_PAGES):
-        # A later page's URL holds characters that the Windows launcher of Azure CLI would run as commands.
-        proc = (run_az([*command, "@-"], timeout=120, redact=redact, input=url) if page
-                else run_az([*command, url], timeout=120, redact=redact))
-        try:
-            listing = json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            raise AssertionError("The ARM listing was not valid JSON.") from None
-        items = listing.get("value") if isinstance(listing, dict) else None
-        if not isinstance(items, list):
-            raise AssertionError("The ARM listing has no `value` list.")
-        found += [item for item in items if isinstance(item, dict)]
-        if not listing.get("nextLink"):
-            return found
-        following = _next_page(listing["nextLink"], path)
-        if following is None:
-            raise AssertionError("The ARM listing continues outside its collection.")
-        url = following
-    raise AssertionError(f"The ARM listing has more than {_MAX_LIST_PAGES} pages.")
+    """Return the items of an ARM collection that fits on one page, or fail."""
+    proc = run_az(["az", "rest", "--method", "get", "--url", url, "-o", "json"], timeout=120, redact=redact)
+    try:
+        listing = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        raise AssertionError("The ARM listing was not valid JSON.") from None
+    items = listing.get("value") if isinstance(listing, dict) else None
+    if not isinstance(items, list):
+        raise AssertionError("The ARM listing has no `value` list.")
+    if listing.get("nextLink") not in (None, ""):
+        raise AssertionError("The ARM listing has another page, and this check reads only one.")
+    return [item for item in items if isinstance(item, dict)]
 
 
 def cluster_extensions(orchestrator: Orchestrator, site_name: str) -> list[dict[str, Any]]:

@@ -632,31 +632,39 @@ A read step has one output, `result`. This one has a single extension:
 #### Pass the result to a template
 
 Give `{{ steps.<step>.outputs.result }}` as the whole value of a parameter that
-the template declares as an `object`. The template selects from it. Put it in the
-parameter file of the deployment step that uses it. One result can go to several
+the template declares as an `object`. The template selects from it. Two rules keep
+a check from running without what the read found:
+
+- **Write the result in a parameter file**, of the deployment step that uses it or
+  of the Manifest. Site Ops refuses a result in any file of a Site, in a condition
+  or in another type of step. It also refuses part of a result, such as
+  `result.items`, and a result in a longer text or a key.
+- **What a parameter file gives a step must reach it.** Site Ops refuses the step
+  when its template does not declare the parameter, or when a later parameter file
+  or a Site value replaces the result. The error names the file, the parameter and
+  the result.
+
+Every deployment step receives a Manifest parameter file, so use the step's own
+file unless all of them declare the parameter. One result can go to several
 parameters and several steps, each time whole.
 
-Site Ops judges each value as the Site resolves it, so these rules also hold for
-a result that comes from Site values or a Manifest parameter file:
-
-- **Only a whole result, only to a deployment step.** Site Ops refuses part of a
-  result, such as `result.items`, and a result in a longer text, a key, a
-  condition or another type of step.
-- **Every deployment step that receives the parameter must declare it.** Site Ops
-  leaves out any other undeclared parameter, but a check that ran without the
-  result could pass for the wrong reason. Each deployment step receives the Site's
-  parameters and the Manifest parameter files, so the step's own file fits best.
-- **No later source replaces it.** The Site's parameters come after the Manifest
-  parameter files, and the step's files come last, in order. A later one that sets
-  the same parameter would drop the result, so Site Ops refuses the step and names
-  both sources.
-
 The deployment history of the resource group records the parameter, with the
-names, types and versions of the extensions. `@secure()` on the parameter keeps
-that parameter out of it, and `filter` passes on less. Neither covers what the
-template itself gives out. In the example, the `extensionId` output records the ID
-of the extension and its cluster, and the `fail()` message records the extension
-type. To keep those out too, leave out the output and name nothing in the message.
+names, types and versions of the extensions, and `filter` passes on less.
+`@secure()` keeps the parameter out of it, but not what the template itself gives
+out. In the example, the `extensionId` output records the ID of the extension and
+its cluster, and the `fail()` message records the extension type. To keep those out
+too, replace the output rather than remove it, since it holds the check:
+
+```bicep
+@secure()
+param installed object
+
+output passed bool = length(matches) == 1
+  ? true
+  : fail('The cluster does not have exactly one extension of the required type. Install or remove extensions, then deploy again.')
+```
+
+The history still records `extensionType`, unless you mark it `@secure()` too.
 
 #### Take the cluster from an earlier step
 
@@ -671,10 +679,11 @@ whole of `arc.id`:
     id: "{{ steps.find-cluster.outputs.clusterId }}"
 ```
 
-The step's template must declare that output as text, which `plan` checks. The
-step must run in the same Site's resource group. A step with
-`scope: subscription` runs for another Site, so its output cannot name the
-cluster.
+`plan` checks that the step's template declares that output, and the output's own
+type. Only the run can check the ID itself, or a member of an object output, such
+as `outputs.cluster.id`. The step must run in the same Site's resource group. A
+step with `scope: subscription` runs for another Site, so its output cannot name
+the cluster.
 
 #### Rules for Sites and access
 

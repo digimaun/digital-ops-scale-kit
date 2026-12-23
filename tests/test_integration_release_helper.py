@@ -120,49 +120,21 @@ def test_installed_extension_version_names_the_missing_extension(monkeypatch):
         )
 
 
-def _paged(monkeypatch, *links):
-    """One extension on each page. Each link starts the next page, and calls record the URL of each request."""
-    calls = []
-
-    def run(args, *, input=None, **_):
-        calls.append(input or args[args.index("--url") + 1])
-        page = {"value": [_extension(f"contoso.e{len(calls)}", "1")]}
-        if len(calls) <= len(links):
-            page["nextLink"] = links[len(calls) - 1]
-        return SimpleNamespace(stdout=json.dumps(page))
-
-    monkeypatch.setattr(releases, "run_az", run)
-    return calls
-
-
-EXTENSIONS = f"{GROUP_ID}/providers/Microsoft.Kubernetes/connectedClusters/cluster/providers/Microsoft.KubernetesConfiguration/extensions"
-
-
-def test_a_listing_follows_every_page_on_the_signed_in_cloud(monkeypatch):
-    query = "api-version=2023-05-01&$skiptoken=t%2B1"
-    calls = _paged(monkeypatch, f"https://management.azure.com:443{EXTENSIONS.upper()}?{query}", "")
-    rows = releases.cluster_extensions(_site_orchestrator(), "site")
-    assert [row["properties"]["extensionType"] for row in rows] == ["contoso.e1", "contoso.e2"]
-    # The path alone, so Azure CLI sends the request to the endpoint of its own cloud.
-    assert calls == [f"{EXTENSIONS}?api-version=2023-05-01", f"{EXTENSIONS.upper()}?{query}"]
-
-
 @pytest.mark.parametrize("link", [
-    "https://management.azure.com/subscriptions/planted?$skiptoken=t", f"http://management.azure.com{EXTENSIONS}?a=b",
-    f"{EXTENSIONS}?a=b", 7, "https://[planted",
-], ids=["other-path", "http", "relative", "number", "malformed"])
-def test_a_listing_refuses_a_link_that_leaves_its_collection(monkeypatch, link):
-    calls = _paged(monkeypatch, link)
-    with pytest.raises(AssertionError, match="^The ARM listing continues outside its collection.$") as error:
+    "https://management.azure.com/planted?$skiptoken=planted", "planted", False, [], {}, 0,
+], ids=["link", "text", "false", "list", "mapping", "zero"])
+def test_a_listing_with_a_next_page_fails_without_printing_the_link(monkeypatch, link):
+    page = {"value": [_extension("contoso.a", "1")], "nextLink": link}
+    monkeypatch.setattr(releases, "run_az", lambda *_, **__: SimpleNamespace(stdout=json.dumps(page)))
+    with pytest.raises(AssertionError, match="^The ARM listing has another page, and this check reads only one.$"):
         releases.cluster_extensions(_site_orchestrator(), "site")
-    assert len(calls) == 1 and error.value.__suppress_context__ | (error.value.__context__ is None)
 
 
-def test_a_listing_that_never_ends_fails_instead_of_returning_part_of_it(monkeypatch):
-    calls = _paged(monkeypatch, *[f"https://management.azure.com{EXTENSIONS}?a=b"] * 50)
-    with pytest.raises(AssertionError, match="more than 10 pages"):
-        releases.cluster_extensions(_site_orchestrator(), "site")
-    assert len(calls) == 10
+@pytest.mark.parametrize("last", [{}, {"nextLink": None}, {"nextLink": ""}], ids=["absent", "null", "empty"])
+def test_a_listing_that_fits_one_page_is_complete(monkeypatch, last):
+    page = {"value": [_extension("contoso.a", "1")], **last}
+    monkeypatch.setattr(releases, "run_az", lambda *_, **__: SimpleNamespace(stdout=json.dumps(page)))
+    assert len(releases.cluster_extensions(_site_orchestrator(), "site")) == 1
 
 
 def test_opcua_endpoint_types_come_from_the_instance_on_the_custom_location(monkeypatch):

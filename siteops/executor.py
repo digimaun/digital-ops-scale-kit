@@ -1254,7 +1254,8 @@ def _read_failure(
             "nothing. Run `az account list` to see the subscriptions this account can use."
         ),
         "FAILED": (
-            f"The read of {named} failed." if error.attempts <= 1 else
+            f"The read of {named} failed while Azure CLI looked up its active cloud, before any request."
+            if error.attempts == 0 else f"The read of {named} failed." if error.attempts == 1 else
             f"Azure returned {named}, but the read of its {definition.children_label} failed at page "
             f"{error.attempts - 1}."
         ),
@@ -1266,11 +1267,16 @@ def _read_failure(
     if error.detail is not None:
         message += f" {error.detail} End any Azure CLI process from this read that is still running."
     elif error.code == "FAILED":
-        command = f"az resource show --ids {parent.resource_id}" if error.attempts <= 1 else (
-            f'az rest --method get --url "{parent.resource_id}/{definition.collection_path}'
-            f'?api-version={definition.child_api_version}"'
-        )
-        message += f" Run `{command}` to see whether Azure CLI reports an error."
+        command, purpose = "az cloud show", "see"
+        if error.attempts == 1:
+            command = f'az resource show --ids "{parent.resource_id}"'
+        elif error.attempts > 1:
+            command = (
+                f'az rest --method get --url "{parent.resource_id}/{definition.collection_path}'
+                f'?api-version={definition.child_api_version}"'
+            )
+            purpose = "start the list again from page 1 and see"
+        message += f" Run `{command}` to {purpose} whether Azure CLI reports an error."
     return message, failure
 
 

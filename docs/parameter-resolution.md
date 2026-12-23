@@ -114,8 +114,8 @@ clExtensionIds: "{{ steps.aio-enablement.outputs.clExtensionIds }}"
 > values.
 
 A [read step](manifest-reference.md#pass-the-result-to-a-template) has one
-output, `result`, which goes whole to an object parameter. A later parameter source
-that sets the same parameter is refused, since it would drop the result.
+output, `result`, which goes whole to an object parameter. Write it in a parameter
+file, not in a Site. A later file or Site value that would replace it is refused.
 
 ## Parameter sources and resource sets
 

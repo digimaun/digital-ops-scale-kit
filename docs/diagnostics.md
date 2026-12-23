@@ -309,28 +309,30 @@ with a letter or digit. `filter` gives `extensionType`, `name` or both, each
 as literal text. Checks of values from Site variables run for each Site the
 step applies to.
 
-`plan` and `deploy` also check that the output that gives `arc.id` is text that
-the earlier step's template declares. `validate` compiles no template, so it does
-not check that. [Read steps](manifest-reference.md#read-steps) has a complete
+`plan` and `deploy` also check that the earlier step's template declares the output
+that gives `arc.id`, and the output's own type. The run checks the value, and a
+member of an object output. `validate` compiles no template, so it checks neither.
+[Read steps](manifest-reference.md#read-steps) has a complete
 example.
 
 ## content.read-output-invalid
 
-Pass a read step's result as `{{ steps.<step>.outputs.result }}`, the whole
-value of one parameter of a later deployment step. Its template declares the
-parameter as an `object`, or as an object marked `@secure()`, and selects items
-itself. Site Ops refuses the result anywhere else, such as inside a longer value,
-as a key, or in a kubectl, wait or read step. It judges each value as the Site
-resolves it, so a result that arrives through a Site value follows the same rule.
+Write a read step's result as `{{ steps.<step>.outputs.result }}`, the whole
+value of one parameter, in a parameter file of the Manifest or of a later
+deployment step. The step's template declares the parameter as an `object`, or as
+an object marked `@secure()`, and selects items itself. Site Ops refuses the
+result anywhere else, such as inside a longer value, as a key, in a kubectl, wait
+or read step, or in any file of a Site.
 
-`plan` and `deploy` check the parameter's type, and refuse two ways for a check to
-run without what the read found:
+`plan` and `deploy` also check the parameter's type, and that each result a
+parameter file gives a step reaches its parameter. A check could otherwise run
+without what the read found. The local error names the file, the parameter and the
+result. Correct the cause:
 
 - The template does not declare the parameter, for example because its name is
   misspelled. Any other undeclared parameter is left out.
-- A later parameter source, such as the Site or the step's next parameter file,
-  replaces the result. The local error names the parameter and both sources. Set
-  the parameter in only one of them.
+- A later parameter file or a Site value sets the same parameter. Set it in only
+  one place.
 
 ## content.other
 
@@ -927,9 +929,10 @@ again, since a failure such as a certificate error repeats. Behind a proxy that
 inspects TLS, check that `REQUESTS_CA_BUNDLE` names a CA bundle that also holds
 the proxy's certificate.
 
-When Azure CLI reported the failure, the local message names a command that
-repeats the call, the read of the cluster or of its extensions. The message can
-instead name the cause:
+When Azure CLI reported the failure, the local message names a command for the
+call that failed: the lookup of the active cloud, the read of the cluster, or the
+list of its extensions, which starts again from page 1. The message can instead
+name the cause:
 
 - `Site Ops could not confirm that Azure CLI and every process it started
   stopped.` On Linux and macOS the message ends `every process in its process

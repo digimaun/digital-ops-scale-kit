@@ -323,6 +323,13 @@ def _read_result_reference(step_name: str) -> str:
     return f"{{{{ steps.{step_name}.outputs.result }}}}"
 
 
+def _only_a_parameter_file(step_name: str) -> str:
+    return (
+        "Only a parameter file of the Manifest or of a deployment step takes a read result, as "
+        f"`{_read_result_reference(step_name)}`, the whole value of one object parameter."
+    )
+
+
 def _quoted_names(names: list[str]) -> str:
     """Quote and join names for a message, such as 'a', 'b' and 'c'."""
     quoted = [f"'{name}'" for name in names]
@@ -618,8 +625,6 @@ class _ManifestParameterTier(NamedTuple):
     # Each old parameter name a file set: the file's path and reference, the old and new name, and the Site the
     # name resolved for, or None when the file wrote it.
     renamed: tuple[tuple[Path, str, str, str, str | None], ...]
-    # Each parameter that holds a read result, with the source that gave it, for a later source not to replace it.
-    read_results: dict[Any, tuple[str, Any]]
 
 
 def _composition_rename_error(conflicts: tuple[tuple[str, str, str, str], ...]) -> CompositionError:
@@ -3346,8 +3351,6 @@ class Orchestrator:
         loaded: list[LoadedParameterSource] = []
         plain_parameters: dict[str, Any] = {}
         resolved_sources: dict[Path, tuple[str, tuple[str, ...]]] = {}
-        read_steps = _read_step_names(manifest)
-        read_results: dict[Any, tuple[str, Any]] = {}
         for source in manifest.parameters:
             for resolved_path, collections in (
                 self._expand_manifest_parameter_source(
@@ -3412,7 +3415,6 @@ class Orchestrator:
                         if isinstance(name, str) and "{{" not in name:
                             authored[renamed.get(name, name)] = written_key
                     resolved_parameters = carry_parameter_names(resolved_parameters, interface)
-                self._keep_read_results(read_results, resolved_parameters, f"'{resolved_path}'", site, read_steps)
                 if contract is None:
                     if collections:
                         raise CompositionError(
@@ -3448,9 +3450,7 @@ class Orchestrator:
             contract,
         )
 
-        cached = _ManifestParameterTier(
-            plain_parameters, result, contract, authored, tuple(renamed_names), read_results,
-        )
+        cached = _ManifestParameterTier(plain_parameters, result, contract, authored, tuple(renamed_names))
         with self._composition_cache_lock:
             self._composition_cache[key] = cached
         return cached
@@ -3582,36 +3582,6 @@ class Orchestrator:
                     f"'{reference.source_collection}'."
                 )
 
-    def _keep_read_results(
-        self, held: dict[Any, tuple[str, Any]], layer: dict[Any, Any], source: str, site: Site,
-        read_steps: frozenset[str],
-    ) -> None:
-        """Refuse a parameter source that replaces a read result, and add the results that this one gives to `held`.
-
-        A check would otherwise run without what the read found. Values count
-        as the Site resolves them. The same result again replaces nothing.
-        """
-        if not read_steps:
-            return
-        for key, value in layer.items():
-            try:
-                resolved = self._resolve_template_strings({key: value}, site)
-            except ValueError:  # the merge reports it, unless a later source replaces it
-                resolved = {}
-            # An absent optional label leaves the parameter out, which replaces what an earlier source gave.
-            for name, item in (resolved or {key: None}).items():
-                earlier = held.pop(name, None)
-                references = _read_output_references(item, read_steps)
-                if earlier is not None and earlier[1] != item:
-                    raise ContentError(
-                        f"Parameter '{name}' takes `{_read_output_references(earlier[1], read_steps)[0].group(0)}` "
-                        f"from {earlier[0]} for Site '{site.name}', but a later source, {source}, replaces it. Set the "
-                        "parameter in only one of them, so the step cannot run without what the read found.",
-                        code="content.read-output-invalid", subject="parameters",
-                    )
-                if references:
-                    held[name] = (source, item)
-
     def _merge_known_parameters(
         self,
         step: DeploymentStep,
@@ -3629,8 +3599,6 @@ class Orchestrator:
         tier = self._manifest_parameter_tier(manifest, site)
         # The merge below copies the shared tier before it changes anything.
         params = tier.parameters
-        read_steps = _read_step_names(manifest)
-        read_results = dict(tier.read_results)
         interface = self.content_interface()
         renames = bool(renamed_parameters(interface))
         authored = dict(tier.authored)
@@ -3642,9 +3610,6 @@ class Orchestrator:
             authored.update({key: site_old.get(key, key) for key in site_parameters})
         else:
             site_parameters = site.get_all_parameters()
-        self._keep_read_results(
-            read_results, site_parameters, f"the parameters of Site '{site.name}'", site, read_steps,
-        )
         params = self._deep_merge(params, site_parameters)
 
         # 3. Merge step-level parameter files (step-specific overrides)
@@ -3670,7 +3635,6 @@ class Orchestrator:
                         if isinstance(key, str) and "{{" not in key:
                             authored[renamed_parameters(interface).get(key, key)] = key
                     file_params = carry_parameter_names(file_params, interface)
-                self._keep_read_results(read_results, file_params, f"'{resolved_path}'", site, read_steps)
                 params = self._deep_merge(params, file_params)
             else:
                 logger.warning("Step parameter file not found." if is_redaction_enabled() else f"Step parameter file not found: {full_path}")
@@ -4526,8 +4490,11 @@ class Orchestrator:
                                       fallback_code="composition.invalid")
                 refused_renames = {old for _, _, old, _ in conflicts}
 
-        # Validate manifest-level parameter files
         read_step_names = _read_step_names(manifest)
+        for site in sites:
+            errors = errors.extend(self._site_read_output_issues(site, read_step_names))
+
+        # Validate manifest-level parameter files
         read_checked_files: set[str] = set()
         if sites:
             for site in sites:
@@ -4667,7 +4634,7 @@ class Orchestrator:
                     step, "kubectl",
                     (("arc.name", step.arc.name), ("arc.resourceGroup", step.arc.resource_group),
                      *((f"files[{index}]", path) for index, path in enumerate(step.files))),
-                    read_step_names, sites,
+                    read_step_names,
                 ))
                 for declared_path in step.files:
                     authored_error = self._kubectl_file_security_error(
@@ -4741,7 +4708,7 @@ class Orchestrator:
                     (("condition.resourceId", condition.resource_id), ("condition.tagKey", condition.tag_key),
                      ("condition.expectedValue", condition.expected_value),
                      ("condition.failurePattern", condition.failure_pattern or "")),
-                    read_step_names, sites,
+                    read_step_names,
                 ))
                 condition_strings: list[str] = []
                 if condition.type == "arm-tag":
@@ -5045,37 +5012,36 @@ class Orchestrator:
                 )
         return errors.diagnostics
 
+    @staticmethod
     def _step_read_output_issues(
-        self, step: ManifestStep, kind: str, fields: Iterable[tuple[str, str]], read_steps: frozenset[str],
-        sites: list[Site],
+        step: ManifestStep, kind: str, fields: Iterable[tuple[str, str]], read_steps: frozenset[str],
     ) -> tuple[ContentDiagnostic, ...]:
-        """Refuse a read step's output in a kubectl or wait step, as written or from the values of a Site that runs it."""
+        """Refuse a read step's output in a field of a step other than a deployment step."""
         errors = DiagnosticCollector()
-        if not read_steps:
-            return errors.diagnostics
-
-        def runs(site: Site) -> bool:
-            try:
-                return self._static_step_skip_reason(step, site) is None
-            except ContentError:  # the condition check reports it
-                return False
-
-        running = [site for site in sites if runs(site)]
         for field_name, text in fields:
-            found = [(match, "") for match in _read_output_references(text, read_steps)]
-            for site in () if found else running:
-                try:
-                    resolved = self._resolve_template_strings(text, site)
-                except ValueError:  # preparation reports it
-                    continue
-                found += [(match, f" for Site '{site.name}'") for match in _read_output_references(resolved, read_steps)]
-            for match, owner in found:
+            for match in _read_output_references(text, read_steps):
                 errors = errors.add(
-                    f"Step '{step.name}' (type: {kind}) reads `{match.group(0)}` in `{field_name}`{owner}. Only a "
-                    f"deployment step takes a read result, as `{_read_result_reference(match.group(1))}`, the "
-                    "whole value of one object parameter.",
+                    f"Step '{step.name}' (type: {kind}) reads `{match.group(0)}` in `{field_name}`. "
+                    f"{_only_a_parameter_file(match.group(1))}",
                     code="content.read-output-invalid", subject="manifest",
                 )
+        return errors.diagnostics
+
+    def _site_read_output_issues(self, site: Site, read_steps: frozenset[str]) -> tuple[ContentDiagnostic, ...]:
+        """Refuse a Site whose values give a read step's output, in any of its files, even where another replaces it."""
+        errors = DiagnosticCollector()
+        sources = [(f" in {layer.origin}", layer.data) for layer in site._layers]
+        sources.append(("", {"labels": site.labels, "properties": site.properties, "parameters": site.parameters}))
+        for where, values in sources if read_steps else ():
+            try:
+                resolved = self._resolve_template_strings(values, site)
+            except ValueError:  # whatever uses the value reports it
+                resolved = None
+            for match in _read_output_references([values, resolved], read_steps):
+                return errors.add(
+                    f"Site '{site.name}' gives `{match.group(0)}`{where}. {_only_a_parameter_file(match.group(1))}",
+                    code="content.read-output-invalid", subject="site",
+                ).diagnostics
         return errors.diagnostics
 
     def _validate_read_step(
@@ -5638,15 +5604,8 @@ class Orchestrator:
                 ) or key in accepted_parameters:
                     filtered[key] = value
                     continue
-                # Leaving out a read result would let the template run on its default instead of what the read found.
-                for match in _read_output_references([key, value], read_steps):
-                    raise ContentError(
-                        f"Parameter '{key}' of step '{step.name}' reads `{match.group(0)}` for Site '{site.name}', but "
-                        f"template '{step.template}' does not declare it. Pass the result to an object parameter that "
-                        "the template declares, in the parameter file of the step that uses it.",
-                        code="content.read-output-invalid", subject="parameters",
-                    )
                 unused.append(key)
+            self._require_written_results(step, site, manifest, read_steps, filtered)
             if unused:
                 logger.debug(
                     scrub_for_output(
@@ -5665,7 +5624,7 @@ class Orchestrator:
                 raise TypeError(
                     "Prepared deployment parameters must be a mapping."
                 )
-            self._check_read_results(step, site, read_steps, classified, template_unit)
+            self._check_read_results(step, site, read_steps, filtered, template_unit)
             known_parameter_names = {
                 entry.key.value
                 for entry in classified.entries
@@ -5866,54 +5825,72 @@ class Orchestrator:
                     references.append(reference)
         return details, tuple(references)
 
-    @staticmethod
+    def _require_written_results(
+        self, step: DeploymentStep, site: Site, manifest: Manifest, read_steps: frozenset[str], received: dict[Any, Any],
+    ) -> None:
+        """Require each read result that a parameter file gives this step to reach its parameter.
+
+        `received` holds the step's parameters after every source merged and
+        the template left out what it does not declare. So the step never runs
+        without what the read found, whatever dropped it. Validation refuses a
+        Site value that gives a result.
+        """
+        if not read_steps:
+            return
+        renamed = renamed_parameters(self.content_interface())
+        paths = [path for source in manifest.parameters
+                 for path, _ in self._expand_manifest_parameter_source(source, manifest, site)]
+        paths += [manifest.resolve_parameter_path(path, site) for path in step.parameters]
+        for path in paths:
+            for key, value in self.load_parameters(self._content_file(path, label="Parameter file")).items():
+                try:
+                    written = self._resolve_template_strings({key: value}, site)
+                except ValueError:  # a later source replaced a value that gives nothing
+                    continue
+                for name, item in written.items():
+                    value = received.get(renamed.get(name, name))
+                    reached = {match.groups() for match in _read_output_references(value, read_steps)}
+                    for match in _read_output_references(item, read_steps):
+                        if match.groups() in reached:
+                            continue
+                        raise ContentError(
+                            f"Step '{step.name}' does not receive `{match.group(0)}` for Site '{site.name}', which "
+                            f"'{path}' gives the parameter '{name}'. Template '{step.template}' must declare that "
+                            "parameter, and no later parameter file or Site value may replace it, so the step cannot "
+                            "run without what the read found.",
+                            code="content.read-output-invalid", subject="parameters",
+                        )
+
     def _check_read_results(
-        step: DeploymentStep,
-        site: Site,
-        read_steps: frozenset[str],
-        parameters: MappingValue,
+        self, step: DeploymentStep, site: Site, read_steps: frozenset[str], parameters: dict[Any, Any],
         template_unit: PreparedTemplateUnit,
     ) -> None:
         """Require each read result a deployment receives to be the whole value of one object parameter.
 
-        It runs after the Manifest, Site and step parameters merge, so it also
-        covers values that Site parameters contribute, and it checks the
-        compiled type of the parameter.
+        Validation checks each file as written. This checks what it gives once
+        Site values complete it, and the compiled type of the parameter.
         """
-        if not read_steps:
-            return
-        schema = {parameter.name: parameter for parameter in template_unit.parameters}
-        for entry in parameters.entries:
-            in_key = [ref for ref in collect_data_references(entry.key) if ref.source.step in read_steps]
-            in_value = [ref for ref in collect_data_references(entry.value) if ref.source.step in read_steps]
-            if not in_key and not in_value:
-                continue
-            reference = (in_key or in_value)[0]
-            whole = _read_result_reference(reference.source.step)
-            name = entry.key.value if isinstance(entry.key, LiteralValue) else None
-            if in_key or not (
-                isinstance(entry.value, OutputValue) and entry.value.reference.output_path == ("result",)
-            ):
-                text = f"{{{{ steps.{reference.source.step}.outputs.{'.'.join(reference.output_path)} }}}}"
-                subject = f"Parameter '{name}'" if name is not None else "A parameter name"
-                raise ContentError(
-                    f"{subject} of step '{step.name}' reads `{text}` for Site '{site.name}'. Pass `{whole}` as "
-                    "the whole value of one object parameter.",
-                    code="content.read-output-invalid", subject="parameters",
-                )
-            if name is None:
-                raise ContentError(
-                    f"Step '{step.name}' passes `{whole}` for Site '{site.name}' to a parameter whose name comes from "
-                    f"a step output. Write the name of an object parameter that template '{step.template}' declares.",
-                    code="content.read-output-invalid", subject="parameters",
-                )
-            parameter_type = schema[name].type
-            if (parameter_type or "").casefold() not in {"object", "secureobject"}:
-                raise ContentError(
-                    f"Parameter '{name}' of template '{step.template}' has type {parameter_type}. Pass `{whole}` "
-                    "to an object parameter.",
-                    code="content.read-output-invalid", subject="template",
-                )
+        for problem in self._parameter_read_output_issues(
+            parameters, read_steps, f"step '{step.name}' for Site '{site.name}'",
+        ):
+            raise ContentError(problem.private_detail, diagnostic=problem)
+        types = {parameter.name: parameter.type or "" for parameter in template_unit.parameters}
+        for name, value in parameters.items():
+            for match in _read_output_references(value, read_steps):
+                whole = _read_result_reference(match.group(1))
+                if name not in types:
+                    raise ContentError(
+                        f"Step '{step.name}' passes `{whole}` for Site '{site.name}' to a parameter whose name comes "
+                        f"from a step output. Write the name of an object parameter that template '{step.template}' "
+                        "declares.",
+                        code="content.read-output-invalid", subject="parameters",
+                    )
+                if types[name].casefold() not in {"object", "secureobject"}:
+                    raise ContentError(
+                        f"Parameter '{name}' of template '{step.template}' has type {types[name]}. Pass `{whole}` to "
+                        "an object parameter.",
+                        code="content.read-output-invalid", subject="template",
+                    )
 
     def _prepare_read_details(
         self,
@@ -5981,8 +5958,9 @@ class Orchestrator:
     ) -> None:
         """Require the output that gives `arc.id` to be text that its step's compiled template declares.
 
-        The read checks the value itself, and an output whose type the
-        template does not show.
+        That covers the output's own type only. The read checks a member of an
+        object, an output whose type the template does not show, and the value
+        itself.
         """
         for reference in references:
             unit = operation_templates.get(reference.source)

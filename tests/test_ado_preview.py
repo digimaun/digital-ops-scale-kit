@@ -747,7 +747,7 @@ def test_full_preview_matrix_is_retained(preview):
                     for sample in ("resource-set-basic", "resource-set-composition")
                     for selector in ("default", "custom"))
     expected.update(f"integration-{phase}" for phase in phases)
-    assert len(preview.cases()) == len(expected) == 29
+    assert len(preview.cases()) == len(expected) == 30
     assert {case.name for case in preview.cases()} == expected
 
 

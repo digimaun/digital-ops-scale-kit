@@ -956,6 +956,12 @@ _EXTRA_STEP = "name: extra\nsteps:\n  - name: extra\n    template: templates/sto
      "is larger than 4,096 bytes"),
     ("custom/tagged-null-kind", "kind: !!null {=: null}\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n",
      "is larger than 4,096 bytes"),
+    # A tag makes a key of any spelling a merge key, and what it merges can be the whole header.
+    ("custom/tagged-merge", "!!merge header: {kind: Manifest}\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n",
+     "is larger than 4,096 bytes"),
+    ("custom/merge", "<<: {kind: Manifest}\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
+    ("custom/tagged-key", "!!str name: extra\nother: 1\n# " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
+    ("custom/utf-8-mark", "\ufeffkind: Manifest\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
     # The limit cuts `kind: Manifest` after `Manif`, which a cut scalar must not be read as.
     ("custom/cut-kind", "# " + "x" * 4082 + "\nkind: Manifest\n" + _EXTRA_STEP, "is larger than 4,096 bytes"),
     # Nothing but a comment comes before the limit, so no document has started.
@@ -968,8 +974,6 @@ _EXTRA_STEP = "name: extra\nsteps:\n  - name: extra\n    template: templates/sto
     ("custom/latin-kind", ("kind: Man\xe9ifest\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n").encode("latin-1"),
      "is larger than 4,096 bytes"),
     ("custom/nul-comment", "kind: Manifest\n" + _EXTRA_STEP + "# \0 " + "x" * 5000 + "\n", "is larger than 4,096 bytes"),
-    ("custom/utf-16", ("kind: Manifest\n" + _EXTRA_STEP + "# " + "x" * 5000 + "\n").encode("utf-16"),
-     "is larger than 4,096 bytes"),
     # Nor does a fault that parsing would reach only after the limit stopped it.
     ("custom/broken", "kind: Manifest\n" + _EXTRA_STEP + "description: " + "[" * 101 + "x" + "]" * 101 + "\nparameters: [\n",
      "nests more than 100 levels deep as written"),
@@ -986,7 +990,7 @@ def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it
     with pytest.raises(ArtifactError) as error:
         _build(snapshot, tmp_path / "package.zip")
     assert error.value.code == ("content.yaml-too-deep" if "nests" in reason else "content.yaml-too-large")
-    assert f"{relative} {reason}, so Site Ops cannot tell whether it is a Manifest" in error.value.private_message
+    assert f"{relative} {reason}, so Site Ops cannot tell whether it is a Manifest" in str(error.value.private_message)
 
 
 @pytest.mark.parametrize("content", [
@@ -999,8 +1003,12 @@ def test_a_manifest_past_a_parser_limit_stops_the_package_rather_than_leaving_it
     "kind: Deployment\nspec:\n  blob: FILL\n",
     "values:\n  blob: FILL\n",
     "- FILL\n",
+    # A Manifest is UTF-8, so a file that starts as UTF-16 is none, whatever it holds.
+    b"\xff\xfe" + "kind: Manifest\nname: ".encode("utf-16-le") + b"FILL",
+    b"\xff\xfeFILL",
+    b"\xfe\xffFILL",
     "apiVersion: v1\nkind: List\nitems: " + "[" * 120 + "x" + "]" * 120 + "\n",
-], ids=["kubernetes", "latin-1", "png", "zip", "kind-only", "data", "list", "deep"])
+], ids=["kubernetes", "latin-1", "png", "zip", "kind-only", "data", "list", "utf-16", "utf-16-le-no-nul", "utf-16-be-no-nul", "deep"])
 def test_collateral_past_a_parser_limit_is_still_packaged(snapshot, tmp_path, monkeypatch, content):
     """Its first keys, or its bytes, prove it is no Manifest, so discovery skips it as before, and the package keeps
     the file."""

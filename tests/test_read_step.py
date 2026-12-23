@@ -256,6 +256,15 @@ class TestReadStepValidation:
         issues = _validation(tmp_workspace, [_read(arc=arc)], _site(parameters={"cluster": ["arc"]}))
         assert issues == [(code, f"Step 'inspect' (type: read) {message}")]
 
+    @pytest.mark.parametrize(("arc", "value", "expected"), [
+        ({"name": "{{ site.parameters.cluster }}"}, float("nan"), ("content.invalid-type", "`arc.name` resolved to a")),
+        ({"id": CLUSTER_ID.replace("/arc", "/{{ site.parameters.cluster }}")}, {"arc"},
+         ("content.site-set-in-text", "`arc.id`: Site 'munich' holds a set at parameters.cluster")),
+    ], ids=["not-finite", "set-in-text"])
+    def test_a_site_value_without_one_text_names_the_field_that_reads_it(self, tmp_workspace, arc, value, expected):
+        [(code, detail)] = _validation(tmp_workspace, [_read(arc=arc)], _site(parameters={"cluster": value}))
+        assert (code, expected[1] in detail) == (expected[0], True), detail
+
     def test_only_sites_the_step_applies_to_are_checked(self, tmp_workspace):
         step = _read(arc={"name": "arc", "resourceGroup": "rg-munich"}, when="{{ site.labels.read == 'yes' }}")
         sites = (
@@ -644,6 +653,17 @@ class TestReadResultBinding:
             f"Parameter 'installed' of template 'templates/report.json' has type array. Pass `{_RESULT}` to an "
             "object parameter.",
         )
+
+    def test_a_number_that_is_not_finite_beside_a_result_is_refused(self, tmp_workspace, deterministic_local_tools):
+        consumer = _consumer(tmp_workspace)
+        template = tmp_workspace / "templates" / "report.json"
+        document = json.loads(template.read_text(encoding="utf-8"))
+        document["parameters"]["limits"] = {"type": "array"}
+        template.write_text(json.dumps(document), encoding="utf-8")
+        result = _plan(tmp_workspace, [_read(), consumer], _site(parameters={"limits": [1, float("inf")]}))
+        assert not result.executable
+        assert result.diagnostics[1].code == "content.invalid-type"
+        assert "'munich.report.parameters.limits[1]' holds a number that is not finite" in result.diagnostics[1].detail
 
     def test_a_site_parameter_cannot_pass_part_of_a_result(self, tmp_workspace, deterministic_local_tools):
         consumer = _consumer(tmp_workspace, value="{{ site.parameters.installed }}")

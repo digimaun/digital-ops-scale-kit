@@ -1,7 +1,7 @@
 """Load the YAML the engine reads, rejecting a mapping key written twice.
 
 Sites, manifests, and parameter files are all operator-authored YAML, and YAML
-keeps the last of a repeated key. A parameter file that declares `dataflows:`
+keeps the last of a repeated key. A parameter file that declares `devices:`
 in two places therefore deploys only the second block, and a site that sets
 `properties:` twice loses the first. Nothing downstream can detect that, since
 the discarded content is gone by the time the engine sees the document.
@@ -21,8 +21,11 @@ whose `limit` names the rule, so each reader reports it in its own words.
 
 import collections.abc
 import io
+from typing import Any, cast
 
 import yaml
+from yaml.composer import ComposerError
+from yaml.parser import ParserError
 
 # Input size, nesting as written and alias expansion that `load` admits.
 MAX_BYTES = 4 * 1024 * 1024
@@ -35,6 +38,7 @@ _ALIAS_RATIO_LOW = 400_000
 _ALIAS_RATIO_HIGH = 4_000_000
 _ALIAS_MIN_ALIASED = 100
 _ALIAS_MIN_DECODED = 1_000
+_UNREADABLE_VALUE = "found a value that its type cannot hold. Correct it, or quote it to keep it as text."
 _UNKNOWN_TAG = "found a tag that Site Ops does not read. Quote a value that begins with !."
 
 
@@ -75,9 +79,8 @@ def limit_sentence(label: str, error: YamlStructureLimitError, split: str) -> st
 
     `split` is the reader's advice for a file larger than the size limit.
     """
-    remedy = {
-        "bytes": split, "depth": "Write it with fewer levels.",
-    }.get(error.limit, "Write repeated values with fewer aliases.")
+    remedies: dict[str | None, str] = {"bytes": split, "depth": "Write it with fewer levels."}
+    remedy = remedies.get(error.limit, "Write repeated values with fewer aliases.")
     return f"{label} {limit_predicate(error)}. {remedy}"
 
 
@@ -174,7 +177,7 @@ class _StrictLoader(yaml.SafeLoader):
 
     def compose_node(self, parent, index):
         if self.check_event(yaml.AliasEvent) and self.peek_event().anchor not in self.anchors:
-            raise yaml.composer.ComposerError(
+            raise ComposerError(
                 None, None, "found an alias that no anchor defines. Quote a value that begins with *.",
                 self.peek_event().start_mark,
             )
@@ -183,10 +186,22 @@ class _StrictLoader(yaml.SafeLoader):
     def parse_node(self, block=False, indentless_sequence=False):
         try:
             return super().parse_node(block, indentless_sequence)
-        except yaml.parser.ParserError as error:
-            if not error.problem.startswith("found undefined tag handle"):
+        except ParserError as error:
+            if not str(error.problem).startswith("found undefined tag handle"):
                 raise
-            raise yaml.parser.ParserError(None, None, _UNKNOWN_TAG, error.problem_mark) from None
+            raise ParserError(None, None, _UNKNOWN_TAG, error.problem_mark) from None
+
+    def construct_object(self, node, deep=False):
+        """Report a value that its type cannot hold, such as the date 2026-02-30, at its line and without the value."""
+        try:
+            return super().construct_object(node, deep)
+        except (ValueError, OverflowError, LookupError, AttributeError):
+            pass
+        except yaml.constructor.ConstructorError as error:
+            # The `!!binary` constructor's own error, which can hold part of the value.
+            if "base64" not in str(error.problem):
+                raise
+        raise yaml.constructor.ConstructorError(None, None, _UNREADABLE_VALUE, node.start_mark)
 
     def construct_undefined(self, node):
         raise yaml.constructor.ConstructorError(None, None, _UNKNOWN_TAG, node.start_mark)
@@ -234,7 +249,8 @@ def _construct_mapping(loader: _StrictLoader, node: yaml.MappingNode, deep: bool
 _StrictLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
 )
-_StrictLoader.add_constructor(None, _StrictLoader.construct_undefined)
+# PyYAML reads None as any other tag, which its type stub leaves out.
+_StrictLoader.add_constructor(cast(Any, None), _StrictLoader.construct_undefined)
 
 
 class _NamedText(io.StringIO):
@@ -245,7 +261,7 @@ class _NamedText(io.StringIO):
         self.name = name
 
 
-def _within_bytes(stream):
+def _within_bytes(stream: Any) -> str | bytes | _NamedText:
     """Return `stream` as text or bytes within the size limit, reading at most one byte past it from a file.
 
     A text file is measured in the bytes it holds, read from its binary
@@ -255,6 +271,7 @@ def _within_bytes(stream):
     """
     name = getattr(stream, "name", None)
     buffer = getattr(stream, "buffer", None) if isinstance(stream, io.TextIOBase) else None
+    content: Any
     if buffer is not None:
         content = buffer.read(MAX_BYTES + 1)
     elif hasattr(stream, "read"):
@@ -268,7 +285,7 @@ def _within_bytes(stream):
     if size > MAX_BYTES:
         raise YamlStructureLimitError(f"YAML input is larger than {size_limit_text()}.", "bytes")
     if buffer is not None:
-        content = content.decode(stream.encoding, stream.errors or "strict")
+        content = cast(bytes, content).decode(stream.encoding, stream.errors or "strict")
     if isinstance(name, str) and isinstance(content, str):
         return _NamedText(content, name)
     return content
@@ -292,7 +309,7 @@ def load(stream):
     return yaml.load(_within_bytes(stream), Loader=_StrictLoader)
 
 
-def load_bounded(text: str, *, max_nodes: int = 10000, max_depth: int = 40):
+def load_bounded(text: str, *, max_nodes: int = 10000, max_depth: int = 40) -> Any:
     """Use the engine's YAML rules within explicit inspection budgets.
 
     `max_nodes` bounds expanded scalar and collection nodes, including repeated

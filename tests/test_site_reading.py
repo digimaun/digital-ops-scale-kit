@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -76,16 +77,24 @@ def _workspace(root: Path, site: str = HEAD, *, parameters=None, sites=("plant",
     return _write(root, "manifests/widget.yaml", manifest)
 
 
+def _engine(root: Path, **options) -> Orchestrator:
+    return Orchestrator(root, executor=cast(Any, _Executor()), **options)
+
+
+def _prepared(plan):
+    """The parameters preparation gives the first step of the first target."""
+    return resolve_plan_value(plan.targets[0].operations[0].details.parameters, {})
+
+
 def _plan(root: Path, manifest: Path, **options):
     """The parameters preparation gives the first target, or the diagnostic codes when it refuses."""
-    result = Orchestrator(root, executor=_Executor(), **options.pop("engine", {})).build_plan(
+    result = _engine(root, **options.pop("engine", {})).build_plan(
         manifest, intent=PlanIntent.EXECUTABLE, **options,
     )
     if result.status is not PlanStatus.PLANNED:
         return [item.code for item in result.diagnostics]
-    if not result.plan.targets or not result.plan.targets[0].operations:
-        return {}
-    return resolve_plan_value(result.plan.targets[0].operations[0].details.parameters, {})
+    assert result.plan is not None
+    return _prepared(result.plan) if result.plan.targets and result.plan.targets[0].operations else {}
 
 
 def _cli(monkeypatch, capsys, *arguments):
@@ -124,13 +133,29 @@ def test_an_anchored_metadata_mapping_delivers_its_normalized_labels_through_an_
     assert _plan(tmp_path, manifest) == {"copied": {"name": "plant", "labels": {}}}
 
 
-@pytest.mark.parametrize("overlay", ["# only a comment\n", "", "[]\n"], ids=["comment", "empty", "empty-list"])
+@pytest.mark.parametrize("overlay", ["# only a comment\n", "", "null\n", "[]\n"], ids=["comment", "empty", "null", "empty-list"])
 def test_an_overlay_without_values_changes_nothing(tmp_path, overlay):
     _workspace(tmp_path, HEAD + "labels:\n  tier: gold\nproperties:\n  kept: 1\n")
     before = Orchestrator(tmp_path).load_site("plant")
     _write(tmp_path, "sites.local/plant.yaml", overlay)
     after = Orchestrator(tmp_path).load_site("plant")
     assert (after.labels, after.properties, after.parameters) == (before.labels, before.properties, before.parameters)
+
+
+@pytest.mark.parametrize("content", ["false\n", "0\n", "''\n"], ids=["false", "zero", "empty text"])
+@pytest.mark.parametrize("relative", ["sites/plant.yaml", "sites.local/plant.yaml", "sites/fleet.yaml", "saved.yaml"])
+def test_a_site_file_that_holds_an_empty_value_other_than_null_is_refused(
+    tmp_path, monkeypatch, capsys, relative, content,
+):
+    """`or {}` read each as an empty file, so an overlay changed nothing and a plan went on without it."""
+    manifest = _workspace(tmp_path, HEAD + ("inherits: fleet.yaml\n" if relative == "sites/fleet.yaml" else ""))
+    path = _write(tmp_path, relative, content)
+    options = ["--site-file", str(path)] if relative == "saved.yaml" else []
+    if options:
+        _workspace(tmp_path, sites=None)
+    code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), *options)
+    text = " ".join((out + err).split())
+    assert code == 1 and "a mapping" in text and relative.rsplit("/")[-1] in text
 
 
 # A set has no fixed order, so no template may write one into text.
@@ -185,7 +210,7 @@ def test_a_set_that_a_template_writes_into_text_is_refused(tmp_path, route, case
         _write(tmp_path, "parameters/step.yaml", {"rendered": template})
         _write(tmp_path, "manifests/widget.yaml", document)
     options = _set_site(tmp_path, route, fields)
-    result = Orchestrator(tmp_path, executor=_Executor()).build_plan(manifest, intent=PlanIntent.EXECUTABLE, **options)
+    result = _engine(tmp_path).build_plan(manifest, intent=PlanIntent.EXECUTABLE, **options)
     assert not result.executable
     refused = {(item.code, item.detail) for item in result.diagnostics if item.content_diagnostic}
     assert refused == {("content.site-set-in-text", _set_refusal(where, setting))}
@@ -222,7 +247,7 @@ def test_a_set_that_any_other_template_reads_as_text_is_refused_by_validation(tm
 def test_a_set_that_a_python_site_gives_as_a_label_is_refused_where_text_reads_it(tmp_path, template):
     """A Site file's labels must be text, so only a Site built in Python can hold one."""
     manifest = _workspace(tmp_path, parameters={"rendered": template})
-    site = Site("plant", SUB, "rg-plant", "eastus", labels={"tier": {"a", "b"}, "unread": {"c"}})
+    site = Site("plant", SUB, "rg-plant", "eastus", labels=cast(Any, {"tier": {"a", "b"}, "unread": {"c"}}))
     (refused,) = Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics
     assert (refused.code, refused.private_detail) == (
         "content.site-set-in-text", _set_refusal("labels.tier", "labels.tier"))
@@ -283,7 +308,7 @@ def test_a_huge_integer_that_nothing_deploys_stops_no_command(tmp_path, containe
     manifest = _workspace(tmp_path, HEAD + f"{container}:\n  unread: {held}\n", parameters={"tierName": "x"})
     assert Orchestrator(tmp_path).validate(manifest).diagnostics == ()
     assert _plan(tmp_path, manifest) == {"tierName": "x"}
-    (deployed,) = Orchestrator(tmp_path, executor=_Executor()).deploy(manifest).sites
+    (deployed,) = _engine(tmp_path).deploy(manifest).sites
     assert deployed.status is SiteStatus.SUCCEEDED
 
 
@@ -297,6 +322,25 @@ def test_sites_that_differ_in_a_huge_integer_share_no_cached_parameters(tmp_path
     for number in (LIMIT, LIMIT + 1, -LIMIT, LIMIT):
         site = Site("plant", SUB, "rg-plant", "eastus", properties={"held": wrap(number)})
         assert engine._resolve_manifest_parameters(loaded, site)[0] == {"copied": wrap(number)}
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("written,place", [
+    (".nan", "copied"), ("-.inf", "copied"), ("{k: [1.5, .inf]}", "copied.k[1]"),
+])
+def test_a_number_that_is_not_finite_is_refused_where_a_deployment_receives_it(tmp_path, written, place):
+    """The parameter file is JSON, which has no such number, so the plan called ready what it could not send as JSON."""
+    held = HEAD + f"properties:\n  held: {written}\n  unread: .nan\n"
+    manifest = _workspace(tmp_path, held, parameters={"copied": "{{ site.properties.held }}"})
+    result = _engine(tmp_path).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    assert not result.executable
+    assert {(item.code, item.detail) for item in result.diagnostics if item.content_diagnostic} == {(
+        "content.invalid-type",
+        f"Plan value at 'plant.widget.parameters.{place}' holds a number that is not finite, which deployment cannot encode. Write a finite number or a string.",
+    )}
+    finite = _workspace(tmp_path, held.replace(written, "{k: [1.5, 1.0e+300]}", 1),
+                        parameters={"copied": "{{ site.properties.held }}"})
+    assert _plan(tmp_path, finite) == {"copied": {"k": [1.5, 1e300]}}
 
 
 HUGE_DETAIL = "holds an integer with more than {limit} digits, which"
@@ -313,12 +357,12 @@ def test_a_huge_integer_that_a_deployment_would_send_is_refused_by_the_plan(tmp_
 
     def planned(number):
         site = Site("plant", SUB, "rg-plant", "eastus", properties={"n": held(number)})
-        return Orchestrator(tmp_path, executor=_Executor()).build_plan(
+        return _engine(tmp_path).build_plan(
             manifest, intent=PlanIntent.EXECUTABLE, sites=[site])
 
     accepted = planned(sign * (LIMIT - 1))
     assert accepted.status is PlanStatus.PLANNED, accepted.diagnostics
-    json.dumps(resolve_plan_value(accepted.plan.targets[0].operations[0].details.parameters, {}))
+    json.dumps(_prepared(accepted.plan))
     result = planned(sign * LIMIT)
     assert not result.executable
     assert {(item.code, item.detail) for item in result.diagnostics if item.content_diagnostic} == {(
@@ -390,11 +434,11 @@ def test_when_any_refuses_a_comparison_only_when_it_reaches_it(tmp_path, value, 
     site = Site("plant", SUB, "rg-plant", "eastus", properties={"on": True, "held": held})
     assert [item.code for item in Orchestrator(tmp_path).validate(manifest, sites=[site]).diagnostics] == (
         [code] if refused else [])
-    result = Orchestrator(tmp_path, executor=_Executor()).build_plan(
+    result = _engine(tmp_path).build_plan(
         manifest, intent=PlanIntent.EXECUTABLE, sites=[site])
     assert result.executable is not refused
     if not refused:
-        assert result.plan.targets[0].operations[0].skip_reason is None
+        assert result.plan is not None and result.plan.targets[0].operations[0].skip_reason is None
 
 
 @pytest.mark.parametrize("value", _UNCOMPARED)
@@ -490,8 +534,8 @@ def test_cleared_labels_decide_selection_conditions_and_optional_labels_as_relea
         tmp_path, (tmp_path / "sites/plant.yaml").read_text(encoding="utf-8"),
         when="{{ site.labels.tier == 'gold' }}",
     )
-    result = Orchestrator(tmp_path, executor=_Executor()).build_plan(gated, intent=PlanIntent.EXECUTABLE)
-    assert result.status is PlanStatus.PLANNED
+    result = _engine(tmp_path).build_plan(gated, intent=PlanIntent.EXECUTABLE)
+    assert result.status is PlanStatus.PLANNED and result.plan is not None
     (operation,) = result.plan.targets[0].operations
     assert (operation.skip_reason is None) is with_spec
 
@@ -674,9 +718,10 @@ def test_the_content_interface_keeps_its_depth(tmp_path, depth, refused):
 SYNTAX = "nests more than 100 levels deep as written. Write it with fewer levels."
 
 
-def _deep_site(root: Path, position: str, depth: int = 1000) -> dict:
-    """Write a Site file nested `depth` lists deep as written in `position`, returning the CLI options it needs."""
-    body = f"properties:\n  deep: {_nested(depth)}\n"
+def _deep_site(root: Path, position: str, depth: int = 1000, body: str | None = None) -> dict:
+    """Write a Site file nested `depth` lists deep as written in `position`, or with `body`, returning the CLI options
+    it needs."""
+    body = body or f"properties:\n  deep: {_nested(depth)}\n"
     _workspace(root)
     if position == "base":
         _write(root, "sites/plant.yaml", HEAD + body)
@@ -724,6 +769,29 @@ def test_a_site_file_nested_past_the_limit_as_written_is_refused_on_every_route(
     assert found == [("content.yaml-too-deep", expected)], document["diagnostics"]
 
 
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("position", ["base", "template", "template kind", "overlay", "extra directory", "unselected"])
+def test_aliases_that_nest_past_the_decoded_limit_are_refused_by_every_site_reader(
+    tmp_path, monkeypatch, capsys, position,
+):
+    """Filling a bare mapping copied the file first, so 1,200 levels through aliases raised `RecursionError`. The key
+    that overrides the merge drops the shallower levels, so the copy met the deepest one first."""
+    chain = [f"a0: &a0 {_nested(40)}"] + [f"a{i}: &a{i} " + "[" * 40 + f"*a{i - 1}" + "]" * 40 for i in range(1, 30)]
+    body = "properties:\n  <<: {deep: {" + ", ".join(chain) + "}}\n  deep: *a29\n"
+    if position == "template kind":
+        body += "kind: *a29\n"
+    setup = _deep_site(tmp_path, position.removesuffix(" kind"), body=body)
+    if position == "template kind":
+        _write(tmp_path, "sites/fleet.yaml", "apiVersion: siteops/v1\n" + body)
+    for command in ("validate", "plan"):
+        code, out, err = _cli(
+            monkeypatch, capsys, "-w", str(tmp_path), *setup.get("options", ()), command,
+            str(tmp_path / "manifests/widget.yaml"), *setup.get("selector", ()), "--output", "json",
+        )
+        assert code == 1, err
+        assert "content.site-too-large" in [item["code"] for item in json.loads(out)["diagnostics"]]
+
+
 @pytest.mark.parametrize("position", ["base", "unselected"])
 def test_sites_reports_a_site_file_nested_past_the_limit_on_stderr(tmp_path, monkeypatch, capsys, position):
     _deep_site(tmp_path, position, depth=490)
@@ -741,14 +809,14 @@ def test_the_syntax_and_decoded_depth_limits_are_separate(tmp_path):
     with pytest.raises(ContentError) as refused:
         Orchestrator(tmp_path).load_site("plant")
     assert (refused.value.diagnostic.code, str(refused.value)) == (
-        "content.yaml-too-deep", f"sites/plant.yaml {SYNTAX}",
+        "content.yaml-too-deep", f"sites/plant.yaml {SYNTAX} Reading stopped at line 8.",
     )
-    assert refused.value.diagnostic.line is not None
+    assert refused.value.diagnostic.line == 8
 
 
 def test_a_parameter_file_nested_past_the_limit_as_written_is_refused(tmp_path):
     path = _write(tmp_path, "parameters/deep.yaml", f"values: {_nested(100)}\n")
-    with pytest.raises(ContentError, match=r"cannot be read: it nests deeper than 100 levels as written\. Write it with fewer levels\.$"):
+    with pytest.raises(ContentError, match=r"cannot be read: it nests deeper than 100 levels as written\. Write it with fewer levels\. Reading stopped at line 1\.$"):
         Orchestrator(tmp_path).load_parameters(path)
 
 
@@ -759,7 +827,7 @@ def test_a_manifest_nested_past_the_limit_as_written_is_refused(tmp_path, depth)
         manifest.read_text(encoding="utf-8") + f"description: {_nested(depth)}\n", encoding="utf-8",
     )
     result = Orchestrator(tmp_path).validate(manifest)
-    assert [(item.code, item.private_detail.endswith(SYNTAX)) for item in result.diagnostics] == [
+    assert [(item.code, f"{manifest} {SYNTAX}" in item.private_detail) for item in result.diagnostics] == [
         ("content.yaml-too-deep", True)]
 
 
@@ -805,7 +873,8 @@ def test_a_site_file_that_repeats_aliases_past_the_rule_is_refused(tmp_path):
         Orchestrator(tmp_path).load_site("plant")
     assert (refused.value.diagnostic.code, str(refused.value)) == (
         "content.yaml-too-many-aliases",
-        "sites/plant.yaml repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases.",
+        "sites/plant.yaml repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases. "
+        "Reading stopped at line 17.",
     )
 
 
@@ -858,7 +927,7 @@ def test_a_manifest_that_names_a_site_an_unreadable_file_may_declare_keeps_that_
     validated = Orchestrator(tmp_path).validate(manifest).diagnostics
     assert ("sites/west.yaml", True) in located(validated)
     assert any("western" in item.private_detail for item in validated)
-    planned = Orchestrator(tmp_path, executor=_Executor()).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    planned = _engine(tmp_path).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
     assert ("sites/west.yaml", True) in located(item.content_diagnostic for item in planned.diagnostics if item.content_diagnostic)
     code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "--output", "json")
     assert code == 1
@@ -881,7 +950,7 @@ def test_a_manifest_that_names_a_site_whose_parent_file_is_missing_keeps_that_ca
     assert validated.private_detail.startswith(
         f"Inherited file not found for `inherits: fleet.yaml` declared in {child}. Searched:")
     assert str(child.with_name("fleet.yaml")) in validated.private_detail
-    planned = Orchestrator(tmp_path, executor=_Executor()).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
+    planned = _engine(tmp_path).build_plan(manifest, intent=PlanIntent.EXECUTABLE)
     assert [item.content_diagnostic for item in planned.diagnostics if item.content_diagnostic] == [validated]
     code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest), "--output", "json")
     item = json.loads(out)["diagnostics"][0]
@@ -897,6 +966,7 @@ def test_only_the_names_that_match_no_site_file_join_the_not_found_list(tmp_path
 _FAULTS = {
     "syntax": ("content.syntax-invalid", "properties:\n  box: [1\n"),
     "a repeated key": ("content.duplicate-key", "properties: {}\nproperties: {}\n"),
+    "an impossible date": ("content.syntax-invalid", "properties:\n  day: 2026-02-30\n"),
 }
 _NAMED = ["Manifest sites", "Manifest selector", "-l name", "-l label", "--site-file", "template", "overlay"]
 
@@ -964,6 +1034,46 @@ def test_a_site_file_with_a_byte_that_yaml_does_not_read_is_reported_with_the_fi
     assert found.private_detail.startswith("sites/plant.yaml cannot be read: ") and "position" in found.private_detail
 
 
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("reader", ["parameter", "manifest"])
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_value_its_type_cannot_hold_is_reported_with_its_line(tmp_path, monkeypatch, capsys, reader, command):
+    manifest = _workspace(tmp_path)
+    path = manifest if reader == "manifest" else tmp_path / "parameters/shared.yaml"
+    text = path.read_text(encoding="utf-8") + "description: !!int s3cret\n"
+    path.write_text(text, encoding="utf-8")
+    arguments = ["-w", str(tmp_path), *COMMANDS[command], str(manifest)]
+    status, out, err = _cli(monkeypatch, capsys, *arguments, "--output", "json")
+    placed = {(item["code"], item["context"].get("sourcePath"), item["context"].get("line"))
+              for item in json.loads(out)["diagnostics"] if "context" in item}
+    assert status == 1 and ("content.syntax-invalid", str(path), len(text.splitlines())) in placed
+    status, plain, err = _cli(monkeypatch, capsys, *arguments)
+    assert status == 1 and f'{path.name}", line {len(text.splitlines())}' in " ".join((plain + err).split())
+    assert "s3cret" not in out + plain + err
+
+
+@pytest.mark.usefixtures("deterministic_local_tools")
+@pytest.mark.parametrize("command", ["validate", "plan"])
+@pytest.mark.parametrize("fault", ["missing", "size"])
+def test_a_site_file_that_cannot_be_opened_or_is_too_large_names_its_path_only_in_local_output(
+    tmp_path, monkeypatch, capsys, fault, command,
+):
+    manifest, path = _workspace(tmp_path, sites=None), tmp_path / "saved.yaml"
+    if fault == "size":
+        path.write_text(HEAD + "# " + "x" * 131_072 + "\n", encoding="utf-8")
+    message = "Site file was not found." if fault == "missing" else "Site file exceeds the 128 KiB YAML limit."
+    for redacted in (False, True):
+        monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1" if redacted else "0")
+        for output in ("plain", "json"):
+            code, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), command, str(manifest),
+                                  "--site-file", str(path), "--output", output)
+            text = "".join((out + err).split())
+            named = path.name in text
+            assert (code, named) == (1, not redacted), text
+            if output == "plain" and not redacted:
+                assert "".join(f"{message} See {path}.".split()) in text
+
+
 _LIMITS = {
     "depth": (f"deep: {_nested(150)}\n", "content.yaml-too-deep", "100 levels"),
     "bytes": ("# " + "x" * 3000 + "\n", "content.yaml-too-large", "4 MiB"),
@@ -1016,5 +1126,10 @@ def test_json_names_the_limit_its_remedy_and_the_file(tmp_path, monkeypatch, cap
             assert Path(found[0]["context"]["sourcePath"]) == path
         assert named in found[0]["summary"]
         assert "Inspect the detailed error locally" not in found[0]["guidance"]
+        _, out, err = _cli(monkeypatch, capsys, "-w", str(tmp_path), "validate", str(manifest))
+        stopped = re.search(r"Reading stopped at line (\d+)\.", " ".join((out + err).split()))
+        assert (stopped is not None) == (limit != "bytes" and not redacted), out + err
+        if stopped:
+            assert int(stopped[1]) == found[0]["context"]["line"]
         if limit == "bytes":
             assert [reader_ for reader_, split in _SPLITS.items() if split in found[0]["guidance"]] == [reader]

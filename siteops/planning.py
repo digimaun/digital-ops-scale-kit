@@ -384,8 +384,9 @@ def classify_plan_value(
 
     Site expressions must already be resolved. The caller supplies only steps
     that execute before the operation being classified, so an unknown, current,
-    or later step is rejected through the same boundary. So is an integer past
-    Python's digit limit, since the deployment could not write it as JSON.
+    or later step is rejected through the same boundary. So are an integer past
+    Python's digit limit and a number that is not finite, since the deployment
+    could not write either as JSON.
     """
     unavailable = unavailable_sources or {}
     if type(value) is int:
@@ -395,6 +396,11 @@ def classify_plan_value(
                 f"{_value_location(path)} holds an integer with more than {limit:,} digits, which deployment cannot "
                 "encode. Write it as a string.", code="content.invalid-type",
             )
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ContentError(
+            f"{_value_location(path)} holds a number that is not finite, which deployment cannot encode. Write a "
+            "finite number or a string.", code="content.invalid-type",
+        )
     if value is None or isinstance(value, (bool, int, float)):
         return LiteralValue(value)
     if isinstance(value, str):

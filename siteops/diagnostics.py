@@ -820,6 +820,7 @@ class ContentError(ValueError):
 
     diagnostic_code = "content.other"
     diagnostic_subject: str | None = None
+    private_message: str | None = None
 
     def __init__(
         self, message: str, *, code: str | None = None,
@@ -833,7 +834,7 @@ class ContentError(ValueError):
 
 
 # The code for each parser limit of `yamlio.load`, by the limit that `YamlStructureLimitError.limit` names.
-YAML_LIMIT_CODES = {
+YAML_LIMIT_CODES: dict[str | None, str] = {
     "bytes": "content.yaml-too-large", "depth": "content.yaml-too-deep", "aliases": "content.yaml-too-many-aliases",
 }
 
@@ -843,6 +844,8 @@ def yaml_limit_error(
 ) -> ContentError:
     """A reader's refusal of a file that a parser limit stopped, with the limit's code, the file and the line."""
     mark = getattr(error, "problem_mark", None)
+    if mark is not None:
+        message += f" Reading stopped at line {mark.line + 1}."
     diagnostic = ContentDiagnostic(
         YAML_LIMIT_CODES.get(getattr(error, "limit", None), "content.other"), message, subject, source_path=source,
         line=mark.line + 1 if mark is not None else None, column=mark.column + 1 if mark is not None else None,

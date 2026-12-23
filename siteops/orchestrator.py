@@ -23,7 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, cast
 
 import yaml
 
@@ -522,9 +522,12 @@ class InheritedFileMissingError(FileNotFoundError):
         self.diagnostic = ContentDiagnostic("content.file-missing", message, "site", source_path=source)
 
 
-def _normalize_null_site_mappings(data: dict[str, Any]) -> dict[str, Any]:
-    """Treat an explicitly empty site mapping as an empty mapping before merge."""
-    result = copy.deepcopy(data)
+def _normalize_null_site_mappings(result: dict[str, Any]) -> dict[str, Any]:
+    """Treat an explicitly empty site mapping as an empty mapping before merge.
+
+    Fills the document just read in place, so an alias of a mapping reads what
+    the mapping does, and nothing walks a value before its depth is checked.
+    """
     if "spec" in result and isinstance(result.get("spec"), dict):
         spec = result["spec"]
         for key in ("properties", "parameters"):
@@ -1274,7 +1277,7 @@ class Orchestrator:
         self._content_interface: ContentInterface | None = None
         self._content_interface_lock = threading.Lock()
         # Each Site and renamed setting that warned, so each warns once.
-        self._warned_site_renames: set[tuple[str, str]] = set()
+        self._warned_site_renames: set[tuple[str | None, str]] = set()
         # Each parameter file and old parameter name that warned, so each warns once.
         self._warned_parameter_renames: set[tuple[str, str]] = set()
         self._admission_lock = threading.Lock()
@@ -2019,17 +2022,19 @@ class Orchestrator:
 
         data = _normalize_null_site_mappings(self._read_site_document(path))
 
+        kind = data.get("kind")
+        # The value limits come first, since the refusal of a `kind` writes it.
+        data, layer = self._site_file_layer(data, path)
+
         # Inherits parents must be SiteTemplates. A `kind: Site` parent
         # would chain deployable sites together, where editing one would
         # silently change the other. That is almost always an authoring
         # mistake. Use SiteTemplate for any reusable base.
-        kind = data.get("kind")
         if kind is not None and kind != "SiteTemplate":
             raise ValueError(
                 f"Cannot inherit from kind '{kind}' in {path}. "
                 f"Inherits parents must be SiteTemplate."
             )
-        data, layer = self._site_file_layer(data, path)
 
         # Handle chained inheritance
         if "inherits" in data:
@@ -2242,8 +2247,8 @@ class Orchestrator:
     def _read_site_document(self, path: Path) -> dict[str, Any]:
         """Read one trusted Site or SiteTemplate file within the parser limits, as a mapping.
 
-        A file that holds nothing reads as an empty mapping, so an overlay
-        that sets nothing changes nothing.
+        A file that holds nothing, `null` or `[]` reads as an empty mapping,
+        so an overlay that sets nothing changes nothing.
 
         Raises:
             ContentError: As `read_site_document` raises it, or
@@ -2252,7 +2257,7 @@ class Orchestrator:
             OSError: The file cannot be read.
         """
         label = self._origin_label(path)
-        return require_site_mapping(read_site_document(path, label) or {}, label, path)
+        return require_site_mapping(read_site_document(path, label), label, path)
 
     def _note_unreadable_site(self, path: Path, error: Exception) -> None:
         """Keep why a trusted Site file could not be read, for a lookup that finds no file."""
@@ -2672,10 +2677,13 @@ class Orchestrator:
                 subject="parameters", source=path,
             ) from None
         except yamlio.YamlStructureLimitError as error:
-            reason = {
+            reasons: dict[str | None, str] = {
                 "bytes": f"it is larger than {yamlio.size_limit_text()}. Split its values into several files.",
                 "depth": f"it nests deeper than {yamlio.MAX_DEPTH} levels as written. Write it with fewer levels.",
-            }.get(error.limit, "it repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases.")
+            }
+            reason = reasons.get(
+                error.limit, "it repeats YAML aliases more than Site Ops reads. Write repeated values with fewer aliases.",
+            )
             raise yaml_limit_error(
                 f"Parameter file '{path}' cannot be read: {reason}", error, subject="parameters", source=path,
             ) from None
@@ -2856,7 +2864,7 @@ class Orchestrator:
 
         Supports nested paths like:
         - {{ site.parameters.clusterName }}
-        - {{ site.parameters.brokerConfig.memoryProfile }}
+        - {{ site.parameters.storage.tier }}
 
         Args:
             value: String potentially containing parameter templates
@@ -2892,7 +2900,7 @@ class Orchestrator:
         """Resolve {{ site.properties.<path> }} templates in a string.
 
         Supports nested paths like:
-        - {{ site.properties.mqtt.broker }}
+        - {{ site.properties.network.gateway }}
         - {{ site.properties.deviceEndpoints[0].host }}
         - {{ site.properties.deviceEndpoints }} (returns entire list/object)
 
@@ -2932,7 +2940,7 @@ class Orchestrator:
         """Resolve a dotted path with optional array indices.
 
         Examples:
-            - "mqtt.broker" -> obj["mqtt"]["broker"]
+            - "network.gateway" -> obj["network"]["gateway"]
             - "endpoints[0].host" -> obj["endpoints"][0]["host"]
             - "devices[0]" -> obj["devices"][0]
 
@@ -3367,6 +3375,7 @@ class Orchestrator:
                     )
                     continue
                 file_parameters = self.load_parameters(full_path)
+                first: dict[Any, str] = {}
                 if renames:
                     # A file's own names, as written and once they resolve in the first pass, decide a conflict
                     # before any of its values resolve.
@@ -3776,7 +3785,7 @@ class Orchestrator:
             logger.warning(f"Invalid condition syntax: {condition}")
             return True
 
-        field_path = match.group(1)  # e.g., "labels.environment" or "properties.deployOptions.enableSecretSync"
+        field_path = match.group(1)  # e.g., "labels.environment" or "properties.deployOptions.enableMonitoring"
         operator = match.group(2)  # "==" or "!=" or None (for truthy check)
         # Group 3 is quoted string value, group 4 is unquoted boolean
         expected_value = match.group(3) if match.group(3) is not None else match.group(4)
@@ -3905,7 +3914,7 @@ class Orchestrator:
             # Check if condition passes for any RG-level site
             for site in rg_level_sites:
                 try:
-                    if self._evaluate_condition(step.when, site):
+                    if self._evaluate_condition(cast("str | AnyCondition", step.when), site):
                         return True
                 except ContentError as error:
                     raise ContentError(f"{error} (step: {step.name})", diagnostic=error.diagnostic) from None
@@ -6169,16 +6178,14 @@ class Orchestrator:
         site_by_name = {site.name: site for site in sites}
         for target in targets:
             site = site_by_name.get(target.name)
-            units = [
+            outcomes = [
                 operation_templates.get(operation.identity)
                 for operation in target.operations
                 if operation.disposition is PlanDisposition.EXECUTE
                 and isinstance(operation.details, DeploymentOperation)
             ]
-            if (
-                site is None or target.diagnostics
-                or not all(isinstance(unit, PreparedTemplateUnit) for unit in units)
-            ):
+            units = [outcome for outcome in outcomes if isinstance(outcome, PreparedTemplateUnit)]
+            if site is None or target.diagnostics or len(units) != len(outcomes):
                 continue
             accepted = frozenset(name for unit in units for name in unit.parameter_names) if units else None
             for message in site_near_misses(site, interface, accepted):

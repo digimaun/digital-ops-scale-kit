@@ -26,6 +26,7 @@ from siteops.models import Site
 from siteops.orchestrator import Orchestrator
 from siteops.site_admission import admit_site
 from siteops.workspace_compatibility import CONTENT_INTERFACE_FEATURE, SUPPORTED_FEATURES
+from tests.site_documents import _site, _write
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "interface-workspace"
@@ -33,21 +34,7 @@ FEATURE = "example.widget-control/v1"
 VALID = yaml.safe_load((FIXTURE / "contracts" / "content-interface.yaml").read_text(encoding="utf-8"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from workspace_release import WorkspaceBuild, WorkspaceReleaseError  # noqa: E402
-
-
-def _site(name="plant-a", **fields):
-    return {
-        "apiVersion": "siteops/v1", "kind": "Site", "name": name,
-        "subscription": "00000000-0000-0000-0000-000000000001", "resourceGroup": f"rg-{name}",
-        "location": "eastus", "labels": {"environment": "dev"}, **fields,
-    }
-
-
-def _write(path, document):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
-    return path
+from workspace_release import WorkspaceBuild, WorkspaceReleaseError  # noqa: E402  # pyright: ignore[reportMissingImports]
 
 
 @pytest.fixture
@@ -503,7 +490,7 @@ def test_content_that_renames_a_label_is_refused_on_each_route(tmp_path, route):
     if route == "package build":
         with pytest.raises(ArtifactError) as caught:
             _build(_snapshot(tmp_path, workspace), tmp_path / "widget.zip")
-        assert expected in caught.value.private_message
+        assert expected in str(caught.value.private_message)
         assert not (tmp_path / "widget.zip").exists()
         return
     sites = tmp_path / "project"
@@ -542,7 +529,7 @@ def test_the_producer_refuses_an_invalid_interface_before_any_template_compiles(
     with pytest.raises(ArtifactError) as caught:
         _build(snapshot, tmp_path / "widget.zip", compilation_session_factory=no_compiler)
     assert "content interface" in str(caught.value)
-    assert "contracts/content-interface.yaml is invalid" in caught.value.private_message
+    assert "contracts/content-interface.yaml is invalid" in str(caught.value.private_message)
     assert not (tmp_path / "widget.zip").exists()
 
 

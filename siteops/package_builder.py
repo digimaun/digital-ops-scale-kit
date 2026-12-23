@@ -15,7 +15,7 @@ import stat
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path, PurePosixPath
 
 import yaml
@@ -187,75 +187,62 @@ def _content_failure(error: ContentError, workspace_path: Path) -> ArtifactError
 
 
 _MANIFEST_TOP_KEYS = frozenset(_MANIFEST_FLAT_KNOWN_KEYS | _MANIFEST_NESTED_TOP_KEYS)
+# What a Manifest header can hold as written. A null `kind` passes the header check.
+_HEADER_VALUES: dict[str | None, Collection[str]] = {
+    "kind": ("Manifest", "", "~", "null", "Null", "NULL"), "apiVersion": SUPPORTED_API_VERSIONS,
+}
 
 
 def _not_a_manifest(prefix: bytes, *, truncated: bool) -> bool:
     """Whether a document's first events prove it is no Manifest, without building it.
 
-    The proof is a contradiction of the Manifest header that the rest of the
-    file cannot undo: a document that is not a mapping, a top-level key that no
-    Manifest has, a `kind` that is set and is not Manifest, or an `apiVersion`
-    this engine does not read, as `_validate_resource` and `_parse_manifest_spec`
-    check them. A collection there proves nothing, since a tag can make it a
-    scalar, as in `kind: !!str {=: Manifest}`. A fault proves nothing either,
-    since a Manifest can hold one, so reading ends at the first byte that is
-    not UTF-8, character that YAML does not read, or syntax error. An event
-    that reaches that end, or the cut of a `truncated` prefix, may be longer
-    than it reads. When nothing before the end starts a mapping, a NUL byte
-    proves a binary file, unless the file starts as UTF-16 text does. The
+    Only what YAML reads as written is proof: a document that is not a mapping,
+    and at its top level an untagged key that no Manifest has, or an untagged
+    `kind` or `apiVersion` that this engine does not read. A tag, a merge key
+    or a key that is not a scalar can stand for any header, so reading ends
+    there without proof, as it does at the first byte or character that YAML
+    does not read, at a syntax error and at the cut of a `truncated` prefix. A
+    NUL byte proves a binary file when no mapping starts before that end, and a
+    UTF-16 byte order mark proves a file that no Manifest reader decodes. The
     caller refuses a file that nothing proves.
     """
+    if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return True
     # A byte that is not UTF-8 decodes to a surrogate, which YAML does not read.
     text = prefix.decode("utf-8", "surrogateescape")
     unread = yaml.reader.Reader.NON_PRINTABLE.search(text)
     if unread is not None:
         text, truncated = text[: unread.start()], True
-    resolver = yaml.resolver.Resolver()
-    depth = 0
-    expecting_key = False
-    field = None
+    depth, key = 0, None
     try:
         for event in yaml.parse(text):
             if truncated and event.end_mark.index >= len(text):
                 break
             if isinstance(event, (yaml.StreamStartEvent, yaml.DocumentStartEvent)):
                 continue
+            tagged = getattr(event, "tag", None) is not None
             if depth == 0:
-                if isinstance(event, yaml.MappingStartEvent):
-                    depth, expecting_key = 1, True
-                    continue
-                return True
-            if depth == 1 and expecting_key:
-                if not isinstance(event, yaml.ScalarEvent) or event.value == "<<":
+                if tagged or not isinstance(event, yaml.MappingStartEvent):
+                    return not tagged
+            elif depth == 1 and key is None:
+                if tagged or not isinstance(event, yaml.ScalarEvent) or event.value == "<<":
                     return False
                 if event.value not in _MANIFEST_TOP_KEYS:
                     return True
-                field, expecting_key = event.value, False
+                key = event.value
                 continue
-            if depth == 1:
-                expecting_key = True
-                if isinstance(event, yaml.CollectionStartEvent):
-                    depth += 1
-                elif isinstance(event, yaml.ScalarEvent) and field in ("kind", "apiVersion"):
-                    tag = event.tag
-                    if tag is None or tag == "!":
-                        tag = resolver.resolve(yaml.ScalarNode, event.value, event.implicit)
-                    if field == "kind" and tag != "tag:yaml.org,2002:null" and (
-                        tag != "tag:yaml.org,2002:str" or event.value != "Manifest"
-                    ):
-                        return True
-                    if field == "apiVersion" and (
-                        tag != "tag:yaml.org,2002:str" or event.value not in SUPPORTED_API_VERSIONS
-                    ):
-                        return True
-                continue
-            if isinstance(event, yaml.CollectionStartEvent):
-                depth += 1
-            elif isinstance(event, yaml.CollectionEndEvent):
-                depth -= 1
+            elif depth == 1:
+                accepted = _HEADER_VALUES.get(key)
+                if (
+                    accepted is not None and not tagged and isinstance(event, yaml.ScalarEvent)
+                    and event.value not in accepted
+                ):
+                    return True
+                key = None
+            depth += isinstance(event, yaml.CollectionStartEvent) - isinstance(event, yaml.CollectionEndEvent)
     except yaml.YAMLError:
         pass
-    return depth == 0 and b"\0" in prefix and not prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    return depth == 0 and b"\0" in prefix
 
 
 def _discover_template_sources(root: Path, workspace: str) -> tuple[str, ...]:
@@ -296,9 +283,9 @@ def _discover_workspace(root: Path, workspace: str) -> tuple[tuple[str, ...], tu
             manifest_path = path.relative_to(workspace_path).as_posix()
             if manifest_path in manifests:
                 continue
+            with open_regular_file(path) as stream:
+                raw = stream.read(yamlio.MAX_BYTES + 1)
             try:
-                with open_regular_file(path) as stream:
-                    raw = stream.read(yamlio.MAX_BYTES + 1)
                 if len(raw) > yamlio.MAX_BYTES:
                     raise yamlio.YamlStructureLimitError("YAML input is too large.", "bytes")
                 document = yamlio.load(raw.decode("utf-8"))

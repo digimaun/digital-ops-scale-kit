@@ -537,6 +537,9 @@ subscription: "real-subscription-id"
 resourceGroup: real-resource-group
 ```
 
+An overlay that is empty, or holds only comments, `null` or `[]`, changes
+nothing. Any other file that does not hold a mapping is refused with its path.
+
 > **Security**: Only base files (in trusted Site directories) can specify `inherits`. Overlays in `sites.local/` cannot inject inheritance.
 
 ## Extra trusted Site directories

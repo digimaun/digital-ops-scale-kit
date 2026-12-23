@@ -1598,7 +1598,8 @@ def test_a_failed_live_role_check_publishes_no_private_value_under_the_workflow_
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-c", str(ROOT / "pyproject.toml"), "-p", "no:cacheprovider",
          *(str(tmp_path / name) for name in modules), "-v", "-m", "integration", "--tb=long", f"--junitxml={report}",
-         f"--basetemp={tmp_path / 'basetemp'}"],
+         # Without it, pytest also lists the shared temporary folder, where parallel tests delete their own.
+         f"--confcutdir={tmp_path}", f"--basetemp={tmp_path / 'basetemp'}"],
         cwd=tmp_path, env={**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT), str(tmp_path))),
                            roles.MODE_ENV: "skip-all", "MASK_VALUES_FILE": str(values)},
         capture_output=True, text=True, encoding="utf-8", timeout=300, check=False,

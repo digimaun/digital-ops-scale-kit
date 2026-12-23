@@ -1043,7 +1043,8 @@ class InputContract:
                         from_file = field.name in map_sources or field.name not in inline_values
                         error = GuidedInputError(
                             f"Input '{field.name}' applies only for another value of '{field.when.input}'. "
-                            f"Remove it, or change '{field.when.input}'."
+                            f"Remove it, or change '{field.when.input}'.",
+                            subject="inputs",
                         )
                         error.private_message = (
                             f"Input '{field.name}' applies only when '{field.when.input}' is {expected}. "

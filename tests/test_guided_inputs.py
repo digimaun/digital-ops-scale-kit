@@ -1977,6 +1977,7 @@ def test_an_inactive_answer_keeps_the_condition_value_out_of_public_text(tmp_pat
         "Input 'settings' applies only for another value of 'mode'. Remove it, or change 'mode'."
     )
     assert "PRIVATE_CONDITION" in refused.value.private_message
+    assert refused.value.diagnostic.subject == "inputs"
 
 
 @pytest.mark.parametrize(("answers", "expected"), [

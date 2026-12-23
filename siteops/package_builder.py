@@ -184,7 +184,7 @@ def _content_failure(error: ContentError, workspace_path: Path) -> ArtifactError
 
 # A file that says it is a Manifest, written as people write it. Matching text needs no parse of a file past a limit.
 _SAYS_MANIFEST = re.compile(
-    rb"""^(?:\xef\xbb\xbf)?(["']?)kind\1[ \t]*:[ \t]+(["']?)Manifest\2[ \t]*(?:#[^\n]*)?\r?$""", re.MULTILINE,
+    rb"""^(?:\xef\xbb\xbf)?(["']?)kind\1[ \t]*:[ \t]+(["']?)Manifest\2(?:[ \t]+#[^\n]*)?[ \t]*\r?$""", re.MULTILINE,
 )
 
 
@@ -240,7 +240,7 @@ def _discover_workspace(root: Path, workspace: str) -> tuple[tuple[str, ...], tu
             except yamlio.YamlStructureLimitError as error:
                 # No command reads a file past a limit. One that says it is a Manifest stops the build, so that its
                 # author learns before a consumer does.
-                if _SAYS_MANIFEST.search(raw[: yamlio.MAX_BYTES]) is None:
+                if _SAYS_MANIFEST.search(raw) is None:
                     continue
                 raise yaml_limit_error(
                     f"{manifest_path} {yamlio.limit_predicate(error)}, so the package would omit this Manifest. "

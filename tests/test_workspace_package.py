@@ -975,8 +975,10 @@ def test_a_file_past_a_limit_that_says_it_is_a_manifest_stops_the_package(
     "- FILL\n",
     b"\xff\xfeFILL",
     "kind: ManifestList\nitems: FILL\n",
+    "kind: Manifest#example\nitems: FILL\n",
+    "# " + "x" * 4079 + "\nkind: ManifestList\nitems: FILL\n",
     "apiVersion: v1\nkind: List\nitems: " + "[" * 120 + "x" + "]" * 120 + "\n",
-], ids=["kubernetes", "png", "pdf", "svg", "notes", "data", "list", "utf-16", "other-kind", "deep"])
+], ids=["kubernetes", "png", "pdf", "svg", "notes", "data", "list", "utf-16", "other-kind", "no-comment", "cut-by-the-limit", "deep"])
 def test_any_other_file_past_a_limit_is_still_packaged(snapshot, tmp_path, monkeypatch, content):
     monkeypatch.setattr(yamlio, "MAX_BYTES", 4096)
     collateral = snapshot / "workspace" / "data" / "collateral.yaml"

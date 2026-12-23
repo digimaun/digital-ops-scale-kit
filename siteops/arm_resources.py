@@ -82,7 +82,8 @@ _GUID = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
 _RESOURCE_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)+/[A-Za-z][A-Za-z0-9]*")
 _RESOURCE_ID = re.compile(
     rf"/subscriptions/(?P<subscription>{_GUID})"
-    r"/resourceGroups/(?P<resource_group>[A-Za-z0-9][A-Za-z0-9._()-]{0,89})"
+    # Every ASCII group name that Azure allows. None ends with a period, so `.` and `..` never match.
+    r"/resourceGroups/(?P<resource_group>[A-Za-z0-9._()-]{0,89}[A-Za-z0-9_()-])"
     r"/providers/(?P<resource_type>"
     + _RESOURCE_TYPE.pattern
     + r")/(?P<name>[A-Za-z0-9][A-Za-z0-9._()-]{0,259})",
@@ -225,7 +226,6 @@ class ArmResourceReader(Protocol):
     def list_children(
         self, request: ListRequest, *, deadline: float | None,
         stop_requested: threading.Event | None = None,
-        verified_parent: ArmResourceObservation | None = None,
     ) -> ListResult: ...
 
 

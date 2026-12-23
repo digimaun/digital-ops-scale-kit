@@ -203,7 +203,9 @@ def _workspace(tmp_workspace: Path, steps: list[dict], *sites: dict) -> Path:
         (tmp_workspace / "sites" / f"{site['name']}.yaml").write_text(yaml.safe_dump(site), encoding="utf-8")
     (tmp_workspace / "templates" / "resolve.json").write_text(
         '{"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", '
-        '"contentVersion": "1.0.0.0", "resources": []}', encoding="utf-8",
+        '"contentVersion": "1.0.0.0", "resources": [], "outputs": {"clusterId": {"type": "string", "value": "x"}, '
+        '"name": {"type": "string", "value": "x"}, "clusters": {"type": "array", "value": []}, '
+        '"cluster": {"type": "object", "value": {}}}}', encoding="utf-8",
     )
     path = tmp_workspace / "manifests" / "read.yaml"
     path.write_text(yaml.safe_dump({
@@ -352,9 +354,70 @@ class TestReadStepValidation:
         assert not result.executable
         [detail] = [item.detail for item in result.diagnostics if item.code == "content.read-step-invalid"]
         assert detail.endswith(
-            "A read step needs the subscription's GUID, and a resource group and cluster name that start with a "
-            "letter A to Z or a digit and hold only those and `._()-`."
+            "A read step needs the subscription's GUID, a resource group name that holds only letters A to Z, digits "
+            "and `._()-` and does not end with a period, and a cluster name that starts with a letter A to Z or a "
+            "digit and holds only those characters."
         )
+
+    @pytest.mark.parametrize("arc", [
+        {"name": "arc"}, {"name": "arc", "resourceGroup": "_OPS"}, {"id": CLUSTER_ID.replace("rg-munich", "_ops")},
+        {"id": "{{ steps.resolve.outputs.clusterId }}"},
+    ], ids=["name", "name-and-group", "id", "id-from-an-output"])
+    def test_a_group_may_start_with_any_character_that_azure_allows(self, tmp_workspace, monkeypatch, azure, arc):
+        owned = CLUSTER_ID.replace("rg-munich", "_ops")
+        azure.lists(owned, "alpha")
+        run = _Run(tmp_workspace, monkeypatch, [_RESOLVE, _read(arc=arc)], _site(resource_group="_ops"),
+                   outputs={"munich": owned})
+        assert run.execute()["munich", "inspect"].status is OperationStatus.SUCCEEDED
+
+    @pytest.mark.parametrize(("arc", "message"), [
+        ({"id": "not-an-arm-id"}, "gives `arc.id` 'not-an-arm-id', which is not the full ID of an Arc cluster."),
+        ({"id": CLUSTER_ID.replace("Microsoft.Kubernetes/connectedClusters", "Microsoft.Compute/virtualMachines")},
+         "which is not the full ID of an Arc cluster."),
+        ({"name": "my cluster"}, "gives `arc.name` 'my cluster', which is not the name of an Arc cluster."),
+        ({"name": "rg-munich/arc"}, "gives `arc.name` 'rg-munich/arc', which is not the name of an Arc cluster."),
+        ({"name": "arc"}, None), ({"id": CLUSTER_ID}, None), ({"name": "{{ site.name }}"}, None),
+        ({"id": "{{ steps.resolve.outputs.clusterId }}"}, None),
+    ], ids=["id", "id-of-other-type", "name", "path", "valid-name", "valid-id", "site-value", "output"])
+    def test_a_manifest_without_sites_checks_the_text_of_its_cluster(self, tmp_workspace, arc, message):
+        path = _workspace(tmp_workspace, [_RESOLVE, _read(arc=arc)])
+        manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+        manifest.pop("sites")
+        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        issues = Orchestrator(tmp_workspace).validate(path).diagnostics
+        assert [issue.code for issue in issues] == ([] if message is None else ["content.read-step-invalid"])
+        assert message is None or message in issues[0].private_detail
+
+    @pytest.mark.parametrize("through_site", [False, True], ids=["authored", "through-the-site"])
+    @pytest.mark.parametrize(("output", "problem"), [
+        ("clusterID", "but template 'templates/resolve.json' does not declare it. Correct the name, or declare the output."),
+        ("missing.id", "but template 'templates/resolve.json' does not declare it."),
+        ("clusters", "which template 'templates/resolve.json' declares with type array. `arc.id` needs the text of one ID."),
+        ("cluster", "which template 'templates/resolve.json' declares with type object. `arc.id` needs the text of one ID."),
+        ("clusterId.id", "which template 'templates/resolve.json' declares with type string. Only an object has members."),
+        ("clusterId", None), ("cluster.id", None),
+    ])
+    def test_a_plan_checks_the_output_that_gives_the_cluster(self, tmp_workspace, deterministic_local_tools, output,
+                                                             problem, through_site):
+        reference = f"{{{{ steps.resolve.outputs.{output} }}}}"
+        arc = {"id": "{{ site.parameters.found }}" if through_site else reference}
+        result = _plan(tmp_workspace, [_RESOLVE, _read(arc=arc)], _site(parameters={"found": reference}))
+        found = [item.detail for item in result.diagnostics if item.code == "content.read-step-invalid"]
+        assert result.executable is (problem is None)
+        assert [text.startswith(
+            f"Step 'inspect' (type: read) takes `arc.id` for Site 'munich' from output '{output.split('.')[0]}' of step "
+            f"'resolve', {problem}") for text in found] == ([] if problem is None else [True]), found
+        assert _validation(tmp_workspace, [_RESOLVE, _read(arc=arc)], _site(parameters={"found": reference})) == []
+
+    def test_a_plan_leaves_an_output_whose_type_it_cannot_tell_to_the_run(self, tmp_workspace,
+                                                                          deterministic_local_tools):
+        steps = [{**_RESOLVE, "template": "templates/unclear.json"}, _read(arc={"id": "{{ steps.resolve.outputs.clusterId }}"})]
+        (tmp_workspace / "templates" / "unclear.json").write_text(json.dumps({
+            "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+            "contentVersion": "1.0.0.0", "resources": [],
+            "outputs": {"clusterId": {"$ref": "#/definitions/absent", "value": "x"}},
+        }), encoding="utf-8")
+        assert _plan(tmp_workspace, steps, _site()).executable
 
     @pytest.mark.parametrize(("steps", "parameters"), [
         ([{"name": "resolve", "template": "templates/resolve.json", "scope": "subscription"},
@@ -610,24 +673,120 @@ class TestReadResultBinding:
             "Step 'report' references step 'inspect' which runs later in parameters/report.yaml",
         ]
 
-    def test_a_manifest_parameter_file_cannot_carry_a_result(self, tmp_workspace):
-        path = _workspace(tmp_workspace, [_read(), _consumer(tmp_workspace)], _site())
-        (tmp_workspace / "parameters" / "shared.yaml").write_text(yaml.safe_dump({"installed": _RESULT}),
-                                                                  encoding="utf-8")
-        manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
-        manifest["parameters"] = ["parameters/shared.yaml"]
-        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    @staticmethod
+    def _sources(tmp_workspace, steps, site, manifest=(), step=()):
+        """A plan whose Manifest and last step each merge parameter files, given as mappings."""
+        path = _workspace(tmp_workspace, steps, site)
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for owner, prefix, files in ((document, "shared", manifest), (document["steps"][-1], "own", step)):
+            owner["parameters"] = [f"parameters/{prefix}-{index}.yaml" for index in range(len(files))]
+            for name, values in zip(owner["parameters"], files):
+                (tmp_workspace / name).write_text(yaml.safe_dump(values), encoding="utf-8")
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return path, Orchestrator(tmp_workspace).build_plan(path, intent=PlanIntent.EXECUTABLE)
+
+    @pytest.mark.parametrize("value", [_RESULT, "{{ site.parameters.found }}", "{{ site.properties.found }}"],
+                             ids=["authored", "through-a-site-parameter", "through-a-site-property"])
+    @pytest.mark.parametrize("source", ["manifest", "site", "step"])
+    def test_a_whole_result_is_accepted_from_every_source(self, tmp_workspace, deterministic_local_tools, source, value):
+        site = _site(properties={"found": _RESULT})
+        consumer = _consumer(tmp_workspace)
+        if value == "{{ site.parameters.found }}":
+            site["parameters"] = {"found": _RESULT}
+            _declare(tmp_workspace, "report", found="object")
+        files = {} if source == "site" else {source: [{"installed": value}]}
+        if source == "site":
+            site.setdefault("parameters", {})["installed"] = _RESULT if "site." in value else value
+        _, result = self._sources(tmp_workspace, [_read(), consumer], site, **files)
+        assert result.executable, result.diagnostics
+        entries = {entry.key.value: entry.value for entry in result.plan.targets[0].operations[1].details.parameters.entries}
+        assert entries["installed"] == OutputValue(DataReference(result.plan.targets[0].operations[0].identity, ("result",)))
+
+    @pytest.mark.parametrize("source", ["manifest", "site", "step"])
+    def test_part_of_a_result_is_refused_from_every_source(self, tmp_workspace, deterministic_local_tools, source):
+        part = "{{ steps.inspect.outputs.result.items }}"
+        site = _site(properties={"found": part}, **({"parameters": {"installed": part}} if source == "site" else {}))
+        files = {} if source == "site" else {source: [{"installed": "{{ site.properties.found }}"}]}
+        _, result = self._sources(tmp_workspace, [_read(), _consumer(tmp_workspace)], site, **files)
+        assert [item.detail for item in result.diagnostics if item.code == "content.read-output-invalid"] == [
+            f"Parameter 'installed' of step 'report' reads `{part}` for Site 'munich'. Pass `{_RESULT}` as the whole "
+            "value of one object parameter.",
+        ]
+
+    def test_validation_checks_a_result_in_a_manifest_parameter_file(self, tmp_workspace):
+        part = "{{ steps.inspect.outputs.result.items }}"
+        path, _ = self._sources(tmp_workspace, [_read(), _consumer(tmp_workspace)], _site(), manifest=[{"installed": part}])
         for targeted in (True, False):
             if not targeted:
+                manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
                 manifest.pop("sites")
                 path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-            issues = [(issue.code, issue.private_detail)
-                      for issue in Orchestrator(tmp_workspace).validate(path).diagnostics]
-            assert issues == [(
+            assert [(issue.code, issue.private_detail) for issue in Orchestrator(tmp_workspace).validate(path).diagnostics] == [(
                 "content.read-output-invalid",
-                f"Manifest parameter file parameters/shared.yaml reads `{_RESULT}`. Pass `{_RESULT}` as the whole "
-                "value of one object parameter, in the parameter file of the deployment step that uses it.",
+                f"Parameter 'installed' in Manifest parameter file parameters/shared-0.yaml reads `{part}`. Pass "
+                f"`{_RESULT}` as the whole value of one object parameter.",
             )]
+
+    def test_a_result_that_reaches_a_step_without_the_parameter_names_that_step(self, tmp_workspace,
+                                                                                deterministic_local_tools):
+        _, result = self._sources(tmp_workspace, [_RESOLVE, _read(), _consumer(tmp_workspace)], _site(),
+                                  manifest=[{"installed": _RESULT}])
+        assert [item.detail for item in result.diagnostics if item.code == "content.read-output-invalid"] == [
+            f"Parameter 'installed' of step 'resolve' reads `{_RESULT}` for Site 'munich', but template "
+            "'templates/resolve.json' does not declare it. Pass the result to an object parameter that the template "
+            "declares, in the parameter file of the step that uses it."
+        ]
+
+    def test_one_result_may_go_to_several_parameters_and_steps(self, tmp_workspace, monkeypatch, azure):
+        first, second = _consumer(tmp_workspace), _consumer(tmp_workspace, name="again")
+        _declare(tmp_workspace, "report", copy="object")
+        (tmp_workspace / "parameters" / "report.yaml").write_text(
+            yaml.safe_dump({"installed": _RESULT, "copy": _RESULT}), encoding="utf-8")
+        azure.lists(CLUSTER_ID, "alpha")
+        run = _Run(tmp_workspace, monkeypatch, [_read(), first, second], _site())
+        run.execute()
+        received = run.deployed["munich", "report"]
+        assert received["installed"] == received["copy"] == run.deployed["munich", "again"]["installed"]
+        assert received["installed"]["items"] == [_item("alpha")]
+
+    _MANIFEST, _SITE, _OWN = "'parameters/shared-0.yaml'", "the parameters of Site 'munich'", "'parameters/own-0.yaml'"
+
+    @pytest.mark.parametrize("value", [{"items": []}, "{{ site.properties.other }}", "{{ site.labels.absent? }}", None],
+                             ids=["value", "site-value", "absent-label", "null"])
+    @pytest.mark.parametrize(("sources", "first", "later"), [
+        ({"step": 2}, _OWN, "'parameters/own-1.yaml'"), ({"manifest": 2}, _MANIFEST, "'parameters/shared-1.yaml'"),
+        ({"manifest": 1, "site": 1}, _MANIFEST, _SITE), ({"site": 1, "step": 1}, _SITE, _OWN),
+        ({"manifest": 1, "step": 1}, _MANIFEST, _OWN),
+    ], ids=["step-files", "manifest-files", "manifest-then-site", "site-then-step", "manifest-then-step"])
+    def test_a_source_that_replaces_a_result_is_refused_with_both_sources(
+        self, tmp_workspace, deterministic_local_tools, sources, first, later, value,
+    ):
+        values = iter([{"installed": _RESULT}, {"installed": value}])
+        given = {source: [next(values) for _ in range(count)] for source, count in sources.items()}
+        site = _site(properties={"other": {"items": []}}, parameters=given.pop("site", [{}])[0])
+        _, result = self._sources(tmp_workspace, [_read(), _consumer(tmp_workspace)], site, **given)
+        if "absent" in str(value) and sources == {"manifest": 2}:
+            # Each Manifest file resolves on its own, so an absent label there leaves the first file's result in place.
+            [entry] = result.plan.targets[0].operations[1].details.parameters.entries
+            assert result.executable and isinstance(entry.value, OutputValue)
+            return
+        assert not result.executable
+        [detail] = {item.detail for item in result.diagnostics if "replaces" in (item.detail or "")}
+        assert detail == (
+            f"Parameter 'installed' takes `{_RESULT}` from {first} for Site 'munich', but a later source, {later}, replaces "
+            "it. Set the parameter in only one of them, so the step cannot run without what the read found."
+        )
+        assert "content.read-output-invalid" in [item.code for item in result.diagnostics]
+
+    def test_a_replaced_result_counts_however_it_arrived(self, tmp_workspace, deterministic_local_tools):
+        site = _site(properties={"found": _RESULT, "name": "installed"})
+        _, result = self._sources(tmp_workspace, [_read(), _consumer(tmp_workspace)], site, step=[
+            {"{{ site.properties.name }}": "{{ site.properties.found }}"}, {"installed": {"items": []}}])
+        assert "content.read-output-invalid" in [item.code for item in result.diagnostics]
+        # The same result again, and a result that replaces an ordinary value, lose nothing.
+        _, result = self._sources(tmp_workspace, [_read(), _consumer(tmp_workspace)], site, step=[
+            {"installed": {"items": []}}, {"installed": "{{ site.properties.found }}"}, {"installed": _RESULT}])
+        assert result.executable, result.diagnostics
 
     @pytest.mark.parametrize(("step", "field"), [
         ({"name": "apply", "type": "kubectl", "operation": "apply", "files": ["config.yaml"],
@@ -647,6 +806,27 @@ class TestReadResultBinding:
             f"Step '{step['name']}' (type: {kind}) reads `{_RESULT}` in `{field}`. Only a deployment step takes a "
             f"read result, as `{_RESULT}`, the whole value of one object parameter.",
         ) in issues
+
+    @pytest.mark.parametrize(("step", "field"), [
+        ({"name": "use", "type": "kubectl", "operation": "apply", "files": ["config.yaml"],
+          "arc": {"name": "{{ site.parameters.found }}", "resourceGroup": "rg-munich"}}, "arc.name"),
+        ({"name": "use", "type": "kubectl", "operation": "apply", "files": ["config-{{ site.parameters.found }}.yaml"],
+          "arc": {"name": "arc", "resourceGroup": "rg-munich"}}, "files[0]"),
+        ({"name": "use", "type": "wait", "condition": {
+            "type": "arm-tag", "resourceId": CLUSTER_ID, "tagKey": "k", "expectedValue": "{{ site.parameters.found }}"}},
+         "condition.expectedValue"),
+        (_read(name="use", arc={"id": "{{ site.parameters.found }}"}), "arc.id"),
+    ], ids=["kubectl-arc", "kubectl-file", "wait", "read"])
+    def test_a_result_that_arrives_through_a_site_gets_the_error_of_a_direct_one(self, tmp_workspace, step, field):
+        (tmp_workspace / "config.yaml").write_text("kind: ConfigMap\n", encoding="utf-8")
+        site = _site(parameters={"found": _RESULT})
+        direct = yaml.safe_load(yaml.safe_dump(step).replace("{{ site.parameters.found }}", _RESULT))
+        [expected] = _validation(tmp_workspace, [_read(), direct], site)
+        assert field in expected[1]
+        [found] = _validation(tmp_workspace, [_read(), step], site)
+        assert (found[0], found[1].replace(f"`{field}` for Site 'munich'", f"`{field}`")) == expected
+        # A Site that skips the step gives it nothing.
+        assert _validation(tmp_workspace, [_read(), {**step, "when": "{{ site.labels.use == 'yes' }}"}], site) == []
 
     def test_a_condition_cannot_name_a_result(self, tmp_workspace):
         with pytest.raises(ContentError) as error:
@@ -689,8 +869,7 @@ class TestReadResultBinding:
                  "arc": {"name": "{{ site.parameters.clusterName }}", "resourceGroup": "rg-munich"}}
         result = _plan(tmp_workspace, [_read(), apply], _site(parameters={"clusterName": _RESULT}))
         assert not result.executable
-        assert result.plan.targets[0].operations[1].disposition is PlanDisposition.BLOCKED
-        assert "references step 'inspect', which is not an available prior operation." in result.diagnostics[0].detail
+        assert [item.code for item in result.diagnostics] == ["validation.failed", "content.read-output-invalid"]
 
     def test_a_skipped_read_blocks_its_consumer_on_that_site(self, tmp_workspace, deterministic_local_tools):
         read = _read(when="{{ site.labels.read == 'yes' }}")
@@ -743,6 +922,16 @@ def _refused(case, tmp_workspace) -> Path:
         sites = [_site(parameters={"limit": float("inf")})]
     elif case == "skipped-read":
         read = _read(when="{{ site.labels.read == 'yes' }}")
+    elif case == "undeclared-output":
+        read = _read(arc={"id": "{{ steps.resolve.outputs.clusterID }}"})
+        return _workspace(tmp_workspace, [_RESOLVE, read, consumer], *sites)
+    elif case == "replaced-result":
+        consumer["parameters"].append("parameters/defaults.yaml")
+        (tmp_workspace / "parameters" / "defaults.yaml").write_text("installed: {}\n", encoding="utf-8")
+    elif case == "result-in-a-wait-through-the-site":
+        consumer = {"name": "settle", "type": "wait", "condition": {
+            "type": "arm-tag", "resourceId": CLUSTER_ID, "tagKey": "k", "expectedValue": "{{ site.parameters.found }}"}}
+        sites = [_site(parameters={"found": _RESULT})]
     elif case == "shared-cluster":
         sites = [_site(), _site("berlin", "rg-munich")]
     return _workspace(tmp_workspace, [read, consumer], *sites)
@@ -809,6 +998,16 @@ class TestPlannedClusterName:
         assert shown == [expected]
 
     @pytest.mark.parametrize("intent", list(PlanIntent))
+    @pytest.mark.parametrize("value", [CLUSTER_ID, "group/arc", 20261], ids=["id", "path", "number"])
+    def test_a_kubectl_step_shows_exactly_what_it_would_use(self, tmp_workspace, deterministic_local_tools, intent, value):
+        names = ["{{ site.parameters.clusterName }}", *([value] if isinstance(value, str) else [])]
+        for name in names:
+            result, shown = self._shown(tmp_workspace, "kubectl", intent, _site(parameters={"clusterName": value}), name=name)
+            assert shown == [f"cluster: {value}"]
+        if intent is PlanIntent.EXECUTABLE:
+            assert str(result.plan.targets[0].operations[0].details.cluster_name.value) == str(value)
+
+    @pytest.mark.parametrize("intent", list(PlanIntent))
     def test_a_kubectl_step_keeps_a_name_that_only_a_step_output_gives(
         self, tmp_workspace, deterministic_local_tools, intent,
     ):
@@ -851,10 +1050,17 @@ class TestRefusalGuidance:
         ("other-group", "validate"), ("missing-site-value", "validate"), ("number-as-a-name", "validate"),
         ("set-in-text", "validate"), ("undeclared-parameter", "plan"), ("parameter-type", "plan"),
         ("part-from-the-site", "plan"), ("not-finite-beside-a-result", "plan"), ("skipped-read", "plan"),
-        ("shared-cluster", "plan"),
+        ("shared-cluster", "plan"), ("undeclared-output", "plan"), ("replaced-result", "plan"),
+        ("result-in-a-wait-through-the-site", "validate"),
     ])
+    @pytest.mark.parametrize("selection", [[], ["-l", "name=munich"], ["--selector", "name=munich"]],
+                             ids=["none", "short", "long"])
     def test_each_refusal_names_a_command_that_shows_the_same_problem(self, tmp_workspace, monkeypatch, capsys,
-                                                                      deterministic_local_tools, case, found_by):
+                                                                      deterministic_local_tools, case, found_by,
+                                                                      selection):
+        if case == "shared-cluster" and selection:
+            selection = [selection[0], "name=munich,berlin"]
+
         def invoke(argv, code=1):
             monkeypatch.setattr(sys, "argv", ["siteops", *argv])
             with pytest.raises(SystemExit) as stopped:
@@ -865,17 +1071,37 @@ class TestRefusalGuidance:
         workspace, manifest = ["-w", str(tmp_workspace)], str(_refused(case, tmp_workspace))
         for command in (["validate", manifest], ["plan", manifest, "--describe"]):
             invoke([*workspace, *command], 1 if found_by == "validate" else 0)
-        deployment = [*workspace, "deploy", manifest, "--yes"]
+        deployment = [*workspace, "deploy", manifest, "--yes", *selection]
         problem = " ".join(invoke(deployment).err.split("Error: ", 1)[1].split())
         published = json.loads(invoke([*deployment, "--output", "json", "--projection", "publishable"]).out)
         assert published["diagnostics"]
         for item in published["diagnostics"]:
-            repeated = invoke(reproduction(deployment, item["guidance"]))
+            command = reproduction(deployment, item["guidance"])
+            assert [token for token in command if token in selection] == selection
+            repeated = invoke(command)
             assert problem in " ".join((repeated.err + repeated.out).split()), item["code"]
         monkeypatch.setenv("SITEOPS_REDACT_OUTPUT", "1")
         for command in (deployment, [*workspace, "plan", manifest]):
             redacted = invoke(command)
             assert [name for name in ("munich", "inspect", "installed", "clusterName") if name in redacted.err + redacted.out] == []
+
+
+    def test_an_output_that_a_failed_step_never_gave_is_not_called_skipped(self, tmp_workspace, monkeypatch,
+                                                                          deterministic_local_tools):
+        find = {**_RESOLVE, "scope": "subscription"}
+        use = {"name": "use", "template": "templates/report.json", "parameters": ["parameters/report.yaml"]}
+        _consumer(tmp_workspace, "string", "{{ steps.resolve.outputs.name }}")
+        run = _Run(tmp_workspace, monkeypatch, [find, use], _site("fleet", None), _site())
+        monkeypatch.setattr(run.orchestrator.executor, "deploy_subscription", lambda **call: DeploymentResult(
+            False, call["step_name"], call["site_name"], call["deployment_name"], error="refused"))
+        operations = run.execute()
+        assert operations["fleet", "resolve"].status is OperationStatus.FAILED
+        assert operations["munich", "use"].reason.code is OutcomeReasonCode.DEPENDENCY_UNAVAILABLE
+        # The registry entry of that reason covers this case and a preparation that stops for a skipped step.
+        guidance = REGISTRY["run.dependency-unavailable"].guidance
+        assert "Nothing was deployed" not in guidance
+        assert "If the earlier step failed during the run, correct that failure first" in guidance
+        assert "Give both steps the same `when`" in REGISTRY["plan.dependency-blocked"].guidance
 
 
 def _shared(result) -> list[str]:
@@ -1539,6 +1765,23 @@ class TestReadStepFailures:
         assert operation.reason.local_message() == (
             f"Azure returned {_NAMED}, but then reported that its list of extensions was not found."
         )
+
+    @pytest.mark.parametrize(("page", "failed"), [(1, "page 1"), (2, "page 2")])
+    def test_a_failed_list_names_the_command_that_repeats_the_list(self, tmp_workspace, monkeypatch, azure, page, failed):
+        opaque = (1, b"", b"ERROR: private-server-text")
+        azure.answer(_extensions_url(CLUSTER_ID), opaque if page == 1 else _page("alpha", token="next"))
+        azure.answer(_extensions_url(CLUSTER_ID, "next"), opaque)
+        _, operation = self._fail(tmp_workspace, monkeypatch, azure, _cluster())
+        assert operation.failure == ProviderFailure("read-failed")
+        assert operation.reason.local_message() == (
+            f"Azure returned {_NAMED}, but the read of its extensions failed at {failed}. Run `az rest --method get --url "
+            f'"{CLUSTER_ID}/providers/Microsoft.KubernetesConfiguration/extensions?api-version=2023-05-01"` to see whether '
+            "Azure CLI reports an error."
+        )
+
+    def test_a_timeout_does_not_say_that_azure_cli_retries_the_read(self):
+        # `az rest` sends each request once, so a throttled read ends as `read-throttled`.
+        assert "throttl" not in provider_document(ProviderFailure("read-timeout"))["guidance"]
 
     def test_the_guidance_for_not_found_covers_the_cluster_and_the_list(self):
         document = provider_document(ProviderFailure("read-not-found"))

@@ -144,7 +144,7 @@ gives as `reason.code`:
 | `operation-failed` | `failed` | The operation failed |
 | `earlier-operation-failed` | `not-run` | An earlier operation failed |
 | `earlier-operation-unknown` | `not-run` | An earlier operation's final state is unknown |
-| `dependency-unavailable` | `not-run` | An output that the operation needs is not available |
+| `dependency-unavailable` | `not-run` | An output that the operation needs is not available, such as after the step that gives it failed. See [`run.dependency-unavailable`](diagnostics.md#rundependency-unavailable) |
 | `plan-blocked` | `not-run` | The plan prepared the operation as blocked |
 | `preparation-invalid` | `not-run` | Preparation failed, so nothing ran |
 | `run-interrupted` | `not-run` | The run was interrupted before the operation started |
@@ -411,7 +411,8 @@ backoff sleeps. A call already running in a child process is not interrupted.
 It returns on its own or reaches its existing timeout first. The current
 bounds are 60 seconds for one deployment state read or one call of a read
 step, 5 minutes for a deployment submission, and 10 minutes for a kubectl
-operation. These bounds apply to each call, not to the whole command.
+operation. These bounds apply to each call, not to the whole command. When a
+call reaches its bound, stopping its processes can take a few seconds more.
 
 Pressing Ctrl+C again repeats that expectation. It does not force an exit,
 because workers still hold temporary files and outcomes already observed would

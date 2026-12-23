@@ -136,10 +136,12 @@ that run the step use clusters with different names, each Site has a line:
 ```
 
 With one Site, or one name for all of them, the line is
-`cluster: arc-munich-dev`. When only an earlier step's output gives the
-cluster, or no selected Site runs the step, the line keeps the reference that
-the step uses, such as `{{ steps.find-cluster.outputs.clusterId }}`. The plan
-does not run a read step, so it shows no result.
+`cluster: arc-munich-dev`. A `kubectl` step shows the exact value that it uses,
+so an ID given in place of a name shows in full. When only an earlier step's
+output gives the cluster, or no selected Site runs the step, the line keeps the
+reference that the step uses, such as
+`{{ steps.find-cluster.outputs.clusterId }}`. The plan does not run a read step,
+so it shows no result.
 
 The plan shows the first paragraph of the manifest description, and
 `siteops browse NAME` shows the authored guidance. When more than one Site is

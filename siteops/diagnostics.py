@@ -18,13 +18,13 @@ _INDEX = "https://github.com/Azure/digital-ops-scale-kit/blob/main/docs/diagnost
 # A command that repeats a stage needs the options that chose the content and
 # the Sites, and none that only the reporting command accepts.
 _SAME_SELECTION = (
-    "Keep the options that chose the content and Sites: `-w`, `--project`, `--extra-sites-dir`, "
-    "`--approved-source`, `--trust-policy` and `--trusted-root` before the command, and `--source`, "
-    "`--offline-content`, `-l`, `--site-file`, `--input` and `--input-file` after it."
+    "Keep the options that chose the content and Sites: `-w` or `--workspace`, `--project`, "
+    "`--extra-sites-dir`, `--approved-source`, `--trust-policy` and `--trusted-root` before the command, and "
+    "`--source`, `--offline-content`, `-l` or `--selector`, `--site-file`, `--input` and `--input-file` after it."
 )
 LOCAL_REPRODUCTION = (
     "Run `siteops validate <manifest>` locally for the file and line. " + _SAME_SELECTION
-    + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."
+    + " Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` does not accept."
 )
 # Each diagnostic names the command that repeats its stage. `validate` checks
 # content without reading Azure resources or preparing operations, so later
@@ -202,7 +202,7 @@ _CONTENT = (
      "newer Site Ops engine needs that engine."),
     ("read-output-invalid", "A step uses a read step's result other than as one whole object parameter.",
      "Pass `{{ steps.<step>.outputs.result }}` as the whole value of one object parameter of a later "
-     "deployment step, and select items inside its template."),
+     "deployment step, do not replace it in a later parameter source, and select items inside its template."),
     ("other", "Configuration validation reported an unclassified problem.",
      "Inspect the detailed error locally, correct the content, and validate again."),
 )
@@ -232,7 +232,7 @@ _ADDENDA = {
 }
 # Validation resolves no deployment parameter and compiles no template, so a value refused there needs `plan` to
 # repeat it.
-_PREPARED_CONTENT = frozenset({"read-output-invalid", "site-set-in-text", "value-not-deployable"})
+_PREPARED_CONTENT = frozenset({"read-output-invalid", "read-step-invalid", "site-set-in-text", "value-not-deployable"})
 _definitions = [
     _definition(
         f"content.{code}", summary, guidance, addenda=_ADDENDA.get(code, ()),
@@ -275,8 +275,7 @@ _PROVIDERS = (
     ("read-server-error", "Azure reported a server error for a read step.",
      "The read changed nothing. Deploy again later."),
     ("read-timeout", "A read step reached its time limit.",
-     "The read changed nothing. Check network access to Azure, then deploy again. If Azure is throttling reads, "
-     "wait a few minutes first."),
+     "The read changed nothing. Check network access to Azure, then deploy again."),
     ("read-response-invalid", "Azure returned a response that a read step cannot use.",
      "The read changed nothing. Deploy again. If the failure repeats, report it with the Site Ops and Azure CLI "
      "versions."),
@@ -350,25 +349,30 @@ _GUIDANCE = {
         "Select one Site per Arc cluster, or correct the Arc cluster that a Site's read step names. Nothing was "
         "deployed.",
     ),
-    **dict.fromkeys(
-        ("plan.dependency-blocked", "run.dependency-unavailable"),
+    "plan.dependency-blocked": (
         "A step reads the output of an earlier step that the Site skips, because of its `when` or its scope. Give both "
-        "steps the same `when`, or correct the reference. Nothing was deployed.",
+        "steps the same `when`, or correct the reference. Nothing was deployed."
+    ),
+    "run.dependency-unavailable": (
+        "A step reads the output of an earlier step that gave none. If the earlier step failed during the run, correct "
+        "that failure first, and review what the run already deployed. If the Site skips the earlier step, because of "
+        "its `when` or its scope, the deployment stopped before it submitted anything. Give both steps the same "
+        "`when`, or correct the reference."
     ),
     "site.invalid": (
         "Correct the Site file. Run `siteops validate <manifest> --site-file <file>` locally for the file "
-        "and line. Keep the options that chose the content: `-w`, `--project`, `--extra-sites-dir`, "
+        "and line. Keep the options that chose the content: `-w` or `--workspace`, `--project`, `--extra-sites-dir`, "
         "`--approved-source`, `--trust-policy` and `--trusted-root` before the command, and `--source` and "
-        "`--offline-content` after it. Leave out `--yes`, `-p` and `--describe`, which `validate` does not "
-        "accept."
+        "`--offline-content` after it. Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` "
+        "does not accept."
     ),
     "inputs.invalid": (
         "Run `siteops inputs <manifest>` locally with the same answers to see the problem and the declared "
-        "input contract. Keep the options that chose the content and answers: `-w`, `--project`, "
+        "input contract. Keep the options that chose the content and answers: `-w` or `--workspace`, `--project`, "
         "`--approved-source`, `--trust-policy` and `--trusted-root` before the command, and `--source`, "
         "`--offline-content`, `--input` and `--input-file` after it. Add `--read-resources` when an answer is "
-        "an Azure resource ID, because `inputs` reads declared resources only then. Leave out `--yes`, `-p`, "
-        "`-l` and `--site-file`, which `inputs` does not accept."
+        "an Azure resource ID, because `inputs` reads declared resources only then. Leave out `--yes`, `-p` or "
+        "`--parallel`, `-l` or `--selector`, and `--site-file`, which `inputs` does not accept."
     ),
     "lookup.missing": "Run `siteops browse` to list Manifests, then use an exact name or path.",
     "lookup.incomplete": "Use an explicit Manifest path. Run `siteops browse` to list Manifests and their paths.",
@@ -450,8 +454,8 @@ _RESOURCE_GUIDANCE = {
     "read-required": (
         "Run `siteops plan <manifest> --describe` locally to read the declared resources, or "
         "`siteops inputs <manifest> --read-resources` to preview the Site. Keep the options that chose the "
-        "content and answers: `-w`, `--project`, `--approved-source`, `--trust-policy` and `--trusted-root` "
-        "before the command, and `--source`, `--offline-content`, `--input` and `--input-file` after it. "
+        "content and answers: `-w` or `--workspace`, `--project`, `--approved-source`, `--trust-policy` and "
+        "`--trusted-root` before the command, and `--source`, `--offline-content`, `--input` and `--input-file` after it. "
         "Leave out `--yes`, which neither command accepts."
     ),
 }
@@ -541,13 +545,13 @@ _WARNINGS = (
      "that output names a feature, use the new name in that file, and add any feature that output names to its "
      "requiredFeatures.\n"
      "Run `siteops validate <manifest>` locally to see the Site file on stderr. " + _SAME_SELECTION
-     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
+     + " Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` does not accept."),
     (PARAMETER_PATH_RENAMED, "parameters",
      "A parameter file uses a parameter name that the selected content has renamed.",
      "The old name still works, and content from before the rename reads only it. Once every pipeline that reads "
      "the file that the local output names uses content with the new name, use the new name in that file.\n"
      "Run `siteops validate <manifest>` locally to see the parameter file on stderr. " + _SAME_SELECTION
-     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
+     + " Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` does not accept."),
     ("warning.manifest-site-repeated", "manifest", "A Manifest lists the same Site more than once.",
      "Remove the repeated Site name from sites. Site Ops deploys each Site once.\n"
      "Run `siteops -w <workspace> validate <manifest>` locally to see the Manifest and Site names on stderr."),
@@ -560,7 +564,7 @@ _WARNINGS = (
      "The file writes `labels:` with no value under `metadata` and has no `spec` mapping, so a selector on those "
      "labels no longer matches the Site. Add `spec: {}` to the file to keep the labels, or remove `labels:` from it.\n"
      "Run `siteops validate <manifest>` locally to see the Site files on stderr. " + _SAME_SELECTION
-     + " Leave out `--yes`, `-p` and `--describe`, which `validate` does not accept."),
+     + " Leave out `--yes`, `-p` or `--parallel`, and `--describe`, which `validate` does not accept."),
     (CLEANUP_INCOMPLETE, None, "Site Ops could not remove some of its temporary or staging files.",
      "When no Site Ops command is running, remove the leftovers. They are usually in the Site Ops temporary "
      "directory, which is `SITEOPS_TEMP_DIR` or the system default, or in the cache's `staging` folder. A local "

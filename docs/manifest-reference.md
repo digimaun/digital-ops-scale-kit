@@ -594,8 +594,11 @@ runs for that Site. Put the steps that depend on the extension after
 | `when` | no | Condition. See [Conditional steps](#conditional-steps). |
 
 Site Ops infers `read-steps/v1` from a read step. Declare it in
-`requiredFeatures`, as the example does, so an older engine refuses the
-Manifest by name.
+`requiredFeatures`, as the example does, so an engine without read steps refuses
+the Manifest and names the feature. Site Ops v1.0.0b7 does not know
+`requiredFeatures` in a Manifest. It refuses that key as unknown, or says that name
+lookup requires a complete inventory when you give the Manifest's short name. In
+each case, install a newer engine.
 
 #### The result
 
@@ -628,19 +631,32 @@ A read step has one output, `result`. This one has a single extension:
 
 #### Pass the result to a template
 
-Give `{{ steps.<step>.outputs.result }}` as the whole value of one parameter, in
-the parameter file of the deployment step that uses it. The template declares
-that parameter as an `object`, and selects from it. Site Ops refuses part of a
-result, such as `result.items`, and a result used in a Manifest parameter
-file, a key, a condition or another type of step.
+Give `{{ steps.<step>.outputs.result }}` as the whole value of a parameter that
+the template declares as an `object`. The template selects from it. Put it in the
+parameter file of the deployment step that uses it. One result can go to several
+parameters and several steps, each time whole.
 
-Site Ops also refuses a result for a parameter that the template does not
-declare. It leaves out any other undeclared parameter, but a check that ran
-without the result could pass for the wrong reason.
+Site Ops judges each value as the Site resolves it, so these rules also hold for
+a result that comes from Site values or a Manifest parameter file:
+
+- **Only a whole result, only to a deployment step.** Site Ops refuses part of a
+  result, such as `result.items`, and a result in a longer text, a key, a
+  condition or another type of step.
+- **Every deployment step that receives the parameter must declare it.** Site Ops
+  leaves out any other undeclared parameter, but a check that ran without the
+  result could pass for the wrong reason. Each deployment step receives the Site's
+  parameters and the Manifest parameter files, so the step's own file fits best.
+- **No later source replaces it.** The Site's parameters come after the Manifest
+  parameter files, and the step's files come last, in order. A later one that sets
+  the same parameter would drop the result, so Site Ops refuses the step and names
+  both sources.
 
 The deployment history of the resource group records the parameter, with the
-names, types and versions of the extensions. To keep them out of it, mark the
-parameter `@secure()`, or read less with `filter`.
+names, types and versions of the extensions. `@secure()` on the parameter keeps
+that parameter out of it, and `filter` passes on less. Neither covers what the
+template itself gives out. In the example, the `extensionId` output records the ID
+of the extension and its cluster, and the `fail()` message records the extension
+type. To keep those out too, leave out the output and name nothing in the message.
 
 #### Take the cluster from an earlier step
 
@@ -655,7 +671,8 @@ whole of `arc.id`:
     id: "{{ steps.find-cluster.outputs.clusterId }}"
 ```
 
-That step must run in the same Site's resource group. A step with
+The step's template must declare that output as text, which `plan` checks. The
+step must run in the same Site's resource group. A step with
 `scope: subscription` runs for another Site, so its output cannot name the
 cluster.
 
@@ -682,14 +699,14 @@ cluster.
 #### When a read step fails
 
 `validate` finds most mistakes in how a step or a result is written. `plan` and
-`deploy` find the rest, such as a parameter that the template does not declare,
-since only they compile the template. Both stop before any step runs. A failure
+`deploy` find the rest, such as a parameter or an output that a template does not
+declare, since only they compile templates. Both stop before any step runs. A failure
 during the run stops the Site at the step, and the read changed nothing. Each
 code links to its cause and next action:
 
 | What happened | Code |
 |---|---|
-| The step or its cluster is not valid | [`content.read-step-invalid`](diagnostics.md#contentread-step-invalid), or [`content.invalid-type`](diagnostics.md#contentinvalid-type) for a cluster name or ID that is not text |
+| The step, its cluster or the output that gives it is not valid | [`content.read-step-invalid`](diagnostics.md#contentread-step-invalid), or [`content.invalid-type`](diagnostics.md#contentinvalid-type) for a cluster name or ID that is not text |
 | The result goes somewhere it cannot | [`content.read-output-invalid`](diagnostics.md#contentread-output-invalid) |
 | A step uses the result of a read that is skipped | [`plan.dependency-blocked`](diagnostics.md#plandependency-blocked) or [`run.dependency-unavailable`](diagnostics.md#rundependency-unavailable) |
 | Two selected Sites read one cluster | [`plan.targeting-read-parent-shared`](diagnostics.md#plantargeting-read-parent-shared) or [`run.targeting-read-parent-shared`](diagnostics.md#runtargeting-read-parent-shared), or [`provider.read-parent-shared`](diagnostics.md#providerread-parent-shared) during a run |

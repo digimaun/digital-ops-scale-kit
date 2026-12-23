@@ -245,8 +245,9 @@ OPTIONAL_LABEL_VALUE_PATTERN = re.compile(
     r"\{\{\s*site\.labels\.([A-Za-z_][A-Za-z0-9_-]*)\?\s*\}\}"
 )
 _READABLE_CLUSTER = (
-    "A read step needs the subscription's GUID, and a resource group and cluster name that start with a letter A "
-    "to Z or a digit and hold only those and `._()-`."
+    "A read step needs the subscription's GUID, a resource group name that holds only letters A to Z, digits and "
+    "`._()-` and does not end with a period, and a cluster name that starts with a letter A to Z or a digit and "
+    "holds only those characters."
 )
 
 
@@ -292,6 +293,11 @@ def _deferred_read_field(step_name: str, field_name: str, site_name: str) -> str
         "`arc.name` and `arc.resourceGroup` in Site values or as text, or give the cluster's full ID from a step "
         "output as `arc.id`."
     )
+
+
+def _read_step_names(manifest: Manifest) -> frozenset[str]:
+    return frozenset(step.name for step in manifest.steps if isinstance(step, ReadStep))
+
 
 def _read_output_references(value: Any, read_steps: frozenset[str]) -> list[re.Match[str]]:
     """Return each reference to a read step's output in a value, keys included, in order."""
@@ -612,6 +618,8 @@ class _ManifestParameterTier(NamedTuple):
     # Each old parameter name a file set: the file's path and reference, the old and new name, and the Site the
     # name resolved for, or None when the file wrote it.
     renamed: tuple[tuple[Path, str, str, str, str | None], ...]
+    # Each parameter that holds a read result, with the source that gave it, for a later source not to replace it.
+    read_results: dict[Any, tuple[str, Any]]
 
 
 def _composition_rename_error(conflicts: tuple[tuple[str, str, str, str], ...]) -> CompositionError:
@@ -3338,6 +3346,8 @@ class Orchestrator:
         loaded: list[LoadedParameterSource] = []
         plain_parameters: dict[str, Any] = {}
         resolved_sources: dict[Path, tuple[str, tuple[str, ...]]] = {}
+        read_steps = _read_step_names(manifest)
+        read_results: dict[Any, tuple[str, Any]] = {}
         for source in manifest.parameters:
             for resolved_path, collections in (
                 self._expand_manifest_parameter_source(
@@ -3402,6 +3412,7 @@ class Orchestrator:
                         if isinstance(name, str) and "{{" not in name:
                             authored[renamed.get(name, name)] = written_key
                     resolved_parameters = carry_parameter_names(resolved_parameters, interface)
+                self._keep_read_results(read_results, resolved_parameters, f"'{resolved_path}'", site, read_steps)
                 if contract is None:
                     if collections:
                         raise CompositionError(
@@ -3437,7 +3448,9 @@ class Orchestrator:
             contract,
         )
 
-        cached = _ManifestParameterTier(plain_parameters, result, contract, authored, tuple(renamed_names))
+        cached = _ManifestParameterTier(
+            plain_parameters, result, contract, authored, tuple(renamed_names), read_results,
+        )
         with self._composition_cache_lock:
             self._composition_cache[key] = cached
         return cached
@@ -3569,6 +3582,36 @@ class Orchestrator:
                     f"'{reference.source_collection}'."
                 )
 
+    def _keep_read_results(
+        self, held: dict[Any, tuple[str, Any]], layer: dict[Any, Any], source: str, site: Site,
+        read_steps: frozenset[str],
+    ) -> None:
+        """Refuse a parameter source that replaces a read result, and add the results that this one gives to `held`.
+
+        A check would otherwise run without what the read found. Values count
+        as the Site resolves them. The same result again replaces nothing.
+        """
+        if not read_steps:
+            return
+        for key, value in layer.items():
+            try:
+                resolved = self._resolve_template_strings({key: value}, site)
+            except ValueError:  # the merge reports it, unless a later source replaces it
+                resolved = {}
+            # An absent optional label leaves the parameter out, which replaces what an earlier source gave.
+            for name, item in (resolved or {key: None}).items():
+                earlier = held.pop(name, None)
+                references = _read_output_references(item, read_steps)
+                if earlier is not None and earlier[1] != item:
+                    raise ContentError(
+                        f"Parameter '{name}' takes `{_read_output_references(earlier[1], read_steps)[0].group(0)}` "
+                        f"from {earlier[0]} for Site '{site.name}', but a later source, {source}, replaces it. Set the "
+                        "parameter in only one of them, so the step cannot run without what the read found.",
+                        code="content.read-output-invalid", subject="parameters",
+                    )
+                if references:
+                    held[name] = (source, item)
+
     def _merge_known_parameters(
         self,
         step: DeploymentStep,
@@ -3586,6 +3629,8 @@ class Orchestrator:
         tier = self._manifest_parameter_tier(manifest, site)
         # The merge below copies the shared tier before it changes anything.
         params = tier.parameters
+        read_steps = _read_step_names(manifest)
+        read_results = dict(tier.read_results)
         interface = self.content_interface()
         renames = bool(renamed_parameters(interface))
         authored = dict(tier.authored)
@@ -3597,6 +3642,9 @@ class Orchestrator:
             authored.update({key: site_old.get(key, key) for key in site_parameters})
         else:
             site_parameters = site.get_all_parameters()
+        self._keep_read_results(
+            read_results, site_parameters, f"the parameters of Site '{site.name}'", site, read_steps,
+        )
         params = self._deep_merge(params, site_parameters)
 
         # 3. Merge step-level parameter files (step-specific overrides)
@@ -3622,6 +3670,7 @@ class Orchestrator:
                         if isinstance(key, str) and "{{" not in key:
                             authored[renamed_parameters(interface).get(key, key)] = key
                     file_params = carry_parameter_names(file_params, interface)
+                self._keep_read_results(read_results, file_params, f"'{resolved_path}'", site, read_steps)
                 params = self._deep_merge(params, file_params)
             else:
                 logger.warning("Step parameter file not found." if is_redaction_enabled() else f"Step parameter file not found: {full_path}")
@@ -4478,7 +4527,7 @@ class Orchestrator:
                 refused_renames = {old for _, _, old, _ in conflicts}
 
         # Validate manifest-level parameter files
-        read_step_names = frozenset(step.name for step in manifest.steps if isinstance(step, ReadStep))
+        read_step_names = _read_step_names(manifest)
         read_checked_files: set[str] = set()
         if sites:
             for site in sites:
@@ -4531,7 +4580,9 @@ class Orchestrator:
                         elif resolved not in read_checked_files:
                             read_checked_files.add(resolved)
                             errors = errors.extend(
-                                self._manifest_read_output_issues(params, read_step_names, resolved)
+                                self._parameter_read_output_issues(
+                                    params, read_step_names, f"Manifest parameter file {resolved}",
+                                )
                             )
                 if source_error or refused_renames:
                     continue
@@ -4591,7 +4642,9 @@ class Orchestrator:
                         )
                     else:
                         errors = errors.extend(
-                            self._manifest_read_output_issues(params, read_step_names, raw_path)
+                            self._parameter_read_output_issues(
+                                params, read_step_names, f"Manifest parameter file {raw_path}",
+                            )
                         )
                         check_renamed(params, raw_path, full_path)
 
@@ -4614,7 +4667,7 @@ class Orchestrator:
                     step, "kubectl",
                     (("arc.name", step.arc.name), ("arc.resourceGroup", step.arc.resource_group),
                      *((f"files[{index}]", path) for index, path in enumerate(step.files))),
-                    read_step_names,
+                    read_step_names, sites,
                 ))
                 for declared_path in step.files:
                     authored_error = self._kubectl_file_security_error(
@@ -4688,7 +4741,7 @@ class Orchestrator:
                     (("condition.resourceId", condition.resource_id), ("condition.tagKey", condition.tag_key),
                      ("condition.expectedValue", condition.expected_value),
                      ("condition.failurePattern", condition.failure_pattern or "")),
-                    read_step_names,
+                    read_step_names, sites,
                 ))
                 condition_strings: list[str] = []
                 if condition.type == "arm-tag":
@@ -4760,7 +4813,9 @@ class Orchestrator:
                                     params, resolved, self._content_file(resolved, label="Step parameter file"), site,
                                 )
                                 errors = errors.extend(
-                                    self._parameter_read_output_issues(params, step.name, read_step_names, resolved)
+                                    self._parameter_read_output_issues(
+                                        params, read_step_names, f"{resolved} (step: {step.name})",
+                                    )
                                 )
                                 errors = errors.extend(
                                     self._validate_output_references(
@@ -4810,7 +4865,9 @@ class Orchestrator:
 
                             # Validate step output references with auto-filter awareness
                             errors = errors.extend(
-                                self._parameter_read_output_issues(params, step.name, read_step_names, param_path)
+                                self._parameter_read_output_issues(
+                                    params, read_step_names, f"{param_path} (step: {step.name})",
+                                )
                             )
                             errors = errors.extend(
                                 self._validate_output_references(
@@ -4969,25 +5026,10 @@ class Orchestrator:
         return origin
 
     @staticmethod
-    def _manifest_read_output_issues(
-        params: dict[str, Any], read_steps: frozenset[str], path: str,
-    ) -> tuple[ContentDiagnostic, ...]:
-        """Refuse a read step's output in a Manifest parameter file, which every deployment step receives."""
-        errors = DiagnosticCollector()
-        for match in _read_output_references(params, read_steps):
-            errors = errors.add(
-                f"Manifest parameter file {path} reads `{match.group(0)}`. Pass "
-                f"`{_read_result_reference(match.group(1))}` as the whole value of one object parameter, in the "
-                "parameter file of the deployment step that uses it.",
-                code="content.read-output-invalid", subject="parameters",
-            )
-        return errors.diagnostics
-
-    @staticmethod
     def _parameter_read_output_issues(
-        params: dict[Any, Any], step_name: str, read_steps: frozenset[str], path: str,
+        params: dict[Any, Any], read_steps: frozenset[str], source: str,
     ) -> tuple[ContentDiagnostic, ...]:
-        """Refuse a read step's output in a deployment step's parameter file, except one whole `result` as a value."""
+        """Refuse a read step's output in a parameter file, except one whole `result` as a value."""
         errors = DiagnosticCollector()
         for key, value in params.items():
             found = [("A parameter name", match) for match in _read_output_references(key, read_steps)]
@@ -4997,22 +5039,39 @@ class Orchestrator:
             ]
             for subject, match in found:
                 errors = errors.add(
-                    f"{subject} in {path} (step: {step_name}) reads `{match.group(0)}`. Pass "
+                    f"{subject} in {source} reads `{match.group(0)}`. Pass "
                     f"`{_read_result_reference(match.group(1))}` as the whole value of one object parameter.",
                     code="content.read-output-invalid", subject="parameters",
                 )
         return errors.diagnostics
 
-    @staticmethod
     def _step_read_output_issues(
-        step: ManifestStep, kind: str, fields: Iterable[tuple[str, str]], read_steps: frozenset[str],
+        self, step: ManifestStep, kind: str, fields: Iterable[tuple[str, str]], read_steps: frozenset[str],
+        sites: list[Site],
     ) -> tuple[ContentDiagnostic, ...]:
-        """Refuse a read step's output in a field of a step other than a deployment step."""
+        """Refuse a read step's output in a kubectl or wait step, as written or from the values of a Site that runs it."""
         errors = DiagnosticCollector()
+        if not read_steps:
+            return errors.diagnostics
+
+        def runs(site: Site) -> bool:
+            try:
+                return self._static_step_skip_reason(step, site) is None
+            except ContentError:  # the condition check reports it
+                return False
+
+        running = [site for site in sites if runs(site)]
         for field_name, text in fields:
-            for match in _read_output_references(text, read_steps):
+            found = [(match, "") for match in _read_output_references(text, read_steps)]
+            for site in () if found else running:
+                try:
+                    resolved = self._resolve_template_strings(text, site)
+                except ValueError:  # preparation reports it
+                    continue
+                found += [(match, f" for Site '{site.name}'") for match in _read_output_references(resolved, read_steps)]
+            for match, owner in found:
                 errors = errors.add(
-                    f"Step '{step.name}' (type: {kind}) reads `{match.group(0)}` in `{field_name}`. Only a "
+                    f"Step '{step.name}' (type: {kind}) reads `{match.group(0)}` in `{field_name}`{owner}. Only a "
                     f"deployment step takes a read result, as `{_read_result_reference(match.group(1))}`, the "
                     "whole value of one object parameter.",
                     code="content.read-output-invalid", subject="manifest",
@@ -5065,6 +5124,8 @@ class Orchestrator:
         arc = step.arc
         if arc.resource_id is not None and STEP_OUTPUT_PATTERN.search(arc.resource_id):
             return deferred_id_issues(arc.resource_id)
+        if not sites and (problem := self._literal_cluster_problem(step)) is not None:
+            errors = errors.add(problem, code="content.read-step-invalid", subject="manifest")
         for site in sites:
             try:
                 if self._static_step_skip_reason(step, site) is not None:
@@ -5109,6 +5170,21 @@ class Orchestrator:
                 if problem is not None:
                     errors = errors.add(problem, code="content.read-step-invalid", subject="manifest")
         return errors.diagnostics
+
+    @staticmethod
+    def _literal_cluster_problem(step: ReadStep) -> str | None:
+        """Say why the literal text of `arc` names no Arc cluster on any Site, or return None. A Site checks the rest."""
+        field_name, value = (
+            ("arc.name", step.arc.name) if step.arc.resource_id is None else ("arc.id", step.arc.resource_id)
+        )
+        cluster_id = _read_cluster_id(step.list_name, field_name, value or "", str(uuid.UUID(int=0)), "any")
+        if "{{" in cluster_id or _parse_read_cluster(step.list_name, cluster_id) is not None:
+            return None
+        kind = "name" if field_name == "arc.name" else "full ID"
+        return (
+            f"Step '{step.name}' (type: read) gives `{field_name}` '{value}', which is not the {kind} of an Arc "
+            f"cluster. {_READABLE_CLUSTER}"
+        )
 
     @staticmethod
     def _read_cluster_problem(step: ReadStep, values: dict[str, str], site: Site) -> str | None:
@@ -5436,20 +5512,22 @@ class Orchestrator:
         )
 
     def _known_cluster_name(self, step: ManifestStep, site: Site) -> str | None:
-        """Name the Arc cluster that a kubectl or read step uses on a Site, or return None when Site values do not."""
-        if isinstance(step, KubectlStep):
-            authored = step.arc.name
-        elif isinstance(step, ReadStep):
-            authored = step.arc.resource_id or step.arc.name
-        else:
+        """Name the Arc cluster that a kubectl or read step uses on a Site, or return None when Site values do not.
+
+        It is exactly the value that the step uses, except for the ID that a
+        read step takes, whose other parts the Site's own must equal.
+        """
+        if not isinstance(step, (KubectlStep, ReadStep)):
             return None
+        resource_id = step.arc.resource_id if isinstance(step, ReadStep) else None
         try:
-            name = self._resolve_template_strings(authored, site)
+            value = self._resolve_template_strings(resource_id or step.arc.name, site)
+            if not isinstance(value, (str, int, float)):
+                return None
+            name = self._resolved_plan_string(value, "The Arc cluster")
         except ValueError:  # validation or preparation reports it
             return None
-        if not isinstance(name, str) or "{{" in name:
-            return None
-        return name.rsplit("/", 1)[-1] or None
+        return name if resource_id is None else name.rsplit("/", 1)[-1] or None
 
     @staticmethod
     def _read_operation(
@@ -5550,7 +5628,7 @@ class Orchestrator:
                 self._deployment_template_paths(step.template)
             )
             accepted_parameters = template_unit.parameter_names
-            read_steps = frozenset(prior.name for prior in manifest.steps if isinstance(prior, ReadStep))
+            read_steps = _read_step_names(manifest)
             filtered: dict[Any, Any] = {}
             unused: list[Any] = []
             for key, value in params.items():
@@ -5893,6 +5971,42 @@ class Orchestrator:
             step, InputStatus.PREPARED, cluster, values[1] if len(values) > 1 else None,
         )
         return details, collect_data_references(cluster)
+
+    @staticmethod
+    def _check_read_id_output(
+        step: ReadStep,
+        references: tuple[DataReference, ...],
+        manifest_steps: dict[str, ManifestStep],
+        operation_templates: dict[OperationIdentity, PreparedTemplateUnit | CompilationFailure],
+    ) -> None:
+        """Require the output that gives `arc.id` to be text that its step's compiled template declares.
+
+        The read checks the value itself, and an output whose type the
+        template does not show.
+        """
+        for reference in references:
+            unit = operation_templates.get(reference.source)
+            producer = manifest_steps[reference.source.step]
+            if not isinstance(unit, PreparedTemplateUnit) or not isinstance(producer, DeploymentStep):
+                continue
+            output, *members = reference.output_path
+            declared = unit.output_type(output)
+            if declared is None:
+                problem = f"but template '{producer.template}' does not declare it. Correct the name, or declare the output."
+            elif members and declared not in {"object", "secureobject", ""}:
+                problem = f"which template '{producer.template}' declares with type {declared}. Only an object has members."
+            elif not members and declared not in {"string", "securestring", ""}:
+                problem = (
+                    f"which template '{producer.template}' declares with type {declared}. `arc.id` needs the text of "
+                    "one ID."
+                )
+            else:
+                continue
+            raise ContentError(
+                f"Step '{step.name}' (type: read) takes `arc.id` for Site '{reference.source.target}' from output "
+                f"'{output}' of step '{producer.name}', {problem}",
+                code="content.read-step-invalid", subject="manifest",
+            )
 
     @staticmethod
     def _compilation_diagnostic(
@@ -6460,6 +6574,8 @@ class Orchestrator:
                         operation.identity,
                         template_unit,
                     )
+                    if isinstance(source_step, ReadStep):
+                        self._check_read_id_output(source_step, references, manifest_steps, operation_templates)
                     prepared = replace(
                         operation,
                         details=details,

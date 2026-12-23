@@ -215,7 +215,8 @@ def test_registry_public_text_cannot_be_supplied_by_producer(projection):
 def test_only_content_diagnostics_point_to_validation_for_the_file_and_line():
     # Validation checks content only. Reads, targeting, lookups, preparation and
     # the values that only preparation resolves name the command that repeats their stage.
-    prepared = {"content.site-set-in-text", "content.value-not-deployable", "content.read-output-invalid"}
+    prepared = {"content.site-set-in-text", "content.value-not-deployable", "content.read-output-invalid",
+                "content.read-step-invalid"}
     validation = {"validation.failed", "plan.validation-failed", "run.validation-failed"}
     pointing = {code for code, definition in REGISTRY.items()
                 if LOCAL_REPRODUCTION in public_entry(definition.member, None).guidance}
@@ -227,7 +228,9 @@ _OPTION_VALUES = {
     "--trust-policy": ["policy.json"], "--trusted-root": ["root.jsonl"], "--source": ["official@v1.0.0"],
     "--offline-content": [], "-l": ["site=munich"], "--site-file": ["site.yaml"], "--input": ["name=value"],
     "--input-file": ["answers.yaml"], "--read-resources": [], "--yes": [], "-p": ["2"], "--describe": [],
+    "--workspace": ["content"], "--selector": ["site=munich"], "--parallel": ["2"],
 }
+_SPELLINGS = (("-w", "--workspace"), ("-l", "--selector"), ("-p", "--parallel"))
 
 
 def _accepted(argv, monkeypatch, capsys):
@@ -266,6 +269,11 @@ def test_a_named_reproduction_accepts_what_it_keeps_and_refuses_what_it_leaves_o
         assert command == "inputs" and "Add `--read-resources` when an answer is an Azure resource ID" in guidance
     suffix = [_OPTION_VALUES[suffix[index - 1]][0] if token.startswith("<") else token
               for index, token in enumerate(suffix)]
+    # A guidance that names one spelling of an option names both, and the command line takes one at a time.
+    for short, long in _SPELLINGS:
+        for named in (before, after, leave):
+            assert (short in named) == (long in named), (short, long)
+    before -= {"-w"}
     argv = [
         *(token for flag in sorted(before) for token in (flag, *_OPTION_VALUES[flag])),
         command, "manifest", *suffix,
@@ -273,7 +281,7 @@ def test_a_named_reproduction_accepts_what_it_keeps_and_refuses_what_it_leaves_o
     ]
 
     assert _accepted(argv, monkeypatch, capsys)
-    assert {"-w", "--project", "--source"} <= before | after and "--yes" in leave
+    assert {"--workspace", "--project", "--source"} <= before | after and "--yes" in leave
     assert [flag for flag in sorted(leave) if _accepted([*argv, flag, *_OPTION_VALUES[flag]], monkeypatch, capsys)] == []
     if "Add `--read-resources`" in guidance:
         assert _accepted([*argv, "--read-resources"], monkeypatch, capsys)

@@ -721,8 +721,9 @@ but a call already running in a child process is not interrupted. Site Ops
 waits for it rather than abandoning scratch files and observed outcomes.
 
 **Solution**: Wait for the call in flight. The bounds are 60 seconds for one
-deployment state read, 5 minutes for a deployment submission, and 10 minutes
-for a kubectl operation. Pressing Ctrl+C again repeats the same expectation.
+deployment state read or one call of a read step, 5 minutes for a deployment
+submission, and 10 minutes for a kubectl operation. Stopping a call that reaches
+its bound can take a few seconds more. Pressing Ctrl+C again repeats the same expectation.
 An interrupted execution prints its final result and exits `130`. Stopping
 locally does not cancel accepted Azure work, so inspect unconfirmed effects
 before deciding to deploy again.

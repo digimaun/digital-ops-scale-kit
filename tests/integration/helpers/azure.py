@@ -35,7 +35,7 @@ def _azure_cli_path() -> str:
 
 
 def run_az(
-    args: list[str], *, timeout: float = 120, redact: tuple[str, ...] = ()
+    args: list[str], *, timeout: float = 120, redact: tuple[str, ...] = (), input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run Azure CLI without exposing arguments or unsanitized errors.
 
@@ -49,6 +49,7 @@ def run_az(
         timeout: Maximum command duration in seconds.
         redact: Additional literal values to replace in stderr before structural
             scrubbing.
+        input: Text for the command's standard input.
 
     Returns:
         The completed process. Its stdout is raw and must remain private to the
@@ -70,6 +71,7 @@ def run_az(
             capture_output=True,
             text=True,
             timeout=timeout,
+            **({} if input is None else {"input": input}),
         )
     except subprocess.TimeoutExpired:
         raise RuntimeError(

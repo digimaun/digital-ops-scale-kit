@@ -1253,7 +1253,11 @@ def _read_failure(
             "The Site's subscription is not visible to the account signed in to Azure CLI. The read changed "
             "nothing. Run `az account list` to see the subscriptions this account can use."
         ),
-        "FAILED": f"The read of {named} failed.",
+        "FAILED": (
+            f"The read of {named} failed." if error.attempts <= 1 else
+            f"Azure returned {named}, but the read of its {definition.children_label} failed at page "
+            f"{error.attempts - 1}."
+        ),
     }
     message = causes.get(error.code)
     if message is None:
@@ -1262,7 +1266,11 @@ def _read_failure(
     if error.detail is not None:
         message += f" {error.detail} End any Azure CLI process from this read that is still running."
     elif error.code == "FAILED":
-        message += f" Run `az resource show --ids {parent.resource_id}` to see whether Azure CLI reports an error."
+        command = f"az resource show --ids {parent.resource_id}" if error.attempts <= 1 else (
+            f'az rest --method get --url "{parent.resource_id}/{definition.collection_path}'
+            f'?api-version={definition.child_api_version}"'
+        )
+        message += f" Run `{command}` to see whether Azure CLI reports an error."
     return message, failure
 
 

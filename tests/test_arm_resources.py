@@ -117,6 +117,11 @@ def test_parse_resource_id_is_bounded_and_retains_independent_references():
         RESOURCE_ID + "#anchor",
         RESOURCE_ID + "\n",
         RESOURCE_ID.replace("group-1", "group one"),
+        RESOURCE_ID.replace("group-1", "group-1."),
+        RESOURCE_ID.replace("group-1", "."),
+        RESOURCE_ID.replace("group-1", ".."),
+        RESOURCE_ID.replace("group-1", "g" * 91),
+        RESOURCE_ID.replace("group-1", "z\u00fcrich"),
         RESOURCE_ID.replace("cluster-1", "clu\\ster"),
         RESOURCE_ID.replace("Microsoft.Kubernetes", "Microsoft"),
         RESOURCE_ID.replace("connectedClusters", "connected-Clusters"),
@@ -129,6 +134,11 @@ def test_invalid_id_fails_without_echoing_input(value):
         reference(value)
     assert error.value.code == "INVALID_ID"
     assert_safe(error, value, "12345678-1234-1234-1234-123456789abc")
+
+
+@pytest.mark.parametrize("group", ["_ops", "-ops", ".ops", "(ops)", ")ops", "_", "9", "g" * 90, "a.b_"])
+def test_a_resource_group_takes_every_ascii_name_that_azure_allows(group):
+    assert reference(RESOURCE_ID.replace("group-1", group)).resource_group == group
 
 
 @pytest.mark.parametrize("expected", ["Microsoft.Kubernetes", "Microsoft./clusters", "x y/t"])
@@ -1364,7 +1374,7 @@ class FakeFutureArmReader:
         validate_arm_observation(ref, observation)
         return observation
 
-    def list_children(self, request, *, deadline, stop_requested=None, verified_parent=None):
+    def list_children(self, request, *, deadline, stop_requested=None):
         raise ArmResourceError("UNSUPPORTED_PROVIDER")
 
 
@@ -1707,7 +1717,7 @@ def test_selected_provider_is_explicit_and_fake_reader_is_interchangeable(monkey
                 {fact: False for fact in facts},
             )
 
-        def list_children(self, request, *, deadline, stop_requested=None, verified_parent=None):
+        def list_children(self, request, *, deadline, stop_requested=None):
             raise ArmResourceError("UNSUPPORTED_PROVIDER")
 
     monkeypatch.setitem(arm_resources._READERS, "fake", FakeReader)
@@ -1853,12 +1863,10 @@ def test_a_single_page_list_checks_the_cloud_endpoint_before_its_first_request(a
     pytest.param("https://management.azure.com/prefix", id="path"),
     pytest.param("https://management.azure.com/?a=1", id="query"),
 ])
-@pytest.mark.parametrize("verified", [False, True], ids=["parent-read", "verified-parent"])
-def test_a_list_sends_no_request_to_a_cloud_endpoint_that_is_not_an_https_host(azure_cli, endpoint, verified):
-    observation = ArmResourceObservation(RESOURCE_ID, TYPE, "eastus", "cluster-1", {}) if verified else None
+def test_a_list_sends_no_request_to_a_cloud_endpoint_that_is_not_an_https_host(azure_cli, endpoint):
     azure_cli.answer("cloud", cloud(endpoint)).answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page())
     with pytest.raises(ArmResourceError) as error:
-        list_extensions(verified_parent=observation)
+        list_extensions()
     assert error.value.code == "INVALID_ENDPOINT" and error.value.attempts == 0
     assert azure_cli.keys() == ["cloud"]
     assert_safe(error, endpoint)
@@ -2218,42 +2226,6 @@ def test_success_depends_on_the_exit_code_and_stdout_never_on_stderr(azure_cli):
     azure_cli.answer(CLUSTER_PAYLOAD, (0, json.dumps(cluster()).encode(), noise))
     azure_cli.answer(FIRST_PAGE, (0, json.dumps(page(extension("a"))).encode(), noise))
     assert [item["name"] for item in list_extensions().items] == ["a"]
-
-
-def test_a_verified_parent_skips_the_cluster_read_but_not_the_page_bound(azure_cli):
-    verified = ArmResourceObservation(RESOURCE_ID.upper(), TYPE.lower(), "eastus", "CLUSTER-1", {})
-    links = [next_link(f"t{index}") for index in range(5)]
-    azure_cli.answer(FIRST_PAGE, page(extension("a"), next_link=links[0])).answer("cloud", cloud())
-    for index in range(4):
-        azure_cli.answer(link_payload(links[index]), page(extension(f"p{index}"), next_link=links[index + 1]))
-    with pytest.raises(ArmResourceError) as error:
-        list_extensions(verified_parent=verified)
-    assert error.value.code == "READ_INCOMPLETE"
-    # Four pages, as when the parent's own call runs.
-    assert [key for key in azure_cli.keys() if key != "cloud"] == [FIRST_PAGE, *map(link_payload, links[:3])]
-
-    azure_cli.calls.clear()
-    azure_cli.answer(FIRST_PAGE, page(extension("a")))
-    result = list_extensions(verified_parent=verified)
-    # A verified parent still leaves the cloud's endpoint to check.
-    assert azure_cli.keys() == ["cloud", FIRST_PAGE] and result.parent_id == RESOURCE_ID.upper() and result.calls == 1
-
-
-@pytest.mark.parametrize("verified", [
-    pytest.param(ArmResourceObservation(RESOURCE_ID.replace("cluster-1", "cluster-2"), TYPE, "eastus", "cluster-2", {}),
-                 id="other-cluster"),
-    pytest.param(ArmResourceObservation(
-        RESOURCE_ID.replace("Microsoft.Kubernetes/connectedClusters", "Microsoft.HybridCompute/machines"),
-        "Microsoft.HybridCompute/machines", "eastus", "cluster-1", {}), id="other-type"),
-    pytest.param(ArmResourceObservation(RESOURCE_ID, "Microsoft.HybridCompute/machines", "eastus", "cluster-1", {}),
-                 id="same-id-other-type"),
-    pytest.param(ArmResourceObservation(None, TYPE, "eastus", "cluster-1", {}), id="id-not-text"),
-    pytest.param(ArmResourceObservation(RESOURCE_ID, None, "eastus", "cluster-1", {}), id="type-not-text"),
-])
-def test_a_verified_parent_of_another_resource_does_not_replace_the_cluster_read(azure_cli, verified):
-    azure_cli.answer(CLUSTER_PAYLOAD, cluster()).answer(FIRST_PAGE, page())
-    assert list_extensions(verified_parent=verified).parent_id == RESOURCE_ID
-    assert azure_cli.keys() == ["cloud", CLUSTER_PAYLOAD, FIRST_PAGE]
 
 
 def _child(**changes):

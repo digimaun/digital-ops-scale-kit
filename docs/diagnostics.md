@@ -13,12 +13,13 @@ of a targeting, resource read or preparation diagnostic names the `plan` command
 that repeats its stage instead.
 
 The command a guidance names reaches the same content and Sites only with the
-options that chose them. Keep `-w`, `--project`, `--extra-sites-dir`,
-`--approved-source`, `--trust-policy` and `--trusted-root` before the command,
-and `--source`, `--offline-content`, `-l`, `--site-file`, `--input` and
-`--input-file` after it. Leave out options the named command does not
-accept. Only `deploy` accepts `--yes`. `validate` also takes no `-p` or
-`--describe`, and `inputs` takes neither those nor `-l` or `--site-file`.
+options that chose them, in either spelling. Keep `-w` or `--workspace`,
+`--project`, `--extra-sites-dir`, `--approved-source`, `--trust-policy` and
+`--trusted-root` before the command, and `--source`, `--offline-content`, `-l`
+or `--selector`, `--site-file`, `--input` and `--input-file` after it. Leave out
+options the named command does not accept. Only `deploy` accepts `--yes`.
+`validate` also takes no `-p` or `--parallel`, or `--describe`, and `inputs`
+takes neither those nor `-l` or `--selector`, or `--site-file`.
 For example, after
 `siteops --approved-source official --project ops deploy aio-install -l site=munich --yes`
 reports a preparation diagnostic, run
@@ -302,24 +303,34 @@ the full ID of an Arc cluster in the Site's subscription and resource group.
 Only `arc.id` takes a step output, as one whole reference to an output of an
 earlier deployment step that runs in the same Site's resource group. The rule
 also holds for a reference that Site values contribute. The subscription is a
-GUID, and the resource group and cluster name start with a letter A to Z or a
-digit and hold only those and `._()-`. `filter` gives `extensionType`, `name` or both, each
+GUID. The resource group name holds only letters A to Z, digits and `._()-`, and
+does not end with a period. The cluster name holds the same characters and starts
+with a letter or digit. `filter` gives `extensionType`, `name` or both, each
 as literal text. Checks of values from Site variables run for each Site the
-step applies to. [Read steps](manifest-reference.md#read-steps) has a complete
+step applies to.
+
+`plan` and `deploy` also check that the output that gives `arc.id` is text that
+the earlier step's template declares. `validate` compiles no template, so it does
+not check that. [Read steps](manifest-reference.md#read-steps) has a complete
 example.
 
 ## content.read-output-invalid
 
 Pass a read step's result as `{{ steps.<step>.outputs.result }}`, the whole
-value of one parameter of a later deployment step, in that step's own
-parameter file. Its template declares the parameter as an `object`, or as an
-object marked `@secure()`, and selects items itself. Site Ops refuses the
-result anywhere else, such as inside a longer value, as a key, in a Manifest
-parameter file, or in a kubectl, wait or read step. Executable planning checks
-the parameter's type, and the values that Site parameters contribute, for each
-Site. It also refuses a result for a parameter that the template does not
-declare, which it leaves out for any other value, so a misspelled name cannot
-make a check run without what the read found.
+value of one parameter of a later deployment step. Its template declares the
+parameter as an `object`, or as an object marked `@secure()`, and selects items
+itself. Site Ops refuses the result anywhere else, such as inside a longer value,
+as a key, or in a kubectl, wait or read step. It judges each value as the Site
+resolves it, so a result that arrives through a Site value follows the same rule.
+
+`plan` and `deploy` check the parameter's type, and refuse two ways for a check to
+run without what the read found:
+
+- The template does not declare the parameter, for example because its name is
+  misspelled. Any other undeclared parameter is left out.
+- A later parameter source, such as the Site or the step's next parameter file,
+  replaces the result. The local error names the parameter and both sources. Set
+  the parameter in only one of them.
 
 ## content.other
 
@@ -551,12 +562,23 @@ cluster. `plan --describe` does not prepare the cluster values, so it does not
 report this.
 
 ## plan.dependency-blocked
-## run.dependency-unavailable
 
 A step reads the output of an earlier step that the Site skips, because of its
 `when` or its scope. Give both steps the same `when`, or correct the reference.
 Nothing was deployed. Run `siteops plan <manifest>` locally, with the options
 that chose the content and Sites, to see both steps and the reason for each.
+
+## run.dependency-unavailable
+
+A step reads the output of an earlier step that gave none:
+
+- **The earlier step failed during the run**, such as the step of a Site at
+  subscription level that this Site depends on. The result gives this Site's
+  steps the reason `dependency-unavailable`. Correct the earlier step's failure
+  first. Its other work, and other Sites, may already be deployed, so review the
+  result before you deploy again.
+- **The Site skips the earlier step.** `deploy` then stops before it submits
+  anything, as [`plan.dependency-blocked`](#plandependency-blocked) describes.
 
 ## plan.compilation-failed
 ## run.compilation-failed
@@ -879,9 +901,8 @@ again. For `read-server-error`, deploy again later.
 
 A read step did not finish within its time limit. One read may take 120
 seconds in all, and each call to Azure 60. The read changed nothing. Check
-network access to Azure, then deploy again. If Azure is throttling reads, wait
-a few minutes first, since Azure CLI retries a throttled call itself until the
-time limit.
+network access to Azure, then deploy again. A throttled read reports
+[`provider.read-throttled`](#providerread-throttled) instead.
 
 ## provider.read-response-invalid
 
@@ -906,7 +927,9 @@ again, since a failure such as a certificate error repeats. Behind a proxy that
 inspects TLS, check that `REQUESTS_CA_BUNDLE` names a CA bundle that also holds
 the proxy's certificate.
 
-The local message can name the cause:
+When Azure CLI reported the failure, the local message names a command that
+repeats the call, the read of the cluster or of its extensions. The message can
+instead name the cause:
 
 - `Site Ops could not confirm that Azure CLI and every process it started
   stopped.` On Linux and macOS the message ends `every process in its process

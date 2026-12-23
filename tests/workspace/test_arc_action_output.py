@@ -225,6 +225,8 @@ fi
     ("mode", "expected_exit", "expected_message"),
     [
         ("connected", 0, "Arc cluster is Connected and Succeeded"),
+        ("other-case", 0, "Arc cluster is Connected and Succeeded"),
+        ("no-connectivity", 1, "Arc cluster did not reach Connected and Succeeded"),
         ("updating", 1, "Arc cluster did not reach Connected and Succeeded"),
         ("pending", 1, "Arc cluster did not reach Connected and Succeeded"),
         ("failed", 1, "Arc connectivity could not be queried"),
@@ -247,6 +249,14 @@ az() {
     connected)
       [ "$8" = "join(' ', [connectivityStatus || '', provisioningState || ''])" ] || return 64
       printf 'Connected Succeeded\\n'
+      return 0
+      ;;
+    other-case)
+      printf '  connected   SUCCEEDED \\n'
+      return 0
+      ;;
+    no-connectivity)
+      printf ' Succeeded\\n'
       return 0
       ;;
     updating)
@@ -292,8 +302,8 @@ az() {
     assert expected_message in combined
     assert PRIVATE_SENTINEL not in combined
     queries = (tmp_path / "queries.log").read_text(encoding="utf-8").splitlines()
-    assert len(queries) == (1 if mode == "connected" else 20)
-    if mode == "connected":
+    assert len(queries) == (1 if expected_exit == 0 else 20)
+    if expected_exit == 0:
         assert not (tmp_path / "sleeps.log").exists()
     else:
         assert (tmp_path / "sleeps.log").read_text(encoding="utf-8").splitlines() == (
@@ -304,7 +314,7 @@ az() {
             "wait-connected.err"
         )
         assert diagnostic.is_file()
-        if mode != "connected":
+        if mode in {"updating", "pending", "failed"}:
             assert PRIVATE_SENTINEL in diagnostic.read_text(encoding="utf-8")
         if os.name != "nt":
             assert stat.S_IMODE(diagnostic.stat().st_mode) == 0o600

@@ -36,7 +36,9 @@ for attempt in $(seq 1 $MAX_ATTEMPTS); do
     STATUS=""
   fi
 
-  if [ "${STATUS}" = "Connected Succeeded" ]; then
+  # Letter case and surrounding whitespace do not matter, as in the AIO installation check.
+  read -r CONNECTIVITY PROVISIONING <<< "${STATUS,,}" || true
+  if [ "${CONNECTIVITY}" = "connected" ] && [ "${PROVISIONING}" = "succeeded" ]; then
     echo "Arc cluster is Connected and Succeeded (attempt ${attempt})."
     exit 0
   fi
